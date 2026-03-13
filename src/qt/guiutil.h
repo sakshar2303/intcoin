@@ -1,0 +1,146 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#ifndef INTCOIN_QT_GUIUTIL_H
+#define INTCOIN_QT_GUIUTIL_H
+
+#include <QString>
+#include <QWidget>
+#include <QDateTime>
+#include <QFont>
+
+#include <cstdint>
+#include <string>
+
+class QAbstractItemView;
+class QClipboard;
+class QLineEdit;
+class QTableView;
+
+namespace gui {
+
+/**
+ * Date/time formatting utilities.
+ */
+QString FormatDateTime(const QDateTime& dateTime);
+QString FormatDate(const QDateTime& dateTime);
+QString FormatTime(const QDateTime& dateTime);
+QString FormatDurationStr(int64_t seconds);
+QString FormatTimeOffset(int64_t offsetSecs);
+
+/**
+ * Convert Unix timestamp to QDateTime.
+ */
+QDateTime UnixTimestampToDateTime(int64_t timestamp);
+
+/**
+ * Format a file size for display.
+ */
+QString FormatBytes(uint64_t bytes);
+
+/**
+ * Format a hash rate for display.
+ */
+QString FormatHashRate(double hashesPerSecond);
+
+/**
+ * Format a percentage.
+ */
+QString FormatPercentage(double value, int decimals = 1);
+
+/**
+ * Format a number with thousands separators.
+ */
+QString FormatNumber(int64_t value);
+
+/**
+ * Clipboard utilities.
+ */
+void CopyToClipboard(const QString& text, QWidget* parent = nullptr);
+QString GetClipboardText();
+bool ClipboardHasText();
+
+/**
+ * Open a URL in the system default browser.
+ */
+bool OpenUrl(const QString& url);
+
+/**
+ * Open a file in the system file manager.
+ */
+bool OpenFileInFileManager(const QString& path);
+
+/**
+ * Set up a table view with standard formatting.
+ */
+void SetupTableView(QTableView* view);
+
+/**
+ * Make a line edit look like a label (read-only, no border).
+ */
+void MakeLabelStyle(QLineEdit* lineEdit);
+
+/**
+ * Get the fixed-width font for the platform.
+ */
+QFont GetMonospaceFont();
+
+/**
+ * Get the application data directory.
+ */
+QString GetDataDir();
+
+/**
+ * Truncate a string in the middle with ellipsis.
+ */
+QString TruncateMiddle(const QString& text, int maxLength);
+
+/**
+ * Format an INTcoin address for display (show prefix and suffix).
+ */
+QString FormatAddressDisplay(const QString& address, int prefixLen = 12, int suffixLen = 8);
+
+/**
+ * Validate an INTcoin address string.
+ */
+bool IsValidAddress(const QString& address);
+
+/**
+ * Parse an INTcoin address from user input.
+ */
+QString ParseAddressInput(const QString& input);
+
+/**
+ * Show an error message dialog.
+ */
+void ShowError(QWidget* parent, const QString& title, const QString& message);
+
+/**
+ * Show a warning message dialog.
+ */
+void ShowWarning(QWidget* parent, const QString& title, const QString& message);
+
+/**
+ * Show an info message dialog.
+ */
+void ShowInfo(QWidget* parent, const QString& title, const QString& message);
+
+/**
+ * Ask for confirmation.
+ */
+bool AskConfirmation(QWidget* parent, const QString& title, const QString& message);
+
+/**
+ * Get platform-specific path separator.
+ */
+QString PathSeparator();
+
+/**
+ * Combine path components.
+ */
+QString CombinePaths(const QString& path1, const QString& path2);
+
+} // namespace gui
+
+#endif // INTCOIN_QT_GUIUTIL_H

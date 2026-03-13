@@ -1,0 +1,344 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#ifndef INTCOIN_STORAGE_UTXO_H
+#define INTCOIN_STORAGE_UTXO_H
+
+#include <consensus/amount.h>
+#include <primitives/transaction.h>
+#include <primitives/uint256.h>
+#include <storage/db.h>
+#include <util/serialize.h>
+
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <shared_mutex>
+#include <unordered_map>
+#include <vector>
+
+namespace storage {
+
+/**
+ * A UTXO entry - unspent transaction output.
+ */
+class Coin {
+public:
+    CTxOut out;           // The actual output
+    int32_t nHeight;      // Block height where this coin was created
+    bool fCoinBase;       // Whether this is a coinbase output
+
+    Coin() : nHeight{-1}, fCoinBase{false} {}
+
+    Coin(CTxOut outIn, int32_t nHeightIn, bool fCoinBaseIn)
+        : out{std::move(outIn)}, nHeight{nHeightIn}, fCoinBase{fCoinBaseIn} {}
+
+    bool IsSpent() const { return out.IsNull(); }
+    bool IsAvailable() const { return !IsSpent(); }
+
+    void Clear() {
+        out = CTxOut();
+        nHeight = -1;
+        fCoinBase = false;
+    }
+
+    CAmount GetValue() const { return out.nValue; }
+
+    template<typename Stream>
+    void Serialize(Stream& s) const
+    {
+        uint32_t code = (static_cast<uint32_t>(nHeight) << 1) | (fCoinBase ? 1 : 0);
+        ::Serialize(s, code);
+        ::Serialize(s, out);
+    }
+
+    template<typename Stream>
+    void Unserialize(Stream& s)
+    {
+        uint32_t code;
+        ::Unserialize(s, code);
+        nHeight = static_cast<int32_t>(code >> 1);
+        fCoinBase = code & 1;
+        ::Unserialize(s, out);
+    }
+};
+
+/**
+ * UTXO set statistics.
+ */
+struct UTXOStats {
+    uint64_t nCoins{0};           // Total number of UTXOs
+    uint64_t nTransactions{0};    // Number of transactions with UTXOs
+    CAmount nTotalAmount{0};      // Total value of all UTXOs
+    uint64_t nBogoSize{0};        // Approximate serialized size
+    uint256 hashSerialized;       // Hash of serialized UTXO set
+
+    std::string ToString() const;
+};
+
+/**
+ * Outpoint hasher for unordered_map.
+ */
+struct OutPointHasher {
+    size_t operator()(const COutPoint& outpoint) const noexcept;
+};
+
+/**
+ * UTXO set interface.
+ *
+ * Maintains the set of all unspent transaction outputs.
+ */
+class IUTXOSet {
+public:
+    virtual ~IUTXOSet() = default;
+
+    /**
+     * Initialize UTXO set.
+     *
+     * @param datadir  Data directory path
+     * @return true on success
+     */
+    virtual bool Init(const std::filesystem::path& datadir) = 0;
+
+    /**
+     * Shutdown UTXO set.
+     */
+    virtual void Shutdown() = 0;
+
+    /**
+     * Get a coin by outpoint.
+     *
+     * @param outpoint  The outpoint to look up
+     * @return The coin if found, nullopt otherwise
+     */
+    virtual std::optional<Coin> GetCoin(const COutPoint& outpoint) const = 0;
+
+    /**
+     * Check if an outpoint has an unspent output.
+     */
+    virtual bool HaveCoin(const COutPoint& outpoint) const = 0;
+
+    /**
+     * Add a coin to the UTXO set.
+     *
+     * @param outpoint  The outpoint
+     * @param coin  The coin to add
+     * @param overwrite  Whether to overwrite existing entry
+     * @return true on success
+     */
+    virtual bool AddCoin(const COutPoint& outpoint, Coin coin, bool overwrite = false) = 0;
+
+    /**
+     * Spend (remove) a coin from the UTXO set.
+     *
+     * @param outpoint  The outpoint to spend
+     * @return true if coin was found and removed
+     */
+    virtual bool SpendCoin(const COutPoint& outpoint) = 0;
+
+    /**
+     * Spend a coin and return its value.
+     *
+     * @param outpoint  The outpoint to spend
+     * @param coin  Output: the coin that was spent
+     * @return true if coin was found and removed
+     */
+    virtual bool SpendCoin(const COutPoint& outpoint, Coin& coin) = 0;
+
+    /**
+     * Add all outputs of a transaction.
+     *
+     * @param tx  The transaction
+     * @param height  Block height
+     */
+    virtual void AddCoins(const CTransaction& tx, int32_t height) = 0;
+
+    /**
+     * Get the best block hash that the UTXO set is synced to.
+     */
+    virtual uint256 GetBestBlock() const = 0;
+
+    /**
+     * Set the best block hash.
+     */
+    virtual void SetBestBlock(const uint256& hash) = 0;
+
+    /**
+     * Get UTXO set statistics.
+     */
+    virtual UTXOStats GetStats() const = 0;
+
+    /**
+     * Get total number of UTXOs.
+     */
+    virtual uint64_t GetCoinCount() const = 0;
+
+    /**
+     * Get total value of all UTXOs.
+     */
+    virtual CAmount GetTotalValue() const = 0;
+
+    /**
+     * Flush pending changes to disk.
+     */
+    virtual void Flush() = 0;
+
+    /**
+     * Batch write multiple coins.
+     *
+     * @param coins  Map of outpoints to coins (null coins are deletions)
+     * @param hashBlock  New best block hash
+     * @return true on success
+     */
+    virtual bool BatchWrite(
+        const std::unordered_map<COutPoint, Coin, OutPointHasher>& coins,
+        const uint256& hashBlock) = 0;
+};
+
+/**
+ * UTXO set backed by database.
+ */
+class UTXOSet : public IUTXOSet {
+public:
+    UTXOSet();
+    ~UTXOSet() override;
+
+    bool Init(const std::filesystem::path& datadir) override;
+    void Shutdown() override;
+
+    std::optional<Coin> GetCoin(const COutPoint& outpoint) const override;
+    bool HaveCoin(const COutPoint& outpoint) const override;
+    bool AddCoin(const COutPoint& outpoint, Coin coin, bool overwrite = false) override;
+    bool SpendCoin(const COutPoint& outpoint) override;
+    bool SpendCoin(const COutPoint& outpoint, Coin& coin) override;
+    void AddCoins(const CTransaction& tx, int32_t height) override;
+
+    uint256 GetBestBlock() const override;
+    void SetBestBlock(const uint256& hash) override;
+
+    UTXOStats GetStats() const override;
+    uint64_t GetCoinCount() const override;
+    CAmount GetTotalValue() const override;
+
+    void Flush() override;
+    bool BatchWrite(
+        const std::unordered_map<COutPoint, Coin, OutPointHasher>& coins,
+        const uint256& hashBlock) override;
+
+private:
+    std::vector<uint8_t> MakeKey(const COutPoint& outpoint) const;
+
+    std::unique_ptr<IDatabase> m_db;
+    mutable std::shared_mutex m_mutex;
+    uint256 m_bestBlock;
+    bool m_initialized{false};
+};
+
+/**
+ * In-memory UTXO set (for testing).
+ */
+class MemoryUTXOSet : public IUTXOSet {
+public:
+    MemoryUTXOSet() = default;
+    ~MemoryUTXOSet() override = default;
+
+    bool Init(const std::filesystem::path& datadir) override;
+    void Shutdown() override;
+
+    std::optional<Coin> GetCoin(const COutPoint& outpoint) const override;
+    bool HaveCoin(const COutPoint& outpoint) const override;
+    bool AddCoin(const COutPoint& outpoint, Coin coin, bool overwrite = false) override;
+    bool SpendCoin(const COutPoint& outpoint) override;
+    bool SpendCoin(const COutPoint& outpoint, Coin& coin) override;
+    void AddCoins(const CTransaction& tx, int32_t height) override;
+
+    uint256 GetBestBlock() const override;
+    void SetBestBlock(const uint256& hash) override;
+
+    UTXOStats GetStats() const override;
+    uint64_t GetCoinCount() const override;
+    CAmount GetTotalValue() const override;
+
+    void Flush() override {}
+    bool BatchWrite(
+        const std::unordered_map<COutPoint, Coin, OutPointHasher>& coins,
+        const uint256& hashBlock) override;
+
+private:
+    mutable std::mutex m_mutex;
+    std::unordered_map<COutPoint, Coin, OutPointHasher> m_coins;
+    uint256 m_bestBlock;
+    bool m_initialized{false};
+};
+
+/**
+ * UTXO set view for caching.
+ *
+ * Provides a layer that caches modifications before flushing to backing store.
+ */
+class CCoinsViewCache : public IUTXOSet {
+public:
+    explicit CCoinsViewCache(IUTXOSet* base);
+    ~CCoinsViewCache() override = default;
+
+    bool Init(const std::filesystem::path& datadir) override { return true; }
+    void Shutdown() override { Flush(); }
+
+    std::optional<Coin> GetCoin(const COutPoint& outpoint) const override;
+    bool HaveCoin(const COutPoint& outpoint) const override;
+    bool AddCoin(const COutPoint& outpoint, Coin coin, bool overwrite = false) override;
+    bool SpendCoin(const COutPoint& outpoint) override;
+    bool SpendCoin(const COutPoint& outpoint, Coin& coin) override;
+    void AddCoins(const CTransaction& tx, int32_t height) override;
+
+    uint256 GetBestBlock() const override;
+    void SetBestBlock(const uint256& hash) override;
+
+    UTXOStats GetStats() const override;
+    uint64_t GetCoinCount() const override;
+    CAmount GetTotalValue() const override;
+
+    void Flush() override;
+    bool BatchWrite(
+        const std::unordered_map<COutPoint, Coin, OutPointHasher>& coins,
+        const uint256& hashBlock) override;
+
+    /**
+     * Get the size of the cache.
+     */
+    size_t GetCacheSize() const;
+
+    /**
+     * Check if an entry is in the cache.
+     */
+    bool HaveCoinInCache(const COutPoint& outpoint) const;
+
+    /**
+     * Get value of outputs spent by this transaction (for fee calculation).
+     */
+    CAmount GetValueIn(const CTransaction& tx) const;
+
+    /**
+     * Check if all inputs are available.
+     */
+    bool HaveInputs(const CTransaction& tx) const;
+
+private:
+    IUTXOSet* m_base;
+    mutable std::unordered_map<COutPoint, Coin, OutPointHasher> m_cache;
+    mutable std::mutex m_mutex;
+    uint256 m_hashBlock;
+    mutable bool m_hashBlockDirty{false};
+};
+
+/**
+ * Create a UTXO set.
+ *
+ * @param type  "disk" or "memory"
+ */
+std::unique_ptr<IUTXOSet> CreateUTXOSet(const std::string& type = "disk");
+
+} // namespace storage
+
+#endif // INTCOIN_STORAGE_UTXO_H

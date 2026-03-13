@@ -1,0 +1,497 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#include <mining/block_template.h>
+#include <mining/coinbase.h>
+#include <mining/miner.h>
+
+#include <consensus/params.h>
+#include <pow/pow.h>
+#include <primitives/block.h>
+#include <script/script.h>
+#include <storage/chainstate.h>
+
+#include <boost/test/unit_test.hpp>
+
+#include <memory>
+
+BOOST_AUTO_TEST_SUITE(mining_tests)
+
+// ============================================================================
+// Coinbase Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(coinbase_tests)
+
+BOOST_AUTO_TEST_CASE(extra_nonce_serialization)
+{
+    mining::ExtraNonce nonce;
+    nonce.nonce1 = 0x123456789ABCDEF0ULL;
+    nonce.nonce2 = 0xFEDCBA9876543210ULL;
+
+    auto serialized = nonce.Serialize();
+    BOOST_CHECK_EQUAL(serialized.size(), 16u);
+
+    auto deserialized = mining::ExtraNonce::Deserialize(serialized);
+    BOOST_CHECK_EQUAL(deserialized.nonce1, nonce.nonce1);
+    BOOST_CHECK_EQUAL(deserialized.nonce2, nonce.nonce2);
+}
+
+BOOST_AUTO_TEST_CASE(height_script_small)
+{
+    // Test small heights (0-16)
+    for (int32_t h = 0; h <= 16; ++h) {
+        CScript script = mining::HeightScript(h);
+        BOOST_CHECK(!script.empty());
+
+        int32_t extracted = mining::ExtractHeight(script);
+        BOOST_CHECK_EQUAL(extracted, h);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(height_script_medium)
+{
+    // Test medium heights (17-255)
+    std::vector<int32_t> heights = {17, 100, 127, 128, 200, 255};
+    for (int32_t h : heights) {
+        CScript script = mining::HeightScript(h);
+        BOOST_CHECK(!script.empty());
+
+        int32_t extracted = mining::ExtractHeight(script);
+        BOOST_CHECK_EQUAL(extracted, h);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(height_script_large)
+{
+    // Test larger heights
+    std::vector<int32_t> heights = {256, 1000, 65535, 100000, 500000, 1000000};
+    for (int32_t h : heights) {
+        CScript script = mining::HeightScript(h);
+        BOOST_CHECK(!script.empty());
+
+        int32_t extracted = mining::ExtractHeight(script);
+        BOOST_CHECK_EQUAL(extracted, h);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(coinbase_builder_basic)
+{
+    CScript outputScript;
+    outputScript << OP_DUP << OP_HASH160;
+
+    mining::CoinbaseBuilder builder;
+    builder.SetHeight(1000)
+           .SetSubsidy(50 * 10000)  // 50 INT
+           .SetFees(1000)
+           .SetOutputScript(outputScript);
+
+    auto tx = builder.Build();
+    BOOST_REQUIRE(tx != nullptr);
+    BOOST_CHECK(tx->IsCoinBase());
+    BOOST_CHECK_EQUAL(tx->vin.size(), 1u);
+    BOOST_CHECK(tx->vin[0].prevout.IsNull());
+    BOOST_CHECK(!tx->vout.empty());
+    BOOST_CHECK_EQUAL(tx->vout[0].nValue, 50 * 10000 + 1000);
+}
+
+BOOST_AUTO_TEST_CASE(coinbase_builder_with_message)
+{
+    CScript outputScript;
+    outputScript << OP_TRUE;
+
+    mining::CoinbaseBuilder builder;
+    builder.SetHeight(0)
+           .SetSubsidy(100 * 10000)
+           .SetOutputScript(outputScript)
+           .SetMessage("INTcoin Genesis Block");
+
+    auto tx = builder.Build();
+    BOOST_REQUIRE(tx != nullptr);
+    BOOST_CHECK(tx->IsCoinBase());
+
+    // Check that message is in scriptSig
+    const auto& scriptSig = tx->vin[0].scriptSig;
+    std::string scriptStr(scriptSig.begin(), scriptSig.end());
+    BOOST_CHECK(scriptStr.find("INTcoin Genesis Block") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(coinbase_builder_with_extra_nonce)
+{
+    CScript outputScript;
+    outputScript << OP_TRUE;
+
+    mining::ExtraNonce extraNonce;
+    extraNonce.nonce1 = 12345;
+    extraNonce.nonce2 = 67890;
+
+    mining::CoinbaseBuilder builder;
+    builder.SetHeight(500)
+           .SetSubsidy(25 * 10000)
+           .SetOutputScript(outputScript)
+           .SetExtraNonce(extraNonce);
+
+    auto tx = builder.Build();
+    BOOST_REQUIRE(tx != nullptr);
+    BOOST_CHECK(tx->IsCoinBase());
+
+    // ScriptSig should contain extra nonce data
+    BOOST_CHECK(tx->vin[0].scriptSig.size() > 5);  // Height + extra nonce
+}
+
+BOOST_AUTO_TEST_CASE(create_coinbase_helper)
+{
+    CScript outputScript;
+    outputScript << OP_TRUE;
+
+    auto tx = mining::CreateCoinbase(1, outputScript, 100 * 10000, 500, "Test");
+    BOOST_REQUIRE(tx != nullptr);
+    BOOST_CHECK(tx->IsCoinBase());
+    BOOST_CHECK_EQUAL(tx->vout[0].nValue, 100 * 10000 + 500);
+}
+
+BOOST_AUTO_TEST_SUITE_END() // coinbase_tests
+
+// ============================================================================
+// Block Template Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(block_template_tests)
+
+BOOST_AUTO_TEST_CASE(merkle_root_single_tx)
+{
+    CBlock block;
+
+    // Create a simple coinbase
+    CMutableTransaction mtx;
+    mtx.nVersion = 1;
+    CTxIn vin;
+    vin.prevout.hash.SetNull();
+    vin.prevout.n = 0xFFFFFFFF;
+    mtx.vin.push_back(vin);
+    CTxOut vout;
+    vout.nValue = 100;
+    { CScript script; script << OP_TRUE; vout.scriptPubKey.assign(script.begin(), script.end()); }
+    mtx.vout.push_back(vout);
+
+    block.vtx.push_back(MakeTransactionRef(mtx));
+
+    uint256 root = ::BlockMerkleRoot(block);
+    BOOST_CHECK(!root.IsNull());
+    BOOST_CHECK_EQUAL(root, block.vtx[0]->GetHash());
+}
+
+BOOST_AUTO_TEST_CASE(merkle_root_two_tx)
+{
+    CBlock block;
+
+    // Create two transactions
+    for (int i = 0; i < 2; ++i) {
+        CMutableTransaction mtx;
+        mtx.nVersion = 1;
+        mtx.nLockTime = i;  // Make them different
+        CTxIn vin;
+        vin.prevout.hash.SetNull();
+        vin.prevout.n = 0xFFFFFFFF;
+        mtx.vin.push_back(vin);
+        CTxOut vout;
+        vout.nValue = 100 + i;
+        { CScript script; script << OP_TRUE; vout.scriptPubKey.assign(script.begin(), script.end()); }
+        mtx.vout.push_back(vout);
+
+        block.vtx.push_back(MakeTransactionRef(mtx));
+    }
+
+    uint256 root = ::BlockMerkleRoot(block);
+    BOOST_CHECK(!root.IsNull());
+
+    // Root should be hash of two tx hashes
+    BOOST_CHECK_NE(root, block.vtx[0]->GetHash());
+    BOOST_CHECK_NE(root, block.vtx[1]->GetHash());
+}
+
+BOOST_AUTO_TEST_CASE(merkle_root_empty)
+{
+    CBlock block;
+    uint256 root = ::BlockMerkleRoot(block);
+    BOOST_CHECK(root.IsNull());
+}
+
+BOOST_AUTO_TEST_CASE(block_template_validity)
+{
+    mining::BlockTemplate tmpl;
+
+    // Empty template is invalid
+    BOOST_CHECK(!tmpl.IsValid());
+
+    // Create a coinbase
+    CMutableTransaction mtx;
+    mtx.nVersion = 1;
+    CTxIn vin;
+    vin.prevout.hash.SetNull();
+    vin.prevout.n = 0xFFFFFFFF;
+    mtx.vin.push_back(vin);
+    CTxOut vout;
+    vout.nValue = 100;
+    { CScript script; script << OP_TRUE; vout.scriptPubKey.assign(script.begin(), script.end()); }
+    mtx.vout.push_back(vout);
+
+    tmpl.block.vtx.push_back(MakeTransactionRef(mtx));
+
+    // Now it should be valid (for height 0 where prev is null)
+    tmpl.nHeight = 0;
+    BOOST_CHECK(tmpl.IsValid());
+}
+
+BOOST_AUTO_TEST_CASE(block_template_update_time)
+{
+    mining::BlockTemplate tmpl;
+    tmpl.nMedianTimePast = 1000000;
+    tmpl.block.nTime = 0;
+
+    // Update time should use current time if > median
+    int64_t currentTime = 2000000;
+    tmpl.UpdateTime(currentTime);
+    BOOST_CHECK_EQUAL(tmpl.block.nTime, static_cast<uint32_t>(currentTime));
+
+    // Update time should use median + 1 if current < median
+    tmpl.block.nTime = 0;
+    currentTime = 500000;  // Less than median
+    tmpl.UpdateTime(currentTime);
+    BOOST_CHECK_EQUAL(tmpl.block.nTime, static_cast<uint32_t>(tmpl.nMedianTimePast + 1));
+}
+
+BOOST_AUTO_TEST_CASE(tx_entry_fee_rate)
+{
+    mining::TxEntry entry;
+    entry.nFee = 1000;
+    entry.nSize = 250;
+
+    BOOST_CHECK_CLOSE(entry.FeeRate(), 4.0, 0.001);
+
+    // Zero size should return 0 fee rate
+    mining::TxEntry zeroEntry;
+    zeroEntry.nFee = 1000;
+    zeroEntry.nSize = 0;
+    BOOST_CHECK_EQUAL(zeroEntry.FeeRate(), 0.0);
+}
+
+BOOST_AUTO_TEST_SUITE_END() // block_template_tests
+
+// ============================================================================
+// Mining Result Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(mining_result_tests)
+
+BOOST_AUTO_TEST_CASE(mining_result_hash_rate)
+{
+    mining::MiningResult result;
+    result.nHashesComputed = 1000000;  // 1 million hashes
+    result.nElapsedMs = 10000;         // 10 seconds
+
+    double hashRate = result.GetHashRate();
+    BOOST_CHECK_CLOSE(hashRate, 100000.0, 0.001);  // 100 kH/s
+}
+
+BOOST_AUTO_TEST_CASE(mining_result_zero_time)
+{
+    mining::MiningResult result;
+    result.nHashesComputed = 1000;
+    result.nElapsedMs = 0;
+
+    double hashRate = result.GetHashRate();
+    BOOST_CHECK_EQUAL(hashRate, 0.0);
+}
+
+BOOST_AUTO_TEST_CASE(mining_stats_reset)
+{
+    mining::MiningStats stats;
+    stats.nHashesComputed = 1000;
+    stats.nBlocksFound = 5;
+    stats.nBlocksAccepted = 4;
+    stats.dHashRate = 50000.0;
+
+    stats.Reset();
+
+    BOOST_CHECK_EQUAL(stats.nHashesComputed, 0u);
+    BOOST_CHECK_EQUAL(stats.nBlocksFound, 0u);
+    BOOST_CHECK_EQUAL(stats.nBlocksAccepted, 0u);
+    BOOST_CHECK_EQUAL(stats.dHashRate, 0.0);
+}
+
+BOOST_AUTO_TEST_SUITE_END() // mining_result_tests
+
+// ============================================================================
+// Block Template Generator Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(template_generator_tests)
+
+BOOST_AUTO_TEST_CASE(create_simple_template)
+{
+    // Initialize chain state
+    storage::ChainStateManager chainman;
+    std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "intcoin_test_mining";
+    std::filesystem::create_directories(tempDir);
+    chainman.Init(tempDir);
+
+    // Get consensus params
+    Consensus::Params params = Consensus::RegtestParams();
+
+    // Create generator
+    mining::BlockTemplateGenerator generator(chainman, params);
+
+    // Create output script
+    CScript coinbaseScript;
+    coinbaseScript << OP_TRUE;
+
+    // Create template
+    auto tmpl = generator.CreateSimpleTemplate(coinbaseScript);
+    BOOST_REQUIRE(tmpl != nullptr);
+    BOOST_CHECK(tmpl->IsValid());
+    BOOST_CHECK(!tmpl->block.vtx.empty());
+    BOOST_CHECK(tmpl->block.vtx[0]->IsCoinBase());
+
+    // Cleanup
+    chainman.Shutdown();
+    std::filesystem::remove_all(tempDir);
+}
+
+BOOST_AUTO_TEST_CASE(template_subsidy)
+{
+    mining::BlockTemplate tmpl;
+    tmpl.nHeight = 0;
+    tmpl.nTotalFees = 1000;
+
+    Consensus::Params params = Consensus::MainnetParams();
+
+    CAmount subsidy = tmpl.GetSubsidy(params);
+    BOOST_CHECK(subsidy > 0);
+
+    CAmount reward = tmpl.GetBlockReward(params);
+    BOOST_CHECK_EQUAL(reward, subsidy + 1000);
+}
+
+BOOST_AUTO_TEST_SUITE_END() // template_generator_tests
+
+// ============================================================================
+// Miner Tests (Basic - without actual mining)
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(miner_tests)
+
+BOOST_AUTO_TEST_CASE(miner_config)
+{
+    mining::MinerConfig config;
+    config.coinbaseScript << OP_TRUE;
+    config.coinbaseMessage = "Test Miner";
+    config.nThreads = 4;
+
+    BOOST_CHECK_EQUAL(config.nThreads, 4);
+    BOOST_CHECK_EQUAL(config.coinbaseMessage, "Test Miner");
+    BOOST_CHECK(!config.coinbaseScript.empty());
+}
+
+BOOST_AUTO_TEST_CASE(miner_creation)
+{
+    // Initialize components
+    storage::ChainStateManager chainman;
+    std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "intcoin_test_miner";
+    std::filesystem::create_directories(tempDir);
+    chainman.Init(tempDir);
+
+    Consensus::Params params = Consensus::RegtestParams();
+
+    // Initialize PoW (use SHA3 for fast testing)
+    BOOST_REQUIRE(mining::InitializePoW("test", false));
+
+    // Create miner config
+    mining::MinerConfig config;
+    config.coinbaseScript << OP_TRUE;
+    config.nThreads = 1;
+
+    // Create miner
+    mining::Miner miner(chainman, params, mining::GetPoW(), config);
+    BOOST_CHECK(!miner.IsMining());
+
+    // Check initial stats
+    auto stats = miner.GetStats();
+    BOOST_CHECK_EQUAL(stats.nHashesComputed, 0u);
+    BOOST_CHECK_EQUAL(stats.nBlocksFound, 0u);
+
+    // Cleanup
+    mining::ShutdownPoW();
+    chainman.Shutdown();
+    std::filesystem::remove_all(tempDir);
+}
+
+BOOST_AUTO_TEST_CASE(miner_start_stop)
+{
+    // Initialize components
+    storage::ChainStateManager chainman;
+    std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "intcoin_test_miner2";
+    std::filesystem::create_directories(tempDir);
+    chainman.Init(tempDir);
+
+    Consensus::Params params = Consensus::RegtestParams();
+    BOOST_REQUIRE(mining::InitializePoW("test", false));
+
+    mining::MinerConfig config;
+    config.coinbaseScript << OP_TRUE;
+    config.nThreads = 1;
+
+    mining::Miner miner(chainman, params, mining::GetPoW(), config);
+
+    // Start mining
+    BOOST_CHECK(miner.Start());
+    BOOST_CHECK(miner.IsMining());
+
+    // Stop mining
+    miner.Stop();
+    BOOST_CHECK(!miner.IsMining());
+
+    // Cleanup
+    mining::ShutdownPoW();
+    chainman.Shutdown();
+    std::filesystem::remove_all(tempDir);
+}
+
+BOOST_AUTO_TEST_CASE(miner_generate_block)
+{
+    // Initialize components
+    storage::ChainStateManager chainman;
+    std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "intcoin_test_generate";
+    std::filesystem::create_directories(tempDir);
+    chainman.Init(tempDir);
+
+    Consensus::Params params = Consensus::RegtestParams();
+    BOOST_REQUIRE(mining::InitializePoW("test", false));
+
+    mining::MinerConfig config;
+    config.coinbaseScript << OP_TRUE;
+    config.nThreads = 1;
+
+    mining::Miner miner(chainman, params, mining::GetPoW(), config);
+
+    // Mine a single block (with limited attempts for test speed)
+    auto result = miner.MineBlock(100000);  // Limit attempts
+
+    // Either found a block or hit limit
+    if (result.IsSuccess()) {
+        BOOST_CHECK(!result.block.GetHash().IsNull());
+        BOOST_CHECK(result.block.vtx[0]->IsCoinBase());
+    }
+
+    BOOST_CHECK(result.nHashesComputed > 0);
+
+    // Cleanup
+    mining::ShutdownPoW();
+    chainman.Shutdown();
+    std::filesystem::remove_all(tempDir);
+}
+
+BOOST_AUTO_TEST_SUITE_END() // miner_tests
+
+BOOST_AUTO_TEST_SUITE_END() // mining_tests

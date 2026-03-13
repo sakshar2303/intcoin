@@ -1,0 +1,468 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#include <storage/chainstate.h>
+
+#include <util/serialize.h>
+
+#include <algorithm>
+#include <sstream>
+
+namespace storage {
+
+// Key prefixes for block index database
+static constexpr uint8_t DB_BLOCK_INDEX = 'b';  // hash -> CBlockIndex
+static constexpr uint8_t DB_LAST_BLOCK = 'l';   // -> last block hash
+
+// ============================================================================
+// CBlockIndex implementation
+// ============================================================================
+
+int64_t CBlockIndex::GetMedianTimePast() const
+{
+    return storage::GetMedianTimePast(this);
+}
+
+std::string CBlockIndex::ToString() const
+{
+    std::ostringstream ss;
+    ss << "CBlockIndex(hash=" << hash.ToString().substr(0, 16)
+       << ", height=" << nHeight
+       << ", time=" << nTime
+       << ", bits=0x" << std::hex << nBits << std::dec
+       << ", status=0x" << std::hex << static_cast<uint32_t>(nStatus) << std::dec
+       << ")";
+    return ss.str();
+}
+
+CBlockIndex* CBlockIndex::GetAncestor(int32_t height)
+{
+    if (height > nHeight || height < 0) {
+        return nullptr;
+    }
+
+    CBlockIndex* pindex = this;
+    while (pindex && pindex->nHeight != height) {
+        pindex = pindex->pprev;
+    }
+
+    return pindex;
+}
+
+const CBlockIndex* CBlockIndex::GetAncestor(int32_t height) const
+{
+    return const_cast<CBlockIndex*>(this)->GetAncestor(height);
+}
+
+// ============================================================================
+// CChain implementation
+// ============================================================================
+
+void CChain::SetTip(CBlockIndex* pindex)
+{
+    if (pindex == nullptr) {
+        m_chain.clear();
+        return;
+    }
+
+    m_chain.resize(pindex->nHeight + 1);
+    while (pindex && pindex->nHeight >= 0) {
+        m_chain[pindex->nHeight] = pindex;
+        pindex = pindex->pprev;
+    }
+}
+
+CBlockIndex* CChain::FindFork(CBlockIndex* pindex) const
+{
+    if (pindex == nullptr) {
+        return nullptr;
+    }
+
+    if (pindex->nHeight > Height()) {
+        pindex = pindex->GetAncestor(Height());
+    }
+
+    while (pindex && !Contains(pindex)) {
+        pindex = pindex->pprev;
+    }
+
+    return pindex;
+}
+
+std::vector<uint256> CChain::GetLocator() const
+{
+    std::vector<uint256> vHave;
+    int nStep = 1;
+    int nHeight = Height();
+
+    while (nHeight >= 0) {
+        CBlockIndex* pindex = (*this)[nHeight];
+        if (pindex) {
+            vHave.push_back(pindex->GetBlockHash());
+        }
+
+        // Exponentially larger steps back
+        if (static_cast<int>(vHave.size()) > 10) {
+            nStep *= 2;
+        }
+        nHeight -= nStep;
+    }
+
+    // Always include genesis
+    if (Genesis()) {
+        vHave.push_back(Genesis()->GetBlockHash());
+    }
+
+    return vHave;
+}
+
+// ============================================================================
+// ChainStateManager implementation
+// ============================================================================
+
+ChainStateManager::ChainStateManager() = default;
+
+ChainStateManager::~ChainStateManager()
+{
+    Shutdown();
+}
+
+bool ChainStateManager::Init(const std::filesystem::path& datadir)
+{
+    std::unique_lock lock(m_mutex);
+
+    if (m_initialized) {
+        return true;
+    }
+
+    m_datadir = datadir;
+
+    // Create directories
+    std::error_code ec;
+    std::filesystem::create_directories(datadir, ec);
+    if (ec) {
+        return false;
+    }
+
+    // Initialize block index database
+    m_blockIndexDB = CreateDatabase("memory");  // TODO: Use LevelDB in production
+    if (!m_blockIndexDB) {
+        return false;
+    }
+
+    DBOptions options;
+    options.create_if_missing = true;
+    if (m_blockIndexDB->Open((datadir / "blocks" / "index").string(), options) != DBError::OK) {
+        return false;
+    }
+
+    // Initialize block store
+    m_blockStore = CreateBlockStore("memory");  // TODO: Use disk in production
+    if (!m_blockStore || !m_blockStore->Init(datadir)) {
+        return false;
+    }
+
+    // Initialize UTXO set
+    m_utxoSet = CreateUTXOSet("memory");  // TODO: Use disk in production
+    if (!m_utxoSet || !m_utxoSet->Init(datadir)) {
+        return false;
+    }
+
+    // Load block index
+    if (!LoadBlockIndex()) {
+        return false;
+    }
+
+    m_initialized = true;
+    return true;
+}
+
+void ChainStateManager::Shutdown()
+{
+    std::unique_lock lock(m_mutex);
+
+    if (!m_initialized) {
+        return;
+    }
+
+    Flush();
+
+    if (m_utxoSet) {
+        m_utxoSet->Shutdown();
+        m_utxoSet.reset();
+    }
+
+    if (m_blockStore) {
+        m_blockStore->Shutdown();
+        m_blockStore.reset();
+    }
+
+    if (m_blockIndexDB) {
+        m_blockIndexDB->Close();
+        m_blockIndexDB.reset();
+    }
+
+    m_blockIndex.clear();
+    m_activeChain.SetTip(nullptr);
+    m_initialized = false;
+}
+
+bool ChainStateManager::LoadBlockIndex()
+{
+    // Load all block indexes from database
+    auto iter = m_blockIndexDB->NewIterator();
+    std::vector<uint8_t> prefix = {DB_BLOCK_INDEX};
+    iter->Seek(prefix);
+
+    while (iter->Valid()) {
+        auto key = iter->Key();
+        if (key.empty() || key[0] != DB_BLOCK_INDEX) {
+            break;
+        }
+
+        auto value = iter->Value();
+        try {
+            DataStream ss(std::vector<uint8_t>(value.begin(), value.end()));
+            auto pindex = std::make_unique<CBlockIndex>();
+            ss >> *pindex;
+            m_blockIndex[pindex->hash] = std::move(pindex);
+        } catch (...) {
+            // Skip invalid entries
+        }
+
+        iter->Next();
+    }
+
+    // Link block indexes
+    for (auto& [hash, pindex] : m_blockIndex) {
+        if (!pindex->hashPrev.IsNull()) {
+            auto it = m_blockIndex.find(pindex->hashPrev);
+            if (it != m_blockIndex.end()) {
+                pindex->pprev = it->second.get();
+            }
+        }
+    }
+
+    // Find best chain tip
+    CBlockIndex* pindexBest = nullptr;
+    for (auto& [hash, pindex] : m_blockIndex) {
+        if (!pindexBest || pindex->nChainWork > pindexBest->nChainWork) {
+            pindexBest = pindex.get();
+        }
+    }
+
+    if (pindexBest) {
+        m_activeChain.SetTip(pindexBest);
+    }
+
+    return true;
+}
+
+bool ChainStateManager::WriteBlockIndexToDB(const CBlockIndex& index)
+{
+    std::vector<uint8_t> key;
+    key.push_back(DB_BLOCK_INDEX);
+    key.insert(key.end(), index.hash.begin(), index.hash.end());
+
+    DataStream ss;
+    ss << index;
+    std::vector<uint8_t> value(ss.begin(), ss.end());
+
+    return m_blockIndexDB->Put(key, value) == DBError::OK;
+}
+
+CBlockIndex* ChainStateManager::GetBlockIndex(const uint256& hash)
+{
+    std::shared_lock lock(m_mutex);
+
+    auto it = m_blockIndex.find(hash);
+    if (it != m_blockIndex.end()) {
+        return it->second.get();
+    }
+
+    return nullptr;
+}
+
+const CBlockIndex* ChainStateManager::GetBlockIndex(const uint256& hash) const
+{
+    std::shared_lock lock(m_mutex);
+
+    auto it = m_blockIndex.find(hash);
+    if (it != m_blockIndex.end()) {
+        return it->second.get();
+    }
+
+    return nullptr;
+}
+
+CBlockIndex* ChainStateManager::AddToBlockIndex(const CBlockHeader& header)
+{
+    std::unique_lock lock(m_mutex);
+
+    uint256 hash = header.GetHash();
+
+    // Check if already exists
+    auto it = m_blockIndex.find(hash);
+    if (it != m_blockIndex.end()) {
+        return it->second.get();
+    }
+
+    // Create new block index
+    auto pindex = std::make_unique<CBlockIndex>(header);
+
+    // Link to parent
+    if (!header.hashPrevBlock.IsNull()) {
+        auto parentIt = m_blockIndex.find(header.hashPrevBlock);
+        if (parentIt != m_blockIndex.end()) {
+            pindex->pprev = parentIt->second.get();
+            pindex->nHeight = pindex->pprev->nHeight + 1;
+            // Calculate chain work (simplified)
+            pindex->nChainWork = pindex->pprev->nChainWork + 1;
+        }
+    } else {
+        pindex->nHeight = 0;
+        pindex->nChainWork = 1;
+    }
+
+    pindex->nStatus |= BlockStatus::VALID_HEADER;
+
+    // Add to map
+    CBlockIndex* pindexNew = pindex.get();
+    m_blockIndex[hash] = std::move(pindex);
+
+    // Write to database
+    WriteBlockIndexToDB(*pindexNew);
+
+    return pindexNew;
+}
+
+bool ChainStateManager::HaveBlock(const uint256& hash) const
+{
+    std::shared_lock lock(m_mutex);
+    return m_blockIndex.count(hash) > 0;
+}
+
+bool ChainStateManager::AcceptBlockHeader(const CBlockHeader& header, CBlockIndex** ppindex)
+{
+    CBlockIndex* pindex = AddToBlockIndex(header);
+    if (ppindex) {
+        *ppindex = pindex;
+    }
+    return pindex != nullptr;
+}
+
+bool ChainStateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock, CBlockIndex** ppindex)
+{
+    // Accept header first
+    CBlockIndex* pindex = nullptr;
+    if (!AcceptBlockHeader(*pblock, &pindex)) {
+        return false;
+    }
+
+    if (ppindex) {
+        *ppindex = pindex;
+    }
+
+    // Check if we already have the data
+    if (pindex->HasData()) {
+        return true;
+    }
+
+    // Store the block
+    BlockLocation location;
+    if (!m_blockStore->WriteBlock(*pblock, pindex->nHeight, location)) {
+        return false;
+    }
+
+    // Update index
+    {
+        std::unique_lock lock(m_mutex);
+        pindex->location = location;
+        pindex->nStatus |= BlockStatus::BLOCK_HAVE_DATA | BlockStatus::VALID_TRANSACTIONS;
+        WriteBlockIndexToDB(*pindex);
+    }
+
+    return true;
+}
+
+bool ChainStateManager::ActivateBestChain()
+{
+    std::unique_lock lock(m_mutex);
+
+    // Find best chain tip
+    CBlockIndex* pindexBest = nullptr;
+    for (auto& [hash, pindex] : m_blockIndex) {
+        if (pindex->IsValid(BlockStatus::VALID_TRANSACTIONS) && pindex->HasData()) {
+            if (!pindexBest || pindex->nChainWork > pindexBest->nChainWork) {
+                pindexBest = pindex.get();
+            }
+        }
+    }
+
+    if (pindexBest && pindexBest != m_activeChain.Tip()) {
+        // Simple case: just extend the chain
+        // (In production, we'd handle reorgs here)
+        m_activeChain.SetTip(pindexBest);
+        m_utxoSet->SetBestBlock(pindexBest->hash);
+    }
+
+    return true;
+}
+
+std::vector<CBlockIndex*> ChainStateManager::GetAllBlockIndexes() const
+{
+    std::shared_lock lock(m_mutex);
+
+    std::vector<CBlockIndex*> result;
+    result.reserve(m_blockIndex.size());
+
+    for (const auto& [hash, pindex] : m_blockIndex) {
+        result.push_back(pindex.get());
+    }
+
+    return result;
+}
+
+size_t ChainStateManager::GetBlockCount() const
+{
+    std::shared_lock lock(m_mutex);
+    return m_blockIndex.size();
+}
+
+void ChainStateManager::Flush()
+{
+    if (m_blockStore) {
+        m_blockStore->Flush();
+    }
+
+    if (m_utxoSet) {
+        m_utxoSet->Flush();
+    }
+
+    if (m_blockIndexDB) {
+        m_blockIndexDB->Compact();
+    }
+}
+
+// ============================================================================
+// Free functions
+// ============================================================================
+
+int64_t GetMedianTimePast(const CBlockIndex* pindex)
+{
+    constexpr int nMedianTimeSpan = 11;
+
+    std::vector<int64_t> pmedian;
+    pmedian.reserve(nMedianTimeSpan);
+
+    const CBlockIndex* piter = pindex;
+    for (int i = 0; i < nMedianTimeSpan && piter; ++i, piter = piter->pprev) {
+        pmedian.push_back(piter->GetBlockTime());
+    }
+
+    std::sort(pmedian.begin(), pmedian.end());
+    return pmedian[pmedian.size() / 2];
+}
+
+} // namespace storage

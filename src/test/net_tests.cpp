@@ -1,0 +1,1075 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#include <boost/test/unit_test.hpp>
+
+#include <net/protocol.h>
+#include <net/netaddress.h>
+#include <net/netmessage.h>
+#include <net/params.h>
+#include <net/banman.h>
+
+#include <chrono>
+#include <thread>
+
+// ============================================================================
+// Protocol Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(protocol_tests)
+
+BOOST_AUTO_TEST_CASE(protocol_version) {
+    BOOST_CHECK(net::PROTOCOL_VERSION >= net::MIN_PEER_PROTO_VERSION);
+    BOOST_CHECK_EQUAL(net::PROTOCOL_VERSION, 70003);
+}
+
+BOOST_AUTO_TEST_CASE(service_flags) {
+    uint64_t services = net::NODE_NETWORK | net::NODE_PQ;
+
+    BOOST_CHECK(net::HasService(services, net::NODE_NETWORK));
+    BOOST_CHECK(net::HasService(services, net::NODE_PQ));
+    BOOST_CHECK(!net::HasService(services, net::NODE_BLOOM));
+}
+
+BOOST_AUTO_TEST_CASE(message_header_construction) {
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    net::CMessageHeader header(magic, "version", 100);
+
+    BOOST_CHECK_EQUAL(header.GetCommand(), "version");
+    BOOST_CHECK_EQUAL(header.nPayloadLength, 100u);
+    BOOST_CHECK(header.pchMagic == magic);
+}
+
+BOOST_AUTO_TEST_CASE(message_header_validity) {
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    net::CMessageHeader header(magic, "ping", 8);
+
+    BOOST_CHECK(header.IsValid(magic));
+    BOOST_CHECK(!header.IsOversized());
+
+    // Wrong magic
+    std::array<uint8_t, 4> wrongMagic = {0x00, 0x00, 0x00, 0x00};
+    BOOST_CHECK(!header.IsValid(wrongMagic));
+}
+
+BOOST_AUTO_TEST_CASE(message_header_oversized) {
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    net::CMessageHeader header(magic, "block", net::MAX_MESSAGE_SIZE + 1);
+
+    BOOST_CHECK(header.IsOversized());
+}
+
+BOOST_AUTO_TEST_CASE(inventory_types) {
+    net::CInv txInv(net::InvType::MSG_TX, uint256(uint8_t{1}));
+    net::CInv blockInv(net::InvType::MSG_BLOCK, uint256(uint8_t{2}));
+
+    BOOST_CHECK(txInv.IsKnownType());
+    BOOST_CHECK(blockInv.IsKnownType());
+    BOOST_CHECK_EQUAL(txInv.GetCommand(), "tx");
+    BOOST_CHECK_EQUAL(blockInv.GetCommand(), "block");
+
+    net::CInv errorInv(net::InvType::ERROR, uint256());
+    BOOST_CHECK(!errorInv.IsKnownType());
+}
+
+BOOST_AUTO_TEST_CASE(inventory_comparison) {
+    net::CInv inv1(net::InvType::MSG_TX, uint256(uint8_t{1}));
+    net::CInv inv2(net::InvType::MSG_TX, uint256(uint8_t{1}));
+    net::CInv inv3(net::InvType::MSG_TX, uint256(uint8_t{2}));
+
+    BOOST_CHECK(inv1 == inv2);
+    BOOST_CHECK(!(inv1 == inv3));
+    BOOST_CHECK(inv1 < inv3);
+}
+
+BOOST_AUTO_TEST_CASE(reject_codes) {
+    BOOST_CHECK_EQUAL(net::RejectCodeToString(net::RejectCode::INVALID), "INVALID");
+    BOOST_CHECK_EQUAL(net::RejectCodeToString(net::RejectCode::DUST), "DUST");
+}
+
+BOOST_AUTO_TEST_CASE(checksum_computation) {
+    std::vector<uint8_t> data = {0x01, 0x02, 0x03, 0x04};
+    auto checksum = net::ComputeChecksum(data);
+
+    BOOST_CHECK_EQUAL(checksum.size(), 4u);
+
+    // Same data should give same checksum
+    auto checksum2 = net::ComputeChecksum(data);
+    BOOST_CHECK(checksum == checksum2);
+
+    // Different data should give different checksum
+    data[0] = 0xFF;
+    auto checksum3 = net::ComputeChecksum(data);
+    BOOST_CHECK(checksum != checksum3);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// Network Address Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(netaddress_tests)
+
+BOOST_AUTO_TEST_CASE(ipv4_parsing) {
+    std::array<uint8_t, 4> addr;
+    BOOST_CHECK(net::ParseIPv4("192.168.1.1", addr));
+    BOOST_CHECK_EQUAL(addr[0], 192);
+    BOOST_CHECK_EQUAL(addr[1], 168);
+    BOOST_CHECK_EQUAL(addr[2], 1);
+    BOOST_CHECK_EQUAL(addr[3], 1);
+
+    BOOST_CHECK(net::ParseIPv4("0.0.0.0", addr));
+    BOOST_CHECK(net::ParseIPv4("255.255.255.255", addr));
+
+    // Invalid
+    BOOST_CHECK(!net::ParseIPv4("256.0.0.0", addr));
+    BOOST_CHECK(!net::ParseIPv4("192.168.1", addr));
+    BOOST_CHECK(!net::ParseIPv4("192.168.1.1.1", addr));
+    BOOST_CHECK(!net::ParseIPv4("abc.def.ghi.jkl", addr));
+}
+
+BOOST_AUTO_TEST_CASE(ipv4_formatting) {
+    std::array<uint8_t, 4> addr = {192, 168, 1, 1};
+    BOOST_CHECK_EQUAL(net::FormatIPv4(addr), "192.168.1.1");
+
+    std::array<uint8_t, 4> zeros = {0, 0, 0, 0};
+    BOOST_CHECK_EQUAL(net::FormatIPv4(zeros), "0.0.0.0");
+}
+
+BOOST_AUTO_TEST_CASE(ipv6_parsing) {
+    std::array<uint8_t, 16> addr;
+
+    BOOST_CHECK(net::ParseIPv6("::1", addr));
+    for (int i = 0; i < 15; i++) {
+        BOOST_CHECK_EQUAL(addr[i], 0);
+    }
+    BOOST_CHECK_EQUAL(addr[15], 1);
+
+    BOOST_CHECK(net::ParseIPv6("::", addr));
+    for (int i = 0; i < 16; i++) {
+        BOOST_CHECK_EQUAL(addr[i], 0);
+    }
+
+    BOOST_CHECK(net::ParseIPv6("2001:db8::1", addr));
+    BOOST_CHECK_EQUAL(addr[0], 0x20);
+    BOOST_CHECK_EQUAL(addr[1], 0x01);
+}
+
+BOOST_AUTO_TEST_CASE(cnetaddr_ipv4) {
+    net::CNetAddr addr;
+    BOOST_CHECK(addr.SetFromString("192.168.1.1"));
+    BOOST_CHECK(addr.IsIPv4());
+    BOOST_CHECK(!addr.IsIPv6());
+    BOOST_CHECK(addr.IsValid());
+    BOOST_CHECK_EQUAL(addr.ToString(), "192.168.1.1");
+}
+
+BOOST_AUTO_TEST_CASE(cnetaddr_ipv6) {
+    net::CNetAddr addr;
+    BOOST_CHECK(addr.SetFromString("::1"));
+    BOOST_CHECK(!addr.IsIPv4());
+    BOOST_CHECK(addr.IsIPv6());
+    BOOST_CHECK(addr.IsValid());
+}
+
+BOOST_AUTO_TEST_CASE(cnetaddr_local) {
+    net::CNetAddr loopback4;
+    loopback4.SetFromString("127.0.0.1");
+    BOOST_CHECK(loopback4.IsLocal());
+    BOOST_CHECK(!loopback4.IsRoutable());
+
+    net::CNetAddr loopback6;
+    loopback6.SetFromString("::1");
+    BOOST_CHECK(loopback6.IsLocal());
+    BOOST_CHECK(!loopback6.IsRoutable());
+}
+
+BOOST_AUTO_TEST_CASE(cnetaddr_rfc1918) {
+    net::CNetAddr addr10;
+    addr10.SetFromString("10.0.0.1");
+    BOOST_CHECK(addr10.IsRFC1918());
+
+    net::CNetAddr addr172;
+    addr172.SetFromString("172.16.0.1");
+    BOOST_CHECK(addr172.IsRFC1918());
+
+    net::CNetAddr addr192;
+    addr192.SetFromString("192.168.0.1");
+    BOOST_CHECK(addr192.IsRFC1918());
+
+    net::CNetAddr addrPublic;
+    addrPublic.SetFromString("8.8.8.8");
+    BOOST_CHECK(!addrPublic.IsRFC1918());
+}
+
+BOOST_AUTO_TEST_CASE(cnetaddr_comparison) {
+    net::CNetAddr addr1, addr2, addr3;
+    addr1.SetFromString("192.168.1.1");
+    addr2.SetFromString("192.168.1.1");
+    addr3.SetFromString("192.168.1.2");
+
+    BOOST_CHECK(addr1 == addr2);
+    BOOST_CHECK(addr1 != addr3);
+    BOOST_CHECK(addr1 < addr3);
+}
+
+BOOST_AUTO_TEST_CASE(cservice_construction) {
+    net::CNetAddr addr;
+    addr.SetFromString("192.168.1.1");
+    net::CService service(addr, 2210);
+
+    BOOST_CHECK_EQUAL(service.GetPort(), 2210);
+    BOOST_CHECK(service.IsIPv4());
+}
+
+BOOST_AUTO_TEST_CASE(cservice_parsing) {
+    net::CService service;
+    BOOST_CHECK(service.SetFromString("192.168.1.1:2210"));
+    BOOST_CHECK_EQUAL(service.GetPort(), 2210);
+
+    net::CService serviceDefault;
+    BOOST_CHECK(serviceDefault.SetFromString("192.168.1.1", 8080));
+    BOOST_CHECK_EQUAL(serviceDefault.GetPort(), 8080);
+
+    // IPv6 with port
+    net::CService serviceV6;
+    BOOST_CHECK(serviceV6.SetFromString("[::1]:2210"));
+    BOOST_CHECK_EQUAL(serviceV6.GetPort(), 2210);
+    BOOST_CHECK(serviceV6.IsIPv6());
+}
+
+BOOST_AUTO_TEST_CASE(cservice_tostring) {
+    net::CService service("192.168.1.1:2210");
+    BOOST_CHECK_EQUAL(service.ToString(), "192.168.1.1:2210");
+}
+
+BOOST_AUTO_TEST_CASE(csubnet_construction) {
+    net::CNetAddr addr;
+    addr.SetFromString("192.168.0.0");
+    net::CSubNet subnet(addr, 24);
+
+    BOOST_CHECK(subnet.IsValid());
+
+    // Test matching
+    net::CNetAddr match1, match2, noMatch;
+    match1.SetFromString("192.168.0.1");
+    match2.SetFromString("192.168.0.255");
+    noMatch.SetFromString("192.168.1.1");
+
+    BOOST_CHECK(subnet.Match(match1));
+    BOOST_CHECK(subnet.Match(match2));
+    BOOST_CHECK(!subnet.Match(noMatch));
+}
+
+BOOST_AUTO_TEST_CASE(csubnet_parsing) {
+    net::CSubNet subnet;
+    BOOST_CHECK(subnet.SetFromString("192.168.0.0/24"));
+    BOOST_CHECK(subnet.IsValid());
+
+    net::CNetAddr addr;
+    addr.SetFromString("192.168.0.100");
+    BOOST_CHECK(subnet.Match(addr));
+}
+
+BOOST_AUTO_TEST_CASE(network_type_strings) {
+    BOOST_CHECK_EQUAL(net::NetworkToString(net::Network::IPV4), "ipv4");
+    BOOST_CHECK_EQUAL(net::NetworkToString(net::Network::IPV6), "ipv6");
+    BOOST_CHECK_EQUAL(net::NetworkToString(net::Network::ONION), "onion");
+    BOOST_CHECK_EQUAL(net::NetworkToString(net::Network::I2P), "i2p");
+
+    BOOST_CHECK(net::ParseNetwork("ipv4") == net::Network::IPV4);
+    BOOST_CHECK(net::ParseNetwork("tor") == net::Network::ONION);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// Network Message Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(netmessage_tests)
+
+BOOST_AUTO_TEST_CASE(version_message) {
+    net::CVersionMessage ver;
+    ver.nVersion = net::PROTOCOL_VERSION;
+    ver.nServices = net::NODE_NETWORK | net::NODE_PQ;
+    ver.nTime = 1234567890;
+    ver.strSubVer = "/INTcoin:1.0.0/";
+    ver.nStartingHeight = 100;
+    ver.fRelay = true;
+
+    BOOST_CHECK_EQUAL(ver.nVersion, net::PROTOCOL_VERSION);
+    BOOST_CHECK(net::HasService(ver.nServices, net::NODE_PQ));
+}
+
+BOOST_AUTO_TEST_CASE(ping_pong_messages) {
+    net::CPingMessage ping(12345);
+    BOOST_CHECK_EQUAL(ping.nNonce, 12345u);
+
+    net::CPongMessage pong(12345);
+    BOOST_CHECK_EQUAL(pong.nNonce, 12345u);
+}
+
+BOOST_AUTO_TEST_CASE(inv_message) {
+    net::CInvMessage inv;
+    inv.vInv.push_back(net::CInv(net::InvType::MSG_TX, uint256(uint8_t{1})));
+    inv.vInv.push_back(net::CInv(net::InvType::MSG_BLOCK, uint256(uint8_t{2})));
+
+    BOOST_CHECK_EQUAL(inv.vInv.size(), 2u);
+}
+
+BOOST_AUTO_TEST_CASE(block_locator) {
+    net::CBlockLocator locator;
+    BOOST_CHECK(locator.IsNull());
+
+    locator.vHave.push_back(uint256(uint8_t{1}));
+    BOOST_CHECK(!locator.IsNull());
+
+    locator.SetNull();
+    BOOST_CHECK(locator.IsNull());
+}
+
+BOOST_AUTO_TEST_CASE(reject_message) {
+    net::CRejectMessage reject("tx", net::RejectCode::DUST, "output too small");
+
+    BOOST_CHECK_EQUAL(reject.strMessage, "tx");
+    BOOST_CHECK_EQUAL(reject.ccode, static_cast<uint8_t>(net::RejectCode::DUST));
+    BOOST_CHECK_EQUAL(reject.strReason, "output too small");
+}
+
+BOOST_AUTO_TEST_CASE(fee_filter_message) {
+    net::CFeeFilterMessage feeFilter(1000);
+    BOOST_CHECK_EQUAL(feeFilter.nFeeRate, 1000);
+}
+
+BOOST_AUTO_TEST_CASE(net_message_construction) {
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    std::vector<uint8_t> payload = {0x01, 0x02, 0x03, 0x04};
+
+    net::CNetMessage msg(magic, "ping", payload);
+
+    BOOST_CHECK(msg.IsComplete());
+    BOOST_CHECK(msg.VerifyChecksum());
+    BOOST_CHECK_EQUAL(msg.GetCommand(), "ping");
+}
+
+BOOST_AUTO_TEST_CASE(net_message_serialization) {
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    std::vector<uint8_t> payload = {0x01, 0x02, 0x03, 0x04};
+
+    net::CNetMessage msg(magic, "test", payload);
+    auto serialized = msg.Serialize();
+
+    // Should be header (24 bytes) + payload
+    BOOST_CHECK_EQUAL(serialized.size(), net::MESSAGE_HEADER_SIZE + payload.size());
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// Network Parameters Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(netparams_tests)
+
+BOOST_AUTO_TEST_CASE(mainnet_params) {
+    auto params = net::MainnetNetParams();
+
+    BOOST_CHECK(params.chainType == net::ChainType::MAINNET);
+    BOOST_CHECK_EQUAL(params.networkName, "main");
+    BOOST_CHECK_EQUAL(params.nDefaultPort, 2210);
+    BOOST_CHECK_EQUAL(params.nRPCPort, 2211);
+    BOOST_CHECK_EQUAL(params.bech32_hrp, "int");
+
+    // Check magic bytes
+    BOOST_CHECK_EQUAL(params.pchMessageStart[0], 0x49); // 'I'
+    BOOST_CHECK_EQUAL(params.pchMessageStart[1], 0x4e); // 'N'
+    BOOST_CHECK_EQUAL(params.pchMessageStart[2], 0x54); // 'T'
+}
+
+BOOST_AUTO_TEST_CASE(testnet_params) {
+    auto params = net::TestnetNetParams();
+
+    BOOST_CHECK(params.chainType == net::ChainType::TESTNET);
+    BOOST_CHECK_EQUAL(params.nDefaultPort, 12210);
+    BOOST_CHECK_EQUAL(params.nRPCPort, 12211);
+    BOOST_CHECK_EQUAL(params.bech32_hrp, "tint");
+}
+
+BOOST_AUTO_TEST_CASE(regtest_params) {
+    auto params = net::RegtestNetParams();
+
+    BOOST_CHECK(params.chainType == net::ChainType::REGTEST);
+    BOOST_CHECK_EQUAL(params.nDefaultPort, 32210);
+    BOOST_CHECK(params.vSeeds.empty());
+}
+
+BOOST_AUTO_TEST_CASE(chain_selection) {
+    net::SelectChain(net::ChainType::TESTNET);
+    BOOST_CHECK(net::GetSelectedChain() == net::ChainType::TESTNET);
+
+    const auto& active = net::GetActiveChainParams();
+    BOOST_CHECK(active.chainType == net::ChainType::TESTNET);
+
+    // Reset to mainnet
+    net::SelectChain(net::ChainType::MAINNET);
+}
+
+BOOST_AUTO_TEST_CASE(user_agent) {
+    std::string ua = net::GetUserAgent();
+    BOOST_CHECK(!ua.empty());
+    BOOST_CHECK(ua.find("INTcoin") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(connection_limits) {
+    BOOST_CHECK_EQUAL(net::MAX_OUTBOUND_CONNECTIONS, 8);
+    BOOST_CHECK_EQUAL(net::MAX_INBOUND_CONNECTIONS, 125);
+    BOOST_CHECK_EQUAL(net::MAX_CONNECTIONS, 133);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// Ban Manager Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(banman_tests)
+
+BOOST_AUTO_TEST_CASE(ban_reason_strings) {
+    BOOST_CHECK_EQUAL(net::BanReasonToString(net::BanReason::MANUAL), "manual");
+    BOOST_CHECK_EQUAL(net::BanReasonToString(net::BanReason::NODE_MISBEHAVING), "misbehaving");
+
+    BOOST_CHECK(net::ParseBanReason("manual") == net::BanReason::MANUAL);
+    BOOST_CHECK(net::ParseBanReason("invalid") == net::BanReason::UNKNOWN);
+}
+
+BOOST_AUTO_TEST_CASE(ban_address) {
+    net::BanMan banman;
+    net::CNetAddr addr;
+    addr.SetFromString("192.168.1.100");
+
+    BOOST_CHECK(!banman.IsBanned(addr));
+    BOOST_CHECK_EQUAL(banman.Size(), 0u);
+
+    banman.Ban(addr, net::BanReason::MANUAL);
+
+    BOOST_CHECK(banman.IsBanned(addr));
+    BOOST_CHECK_EQUAL(banman.Size(), 1u);
+
+    banman.Unban(addr);
+    BOOST_CHECK(!banman.IsBanned(addr));
+}
+
+BOOST_AUTO_TEST_CASE(ban_subnet) {
+    net::BanMan banman;
+    net::CSubNet subnet;
+    subnet.SetFromString("192.168.1.0/24");
+
+    banman.Ban(subnet, net::BanReason::DOS_ATTACK);
+
+    net::CNetAddr addr1, addr2;
+    addr1.SetFromString("192.168.1.50");
+    addr2.SetFromString("192.168.2.50");
+
+    BOOST_CHECK(banman.IsBanned(addr1));
+    BOOST_CHECK(!banman.IsBanned(addr2));
+}
+
+BOOST_AUTO_TEST_CASE(ban_entry) {
+    net::BanMan banman;
+    net::CNetAddr addr;
+    addr.SetFromString("192.168.1.100");
+
+    banman.Ban(addr, net::BanReason::INVALID_BLOCK);
+
+    net::BanEntry entry;
+    BOOST_CHECK(banman.GetBanEntry(addr, entry));
+    BOOST_CHECK(entry.banReason == net::BanReason::INVALID_BLOCK);
+    BOOST_CHECK(entry.nCreateTime > 0);
+}
+
+BOOST_AUTO_TEST_CASE(clear_banned) {
+    net::BanMan banman;
+    net::CNetAddr addr;
+    addr.SetFromString("192.168.1.100");
+
+    banman.Ban(addr, net::BanReason::MANUAL);
+    BOOST_CHECK_EQUAL(banman.Size(), 1u);
+
+    banman.ClearBanned();
+    BOOST_CHECK_EQUAL(banman.Size(), 0u);
+}
+
+BOOST_AUTO_TEST_CASE(misbehavior_tracker) {
+    net::MisbehaviorTracker tracker;
+    net::CNetAddr addr;
+    addr.SetFromString("192.168.1.100");
+
+    BOOST_CHECK_EQUAL(tracker.GetScore(addr), 0);
+
+    // Add misbehavior below threshold
+    BOOST_CHECK(!tracker.Misbehaving(addr, 50));
+    BOOST_CHECK_EQUAL(tracker.GetScore(addr), 50);
+
+    // Add more to exceed threshold
+    BOOST_CHECK(tracker.Misbehaving(addr, 60));
+    BOOST_CHECK_EQUAL(tracker.GetScore(addr), 110);
+
+    tracker.ClearScore(addr);
+    BOOST_CHECK_EQUAL(tracker.GetScore(addr), 0);
+}
+
+BOOST_AUTO_TEST_CASE(dirty_flag) {
+    net::BanMan banman;
+    BOOST_CHECK(!banman.IsDirty());
+
+    net::CNetAddr addr;
+    addr.SetFromString("192.168.1.100");
+    banman.Ban(addr, net::BanReason::MANUAL);
+
+    BOOST_CHECK(banman.IsDirty());
+
+    banman.ClearDirty();
+    BOOST_CHECK(!banman.IsDirty());
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// Layer 6: Transport Tests
+// ============================================================================
+
+#include <net/transport.h>
+#include <crypto/crypto.h>
+
+BOOST_AUTO_TEST_SUITE(transport_tests)
+
+BOOST_AUTO_TEST_CASE(v1_transport_creation) {
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    auto transport = net::CreateTransport(magic, false /* v2 */, true /* initiator */);
+
+    BOOST_CHECK(transport != nullptr);
+    BOOST_CHECK(transport->Version() == net::TransportVersion::V1);
+    BOOST_CHECK(transport->IsReady());  // V1 has no handshake
+    BOOST_CHECK(transport->State() == net::TransportState::ESTABLISHED);
+}
+
+BOOST_AUTO_TEST_CASE(v2_transport_creation) {
+    // Initialize crypto for V2
+    crypto::Initialize();
+
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    auto transport = net::CreateTransport(magic, true /* v2 */, true /* initiator */);
+
+    BOOST_CHECK(transport != nullptr);
+    BOOST_CHECK(transport->Version() == net::TransportVersion::V2);
+    BOOST_CHECK(!transport->IsReady());  // V2 needs handshake
+    BOOST_CHECK(transport->State() == net::TransportState::AWAITING_KEY);
+}
+
+BOOST_AUTO_TEST_CASE(v1_transport_encrypt_decrypt) {
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    net::V1Transport transport(magic);
+
+    // Create a test message
+    std::vector<uint8_t> payload = {0x01, 0x02, 0x03, 0x04};
+    net::CNetMessage msg(magic, "ping", payload);
+
+    // Encrypt (just serialize for V1)
+    std::vector<uint8_t> encrypted;
+    auto result = transport.EncryptMessage(msg, encrypted);
+    BOOST_CHECK(result == net::TransportResult::SUCCESS);
+    BOOST_CHECK(!encrypted.empty());
+
+    // Decrypt
+    net::CNetMessage decrypted;
+    size_t consumed;
+    result = transport.DecryptMessage(
+        crypto::ByteSpan{encrypted.data(), encrypted.size()},
+        consumed,
+        decrypted);
+
+    BOOST_CHECK(result == net::TransportResult::SUCCESS);
+    BOOST_CHECK_EQUAL(consumed, encrypted.size());
+    BOOST_CHECK_EQUAL(decrypted.GetCommand(), "ping");
+    BOOST_CHECK(decrypted.payload == payload);
+}
+
+BOOST_AUTO_TEST_CASE(v1_transport_need_more_data) {
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    net::V1Transport transport(magic);
+
+    // Send incomplete data
+    std::vector<uint8_t> partial = {0x49, 0x4e, 0x54, 0x01};  // Just magic bytes
+
+    net::CNetMessage msg;
+    size_t consumed;
+    auto result = transport.DecryptMessage(
+        crypto::ByteSpan{partial.data(), partial.size()},
+        consumed,
+        msg);
+
+    BOOST_CHECK(result == net::TransportResult::NEED_MORE_DATA);
+}
+
+BOOST_AUTO_TEST_CASE(v2_handshake_initiator) {
+    crypto::Initialize();
+
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    net::V2Transport initiator(magic, true /* initiator */);
+
+    BOOST_CHECK(initiator.State() == net::TransportState::AWAITING_KEY);
+
+    // Start handshake
+    std::vector<uint8_t> handshakeData;
+    auto result = initiator.InitiateHandshake(handshakeData);
+
+    BOOST_CHECK(result == net::TransportResult::SUCCESS);
+    BOOST_CHECK_EQUAL(handshakeData.size(), net::transport::V2_PUBKEY_SIZE);
+    BOOST_CHECK(initiator.State() == net::TransportState::KEY_SENT);
+}
+
+BOOST_AUTO_TEST_CASE(v2_handshake_full) {
+    crypto::Initialize();
+
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    net::V2Transport initiator(magic, true);
+    net::V2Transport responder(magic, false);
+
+    // Step 1: Initiator starts
+    std::vector<uint8_t> initiatorPubKey;
+    BOOST_CHECK(initiator.InitiateHandshake(initiatorPubKey) == net::TransportResult::SUCCESS);
+
+    // Step 2: Responder receives initiator's public key, sends its own
+    size_t consumed;
+    std::vector<uint8_t> responderPubKey;
+    BOOST_CHECK(responder.ProcessHandshake(
+        crypto::ByteSpan{initiatorPubKey.data(), initiatorPubKey.size()},
+        consumed,
+        responderPubKey) == net::TransportResult::SUCCESS);
+    BOOST_CHECK_EQUAL(consumed, net::transport::V2_PUBKEY_SIZE);
+    BOOST_CHECK_EQUAL(responderPubKey.size(), net::transport::V2_PUBKEY_SIZE);
+
+    // Step 3: Initiator receives responder's public key, sends ciphertext
+    std::vector<uint8_t> initiatorCiphertext;
+    BOOST_CHECK(initiator.ProcessHandshake(
+        crypto::ByteSpan{responderPubKey.data(), responderPubKey.size()},
+        consumed,
+        initiatorCiphertext) == net::TransportResult::SUCCESS);
+    BOOST_CHECK_EQUAL(initiatorCiphertext.size(), net::transport::V2_CIPHERTEXT_SIZE);
+
+    // Step 4: Responder receives initiator's ciphertext, sends its own, completes
+    std::vector<uint8_t> responderCiphertext;
+    BOOST_CHECK(responder.ProcessHandshake(
+        crypto::ByteSpan{initiatorCiphertext.data(), initiatorCiphertext.size()},
+        consumed,
+        responderCiphertext) == net::TransportResult::SUCCESS);
+    BOOST_CHECK_EQUAL(responderCiphertext.size(), net::transport::V2_CIPHERTEXT_SIZE);
+    BOOST_CHECK(responder.IsReady());
+
+    // Step 5: Initiator receives responder's ciphertext, completes
+    std::vector<uint8_t> empty;
+    BOOST_CHECK(initiator.ProcessHandshake(
+        crypto::ByteSpan{responderCiphertext.data(), responderCiphertext.size()},
+        consumed,
+        empty) == net::TransportResult::SUCCESS);
+    BOOST_CHECK(initiator.IsReady());
+
+    // Both should have the same session ID
+    BOOST_CHECK(initiator.GetSessionId() == responder.GetSessionId());
+}
+
+BOOST_AUTO_TEST_CASE(v2_transport_encrypt_decrypt) {
+    crypto::Initialize();
+
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    net::V2Transport initiator(magic, true);
+    net::V2Transport responder(magic, false);
+
+    // Complete handshake (abbreviated)
+    std::vector<uint8_t> data;
+    size_t consumed;
+
+    initiator.InitiateHandshake(data);
+    std::vector<uint8_t> response;
+    responder.ProcessHandshake(crypto::ByteSpan{data.data(), data.size()}, consumed, response);
+    initiator.ProcessHandshake(crypto::ByteSpan{response.data(), response.size()}, consumed, data);
+    responder.ProcessHandshake(crypto::ByteSpan{data.data(), data.size()}, consumed, response);
+    initiator.ProcessHandshake(crypto::ByteSpan{response.data(), response.size()}, consumed, data);
+
+    BOOST_CHECK(initiator.IsReady());
+    BOOST_CHECK(responder.IsReady());
+
+    // Send message from initiator to responder
+    std::vector<uint8_t> payload = {0xDE, 0xAD, 0xBE, 0xEF};
+    net::CNetMessage origMsg(magic, "test", payload);
+
+    std::vector<uint8_t> encrypted;
+    BOOST_CHECK(initiator.EncryptMessage(origMsg, encrypted) == net::TransportResult::SUCCESS);
+
+    net::CNetMessage decrypted;
+    BOOST_CHECK(responder.DecryptMessage(
+        crypto::ByteSpan{encrypted.data(), encrypted.size()},
+        consumed,
+        decrypted) == net::TransportResult::SUCCESS);
+
+    BOOST_CHECK_EQUAL(decrypted.GetCommand(), "test");
+    BOOST_CHECK(decrypted.payload == payload);
+}
+
+BOOST_AUTO_TEST_CASE(transport_constants) {
+    BOOST_CHECK_EQUAL(net::transport::V2_PUBKEY_SIZE, 1568u);
+    BOOST_CHECK_EQUAL(net::transport::V2_CIPHERTEXT_SIZE, 1568u);
+    BOOST_CHECK_EQUAL(net::transport::V2_TAG_SIZE, 16u);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// Layer 6: Peer Tests
+// ============================================================================
+
+#include <net/peer.h>
+
+BOOST_AUTO_TEST_SUITE(peer_tests)
+
+BOOST_AUTO_TEST_CASE(peer_creation) {
+    crypto::Initialize();
+
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    auto transport = net::CreateTransport(magic, false, true);
+
+    net::CAddress addr(net::CService("192.168.1.100", 2210), net::NODE_NETWORK, net::GetTime());
+    net::Peer peer(1, addr, net::ConnectionDirection::OUTBOUND, std::move(transport));
+
+    BOOST_CHECK_EQUAL(peer.GetId(), 1);
+    BOOST_CHECK(peer.IsOutbound());
+    BOOST_CHECK(!peer.IsInbound());
+    BOOST_CHECK(peer.GetState() == net::PeerState::DISCONNECTED);
+}
+
+BOOST_AUTO_TEST_CASE(peer_state_transitions) {
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    auto transport = net::CreateTransport(magic, false, true);
+
+    net::CAddress addr(net::CService("192.168.1.100", 2210), net::NODE_NETWORK);
+    net::Peer peer(1, addr, net::ConnectionDirection::OUTBOUND, std::move(transport));
+
+    peer.SetState(net::PeerState::CONNECTING);
+    BOOST_CHECK(peer.GetState() == net::PeerState::CONNECTING);
+    BOOST_CHECK(!peer.IsConnected());
+
+    peer.SetState(net::PeerState::CONNECTED);
+    BOOST_CHECK(peer.IsConnected());
+    BOOST_CHECK(!peer.IsReady());
+
+    peer.SetState(net::PeerState::READY);
+    BOOST_CHECK(peer.IsReady());
+}
+
+BOOST_AUTO_TEST_CASE(peer_disconnect) {
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    auto transport = net::CreateTransport(magic, false, false);
+
+    net::CAddress addr(net::CService("192.168.1.100", 2210), net::NODE_NETWORK);
+    net::Peer peer(1, addr, net::ConnectionDirection::INBOUND, std::move(transport));
+
+    BOOST_CHECK(!peer.ShouldDisconnect());
+
+    peer.RequestDisconnect(net::DisconnectReason::MISBEHAVING);
+
+    BOOST_CHECK(peer.ShouldDisconnect());
+    BOOST_CHECK(peer.GetDisconnectReason() == net::DisconnectReason::MISBEHAVING);
+}
+
+BOOST_AUTO_TEST_CASE(peer_message_queue) {
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    auto transport = net::CreateTransport(magic, false, true);
+
+    net::CAddress addr(net::CService("192.168.1.100", 2210), net::NODE_NETWORK);
+    net::Peer peer(1, addr, net::ConnectionDirection::OUTBOUND, std::move(transport));
+
+    BOOST_CHECK(!peer.HasMessagesToSend());
+    BOOST_CHECK_EQUAL(peer.GetSendQueueSize(), 0u);
+
+    // Queue a message
+    std::vector<uint8_t> payload = {0x01, 0x02};
+    net::CNetMessage msg(magic, "ping", payload);
+    peer.QueueMessage(msg);
+
+    BOOST_CHECK(peer.HasMessagesToSend());
+    BOOST_CHECK_EQUAL(peer.GetSendQueueSize(), 1u);
+
+    // Get message
+    auto retrieved = peer.GetNextMessage();
+    BOOST_CHECK(retrieved.has_value());
+    BOOST_CHECK_EQUAL(retrieved->GetCommand(), "ping");
+
+    BOOST_CHECK(!peer.HasMessagesToSend());
+}
+
+BOOST_AUTO_TEST_CASE(peer_version_info) {
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    auto transport = net::CreateTransport(magic, false, true);
+
+    net::CAddress addr(net::CService("192.168.1.100", 2210), net::NODE_NETWORK);
+    net::Peer peer(1, addr, net::ConnectionDirection::OUTBOUND, std::move(transport));
+
+    BOOST_CHECK(!peer.HasVersionInfo());
+
+    peer.SetVersionInfo(70003, net::NODE_NETWORK | net::NODE_PQ, "/INTcoin:1.0.0/", 100000, true);
+
+    BOOST_CHECK(peer.HasVersionInfo());
+    BOOST_CHECK(peer.HasService(net::NODE_NETWORK));
+    BOOST_CHECK(peer.HasService(net::NODE_PQ));
+    BOOST_CHECK(peer.SupportsPostQuantum());
+
+    const auto& stats = peer.GetStats();
+    BOOST_CHECK_EQUAL(stats.nVersion, 70003);
+    BOOST_CHECK_EQUAL(stats.strSubVer, "/INTcoin:1.0.0/");
+    BOOST_CHECK_EQUAL(stats.nStartingHeight, 100000);
+}
+
+BOOST_AUTO_TEST_CASE(peer_ping_pong) {
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    auto transport = net::CreateTransport(magic, false, true);
+
+    net::CAddress addr(net::CService("192.168.1.100", 2210), net::NODE_NETWORK);
+    net::Peer peer(1, addr, net::ConnectionDirection::OUTBOUND, std::move(transport));
+
+    BOOST_CHECK(!peer.HasOutstandingPing());
+
+    uint64_t nonce = 12345;
+    peer.SendPing(nonce);
+
+    BOOST_CHECK(peer.HasOutstandingPing());
+
+    // Wrong nonce
+    BOOST_CHECK(!peer.ProcessPong(99999));
+    BOOST_CHECK(peer.HasOutstandingPing());
+
+    // Correct nonce
+    BOOST_CHECK(peer.ProcessPong(nonce));
+    BOOST_CHECK(!peer.HasOutstandingPing());
+    BOOST_CHECK(peer.GetPingTime() >= 0);  // Time can be 0 if processed instantly
+}
+
+BOOST_AUTO_TEST_CASE(peer_manager_basic) {
+    net::PeerManager manager;
+
+    BOOST_CHECK_EQUAL(manager.GetPeerCount(), 0u);
+
+    // Add peers
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+
+    auto transport1 = net::CreateTransport(magic, false, true);
+    net::CAddress addr1(net::CService("192.168.1.100", 2210), net::NODE_NETWORK);
+    auto peer1 = std::make_unique<net::Peer>(manager.GeneratePeerId(), addr1,
+                                              net::ConnectionDirection::OUTBOUND, std::move(transport1));
+    net::PeerId id1 = peer1->GetId();
+
+    BOOST_CHECK(manager.AddPeer(std::move(peer1)));
+    BOOST_CHECK_EQUAL(manager.GetPeerCount(), 1u);
+
+    // Get peer
+    auto* p = manager.GetPeer(id1);
+    BOOST_CHECK(p != nullptr);
+    BOOST_CHECK_EQUAL(p->GetId(), id1);
+
+    // Remove peer
+    auto removed = manager.RemovePeer(id1);
+    BOOST_CHECK(removed != nullptr);
+    BOOST_CHECK_EQUAL(manager.GetPeerCount(), 0u);
+}
+
+BOOST_AUTO_TEST_CASE(peer_manager_counts) {
+    net::PeerManager manager;
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+
+    // Add outbound peer
+    auto transport1 = net::CreateTransport(magic, false, true);
+    net::CAddress addr1(net::CService("192.168.1.100", 2210), net::NODE_NETWORK);
+    auto peer1 = std::make_unique<net::Peer>(manager.GeneratePeerId(), addr1,
+                                              net::ConnectionDirection::OUTBOUND, std::move(transport1));
+    peer1->SetState(net::PeerState::READY);
+    manager.AddPeer(std::move(peer1));
+
+    // Add inbound peer
+    auto transport2 = net::CreateTransport(magic, false, false);
+    net::CAddress addr2(net::CService("192.168.1.101", 2210), net::NODE_NETWORK);
+    auto peer2 = std::make_unique<net::Peer>(manager.GeneratePeerId(), addr2,
+                                              net::ConnectionDirection::INBOUND, std::move(transport2));
+    peer2->SetState(net::PeerState::READY);
+    manager.AddPeer(std::move(peer2));
+
+    BOOST_CHECK_EQUAL(manager.GetPeerCount(), 2u);
+    BOOST_CHECK_EQUAL(manager.GetOutboundCount(), 1u);
+    BOOST_CHECK_EQUAL(manager.GetInboundCount(), 1u);
+}
+
+BOOST_AUTO_TEST_CASE(time_utilities) {
+    int64_t now = net::GetTime();
+    BOOST_CHECK(now > 0);
+
+    int64_t micros = net::GetTimeMicros();
+    BOOST_CHECK(micros > 0);
+
+    uint64_t nonce = net::GetRandNonce();
+    BOOST_CHECK(nonce != 0);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// Layer 6: Connection Manager Tests
+// ============================================================================
+
+#include <net/connman.h>
+
+BOOST_AUTO_TEST_SUITE(connman_tests)
+
+BOOST_AUTO_TEST_CASE(connman_creation) {
+    crypto::Initialize();
+
+    net::ConnmanOptions options;
+    options.chainType = net::ChainType::REGTEST;
+    options.fV2Transport = false;  // Use V1 for simpler testing
+
+    net::ConnectionManager connman(options);
+
+    BOOST_CHECK(!connman.IsRunning());
+    BOOST_CHECK_EQUAL(connman.GetPeerCount(), 0u);
+}
+
+BOOST_AUTO_TEST_CASE(connman_start_stop) {
+    net::ConnmanOptions options;
+    options.chainType = net::ChainType::REGTEST;
+    options.fV2Transport = false;
+    options.fListen = false;
+
+    net::ConnectionManager connman(options);
+
+    BOOST_CHECK(connman.Start());
+    BOOST_CHECK(connman.IsRunning());
+
+    connman.Stop();
+    BOOST_CHECK(!connman.IsRunning());
+}
+
+BOOST_AUTO_TEST_CASE(connman_stats) {
+    net::ConnmanOptions options;
+    options.chainType = net::ChainType::REGTEST;
+    options.fV2Transport = false;
+
+    net::ConnectionManager connman(options);
+    connman.Start();
+
+    auto stats = connman.GetStats();
+    BOOST_CHECK_EQUAL(stats.nPeers, 0u);
+    BOOST_CHECK_EQUAL(stats.nInbound, 0u);
+    BOOST_CHECK_EQUAL(stats.nOutbound, 0u);
+    BOOST_CHECK(stats.nStartTime > 0);
+
+    connman.Stop();
+}
+
+BOOST_AUTO_TEST_CASE(connman_chain_params) {
+    net::ConnmanOptions options;
+    options.chainType = net::ChainType::MAINNET;
+
+    net::ConnectionManager connman(options);
+
+    const auto& params = connman.GetChainParams();
+    BOOST_CHECK(params.chainType == net::ChainType::MAINNET);
+    BOOST_CHECK_EQUAL(params.nDefaultPort, 2210);
+}
+
+BOOST_AUTO_TEST_CASE(connman_whitelist) {
+    net::ConnmanOptions options;
+    options.chainType = net::ChainType::REGTEST;
+
+    net::CSubNet subnet;
+    subnet.SetFromString("192.168.1.0/24");
+    options.vWhitelist.push_back(subnet);
+
+    net::ConnectionManager connman(options);
+
+    net::CNetAddr addr1, addr2;
+    addr1.SetFromString("192.168.1.50");
+    addr2.SetFromString("192.168.2.50");
+
+    BOOST_CHECK(connman.IsWhitelisted(addr1));
+    BOOST_CHECK(!connman.IsWhitelisted(addr2));
+}
+
+BOOST_AUTO_TEST_CASE(connman_local_nonce) {
+    net::ConnmanOptions options;
+    options.chainType = net::ChainType::REGTEST;
+
+    net::ConnectionManager connman1(options);
+    net::ConnectionManager connman2(options);
+
+    // Each connman should have a unique nonce
+    BOOST_CHECK(connman1.GetLocalNonce() != 0);
+    BOOST_CHECK(connman2.GetLocalNonce() != 0);
+    BOOST_CHECK(connman1.GetLocalNonce() != connman2.GetLocalNonce());
+}
+
+BOOST_AUTO_TEST_CASE(connman_address_book) {
+    net::ConnmanOptions options;
+    options.chainType = net::ChainType::REGTEST;
+
+    net::ConnectionManager connman(options);
+    connman.Start();
+
+    // Add addresses (use public IP addresses that are routable)
+    net::CAddress addr1(net::CService("8.8.8.8", 2210), net::NODE_NETWORK, net::GetTime());
+    net::CAddress addr2(net::CService("8.8.4.4", 2210), net::NODE_NETWORK, net::GetTime());
+
+    connman.AddAddressToTry(addr1);
+    connman.AddAddressToTry(addr2);
+
+    auto addresses = connman.GetAddresses(10);
+    BOOST_CHECK_EQUAL(addresses.size(), 2u);
+
+    // Getting fewer
+    addresses = connman.GetAddresses(1);
+    BOOST_CHECK_EQUAL(addresses.size(), 1u);
+
+    connman.Stop();
+}
+
+BOOST_AUTO_TEST_CASE(connman_callbacks) {
+    net::ConnmanOptions options;
+    options.chainType = net::ChainType::REGTEST;
+    options.fV2Transport = false;
+
+    net::ConnectionManager connman(options);
+
+    int connectionCount = 0;
+    int disconnectionCount = 0;
+    int messageCount = 0;
+
+    connman.SetConnectionCallback([&](net::PeerId, bool) {
+        ++connectionCount;
+    });
+
+    connman.SetDisconnectionCallback([&](net::PeerId, net::DisconnectReason) {
+        ++disconnectionCount;
+    });
+
+    connman.SetMessageCallback([&](net::PeerId, const net::CNetMessage&) {
+        ++messageCount;
+    });
+
+    connman.Start();
+
+    // Note: In a real test, we'd trigger connections/messages
+    // For now, just verify callbacks are set without crashing
+
+    connman.Stop();
+}
+
+BOOST_AUTO_TEST_SUITE_END()

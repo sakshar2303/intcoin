@@ -1,0 +1,144 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#ifndef INTCOIN_QT_SENDCOINSPAGE_H
+#define INTCOIN_QT_SENDCOINSPAGE_H
+
+#include <qt/sendcoinsentry.h>
+#include <qt/unitdisplaytype.h>
+
+#include <consensus/amount.h>
+
+#include <QWidget>
+#include <QList>
+
+class QLabel;
+class QPushButton;
+class QScrollArea;
+class QVBoxLayout;
+class QSlider;
+class QCheckBox;
+
+namespace gui {
+
+class AddressTableModel;
+
+/**
+ * Send coins page widget.
+ *
+ * Allows users to construct and send transactions.
+ */
+class SendCoinsPage : public QWidget {
+    Q_OBJECT
+
+public:
+    explicit SendCoinsPage(QWidget* parent = nullptr);
+    ~SendCoinsPage() override = default;
+
+    /**
+     * Set the address book model.
+     */
+    void SetAddressTableModel(AddressTableModel* model);
+
+    /**
+     * Set the display unit.
+     */
+    void SetDisplayUnit(UnitDisplayType unit);
+
+    /**
+     * Set the available balance.
+     */
+    void SetBalance(CAmount balance);
+
+    /**
+     * Get all recipient entries.
+     */
+    QList<SendCoinsRecipient> GetRecipients() const;
+
+    /**
+     * Clear all entries.
+     */
+    void Clear();
+
+    /**
+     * Add a new recipient entry.
+     */
+    SendCoinsEntry* AddEntry();
+
+    /**
+     * Prepare the transaction for sending.
+     *
+     * @return true if preparation successful
+     */
+    bool PrepareTransaction();
+
+public Q_SLOTS:
+    /**
+     * Set a recipient address (e.g., from address book or URI).
+     */
+    void SetAddress(const QString& address);
+
+    /**
+     * Update the fee display.
+     */
+    void UpdateFee();
+
+Q_SIGNALS:
+    /**
+     * Emitted when send is clicked and validated.
+     */
+    void sendCoins(const QList<SendCoinsRecipient>& recipients, CAmount fee);
+
+    /**
+     * Emitted when cancel is clicked.
+     */
+    void cancelled();
+
+private Q_SLOTS:
+    void OnAddRecipientClicked();
+    void OnClearAllClicked();
+    void OnSendClicked();
+    void OnCancelClicked();
+    void OnEntryRemoved(SendCoinsEntry* entry);
+    void OnAmountChanged();
+    void OnFeeSliderChanged(int value);
+
+private:
+    void SetupUI();
+    void UpdateTotalDisplay();
+    CAmount CalculateTotalAmount() const;
+    CAmount CalculateFee() const;
+
+    // UI elements
+    QVBoxLayout* mainLayout_{nullptr};
+    QScrollArea* scrollArea_{nullptr};
+    QWidget* entriesWidget_{nullptr};
+    QVBoxLayout* entriesLayout_{nullptr};
+
+    QPushButton* addRecipientButton_{nullptr};
+    QPushButton* clearAllButton_{nullptr};
+
+    QLabel* balanceLabel_{nullptr};
+    QLabel* totalAmountLabel_{nullptr};
+    QLabel* feeLabel_{nullptr};
+    QLabel* totalWithFeeLabel_{nullptr};
+
+    QSlider* feeSlider_{nullptr};
+    QLabel* feeRateLabel_{nullptr};
+    QCheckBox* subtractFeeCheckbox_{nullptr};
+
+    QPushButton* sendButton_{nullptr};
+    QPushButton* cancelButton_{nullptr};
+
+    // Data
+    QList<SendCoinsEntry*> entries_;
+    AddressTableModel* addressModel_{nullptr};
+    UnitDisplayType displayUnit_{UnitDisplayType::INT};
+    CAmount balance_{0};
+    int feeLevel_{5};  // 1-10 scale
+};
+
+} // namespace gui
+
+#endif // INTCOIN_QT_SENDCOINSPAGE_H

@@ -1,0 +1,287 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#ifndef INTCOIN_STORAGE_DB_H
+#define INTCOIN_STORAGE_DB_H
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace storage {
+
+/**
+ * Database error codes.
+ */
+enum class DBError {
+    OK = 0,
+    NOT_FOUND,
+    CORRUPTION,
+    IO_ERROR,
+    NOT_OPEN,
+    INVALID_ARGUMENT,
+    INTERNAL_ERROR,
+};
+
+/**
+ * Convert error to string.
+ */
+const char* DBErrorString(DBError err);
+
+/**
+ * Database options.
+ */
+struct DBOptions {
+    bool create_if_missing{true};
+    bool error_if_exists{false};
+    size_t write_buffer_size{4 * 1024 * 1024};  // 4MB
+    size_t max_open_files{1000};
+    size_t block_cache_size{8 * 1024 * 1024};   // 8MB
+    bool compression{true};
+    bool sync_writes{false};  // fsync on every write (slow but safe)
+};
+
+/**
+ * Database batch for atomic writes.
+ */
+class DBBatch {
+public:
+    virtual ~DBBatch() = default;
+
+    /**
+     * Put a key-value pair.
+     */
+    virtual void Put(std::span<const uint8_t> key, std::span<const uint8_t> value) = 0;
+
+    /**
+     * Delete a key.
+     */
+    virtual void Delete(std::span<const uint8_t> key) = 0;
+
+    /**
+     * Clear all operations.
+     */
+    virtual void Clear() = 0;
+
+    /**
+     * Get approximate size.
+     */
+    virtual size_t ApproximateSize() const = 0;
+};
+
+/**
+ * Database iterator.
+ */
+class DBIterator {
+public:
+    virtual ~DBIterator() = default;
+
+    /**
+     * Check if iterator is valid.
+     */
+    virtual bool Valid() const = 0;
+
+    /**
+     * Seek to first key >= target.
+     */
+    virtual void Seek(std::span<const uint8_t> target) = 0;
+
+    /**
+     * Seek to first key.
+     */
+    virtual void SeekToFirst() = 0;
+
+    /**
+     * Seek to last key.
+     */
+    virtual void SeekToLast() = 0;
+
+    /**
+     * Move to next key.
+     */
+    virtual void Next() = 0;
+
+    /**
+     * Move to previous key.
+     */
+    virtual void Prev() = 0;
+
+    /**
+     * Get current key.
+     */
+    virtual std::span<const uint8_t> Key() const = 0;
+
+    /**
+     * Get current value.
+     */
+    virtual std::span<const uint8_t> Value() const = 0;
+
+    /**
+     * Get any error status.
+     */
+    virtual DBError Status() const = 0;
+};
+
+/**
+ * Abstract database interface.
+ *
+ * Provides a key-value store abstraction that can be backed by
+ * different implementations (LevelDB, in-memory for testing, etc.).
+ */
+class IDatabase {
+public:
+    virtual ~IDatabase() = default;
+
+    /**
+     * Open the database.
+     *
+     * @param path  Path to database directory
+     * @param options  Database options
+     * @return DBError::OK on success
+     */
+    virtual DBError Open(const std::string& path, const DBOptions& options = {}) = 0;
+
+    /**
+     * Close the database.
+     */
+    virtual void Close() = 0;
+
+    /**
+     * Check if database is open.
+     */
+    virtual bool IsOpen() const = 0;
+
+    /**
+     * Get a value by key.
+     *
+     * @param key  Key to look up
+     * @param value  Output value
+     * @return DBError::OK on success, DBError::NOT_FOUND if not found
+     */
+    virtual DBError Get(std::span<const uint8_t> key, std::vector<uint8_t>& value) const = 0;
+
+    /**
+     * Put a key-value pair.
+     *
+     * @param key  Key
+     * @param value  Value
+     * @param sync  Force fsync after write
+     * @return DBError::OK on success
+     */
+    virtual DBError Put(std::span<const uint8_t> key, std::span<const uint8_t> value, bool sync = false) = 0;
+
+    /**
+     * Delete a key.
+     *
+     * @param key  Key to delete
+     * @param sync  Force fsync after write
+     * @return DBError::OK on success
+     */
+    virtual DBError Delete(std::span<const uint8_t> key, bool sync = false) = 0;
+
+    /**
+     * Check if a key exists.
+     *
+     * @param key  Key to check
+     * @return true if key exists
+     */
+    virtual bool Exists(std::span<const uint8_t> key) const = 0;
+
+    /**
+     * Write a batch atomically.
+     *
+     * @param batch  Batch to write
+     * @param sync  Force fsync after write
+     * @return DBError::OK on success
+     */
+    virtual DBError Write(const DBBatch& batch, bool sync = false) = 0;
+
+    /**
+     * Create a new batch.
+     */
+    virtual std::unique_ptr<DBBatch> NewBatch() = 0;
+
+    /**
+     * Create a new iterator.
+     */
+    virtual std::unique_ptr<DBIterator> NewIterator() const = 0;
+
+    /**
+     * Compact the database.
+     */
+    virtual void Compact() = 0;
+
+    /**
+     * Get approximate database size in bytes.
+     */
+    virtual size_t ApproximateSize() const = 0;
+
+    /**
+     * Get database path.
+     */
+    virtual const std::string& GetPath() const = 0;
+};
+
+/**
+ * In-memory database implementation (for testing).
+ */
+class MemoryDatabase : public IDatabase {
+public:
+    MemoryDatabase() = default;
+    ~MemoryDatabase() override;
+
+    DBError Open(const std::string& path, const DBOptions& options = {}) override;
+    void Close() override;
+    bool IsOpen() const override { return m_open; }
+
+    DBError Get(std::span<const uint8_t> key, std::vector<uint8_t>& value) const override;
+    DBError Put(std::span<const uint8_t> key, std::span<const uint8_t> value, bool sync = false) override;
+    DBError Delete(std::span<const uint8_t> key, bool sync = false) override;
+    bool Exists(std::span<const uint8_t> key) const override;
+
+    DBError Write(const DBBatch& batch, bool sync = false) override;
+    std::unique_ptr<DBBatch> NewBatch() override;
+    std::unique_ptr<DBIterator> NewIterator() const override;
+
+    void Compact() override {}
+    size_t ApproximateSize() const override;
+    const std::string& GetPath() const override { return m_path; }
+
+private:
+    bool m_open{false};
+    std::string m_path;
+    std::map<std::vector<uint8_t>, std::vector<uint8_t>> m_data;
+    mutable std::mutex m_mutex;
+};
+
+/**
+ * Create a database instance.
+ *
+ * @param type  "memory" for in-memory, "leveldb" for LevelDB (future)
+ */
+std::unique_ptr<IDatabase> CreateDatabase(const std::string& type = "memory");
+
+/**
+ * Helper: convert string to byte span.
+ */
+inline std::span<const uint8_t> ToSpan(const std::string& str) {
+    return std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(str.data()), str.size());
+}
+
+/**
+ * Helper: convert byte span to string.
+ */
+inline std::string ToString(std::span<const uint8_t> span) {
+    return std::string(reinterpret_cast<const char*>(span.data()), span.size());
+}
+
+} // namespace storage
+
+#endif // INTCOIN_STORAGE_DB_H

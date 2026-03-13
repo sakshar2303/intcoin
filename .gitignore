@@ -1,0 +1,29 @@
+# Build directories
+build/
+cmake-build-*/
+
+# IDE files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Local development files
+CLAUDE.md
+
+# Compiled objects
+*.o
+*.a
+*.so
+*.dylib
+
+# Dependencies
+/depends/built/
+/depends/work/
+
+# macOS
+.DS_Store
+
+# Test artifacts
+Testing/

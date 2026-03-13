@@ -1,0 +1,39 @@
+# Copyright (c) 2024-2026 The INTcoin Core developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://opensource.org/licenses/MIT.
+
+# Layer 8: RPC
+
+set(RPC_HEADERS
+    request.h
+    server.h
+    blockchain.h
+    net.h
+    control.h
+)
+
+set(RPC_SOURCES
+    request.cpp
+    server.cpp
+    blockchain.cpp
+    net.cpp
+    control.cpp
+)
+
+add_library(intcoin_rpc STATIC
+    ${RPC_HEADERS}
+    ${RPC_SOURCES}
+)
+
+target_include_directories(intcoin_rpc
+    PUBLIC
+        ${PROJECT_SOURCE_DIR}/src
+)
+
+target_link_libraries(intcoin_rpc
+    PUBLIC
+        intcoin_primitives
+        intcoin_storage
+        intcoin_net
+        intcoin_consensus
+)

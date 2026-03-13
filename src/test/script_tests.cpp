@@ -1,0 +1,804 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#include <boost/test/unit_test.hpp>
+
+#include <script/script.h>
+#include <script/interpreter.h>
+#include <script/sign.h>
+#include <primitives/transaction.h>
+#include <crypto/crypto.h>
+
+// ============================================================================
+// Test Fixture
+// ============================================================================
+
+struct ScriptTestSetup {
+    ScriptTestSetup() {
+        crypto::Initialize();
+    }
+    ~ScriptTestSetup() {
+        crypto::Shutdown();
+    }
+};
+
+BOOST_FIXTURE_TEST_SUITE(script_interpreter_tests, ScriptTestSetup)
+
+// ============================================================================
+// CScriptNum Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(scriptnum_basic) {
+    CScriptNum zero(0);
+    BOOST_CHECK_EQUAL(zero.getint(), 0);
+    BOOST_CHECK(zero.getvch().empty());
+
+    CScriptNum positive(42);
+    BOOST_CHECK_EQUAL(positive.getint(), 42);
+    auto vch = positive.getvch();
+    BOOST_CHECK(!vch.empty());
+
+    CScriptNum negative(-42);
+    BOOST_CHECK_EQUAL(negative.getint(), -42);
+}
+
+BOOST_AUTO_TEST_CASE(scriptnum_from_vector) {
+    // Test decoding from vector
+    std::vector<uint8_t> v1 = {0x01};  // 1
+    CScriptNum n1(v1);
+    BOOST_CHECK_EQUAL(n1.getint(), 1);
+
+    std::vector<uint8_t> v2 = {0x81};  // -1
+    CScriptNum n2(v2);
+    BOOST_CHECK_EQUAL(n2.getint(), -1);
+
+    std::vector<uint8_t> v3 = {0x00, 0x01};  // 256
+    CScriptNum n3(v3);
+    BOOST_CHECK_EQUAL(n3.getint(), 256);
+}
+
+BOOST_AUTO_TEST_CASE(scriptnum_roundtrip) {
+    for (int64_t i = -1000; i <= 1000; i++) {
+        CScriptNum num(i);
+        auto vch = num.getvch();
+        if (i == 0) {
+            BOOST_CHECK(vch.empty());
+        } else {
+            CScriptNum decoded(vch);
+            BOOST_CHECK_EQUAL(decoded.GetInt64(), i);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(scriptnum_operations) {
+    CScriptNum a(10);
+    CScriptNum b(3);
+
+    BOOST_CHECK_EQUAL((a + b.GetInt64()).getint(), 13);
+    BOOST_CHECK_EQUAL((a - b.GetInt64()).getint(), 7);
+    BOOST_CHECK_EQUAL((-a).getint(), -10);
+
+    BOOST_CHECK(a > b.GetInt64());
+    BOOST_CHECK(a >= b.GetInt64());
+    BOOST_CHECK(b < a.GetInt64());
+    BOOST_CHECK(b <= a.GetInt64());
+}
+
+// ============================================================================
+// GetOp Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(getop_simple) {
+    CScript script;
+    script << OP_DUP << OP_DROP;
+
+    CScript::const_iterator pc = script.cbegin();
+    CScript::const_iterator pend = script.cend();
+    opcodetype opcode;
+    std::vector<uint8_t> data;
+
+    BOOST_CHECK(GetOp(pc, pend, opcode, &data));
+    BOOST_CHECK_EQUAL(opcode, OP_DUP);
+    BOOST_CHECK(data.empty());
+
+    BOOST_CHECK(GetOp(pc, pend, opcode, &data));
+    BOOST_CHECK_EQUAL(opcode, OP_DROP);
+    BOOST_CHECK(data.empty());
+
+    BOOST_CHECK(!GetOp(pc, pend, opcode, &data));  // End of script
+}
+
+BOOST_AUTO_TEST_CASE(getop_push_data) {
+    CScript script;
+    std::vector<uint8_t> testData = {0x01, 0x02, 0x03, 0x04, 0x05};
+    script << testData;
+
+    CScript::const_iterator pc = script.cbegin();
+    CScript::const_iterator pend = script.cend();
+    opcodetype opcode;
+    std::vector<uint8_t> data;
+
+    BOOST_CHECK(GetOp(pc, pend, opcode, &data));
+    BOOST_CHECK_EQUAL(static_cast<int>(opcode), 5);  // Push 5 bytes
+    BOOST_CHECK(data == testData);
+}
+
+BOOST_AUTO_TEST_CASE(getop_pushdata1) {
+    CScript script;
+    std::vector<uint8_t> testData(100, 0xAA);  // 100 bytes
+    script << testData;
+
+    CScript::const_iterator pc = script.cbegin();
+    CScript::const_iterator pend = script.cend();
+    opcodetype opcode;
+    std::vector<uint8_t> data;
+
+    BOOST_CHECK(GetOp(pc, pend, opcode, &data));
+    BOOST_CHECK_EQUAL(opcode, OP_PUSHDATA1);
+    BOOST_CHECK_EQUAL(data.size(), 100u);
+}
+
+BOOST_AUTO_TEST_CASE(getop_pushdata2) {
+    CScript script;
+    std::vector<uint8_t> testData(300, 0xBB);  // > 255 bytes
+    script << testData;
+
+    CScript::const_iterator pc = script.cbegin();
+    CScript::const_iterator pend = script.cend();
+    opcodetype opcode;
+    std::vector<uint8_t> data;
+
+    BOOST_CHECK(GetOp(pc, pend, opcode, &data));
+    BOOST_CHECK_EQUAL(opcode, OP_PUSHDATA2);
+    BOOST_CHECK_EQUAL(data.size(), 300u);
+}
+
+// ============================================================================
+// Basic EvalScript Tests
+// ============================================================================
+
+// Dummy signature checker for testing
+class DummySignatureChecker : public BaseSignatureChecker {
+public:
+    bool m_result = false;
+
+    bool CheckSignature(const std::vector<uint8_t>& signature,
+                        const std::vector<uint8_t>& pubkey,
+                        const uint256& sighash) const override {
+        return m_result;
+    }
+
+    bool CheckLockTime(int64_t nLockTime) const override { return true; }
+    bool CheckSequence(int64_t nSequence) const override { return true; }
+};
+
+BOOST_AUTO_TEST_CASE(eval_empty_script) {
+    std::vector<std::vector<uint8_t>> stack;
+    CScript script;
+    DummySignatureChecker checker;
+    ScriptError err;
+
+    BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &err));
+    BOOST_CHECK_EQUAL(static_cast<int>(err), static_cast<int>(ScriptError::OK));
+}
+
+BOOST_AUTO_TEST_CASE(eval_push_only) {
+    std::vector<std::vector<uint8_t>> stack;
+    CScript script;
+    script << std::vector<uint8_t>{0x01, 0x02, 0x03};
+    script << std::vector<uint8_t>{0x04, 0x05};
+
+    DummySignatureChecker checker;
+    ScriptError err;
+
+    BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &err));
+    BOOST_CHECK_EQUAL(stack.size(), 2u);
+    BOOST_CHECK_EQUAL(stack[0].size(), 3u);
+    BOOST_CHECK_EQUAL(stack[1].size(), 2u);
+}
+
+BOOST_AUTO_TEST_CASE(eval_op_true_false) {
+    std::vector<std::vector<uint8_t>> stack;
+    CScript script;
+    script << OP_1 << OP_0;
+
+    DummySignatureChecker checker;
+    BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker));
+
+    BOOST_CHECK_EQUAL(stack.size(), 2u);
+    BOOST_CHECK(!stack[0].empty());  // OP_1 is true
+    BOOST_CHECK(stack[1].empty());   // OP_0 is false (empty)
+}
+
+BOOST_AUTO_TEST_CASE(eval_op_dup) {
+    std::vector<std::vector<uint8_t>> stack;
+    CScript script;
+    script << std::vector<uint8_t>{0x42} << OP_DUP;
+
+    DummySignatureChecker checker;
+    BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker));
+
+    BOOST_CHECK_EQUAL(stack.size(), 2u);
+    BOOST_CHECK(stack[0] == stack[1]);
+}
+
+BOOST_AUTO_TEST_CASE(eval_op_drop) {
+    std::vector<std::vector<uint8_t>> stack;
+    CScript script;
+    script << std::vector<uint8_t>{0x01} << std::vector<uint8_t>{0x02} << OP_DROP;
+
+    DummySignatureChecker checker;
+    BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker));
+
+    BOOST_CHECK_EQUAL(stack.size(), 1u);
+    BOOST_CHECK_EQUAL(stack[0][0], 0x01);
+}
+
+BOOST_AUTO_TEST_CASE(eval_op_swap) {
+    std::vector<std::vector<uint8_t>> stack;
+    CScript script;
+    script << std::vector<uint8_t>{0x01} << std::vector<uint8_t>{0x02} << OP_SWAP;
+
+    DummySignatureChecker checker;
+    BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker));
+
+    BOOST_CHECK_EQUAL(stack.size(), 2u);
+    BOOST_CHECK_EQUAL(stack[0][0], 0x02);
+    BOOST_CHECK_EQUAL(stack[1][0], 0x01);
+}
+
+BOOST_AUTO_TEST_CASE(eval_op_equal) {
+    DummySignatureChecker checker;
+
+    // Equal values
+    {
+        std::vector<std::vector<uint8_t>> stack;
+        CScript script;
+        script << std::vector<uint8_t>{0x42} << std::vector<uint8_t>{0x42} << OP_EQUAL;
+        BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker));
+        BOOST_CHECK_EQUAL(stack.size(), 1u);
+        BOOST_CHECK(!stack[0].empty());  // True
+    }
+
+    // Different values
+    {
+        std::vector<std::vector<uint8_t>> stack;
+        CScript script;
+        script << std::vector<uint8_t>{0x42} << std::vector<uint8_t>{0x43} << OP_EQUAL;
+        BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker));
+        BOOST_CHECK_EQUAL(stack.size(), 1u);
+        BOOST_CHECK(stack[0].empty());  // False
+    }
+}
+
+BOOST_AUTO_TEST_CASE(eval_op_equalverify) {
+    DummySignatureChecker checker;
+    ScriptError err;
+
+    // Equal values - should succeed
+    {
+        std::vector<std::vector<uint8_t>> stack;
+        CScript script;
+        script << std::vector<uint8_t>{0x42} << std::vector<uint8_t>{0x42} << OP_EQUALVERIFY;
+        BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &err));
+        BOOST_CHECK(stack.empty());  // Stack consumed
+    }
+
+    // Different values - should fail
+    {
+        std::vector<std::vector<uint8_t>> stack;
+        CScript script;
+        script << std::vector<uint8_t>{0x42} << std::vector<uint8_t>{0x43} << OP_EQUALVERIFY;
+        BOOST_CHECK(!EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &err));
+        BOOST_CHECK_EQUAL(static_cast<int>(err), static_cast<int>(ScriptError::EQUALVERIFY));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(eval_op_verify) {
+    DummySignatureChecker checker;
+    ScriptError err;
+
+    // True value
+    {
+        std::vector<std::vector<uint8_t>> stack;
+        CScript script;
+        script << OP_1 << OP_VERIFY;
+        BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &err));
+        BOOST_CHECK(stack.empty());
+    }
+
+    // False value
+    {
+        std::vector<std::vector<uint8_t>> stack;
+        CScript script;
+        script << OP_0 << OP_VERIFY;
+        BOOST_CHECK(!EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &err));
+        BOOST_CHECK_EQUAL(static_cast<int>(err), static_cast<int>(ScriptError::VERIFY));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(eval_op_return) {
+    std::vector<std::vector<uint8_t>> stack;
+    CScript script;
+    script << OP_RETURN << std::vector<uint8_t>{0x01, 0x02, 0x03};
+
+    DummySignatureChecker checker;
+    ScriptError err;
+
+    BOOST_CHECK(!EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &err));
+    BOOST_CHECK_EQUAL(static_cast<int>(err), static_cast<int>(ScriptError::OP_RETURN));
+}
+
+// ============================================================================
+// Numeric Operation Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(eval_numeric_ops) {
+    DummySignatureChecker checker;
+
+    // OP_1ADD
+    {
+        std::vector<std::vector<uint8_t>> stack;
+        CScript script;
+        script << CScriptNum(5).getvch() << OP_1ADD;
+        BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker));
+        BOOST_CHECK_EQUAL(CScriptNum(stack[0], false).getint(), 6);
+    }
+
+    // OP_1SUB
+    {
+        std::vector<std::vector<uint8_t>> stack;
+        CScript script;
+        script << CScriptNum(5).getvch() << OP_1SUB;
+        BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker));
+        BOOST_CHECK_EQUAL(CScriptNum(stack[0], false).getint(), 4);
+    }
+
+    // OP_ADD
+    {
+        std::vector<std::vector<uint8_t>> stack;
+        CScript script;
+        script << CScriptNum(10).getvch() << CScriptNum(5).getvch() << OP_ADD;
+        BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker));
+        BOOST_CHECK_EQUAL(CScriptNum(stack[0], false).getint(), 15);
+    }
+
+    // OP_SUB
+    {
+        std::vector<std::vector<uint8_t>> stack;
+        CScript script;
+        script << CScriptNum(10).getvch() << CScriptNum(3).getvch() << OP_SUB;
+        BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker));
+        BOOST_CHECK_EQUAL(CScriptNum(stack[0], false).getint(), 7);
+    }
+
+    // OP_NEGATE
+    {
+        std::vector<std::vector<uint8_t>> stack;
+        CScript script;
+        script << CScriptNum(42).getvch() << OP_NEGATE;
+        BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker));
+        BOOST_CHECK_EQUAL(CScriptNum(stack[0], false).getint(), -42);
+    }
+
+    // OP_ABS
+    {
+        std::vector<std::vector<uint8_t>> stack;
+        CScript script;
+        script << CScriptNum(-42).getvch() << OP_ABS;
+        BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker));
+        BOOST_CHECK_EQUAL(CScriptNum(stack[0], false).getint(), 42);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(eval_comparison_ops) {
+    DummySignatureChecker checker;
+
+    // OP_LESSTHAN
+    {
+        std::vector<std::vector<uint8_t>> stack;
+        CScript script;
+        script << CScriptNum(5).getvch() << CScriptNum(10).getvch() << OP_LESSTHAN;
+        BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker));
+        BOOST_CHECK(!stack[0].empty());  // True: 5 < 10
+    }
+
+    // OP_GREATERTHAN
+    {
+        std::vector<std::vector<uint8_t>> stack;
+        CScript script;
+        script << CScriptNum(10).getvch() << CScriptNum(5).getvch() << OP_GREATERTHAN;
+        BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker));
+        BOOST_CHECK(!stack[0].empty());  // True: 10 > 5
+    }
+
+    // OP_MIN
+    {
+        std::vector<std::vector<uint8_t>> stack;
+        CScript script;
+        script << CScriptNum(10).getvch() << CScriptNum(5).getvch() << OP_MIN;
+        BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker));
+        BOOST_CHECK_EQUAL(CScriptNum(stack[0], false).getint(), 5);
+    }
+
+    // OP_MAX
+    {
+        std::vector<std::vector<uint8_t>> stack;
+        CScript script;
+        script << CScriptNum(10).getvch() << CScriptNum(5).getvch() << OP_MAX;
+        BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker));
+        BOOST_CHECK_EQUAL(CScriptNum(stack[0], false).getint(), 10);
+    }
+}
+
+// ============================================================================
+// Control Flow Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(eval_if_else_endif) {
+    DummySignatureChecker checker;
+
+    // True branch taken
+    {
+        std::vector<std::vector<uint8_t>> stack;
+        CScript script;
+        script << OP_1 << OP_IF << std::vector<uint8_t>{0x01} << OP_ELSE << std::vector<uint8_t>{0x02} << OP_ENDIF;
+        BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker));
+        BOOST_CHECK_EQUAL(stack.size(), 1u);
+        BOOST_CHECK_EQUAL(stack[0][0], 0x01);
+    }
+
+    // False branch taken
+    {
+        std::vector<std::vector<uint8_t>> stack;
+        CScript script;
+        script << OP_0 << OP_IF << std::vector<uint8_t>{0x01} << OP_ELSE << std::vector<uint8_t>{0x02} << OP_ENDIF;
+        BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker));
+        BOOST_CHECK_EQUAL(stack.size(), 1u);
+        BOOST_CHECK_EQUAL(stack[0][0], 0x02);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(eval_notif) {
+    DummySignatureChecker checker;
+
+    // OP_NOTIF with false (should execute)
+    {
+        std::vector<std::vector<uint8_t>> stack;
+        CScript script;
+        script << OP_0 << OP_NOTIF << std::vector<uint8_t>{0x42} << OP_ENDIF;
+        BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker));
+        BOOST_CHECK_EQUAL(stack.size(), 1u);
+        BOOST_CHECK_EQUAL(stack[0][0], 0x42);
+    }
+
+    // OP_NOTIF with true (should not execute)
+    {
+        std::vector<std::vector<uint8_t>> stack;
+        CScript script;
+        script << OP_1 << OP_NOTIF << std::vector<uint8_t>{0x42} << OP_ENDIF;
+        BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker));
+        BOOST_CHECK(stack.empty());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(eval_unbalanced_conditional) {
+    DummySignatureChecker checker;
+    ScriptError err;
+
+    // Missing ENDIF
+    {
+        std::vector<std::vector<uint8_t>> stack;
+        CScript script;
+        script << OP_1 << OP_IF << std::vector<uint8_t>{0x01};
+        BOOST_CHECK(!EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &err));
+        BOOST_CHECK_EQUAL(static_cast<int>(err), static_cast<int>(ScriptError::UNBALANCED_CONDITIONAL));
+    }
+
+    // Extra ENDIF
+    {
+        std::vector<std::vector<uint8_t>> stack;
+        CScript script;
+        script << OP_ENDIF;
+        BOOST_CHECK(!EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &err));
+        BOOST_CHECK_EQUAL(static_cast<int>(err), static_cast<int>(ScriptError::UNBALANCED_CONDITIONAL));
+    }
+}
+
+// ============================================================================
+// Hash Operation Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(eval_hash160) {
+    DummySignatureChecker checker;
+
+    std::vector<std::vector<uint8_t>> stack;
+    std::vector<uint8_t> data = {0x01, 0x02, 0x03, 0x04};
+    CScript script;
+    script << data << OP_HASH160;
+
+    BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker));
+    BOOST_CHECK_EQUAL(stack.size(), 1u);
+    BOOST_CHECK_EQUAL(stack[0].size(), 20u);  // Hash160 output
+}
+
+BOOST_AUTO_TEST_CASE(eval_hash256) {
+    DummySignatureChecker checker;
+
+    std::vector<std::vector<uint8_t>> stack;
+    std::vector<uint8_t> data = {0x01, 0x02, 0x03, 0x04};
+    CScript script;
+    script << data << OP_HASH256;
+
+    BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker));
+    BOOST_CHECK_EQUAL(stack.size(), 1u);
+    BOOST_CHECK_EQUAL(stack[0].size(), 32u);  // SHA3-256 output
+}
+
+// ============================================================================
+// Disabled Opcode Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(eval_disabled_opcodes) {
+    DummySignatureChecker checker;
+    ScriptError err;
+
+    std::vector<opcodetype> disabled = {
+        OP_CAT, OP_SUBSTR, OP_LEFT, OP_RIGHT,
+        OP_INVERT, OP_AND, OP_OR, OP_XOR,
+        OP_2MUL, OP_2DIV, OP_MUL, OP_DIV, OP_MOD,
+        OP_LSHIFT, OP_RSHIFT
+    };
+
+    for (opcodetype op : disabled) {
+        std::vector<std::vector<uint8_t>> stack;
+        stack.push_back({0x01});
+        stack.push_back({0x02});
+        CScript script;
+        script << op;
+
+        BOOST_CHECK(!EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &err));
+        BOOST_CHECK_EQUAL(static_cast<int>(err), static_cast<int>(ScriptError::DISABLED_OPCODE));
+    }
+}
+
+// ============================================================================
+// Alt Stack Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(eval_altstack) {
+    DummySignatureChecker checker;
+
+    std::vector<std::vector<uint8_t>> stack;
+    CScript script;
+    script << std::vector<uint8_t>{0x01};
+    script << std::vector<uint8_t>{0x02};
+    script << OP_TOALTSTACK;     // Move 0x02 to altstack
+    script << std::vector<uint8_t>{0x03};
+    script << OP_FROMALTSTACK;   // Bring 0x02 back
+
+    BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker));
+    BOOST_CHECK_EQUAL(stack.size(), 3u);
+    BOOST_CHECK_EQUAL(stack[0][0], 0x01);
+    BOOST_CHECK_EQUAL(stack[1][0], 0x03);
+    BOOST_CHECK_EQUAL(stack[2][0], 0x02);
+}
+
+// ============================================================================
+// VerifyScript Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(verify_simple_success) {
+    DummySignatureChecker checker;
+    ScriptError err;
+
+    // scriptSig pushes OP_1, scriptPubKey checks for true
+    CScript scriptSig;
+    scriptSig << OP_1;
+
+    CScript scriptPubKey;
+    // No opcodes - just check top of stack is true
+
+    BOOST_CHECK(VerifyScript(scriptSig, scriptPubKey, SCRIPT_VERIFY_NONE, checker, &err));
+}
+
+BOOST_AUTO_TEST_CASE(verify_simple_failure) {
+    DummySignatureChecker checker;
+    ScriptError err;
+
+    // scriptSig pushes OP_0
+    CScript scriptSig;
+    scriptSig << OP_0;
+
+    CScript scriptPubKey;
+    // Empty scriptPubKey - checks top of stack
+
+    BOOST_CHECK(!VerifyScript(scriptSig, scriptPubKey, SCRIPT_VERIFY_NONE, checker, &err));
+    BOOST_CHECK_EQUAL(static_cast<int>(err), static_cast<int>(ScriptError::EVAL_FALSE));
+}
+
+BOOST_AUTO_TEST_CASE(verify_p2pkh_pattern) {
+    DummySignatureChecker checker;
+    checker.m_result = true;  // Signature always valid
+
+    // Generate key pair
+    auto& sig_scheme = crypto::GetSignatureScheme();
+    crypto::SecretKeyBytes sk;
+    crypto::PublicKeyBytes pk;
+    sig_scheme.GenerateKeyPair(sk, pk);
+
+    // Create P2PKH scriptPubKey
+    auto pkHash = crypto::Hash160(crypto::ByteSpan{pk.data(), pk.size()});
+    std::vector<uint8_t> pkHashVec(pkHash.begin(), pkHash.end());
+
+    CScript scriptPubKey;
+    scriptPubKey << OP_DUP << OP_HASH160 << pkHashVec << OP_EQUALVERIFY << OP_CHECKSIG;
+
+    // Create scriptSig with signature and pubkey
+    // For this test, use a dummy signature since checker always returns true
+    std::vector<uint8_t> dummySig(crypto::DILITHIUM5_SIGNATURE_SIZE + 1, 0);
+    dummySig.back() = SIGHASH_ALL;  // Hash type
+
+    CScript scriptSig;
+    scriptSig << dummySig << pk;
+
+    ScriptError err;
+    BOOST_CHECK(VerifyScript(scriptSig, scriptPubKey, SCRIPT_VERIFY_NONE, checker, &err));
+}
+
+// ============================================================================
+// Standard Script Creation Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(standard_scripts) {
+    // P2PKH
+    std::vector<uint8_t> pkHash(20, 0xAB);
+    CScript p2pkh = GetP2PKHScript(pkHash);
+    BOOST_CHECK(p2pkh.IsPayToPublicKeyHash());
+
+    // P2SH
+    std::vector<uint8_t> scriptHash(20, 0xCD);
+    CScript p2sh = GetP2SHScript(scriptHash);
+    BOOST_CHECK(p2sh.IsPayToScriptHash());
+
+    // OP_RETURN
+    std::vector<uint8_t> data = {0x01, 0x02, 0x03};
+    CScript nullData = GetNullDataScript(data);
+    BOOST_CHECK(nullData.IsUnspendable());
+}
+
+// ============================================================================
+// SignatureHash Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(sighash_basic) {
+    // Create a simple transaction
+    CMutableTransaction mtx;
+    mtx.vin.emplace_back(uint256("0000000000000000000000000000000000000000000000000000000000000001"), 0);
+    mtx.vout.emplace_back(1000, std::vector<uint8_t>{0x51});
+
+    CTransaction tx(std::vector<CTxIn>(mtx.vin),
+                    std::vector<CTxOut>(mtx.vout),
+                    mtx.nVersion, mtx.nLockTime);
+
+    CScript scriptCode;
+    scriptCode << OP_DUP << OP_HASH160;
+    std::vector<uint8_t> hash(20, 0xAB);
+    scriptCode << hash;
+    scriptCode << OP_EQUALVERIFY << OP_CHECKSIG;
+
+    uint256 sighash = SignatureHash(scriptCode, tx, 0, SIGHASH_ALL, 0);
+    BOOST_CHECK(!sighash.IsNull());
+
+    // Same inputs should produce same hash
+    uint256 sighash2 = SignatureHash(scriptCode, tx, 0, SIGHASH_ALL, 0);
+    BOOST_CHECK_EQUAL(sighash, sighash2);
+}
+
+BOOST_AUTO_TEST_CASE(sighash_different_types) {
+    CMutableTransaction mtx;
+    mtx.vin.emplace_back(uint256("0000000000000000000000000000000000000000000000000000000000000001"), 0);
+    mtx.vout.emplace_back(1000, std::vector<uint8_t>{0x51});
+    mtx.vout.emplace_back(500, std::vector<uint8_t>{0x52});
+
+    CTransaction tx(std::vector<CTxIn>(mtx.vin),
+                    std::vector<CTxOut>(mtx.vout),
+                    mtx.nVersion, mtx.nLockTime);
+
+    CScript scriptCode;
+    scriptCode << OP_1;
+
+    uint256 hashAll = SignatureHash(scriptCode, tx, 0, SIGHASH_ALL, 0);
+    uint256 hashNone = SignatureHash(scriptCode, tx, 0, SIGHASH_NONE, 0);
+    uint256 hashSingle = SignatureHash(scriptCode, tx, 0, SIGHASH_SINGLE, 0);
+    uint256 hashAnyoneCanPay = SignatureHash(scriptCode, tx, 0, SIGHASH_ALL | SIGHASH_ANYONECANPAY, 0);
+
+    // All should be different
+    BOOST_CHECK(hashAll != hashNone);
+    BOOST_CHECK(hashAll != hashSingle);
+    BOOST_CHECK(hashAll != hashAnyoneCanPay);
+    BOOST_CHECK(hashNone != hashSingle);
+}
+
+// ============================================================================
+// Signing Provider Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(basic_signing_provider) {
+    BasicSigningProvider provider;
+
+    // Generate key pair
+    auto& sig_scheme = crypto::GetSignatureScheme();
+    crypto::SecretKeyBytes sk;
+    crypto::PublicKeyBytes pk;
+    sig_scheme.GenerateKeyPair(sk, pk);
+
+    // Add key to provider
+    provider.AddKey(pk, sk);
+
+    // Check we have the key
+    BOOST_CHECK(provider.HaveKey(pk));
+
+    // Retrieve the key
+    std::vector<uint8_t> retrievedKey;
+    BOOST_CHECK(provider.GetKey(pk, retrievedKey));
+    BOOST_CHECK(retrievedKey == sk);
+
+    // Check lookup by hash
+    auto pkHash = crypto::Hash160(crypto::ByteSpan{pk.data(), pk.size()});
+    std::vector<uint8_t> pkHashVec(pkHash.begin(), pkHash.end());
+
+    std::vector<uint8_t> retrievedPk;
+    BOOST_CHECK(provider.GetPubKeyByHash(pkHashVec, retrievedPk));
+    BOOST_CHECK(retrievedPk == pk);
+}
+
+// ============================================================================
+// Full Signing Test
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(full_transaction_signing) {
+    // Generate key pair
+    auto& sig_scheme = crypto::GetSignatureScheme();
+    crypto::SecretKeyBytes sk;
+    crypto::PublicKeyBytes pk;
+    sig_scheme.GenerateKeyPair(sk, pk);
+
+    // Create signing provider
+    BasicSigningProvider provider;
+    provider.AddKey(pk, sk);
+
+    // Create P2PK scriptPubKey
+    CScript scriptPubKey = GetP2PKScript(pk);
+
+    // Create transaction to sign
+    CMutableTransaction mtx;
+    mtx.vin.emplace_back(uint256("0000000000000000000000000000000000000000000000000000000000000001"), 0);
+    mtx.vout.emplace_back(1000, std::vector<uint8_t>{0x51});
+
+    // Create previous outputs
+    std::vector<CTxOut> prevOutputs;
+    prevOutputs.emplace_back(2000, std::vector<uint8_t>(scriptPubKey.begin(), scriptPubKey.end()));
+
+    // Sign
+    bool success = SignTransaction(provider, mtx, prevOutputs, SIGHASH_ALL);
+    BOOST_CHECK(success);
+
+    // Verify scriptSig was created
+    BOOST_CHECK(!mtx.vin[0].scriptSig.empty());
+}
+
+// ============================================================================
+// Error String Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(script_error_strings) {
+    BOOST_CHECK_EQUAL(std::string(ScriptErrorString(ScriptError::OK)), "No error");
+    BOOST_CHECK_EQUAL(std::string(ScriptErrorString(ScriptError::EVAL_FALSE)),
+                      "Script evaluated without error but finished with a false/empty top stack element");
+    BOOST_CHECK_EQUAL(std::string(ScriptErrorString(ScriptError::OP_RETURN)), "OP_RETURN was encountered");
+    BOOST_CHECK_EQUAL(std::string(ScriptErrorString(ScriptError::SIG_VERIFY)), "Signature verification failed");
+}
+
+BOOST_AUTO_TEST_SUITE_END()

@@ -1,0 +1,604 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#include <net/transport.h>
+
+#include <crypto/crypto.h>
+#include <crypto/interface/aead.h>
+#include <crypto/interface/hash.h>
+#include <crypto/interface/kem.h>
+
+#include <algorithm>
+#include <cstring>
+
+namespace net {
+
+// ============================================================================
+// V1Transport - Unencrypted legacy transport
+// ============================================================================
+
+V1Transport::V1Transport(const std::array<uint8_t, 4>& magic)
+    : m_magic{magic}
+{
+}
+
+TransportResult V1Transport::ProcessHandshake(
+    crypto::ByteSpan /*data*/,
+    size_t& bytesConsumed,
+    std::vector<uint8_t>& /*response*/)
+{
+    // V1 has no handshake
+    bytesConsumed = 0;
+    return TransportResult::SUCCESS;
+}
+
+TransportResult V1Transport::InitiateHandshake(std::vector<uint8_t>& data)
+{
+    // V1 has no handshake
+    data.clear();
+    return TransportResult::SUCCESS;
+}
+
+TransportResult V1Transport::EncryptMessage(
+    const CNetMessage& msg,
+    std::vector<uint8_t>& data)
+{
+    // Just serialize the message as-is
+    data = msg.Serialize();
+    return TransportResult::SUCCESS;
+}
+
+TransportResult V1Transport::DecryptMessage(
+    crypto::ByteSpan data,
+    size_t& bytesConsumed,
+    CNetMessage& msg)
+{
+    bytesConsumed = 0;
+
+    // Need at least a header
+    if (data.size() < MESSAGE_HEADER_SIZE) {
+        return TransportResult::NEED_MORE_DATA;
+    }
+
+    // Parse header if not already done
+    if (!m_headerComplete) {
+        // Check magic bytes
+        if (std::memcmp(data.data(), m_magic.data(), 4) != 0) {
+            return TransportResult::PROTOCOL_ERROR;
+        }
+
+        // Parse header
+        std::memcpy(m_recvHeader.pchMagic.data(), data.data(), 4);
+        std::memcpy(m_recvHeader.pchCommand.data(), data.data() + 4, MESSAGE_COMMAND_SIZE);
+        std::memcpy(&m_recvHeader.nPayloadLength, data.data() + 16, 4);
+        std::memcpy(m_recvHeader.pchChecksum.data(), data.data() + 20, 4);
+
+        // Validate header
+        if (!m_recvHeader.IsValid(m_magic)) {
+            return TransportResult::PROTOCOL_ERROR;
+        }
+
+        if (m_recvHeader.IsOversized()) {
+            return TransportResult::MESSAGE_TOO_LARGE;
+        }
+
+        m_headerComplete = true;
+        bytesConsumed = MESSAGE_HEADER_SIZE;
+    }
+
+    // Need the full payload
+    size_t totalNeeded = MESSAGE_HEADER_SIZE + m_recvHeader.nPayloadLength;
+    if (data.size() < totalNeeded) {
+        return TransportResult::NEED_MORE_DATA;
+    }
+
+    // Extract payload
+    msg.header = m_recvHeader;
+    msg.payload.resize(m_recvHeader.nPayloadLength);
+    std::memcpy(msg.payload.data(), data.data() + MESSAGE_HEADER_SIZE, m_recvHeader.nPayloadLength);
+
+    // Verify checksum
+    if (!msg.VerifyChecksum()) {
+        m_headerComplete = false;
+        return TransportResult::PROTOCOL_ERROR;
+    }
+
+    bytesConsumed = totalNeeded;
+    m_headerComplete = false;
+    return TransportResult::SUCCESS;
+}
+
+size_t V1Transport::BytesNeeded() const
+{
+    if (!m_headerComplete) {
+        return MESSAGE_HEADER_SIZE;
+    }
+    return MESSAGE_HEADER_SIZE + m_recvHeader.nPayloadLength;
+}
+
+// ============================================================================
+// V2Transport - Post-quantum encrypted transport
+// ============================================================================
+
+V2Transport::V2Transport(const std::array<uint8_t, 4>& magic, bool initiator)
+    : m_magic{magic}
+    , m_state{TransportState::AWAITING_KEY}
+{
+    m_handshake.isInitiator = initiator;
+
+    // Create AEAD ciphers
+    m_sendCipher = crypto::CreateFSChaCha20Poly1305();
+    m_recvCipher = crypto::CreateFSChaCha20Poly1305();
+}
+
+std::array<uint8_t, 32> V2Transport::GetSessionId() const
+{
+    if (m_state == TransportState::ESTABLISHED) {
+        return m_handshake.sessionId;
+    }
+    return {};
+}
+
+TransportResult V2Transport::GenerateEphemeralKey()
+{
+    auto kem = crypto::CreateKyber1024();
+    if (!kem) {
+        return TransportResult::HANDSHAKE_FAILED;
+    }
+
+    auto err = kem->GenerateKeyPair(m_handshake.ourSecretKey, m_handshake.ourPublicKey);
+    if (err != crypto::CryptoError::OK) {
+        return TransportResult::HANDSHAKE_FAILED;
+    }
+
+    return TransportResult::SUCCESS;
+}
+
+TransportResult V2Transport::ProcessPeerPublicKey(crypto::ByteSpan data, size_t& consumed)
+{
+    if (data.size() < transport::V2_PUBKEY_SIZE) {
+        consumed = 0;
+        return TransportResult::NEED_MORE_DATA;
+    }
+
+    // Validate public key
+    auto kem = crypto::CreateKyber1024();
+    if (!kem->ValidatePublicKey(data.subspan(0, transport::V2_PUBKEY_SIZE))) {
+        return TransportResult::HANDSHAKE_FAILED;
+    }
+
+    // Store peer's public key
+    m_handshake.peerPublicKey.assign(data.begin(), data.begin() + transport::V2_PUBKEY_SIZE);
+    consumed = transport::V2_PUBKEY_SIZE;
+
+    return TransportResult::SUCCESS;
+}
+
+TransportResult V2Transport::CreateCiphertext(std::vector<uint8_t>& ct)
+{
+    auto kem = crypto::CreateKyber1024();
+
+    // Encapsulate to peer's public key
+    crypto::SharedSecretBytes ss;
+    auto err = kem->Encapsulate(
+        crypto::ByteSpan{m_handshake.peerPublicKey.data(), m_handshake.peerPublicKey.size()},
+        ct,
+        ss);
+
+    if (err != crypto::CryptoError::OK) {
+        return TransportResult::HANDSHAKE_FAILED;
+    }
+
+    // Store our shared secret
+    if (m_handshake.isInitiator) {
+        m_handshake.initiatorSecret = ss;
+    } else {
+        m_handshake.responderSecret = ss;
+    }
+
+    return TransportResult::SUCCESS;
+}
+
+TransportResult V2Transport::ProcessPeerCiphertext(crypto::ByteSpan data, size_t& consumed)
+{
+    if (data.size() < transport::V2_CIPHERTEXT_SIZE) {
+        consumed = 0;
+        return TransportResult::NEED_MORE_DATA;
+    }
+
+    auto kem = crypto::CreateKyber1024();
+
+    // Validate ciphertext
+    if (!kem->ValidateCiphertext(data.subspan(0, transport::V2_CIPHERTEXT_SIZE))) {
+        return TransportResult::HANDSHAKE_FAILED;
+    }
+
+    // Decapsulate
+    crypto::SharedSecretBytes ss;
+    auto err = kem->Decapsulate(
+        crypto::ByteSpan{m_handshake.ourSecretKey.data(), m_handshake.ourSecretKey.size()},
+        data.subspan(0, transport::V2_CIPHERTEXT_SIZE),
+        ss);
+
+    if (err != crypto::CryptoError::OK) {
+        return TransportResult::DECRYPTION_FAILED;
+    }
+
+    // Store shared secret from peer's encapsulation
+    if (m_handshake.isInitiator) {
+        m_handshake.responderSecret = ss;
+    } else {
+        m_handshake.initiatorSecret = ss;
+    }
+
+    consumed = transport::V2_CIPHERTEXT_SIZE;
+    return TransportResult::SUCCESS;
+}
+
+TransportResult V2Transport::DeriveSessionKeys()
+{
+    // Combine both shared secrets to derive session keys
+    // Key derivation: SHA3-256(initiator_secret || responder_secret || label)
+
+    auto hasher = crypto::GetHasher();
+
+    // Derive session ID (for verification)
+    hasher->Update(crypto::ByteSpan{m_handshake.initiatorSecret.data(), 32});
+    hasher->Update(crypto::ByteSpan{m_handshake.responderSecret.data(), 32});
+    hasher->Update(crypto::ByteSpan{reinterpret_cast<const uint8_t*>("session_id"), 10});
+    auto sessionId = hasher->Finalize();
+    std::copy(sessionId.begin(), sessionId.end(), m_handshake.sessionId.begin());
+
+    // Derive send key (initiator->responder key for initiator, responder->initiator for responder)
+    hasher->Init();
+    hasher->Update(crypto::ByteSpan{m_handshake.initiatorSecret.data(), 32});
+    hasher->Update(crypto::ByteSpan{m_handshake.responderSecret.data(), 32});
+    if (m_handshake.isInitiator) {
+        hasher->Update(crypto::ByteSpan{reinterpret_cast<const uint8_t*>("initiator_send"), 14});
+    } else {
+        hasher->Update(crypto::ByteSpan{reinterpret_cast<const uint8_t*>("responder_send"), 14});
+    }
+    auto sendKey = hasher->Finalize();
+    std::copy(sendKey.begin(), sendKey.end(), m_handshake.sendKey.begin());
+
+    // Derive recv key (opposite direction)
+    hasher->Init();
+    hasher->Update(crypto::ByteSpan{m_handshake.initiatorSecret.data(), 32});
+    hasher->Update(crypto::ByteSpan{m_handshake.responderSecret.data(), 32});
+    if (m_handshake.isInitiator) {
+        hasher->Update(crypto::ByteSpan{reinterpret_cast<const uint8_t*>("responder_send"), 14});
+    } else {
+        hasher->Update(crypto::ByteSpan{reinterpret_cast<const uint8_t*>("initiator_send"), 14});
+    }
+    auto recvKey = hasher->Finalize();
+    std::copy(recvKey.begin(), recvKey.end(), m_handshake.recvKey.begin());
+
+    // Initialize ciphers
+    m_sendCipher->Initialize(crypto::ByteSpan{m_handshake.sendKey.data(), 32});
+    m_recvCipher->Initialize(crypto::ByteSpan{m_handshake.recvKey.data(), 32});
+
+    return TransportResult::SUCCESS;
+}
+
+TransportResult V2Transport::InitiateHandshake(std::vector<uint8_t>& data)
+{
+    if (!m_handshake.isInitiator) {
+        return TransportResult::INVALID_STATE;
+    }
+
+    // Generate our ephemeral keypair
+    auto result = GenerateEphemeralKey();
+    if (result != TransportResult::SUCCESS) {
+        m_state = TransportState::FAILED;
+        return result;
+    }
+
+    // Send our public key
+    data = m_handshake.ourPublicKey;
+    m_state = TransportState::KEY_SENT;
+
+    return TransportResult::SUCCESS;
+}
+
+TransportResult V2Transport::ProcessHandshake(
+    crypto::ByteSpan data,
+    size_t& bytesConsumed,
+    std::vector<uint8_t>& response)
+{
+    bytesConsumed = 0;
+    response.clear();
+
+    if (m_state == TransportState::ESTABLISHED) {
+        return TransportResult::SUCCESS;
+    }
+
+    if (m_state == TransportState::FAILED) {
+        return TransportResult::HANDSHAKE_FAILED;
+    }
+
+    if (m_handshake.isInitiator) {
+        // Initiator flow:
+        // 1. KEY_SENT -> receive responder's public key -> AWAITING_CIPHERTEXT
+        // 2. AWAITING_CIPHERTEXT -> receive responder's ciphertext -> send our ciphertext -> ESTABLISHED
+
+        if (m_state == TransportState::KEY_SENT) {
+            // Waiting for responder's public key
+            auto result = ProcessPeerPublicKey(data, bytesConsumed);
+            if (result != TransportResult::SUCCESS) {
+                if (result == TransportResult::NEED_MORE_DATA) return result;
+                m_state = TransportState::FAILED;
+                return result;
+            }
+
+            // Create and send our ciphertext
+            result = CreateCiphertext(response);
+            if (result != TransportResult::SUCCESS) {
+                m_state = TransportState::FAILED;
+                return result;
+            }
+
+            m_state = TransportState::AWAITING_CIPHERTEXT;
+            return TransportResult::SUCCESS;
+        }
+
+        if (m_state == TransportState::AWAITING_CIPHERTEXT) {
+            // Waiting for responder's ciphertext
+            auto result = ProcessPeerCiphertext(data, bytesConsumed);
+            if (result != TransportResult::SUCCESS) {
+                if (result == TransportResult::NEED_MORE_DATA) return result;
+                m_state = TransportState::FAILED;
+                return result;
+            }
+
+            // Derive session keys
+            result = DeriveSessionKeys();
+            if (result != TransportResult::SUCCESS) {
+                m_state = TransportState::FAILED;
+                return result;
+            }
+
+            m_state = TransportState::ESTABLISHED;
+            return TransportResult::SUCCESS;
+        }
+    } else {
+        // Responder flow:
+        // 1. AWAITING_KEY -> receive initiator's public key -> generate our key, send it -> KEY_SENT
+        // 2. KEY_SENT -> receive initiator's ciphertext -> send our ciphertext -> ESTABLISHED
+
+        if (m_state == TransportState::AWAITING_KEY) {
+            // Generate our keypair first
+            auto result = GenerateEphemeralKey();
+            if (result != TransportResult::SUCCESS) {
+                m_state = TransportState::FAILED;
+                return result;
+            }
+
+            // Receive initiator's public key
+            result = ProcessPeerPublicKey(data, bytesConsumed);
+            if (result != TransportResult::SUCCESS) {
+                if (result == TransportResult::NEED_MORE_DATA) return result;
+                m_state = TransportState::FAILED;
+                return result;
+            }
+
+            // Send our public key
+            response = m_handshake.ourPublicKey;
+            m_state = TransportState::KEY_SENT;
+            return TransportResult::SUCCESS;
+        }
+
+        if (m_state == TransportState::KEY_SENT) {
+            // Receive initiator's ciphertext
+            auto result = ProcessPeerCiphertext(data, bytesConsumed);
+            if (result != TransportResult::SUCCESS) {
+                if (result == TransportResult::NEED_MORE_DATA) return result;
+                m_state = TransportState::FAILED;
+                return result;
+            }
+
+            // Create and send our ciphertext
+            result = CreateCiphertext(response);
+            if (result != TransportResult::SUCCESS) {
+                m_state = TransportState::FAILED;
+                return result;
+            }
+
+            // Derive session keys
+            result = DeriveSessionKeys();
+            if (result != TransportResult::SUCCESS) {
+                m_state = TransportState::FAILED;
+                return result;
+            }
+
+            m_state = TransportState::ESTABLISHED;
+            return TransportResult::SUCCESS;
+        }
+    }
+
+    return TransportResult::INVALID_STATE;
+}
+
+TransportResult V2Transport::EncryptMessage(
+    const CNetMessage& msg,
+    std::vector<uint8_t>& data)
+{
+    if (m_state != TransportState::ESTABLISHED) {
+        return TransportResult::INVALID_STATE;
+    }
+
+    // Serialize the message
+    auto plaintext = msg.Serialize();
+
+    if (plaintext.size() > transport::V2_MAX_CONTENTS) {
+        return TransportResult::MESSAGE_TOO_LARGE;
+    }
+
+    // V2 encrypted message format:
+    // [3 bytes: encrypted length] [ciphertext] [16 bytes: tag]
+
+    // Prepare length bytes (little-endian, 3 bytes)
+    std::array<uint8_t, 3> lengthBytes;
+    uint32_t len = static_cast<uint32_t>(plaintext.size());
+    lengthBytes[0] = static_cast<uint8_t>(len & 0xFF);
+    lengthBytes[1] = static_cast<uint8_t>((len >> 8) & 0xFF);
+    lengthBytes[2] = static_cast<uint8_t>((len >> 16) & 0xFF);
+
+    // Encrypt length
+    std::vector<uint8_t> encryptedLength(3 + transport::V2_TAG_SIZE);
+    auto err = m_sendCipher->Encrypt(
+        crypto::ByteSpan{},  // No AAD
+        crypto::ByteSpan{lengthBytes.data(), 3},
+        crypto::MutableByteSpan{encryptedLength.data(), encryptedLength.size()});
+
+    if (err != crypto::CryptoError::OK) {
+        return TransportResult::PROTOCOL_ERROR;
+    }
+
+    // Encrypt content
+    std::vector<uint8_t> encryptedContent(plaintext.size() + transport::V2_TAG_SIZE);
+    err = m_sendCipher->Encrypt(
+        crypto::ByteSpan{},  // No AAD
+        crypto::ByteSpan{plaintext.data(), plaintext.size()},
+        crypto::MutableByteSpan{encryptedContent.data(), encryptedContent.size()});
+
+    if (err != crypto::CryptoError::OK) {
+        return TransportResult::PROTOCOL_ERROR;
+    }
+
+    // Combine: encrypted_length || encrypted_content
+    data.clear();
+    data.reserve(encryptedLength.size() + encryptedContent.size());
+    data.insert(data.end(), encryptedLength.begin(), encryptedLength.end());
+    data.insert(data.end(), encryptedContent.begin(), encryptedContent.end());
+
+    return TransportResult::SUCCESS;
+}
+
+TransportResult V2Transport::DecryptMessage(
+    crypto::ByteSpan data,
+    size_t& bytesConsumed,
+    CNetMessage& msg)
+{
+    bytesConsumed = 0;
+
+    if (m_state != TransportState::ESTABLISHED) {
+        return TransportResult::INVALID_STATE;
+    }
+
+    // Need at least encrypted length (3 + 16 = 19 bytes)
+    constexpr size_t encryptedLengthSize = 3 + transport::V2_TAG_SIZE;
+    if (data.size() < encryptedLengthSize) {
+        return TransportResult::NEED_MORE_DATA;
+    }
+
+    // Decrypt length
+    std::array<uint8_t, 3> lengthBytes;
+    auto err = m_recvCipher->Decrypt(
+        crypto::ByteSpan{},
+        data.subspan(0, encryptedLengthSize),
+        crypto::MutableByteSpan{lengthBytes.data(), 3});
+
+    if (err != crypto::CryptoError::OK) {
+        return TransportResult::DECRYPTION_FAILED;
+    }
+
+    // Parse length (little-endian, 3 bytes)
+    uint32_t contentLen = static_cast<uint32_t>(lengthBytes[0]) |
+                          (static_cast<uint32_t>(lengthBytes[1]) << 8) |
+                          (static_cast<uint32_t>(lengthBytes[2]) << 16);
+
+    if (contentLen > transport::V2_MAX_CONTENTS) {
+        return TransportResult::MESSAGE_TOO_LARGE;
+    }
+
+    // Calculate total encrypted content size
+    size_t encryptedContentSize = contentLen + transport::V2_TAG_SIZE;
+    size_t totalSize = encryptedLengthSize + encryptedContentSize;
+
+    if (data.size() < totalSize) {
+        return TransportResult::NEED_MORE_DATA;
+    }
+
+    // Decrypt content
+    std::vector<uint8_t> plaintext(contentLen);
+    err = m_recvCipher->Decrypt(
+        crypto::ByteSpan{},
+        data.subspan(encryptedLengthSize, encryptedContentSize),
+        crypto::MutableByteSpan{plaintext.data(), plaintext.size()});
+
+    if (err != crypto::CryptoError::OK) {
+        return TransportResult::DECRYPTION_FAILED;
+    }
+
+    // Parse decrypted message
+    if (plaintext.size() < MESSAGE_HEADER_SIZE) {
+        return TransportResult::PROTOCOL_ERROR;
+    }
+
+    // Parse header
+    std::memcpy(msg.header.pchMagic.data(), plaintext.data(), 4);
+    std::memcpy(msg.header.pchCommand.data(), plaintext.data() + 4, MESSAGE_COMMAND_SIZE);
+    std::memcpy(&msg.header.nPayloadLength, plaintext.data() + 16, 4);
+    std::memcpy(msg.header.pchChecksum.data(), plaintext.data() + 20, 4);
+
+    // Validate
+    if (!msg.header.IsValid(m_magic)) {
+        return TransportResult::PROTOCOL_ERROR;
+    }
+
+    // Extract payload
+    if (plaintext.size() < MESSAGE_HEADER_SIZE + msg.header.nPayloadLength) {
+        return TransportResult::PROTOCOL_ERROR;
+    }
+
+    msg.payload.assign(
+        plaintext.begin() + MESSAGE_HEADER_SIZE,
+        plaintext.begin() + MESSAGE_HEADER_SIZE + msg.header.nPayloadLength);
+
+    // Verify checksum
+    if (!msg.VerifyChecksum()) {
+        return TransportResult::PROTOCOL_ERROR;
+    }
+
+    bytesConsumed = totalSize;
+    return TransportResult::SUCCESS;
+}
+
+size_t V2Transport::BytesNeeded() const
+{
+    switch (m_state) {
+        case TransportState::AWAITING_KEY:
+        case TransportState::KEY_SENT:
+            return transport::V2_PUBKEY_SIZE;
+
+        case TransportState::AWAITING_CIPHERTEXT:
+        case TransportState::CIPHERTEXT_SENT:
+            return transport::V2_CIPHERTEXT_SIZE;
+
+        case TransportState::ESTABLISHED:
+            // Minimum: encrypted length
+            return 3 + transport::V2_TAG_SIZE;
+
+        case TransportState::FAILED:
+            return 0;
+    }
+    return 0;
+}
+
+// ============================================================================
+// Factory function
+// ============================================================================
+
+std::unique_ptr<ITransport> CreateTransport(
+    const std::array<uint8_t, 4>& magic,
+    bool v2,
+    bool initiator)
+{
+    if (v2) {
+        return std::make_unique<V2Transport>(magic, initiator);
+    }
+    return std::make_unique<V1Transport>(magic);
+}
+
+} // namespace net

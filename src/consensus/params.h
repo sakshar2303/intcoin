@@ -1,0 +1,165 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#ifndef INTCOIN_CONSENSUS_PARAMS_H
+#define INTCOIN_CONSENSUS_PARAMS_H
+
+#include <consensus/amount.h>
+#include <primitives/uint256.h>
+
+#include <cstdint>
+#include <string>
+
+namespace Consensus {
+
+/**
+ * Consensus parameters for a network.
+ *
+ * These define the fundamental rules that all nodes must follow.
+ */
+struct Params {
+    // =========================================================================
+    // Genesis Block
+    // =========================================================================
+
+    /** Hash of the genesis block */
+    uint256 hashGenesisBlock;
+
+    // =========================================================================
+    // Proof of Work
+    // =========================================================================
+
+    /** Proof-of-work algorithm limit (minimum difficulty) */
+    uint256 powLimit;
+
+    /** Target block time in seconds (120 seconds = 2 minutes) */
+    int64_t nPowTargetSpacing;
+
+    /** Digishield averaging window (blocks) */
+    int64_t nDigishieldAveragingWindow;
+
+    /** Maximum difficulty adjustment factor per block (Digishield) */
+    int64_t nDigishieldMaxAdjustDown;
+    int64_t nDigishieldMaxAdjustUp;
+
+    /** Whether proof-of-work is required (false for regtest) */
+    bool fPowAllowMinDifficultyBlocks;
+
+    /** Whether blocks must build on the previous block (false allows any ancestor) */
+    bool fPowNoRetargeting;
+
+    // =========================================================================
+    // Block Rewards
+    // =========================================================================
+
+    /** Initial block subsidy in base units */
+    CAmount nInitialSubsidy;
+
+    /** Number of blocks between subsidy halvings */
+    int nSubsidyHalvingInterval;
+
+    // =========================================================================
+    // Block Size Limits
+    // =========================================================================
+
+    /** Maximum block size in bytes */
+    uint32_t nMaxBlockSize;
+
+    /** Maximum block weight (for future SegWit-style accounting) */
+    uint32_t nMaxBlockWeight;
+
+    /** Maximum block sigops */
+    int64_t nMaxBlockSigOps;
+
+    // =========================================================================
+    // Activation Heights
+    // =========================================================================
+
+    /** Height at which post-quantum signatures became mandatory */
+    int nPostQuantumMandatoryHeight;
+
+    // =========================================================================
+    // Coinbase Maturity
+    // =========================================================================
+
+    /** Number of blocks before coinbase outputs can be spent */
+    int nCoinbaseMaturity;
+
+    // =========================================================================
+    // Computed Values
+    // =========================================================================
+
+    /**
+     * Calculate difficulty adjustment timespan.
+     *
+     * For Digishield: nDigishieldAveragingWindow * nPowTargetSpacing
+     */
+    int64_t DifficultyAdjustmentInterval() const {
+        return nDigishieldAveragingWindow;
+    }
+
+    /**
+     * Calculate target timespan for averaging window.
+     */
+    int64_t TargetTimespan() const {
+        return nDigishieldAveragingWindow * nPowTargetSpacing;
+    }
+
+    /**
+     * Calculate minimum timespan (for anti-timewarp).
+     */
+    int64_t MinActualTimespan() const {
+        return TargetTimespan() * (100 - nDigishieldMaxAdjustUp) / 100;
+    }
+
+    /**
+     * Calculate maximum timespan.
+     */
+    int64_t MaxActualTimespan() const {
+        return TargetTimespan() * (100 + nDigishieldMaxAdjustDown) / 100;
+    }
+
+    /**
+     * Calculate block subsidy at given height.
+     *
+     * @param nHeight Block height
+     * @return Block subsidy in base units
+     */
+    CAmount GetBlockSubsidy(int nHeight) const {
+        int halvings = nHeight / nSubsidyHalvingInterval;
+
+        // Force subsidy to zero when right shift is undefined
+        if (halvings >= 64) {
+            return 0;
+        }
+
+        CAmount nSubsidy = nInitialSubsidy;
+        nSubsidy >>= halvings;
+        return nSubsidy;
+    }
+};
+
+/**
+ * Create mainnet consensus parameters.
+ */
+Params MainnetParams();
+
+/**
+ * Create testnet consensus parameters.
+ */
+Params TestnetParams();
+
+/**
+ * Create regtest consensus parameters.
+ */
+Params RegtestParams();
+
+/**
+ * Create signet consensus parameters.
+ */
+Params SignetParams();
+
+} // namespace Consensus
+
+#endif // INTCOIN_CONSENSUS_PARAMS_H

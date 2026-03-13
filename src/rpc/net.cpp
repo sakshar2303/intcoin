@@ -1,0 +1,397 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#include <rpc/net.h>
+
+namespace rpc {
+
+// Global connection manager pointer (set during init)
+static net::ConnectionManager* g_connman = nullptr;
+
+void SetConnectionManager(net::ConnectionManager* connman)
+{
+    g_connman = connman;
+}
+
+static net::ConnectionManager& GetConnman()
+{
+    if (!g_connman) {
+        throw JSONRPCError(RPCErrorCode::CLIENT_P2P_DISABLED, "P2P networking is disabled");
+    }
+    return *g_connman;
+}
+
+// ============================================================================
+// getnetworkinfo
+// ============================================================================
+
+JSONValue getnetworkinfo(const JSONRPCRequest& request)
+{
+    JSONObject result;
+
+    result.emplace_back("version", JSONValue{10000});  // 1.00.00
+    result.emplace_back("subversion", JSONValue{"/INTcoin:1.0.0/"});
+    result.emplace_back("protocolversion", JSONValue{70016});
+
+    if (g_connman) {
+        auto stats = g_connman->GetStats();
+        result.emplace_back("connections", JSONValue{static_cast<int64_t>(stats.nPeers)});
+        result.emplace_back("connections_in", JSONValue{static_cast<int64_t>(stats.nInbound)});
+        result.emplace_back("connections_out", JSONValue{static_cast<int64_t>(stats.nOutbound)});
+    } else {
+        result.emplace_back("connections", JSONValue{0});
+        result.emplace_back("connections_in", JSONValue{0});
+        result.emplace_back("connections_out", JSONValue{0});
+    }
+
+    result.emplace_back("networkactive", JSONValue{g_connman != nullptr});
+    result.emplace_back("localservices", JSONValue{"0000000000000009"});
+    result.emplace_back("localservicesnames", JSONValue{JSONArray{JSONValue{"NETWORK"}, JSONValue{"PQ"}}});
+    result.emplace_back("localrelay", JSONValue{true});
+    result.emplace_back("timeoffset", JSONValue{0});
+
+    // Networks
+    JSONArray networks;
+    {
+        JSONObject ipv4;
+        ipv4.emplace_back("name", JSONValue{"ipv4"});
+        ipv4.emplace_back("limited", JSONValue{false});
+        ipv4.emplace_back("reachable", JSONValue{true});
+        networks.push_back(JSONValue{std::move(ipv4)});
+    }
+    {
+        JSONObject ipv6;
+        ipv6.emplace_back("name", JSONValue{"ipv6"});
+        ipv6.emplace_back("limited", JSONValue{false});
+        ipv6.emplace_back("reachable", JSONValue{true});
+        networks.push_back(JSONValue{std::move(ipv6)});
+    }
+    result.emplace_back("networks", JSONValue{std::move(networks)});
+
+    result.emplace_back("relayfee", JSONValue{0.00001});
+    result.emplace_back("incrementalfee", JSONValue{0.00001});
+    result.emplace_back("warnings", JSONValue{""});
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// getpeerinfo
+// ============================================================================
+
+JSONValue getpeerinfo(const JSONRPCRequest& request)
+{
+    auto& connman = GetConnman();
+
+    JSONArray result;
+    auto peerIds = connman.GetPeerIds();
+
+    for (net::PeerId id : peerIds) {
+        auto* peer = connman.GetPeer(id);
+        if (!peer) continue;
+
+        const auto& stats = peer->GetStats();
+
+        JSONObject peerObj;
+        peerObj.emplace_back("id", JSONValue{static_cast<int64_t>(id)});
+        peerObj.emplace_back("addr", JSONValue{peer->GetAddress().ToString()});
+        peerObj.emplace_back("services", JSONValue{std::to_string(stats.nServices)});
+        peerObj.emplace_back("relaytxes", JSONValue{stats.fRelay});
+        peerObj.emplace_back("lastsend", JSONValue{stats.nLastSend});
+        peerObj.emplace_back("lastrecv", JSONValue{stats.nLastRecv});
+        peerObj.emplace_back("bytessent", JSONValue{static_cast<int64_t>(stats.nBytesSent)});
+        peerObj.emplace_back("bytesrecv", JSONValue{static_cast<int64_t>(stats.nBytesRecv)});
+        peerObj.emplace_back("conntime", JSONValue{stats.nConnectTime});
+        peerObj.emplace_back("pingtime", JSONValue{static_cast<double>(stats.nPingTime) / 1000000.0});
+        peerObj.emplace_back("minping", JSONValue{static_cast<double>(stats.nMinPingTime) / 1000000.0});
+        peerObj.emplace_back("version", JSONValue{stats.nVersion});
+        peerObj.emplace_back("subver", JSONValue{stats.strSubVer});
+        peerObj.emplace_back("inbound", JSONValue{peer->IsInbound()});
+        peerObj.emplace_back("startingheight", JSONValue{stats.nStartingHeight});
+        peerObj.emplace_back("banscore", JSONValue{0});
+
+        // Transport info
+        peerObj.emplace_back("transport_protocol_type", JSONValue{
+            peer->GetTransportVersion() == net::TransportVersion::V2 ? "v2" : "v1"
+        });
+
+        result.push_back(JSONValue{std::move(peerObj)});
+    }
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// getconnectioncount
+// ============================================================================
+
+JSONValue getconnectioncount(const JSONRPCRequest& request)
+{
+    auto& connman = GetConnman();
+    return JSONValue{static_cast<int64_t>(connman.GetPeerCount())};
+}
+
+// ============================================================================
+// ping
+// ============================================================================
+
+JSONValue ping(const JSONRPCRequest& request)
+{
+    // Send a ping to all peers
+    // In a real implementation, this would send ping messages
+    return JSONValue{nullptr};
+}
+
+// ============================================================================
+// addnode
+// ============================================================================
+
+JSONValue addnode(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 2) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "addnode \"node\" \"add|remove|onetry\"");
+    }
+
+    if (!request.getParam(0).isString() || !request.getParam(1).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid parameters");
+    }
+
+    std::string node = request.getParam(0).getString();
+    std::string command = request.getParam(1).getString();
+
+    auto& connman = GetConnman();
+
+    if (command == "onetry") {
+        // Try to connect once
+        net::CService addr(node, connman.GetListenPort());
+        if (!addr.IsValid()) {
+            throw JSONRPCError(RPCErrorCode::CLIENT_INVALID_IP_OR_SUBNET, "Invalid node address");
+        }
+        connman.Connect(addr);
+    } else if (command == "add") {
+        // Add to persistent list (not implemented)
+        throw JSONRPCError(RPCErrorCode::MISC_ERROR, "addnode add not implemented");
+    } else if (command == "remove") {
+        // Remove from persistent list (not implemented)
+        throw JSONRPCError(RPCErrorCode::MISC_ERROR, "addnode remove not implemented");
+    } else {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid command");
+    }
+
+    return JSONValue{nullptr};
+}
+
+// ============================================================================
+// disconnectnode
+// ============================================================================
+
+JSONValue disconnectnode(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "disconnectnode requires address or nodeid");
+    }
+
+    auto& connman = GetConnman();
+
+    if (request.getParam(0).isString()) {
+        // Disconnect by address
+        std::string addr = request.getParam(0).getString();
+        // Find peer by address and disconnect
+        auto peerIds = connman.GetPeerIds();
+        for (net::PeerId id : peerIds) {
+            auto* peer = connman.GetPeer(id);
+            if (peer && peer->GetAddress().ToString() == addr) {
+                connman.Disconnect(id);
+                return JSONValue{nullptr};
+            }
+        }
+        throw JSONRPCError(RPCErrorCode::CLIENT_NODE_NOT_CONNECTED, "Node not found");
+    } else if (request.getParam(0).isInt()) {
+        // Disconnect by peer ID
+        net::PeerId id = static_cast<net::PeerId>(request.getParam(0).getInt());
+        if (!connman.GetPeer(id)) {
+            throw JSONRPCError(RPCErrorCode::CLIENT_NODE_NOT_CONNECTED, "Node not found");
+        }
+        connman.Disconnect(id);
+    } else {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid parameter type");
+    }
+
+    return JSONValue{nullptr};
+}
+
+// ============================================================================
+// getaddednodeinfo
+// ============================================================================
+
+JSONValue getaddednodeinfo(const JSONRPCRequest& request)
+{
+    // Return info about manually added nodes (not implemented)
+    return JSONValue{JSONArray{}};
+}
+
+// ============================================================================
+// getnettotals
+// ============================================================================
+
+JSONValue getnettotals(const JSONRPCRequest& request)
+{
+    auto& connman = GetConnman();
+    auto stats = connman.GetStats();
+
+    JSONObject result;
+    result.emplace_back("totalbytesrecv", JSONValue{static_cast<int64_t>(stats.nTotalBytesRecv)});
+    result.emplace_back("totalbytessent", JSONValue{static_cast<int64_t>(stats.nTotalBytesSent)});
+    result.emplace_back("timemillis", JSONValue{stats.nStartTime * 1000});
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// Ban management
+// ============================================================================
+
+JSONValue setban(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 2) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "setban \"subnet\" \"add|remove\"");
+    }
+
+    // Not implemented - would require access to BanMan
+    throw JSONRPCError(RPCErrorCode::MISC_ERROR, "setban not implemented");
+}
+
+JSONValue listbanned(const JSONRPCRequest& request)
+{
+    // Not implemented - would require access to BanMan
+    return JSONValue{JSONArray{}};
+}
+
+JSONValue clearbanned(const JSONRPCRequest& request)
+{
+    // Not implemented - would require access to BanMan
+    return JSONValue{nullptr};
+}
+
+// ============================================================================
+// Registration
+// ============================================================================
+
+void RegisterNetworkRPCCommands(RPCServer& server)
+{
+    std::vector<RPCCommand> commands = {
+        {
+            "getnetworkinfo",
+            RPCCategory::NETWORK,
+            "Returns an object containing various state info regarding P2P networking.",
+            {},
+            {RPCResult::Type::OBJ, "network info"},
+            {"getnetworkinfo"},
+            getnetworkinfo
+        },
+        {
+            "getpeerinfo",
+            RPCCategory::NETWORK,
+            "Returns data about each connected network peer.",
+            {},
+            {RPCResult::Type::ARR, "array of peer info"},
+            {"getpeerinfo"},
+            getpeerinfo
+        },
+        {
+            "getconnectioncount",
+            RPCCategory::NETWORK,
+            "Returns the number of connections to other nodes.",
+            {},
+            {RPCResult::Type::NUM, "connection count"},
+            {"getconnectioncount"},
+            getconnectioncount
+        },
+        {
+            "ping",
+            RPCCategory::NETWORK,
+            "Requests that a ping be sent to all other nodes.",
+            {},
+            {RPCResult::Type::NONE, ""},
+            {"ping"},
+            ping
+        },
+        {
+            "addnode",
+            RPCCategory::NETWORK,
+            "Attempts to add or remove a node from the addnode list.",
+            {
+                {"node", RPCArg::Type::STR, RPCArg::Flags::NONE, "The node address"},
+                {"command", RPCArg::Type::STR, RPCArg::Flags::NONE, "add, remove, or onetry"}
+            },
+            {RPCResult::Type::NONE, ""},
+            {"addnode \"192.168.0.1:2210\" \"onetry\""},
+            addnode
+        },
+        {
+            "disconnectnode",
+            RPCCategory::NETWORK,
+            "Disconnects from the specified peer node.",
+            {
+                {"address", RPCArg::Type::STR, RPCArg::Flags::OPTIONAL, "The node address"},
+                {"nodeid", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "The peer id"}
+            },
+            {RPCResult::Type::NONE, ""},
+            {"disconnectnode \"192.168.0.1:2210\""},
+            disconnectnode
+        },
+        {
+            "getaddednodeinfo",
+            RPCCategory::NETWORK,
+            "Returns information about the given added node.",
+            {},
+            {RPCResult::Type::ARR, "added node info"},
+            {"getaddednodeinfo"},
+            getaddednodeinfo
+        },
+        {
+            "getnettotals",
+            RPCCategory::NETWORK,
+            "Returns information about network traffic.",
+            {},
+            {RPCResult::Type::OBJ, "network totals"},
+            {"getnettotals"},
+            getnettotals
+        },
+        {
+            "setban",
+            RPCCategory::NETWORK,
+            "Add or remove a subnet from the banned list.",
+            {
+                {"subnet", RPCArg::Type::STR, RPCArg::Flags::NONE, "The IP/subnet"},
+                {"command", RPCArg::Type::STR, RPCArg::Flags::NONE, "add or remove"}
+            },
+            {RPCResult::Type::NONE, ""},
+            {"setban \"192.168.0.0/24\" \"add\""},
+            setban
+        },
+        {
+            "listbanned",
+            RPCCategory::NETWORK,
+            "List all banned subnets.",
+            {},
+            {RPCResult::Type::ARR, "banned list"},
+            {"listbanned"},
+            listbanned
+        },
+        {
+            "clearbanned",
+            RPCCategory::NETWORK,
+            "Clear all banned IPs.",
+            {},
+            {RPCResult::Type::NONE, ""},
+            {"clearbanned"},
+            clearbanned
+        },
+    };
+
+    server.RegisterCommands(std::move(commands));
+}
+
+} // namespace rpc

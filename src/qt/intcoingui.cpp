@@ -1,0 +1,490 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#include <qt/intcoingui.h>
+#include <qt/aboutdialog.h>
+#include <qt/addresstablemodel.h>
+#include <qt/guiconstants.h>
+#include <qt/guiutil.h>
+#include <qt/intcoinamount.h>
+#include <qt/overviewpage.h>
+#include <qt/platformstyle.h>
+#include <qt/receivepage.h>
+#include <qt/sendcoinspage.h>
+#include <qt/settingsdialog.h>
+#include <qt/transactiontablemodel.h>
+
+#include <QAction>
+#include <QActionGroup>
+#include <QApplication>
+#include <QCloseEvent>
+#include <QLabel>
+#include <QMenu>
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QProgressBar>
+#include <QSettings>
+#include <QStackedWidget>
+#include <QStatusBar>
+#include <QSystemTrayIcon>
+#include <QTableView>
+#include <QToolBar>
+#include <QVBoxLayout>
+
+namespace gui {
+
+INTcoinGUI::INTcoinGUI(QWidget* parent)
+    : QMainWindow(parent)
+{
+    SetupUI();
+    RestoreWindowGeometry();
+}
+
+INTcoinGUI::~INTcoinGUI()
+{
+    SaveWindowGeometry();
+}
+
+void INTcoinGUI::SetupUI()
+{
+    const PlatformStyle* style = PlatformStyle::Instance();
+
+    // Window properties
+    setWindowTitle(QString("%1").arg(APP_NAME));
+    setMinimumSize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
+    resize(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT);
+
+    // Apply stylesheet
+    setStyleSheet(style->GenerateStylesheet());
+
+    // Central stack widget
+    centralStack_ = new QStackedWidget(this);
+    setCentralWidget(centralStack_);
+
+    // Create UI components
+    CreatePages();
+    CreateMenuBar();
+    CreateToolBar();
+    CreateStatusBar();
+    CreateTrayIcon();
+
+    // Start on overview page
+    GotoOverviewPage();
+}
+
+void INTcoinGUI::CreatePages()
+{
+    // Overview page
+    overviewPage_ = new OverviewPage(this);
+    connect(overviewPage_, &OverviewPage::sendCoinsClicked, this, &INTcoinGUI::GotoSendCoinsPage);
+    connect(overviewPage_, &OverviewPage::receiveCoinsClicked, this, &INTcoinGUI::GotoReceivePage);
+    centralStack_->addWidget(overviewPage_);
+
+    // Send page
+    sendPage_ = new SendCoinsPage(this);
+    connect(sendPage_, &SendCoinsPage::cancelled, this, &INTcoinGUI::GotoOverviewPage);
+    centralStack_->addWidget(sendPage_);
+
+    // Receive page
+    receivePage_ = new ReceivePage(this);
+    centralStack_->addWidget(receivePage_);
+
+    // Transactions page (simple table view for now)
+    transactionsPage_ = new QWidget(this);
+    QVBoxLayout* txLayout = new QVBoxLayout(transactionsPage_);
+    QLabel* txTitle = new QLabel(tr("Transaction History"), transactionsPage_);
+    txTitle->setObjectName("titleLabel");
+    QFont titleFont = txTitle->font();
+    titleFont.setPointSize(fonts::SIZE_TITLE);
+    titleFont.setBold(true);
+    txTitle->setFont(titleFont);
+    txLayout->addWidget(txTitle);
+
+    QTableView* txTable = new QTableView(transactionsPage_);
+    SetupTableView(txTable);
+    txLayout->addWidget(txTable);
+    transactionsPage_->setProperty("txTable", QVariant::fromValue(static_cast<void*>(txTable)));
+
+    centralStack_->addWidget(transactionsPage_);
+}
+
+void INTcoinGUI::CreateMenuBar()
+{
+    // File menu
+    QMenu* fileMenu = menuBar()->addMenu(tr("&File"));
+
+    backupWalletAction_ = fileMenu->addAction(tr("&Backup Wallet..."));
+    connect(backupWalletAction_, &QAction::triggered, this, &INTcoinGUI::backupWallet);
+
+    fileMenu->addSeparator();
+
+    quitAction_ = fileMenu->addAction(tr("E&xit"));
+    quitAction_->setShortcut(QKeySequence::Quit);
+    connect(quitAction_, &QAction::triggered, qApp, &QApplication::quit);
+
+    // Settings menu
+    QMenu* settingsMenu = menuBar()->addMenu(tr("&Settings"));
+
+    encryptWalletAction_ = settingsMenu->addAction(tr("&Encrypt Wallet..."));
+    connect(encryptWalletAction_, &QAction::triggered, this, &INTcoinGUI::encryptWallet);
+
+    settingsMenu->addSeparator();
+
+    settingsAction_ = settingsMenu->addAction(tr("&Options..."));
+    settingsAction_->setShortcut(QKeySequence::Preferences);
+    connect(settingsAction_, &QAction::triggered, this, &INTcoinGUI::ShowSettingsDialog);
+
+    // Mining menu
+    QMenu* miningMenu = menuBar()->addMenu(tr("&Mining"));
+
+    miningAction_ = miningMenu->addAction(tr("&Start Mining"));
+    miningAction_->setCheckable(true);
+    connect(miningAction_, &QAction::triggered, this, &INTcoinGUI::ToggleMining);
+
+    // Window menu
+    QMenu* windowMenu = menuBar()->addMenu(tr("&Window"));
+
+    debugWindowAction_ = windowMenu->addAction(tr("&Debug Window"));
+    connect(debugWindowAction_, &QAction::triggered, this, &INTcoinGUI::ShowDebugWindow);
+
+    // Help menu
+    QMenu* helpMenu = menuBar()->addMenu(tr("&Help"));
+
+    aboutAction_ = helpMenu->addAction(tr("&About INTcoin Core"));
+    connect(aboutAction_, &QAction::triggered, this, &INTcoinGUI::ShowAboutDialog);
+
+    helpMenu->addAction(tr("About &Qt"), qApp, &QApplication::aboutQt);
+}
+
+void INTcoinGUI::CreateToolBar()
+{
+    QToolBar* toolbar = addToolBar(tr("Main"));
+    toolbar->setMovable(false);
+    toolbar->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+    toolbar->setIconSize(QSize(icons::SIZE_TOOLBAR, icons::SIZE_TOOLBAR));
+
+    // Navigation action group
+    QActionGroup* navGroup = new QActionGroup(this);
+
+    overviewAction_ = toolbar->addAction(tr("Overview"));
+    overviewAction_->setCheckable(true);
+    overviewAction_->setActionGroup(navGroup);
+    connect(overviewAction_, &QAction::triggered, this, &INTcoinGUI::GotoOverviewPage);
+
+    sendAction_ = toolbar->addAction(tr("Send"));
+    sendAction_->setCheckable(true);
+    sendAction_->setActionGroup(navGroup);
+    connect(sendAction_, &QAction::triggered, this, &INTcoinGUI::GotoSendCoinsPage);
+
+    receiveAction_ = toolbar->addAction(tr("Receive"));
+    receiveAction_->setCheckable(true);
+    receiveAction_->setActionGroup(navGroup);
+    connect(receiveAction_, &QAction::triggered, this, &INTcoinGUI::GotoReceivePage);
+
+    transactionsAction_ = toolbar->addAction(tr("Transactions"));
+    transactionsAction_->setCheckable(true);
+    transactionsAction_->setActionGroup(navGroup);
+    connect(transactionsAction_, &QAction::triggered, this, &INTcoinGUI::GotoTransactionsPage);
+
+    overviewAction_->setChecked(true);
+}
+
+void INTcoinGUI::CreateStatusBar()
+{
+    QStatusBar* status = statusBar();
+    status->setSizeGripEnabled(false);
+
+    // Connection count
+    connectionCountLabel_ = new QLabel(tr("0 connections"), this);
+    connectionCountLabel_->setToolTip(tr("Number of network connections"));
+    status->addWidget(connectionCountLabel_);
+
+    // Sync progress
+    syncProgressBar_ = new QProgressBar(this);
+    syncProgressBar_->setMaximumWidth(150);
+    syncProgressBar_->setMaximumHeight(18);
+    syncProgressBar_->setTextVisible(true);
+    syncProgressBar_->setValue(0);
+    status->addWidget(syncProgressBar_);
+
+    // Block count
+    blocksLabel_ = new QLabel(tr("Synchronizing..."), this);
+    status->addWidget(blocksLabel_);
+
+    // Mining status (right side)
+    miningLabel_ = new QLabel(this);
+    miningLabel_->setVisible(false);
+    status->addPermanentWidget(miningLabel_);
+}
+
+void INTcoinGUI::CreateTrayIcon()
+{
+    if (!QSystemTrayIcon::isSystemTrayAvailable()) {
+        return;
+    }
+
+    trayIcon_ = new QSystemTrayIcon(this);
+    trayIcon_->setToolTip(APP_NAME);
+
+    // Create tray menu
+    trayMenu_ = new QMenu(this);
+
+    QAction* showAction = trayMenu_->addAction(tr("Show/Hide"));
+    connect(showAction, &QAction::triggered, this, &INTcoinGUI::ToggleHideWindow);
+
+    trayMenu_->addSeparator();
+    trayMenu_->addAction(sendAction_);
+    trayMenu_->addAction(receiveAction_);
+    trayMenu_->addSeparator();
+    trayMenu_->addAction(settingsAction_);
+    trayMenu_->addSeparator();
+    trayMenu_->addAction(quitAction_);
+
+    trayIcon_->setContextMenu(trayMenu_);
+
+    connect(trayIcon_, &QSystemTrayIcon::activated,
+            this, &INTcoinGUI::OnTrayIconActivated);
+
+    if (settings_.showTrayIcon) {
+        trayIcon_->show();
+    }
+}
+
+void INTcoinGUI::SetModels(AddressTableModel* addressModel, TransactionTableModel* txModel)
+{
+    addressModel_ = addressModel;
+    txModel_ = txModel;
+
+    overviewPage_->SetTransactionModel(txModel);
+    sendPage_->SetAddressTableModel(addressModel);
+    receivePage_->SetAddressTableModel(addressModel);
+
+    // Set up transaction table
+    QTableView* txTable = transactionsPage_->property("txTable").value<QTableView*>();
+    if (txTable && txModel) {
+        txTable->setModel(txModel);
+    }
+}
+
+void INTcoinGUI::SetDisplayUnit(UnitDisplayType unit)
+{
+    displayUnit_ = unit;
+    overviewPage_->SetDisplayUnit(unit);
+    sendPage_->SetDisplayUnit(unit);
+    receivePage_->SetDisplayUnit(unit);
+
+    if (txModel_) {
+        txModel_->SetDisplayUnit(unit);
+    }
+
+    UpdateWindowTitle();
+}
+
+void INTcoinGUI::UpdateBalance(CAmount balance, CAmount unconfirmed, CAmount immature)
+{
+    currentBalance_ = balance;
+    overviewPage_->SetBalance(balance, unconfirmed, immature);
+    sendPage_->SetBalance(balance);
+    UpdateWindowTitle();
+}
+
+void INTcoinGUI::UpdateSyncProgress(int progress, int blocksRemaining)
+{
+    syncProgressBar_->setValue(progress);
+
+    if (progress >= 100) {
+        syncProgressBar_->setVisible(false);
+        blocksLabel_->setText(tr("Up to date"));
+    } else {
+        syncProgressBar_->setVisible(true);
+        blocksLabel_->setText(tr("%1 blocks remaining").arg(blocksRemaining));
+    }
+
+    overviewPage_->SetSyncProgress(progress, blocksRemaining);
+}
+
+void INTcoinGUI::UpdateNetworkInfo(int connections, int inbound, int outbound)
+{
+    if (connections == 0) {
+        connectionCountLabel_->setText(tr("No connections"));
+        connectionCountLabel_->setStyleSheet(QString("color: %1;").arg(colors::WARNING));
+    } else {
+        connectionCountLabel_->setText(tr("%1 connections").arg(connections));
+        connectionCountLabel_->setStyleSheet("");
+    }
+
+    overviewPage_->SetNetworkStatus(connections, inbound, outbound);
+}
+
+void INTcoinGUI::UpdateMiningStatus(bool mining, double hashRate, int blocksFound)
+{
+    isMining_ = mining;
+    miningAction_->setChecked(mining);
+
+    if (mining) {
+        miningAction_->setText(tr("&Stop Mining"));
+        miningLabel_->setText(tr("Mining: %1").arg(FormatHashRate(hashRate)));
+        miningLabel_->setVisible(true);
+    } else {
+        miningAction_->setText(tr("&Start Mining"));
+        miningLabel_->setVisible(false);
+    }
+
+    overviewPage_->SetMiningStatus(mining, hashRate, blocksFound);
+}
+
+void INTcoinGUI::ShowNotification(const QString& title, const QString& message)
+{
+    if (trayIcon_ && trayIcon_->isVisible()) {
+        trayIcon_->showMessage(title, message, QSystemTrayIcon::Information);
+    }
+}
+
+void INTcoinGUI::IncomingTransaction(const QString& txid, CAmount amount)
+{
+    QString msg = tr("Incoming transaction: %1")
+        .arg(INTcoinAmount::FormatWithUnit(amount, displayUnit_));
+    ShowNotification(tr("INTcoin"), msg);
+}
+
+void INTcoinGUI::closeEvent(QCloseEvent* event)
+{
+    if (settings_.minimizeOnClose && trayIcon_ && trayIcon_->isVisible()) {
+        hide();
+        event->ignore();
+    } else {
+        event->accept();
+    }
+}
+
+void INTcoinGUI::changeEvent(QEvent* event)
+{
+    if (event->type() == QEvent::WindowStateChange) {
+        if (isMinimized() && settings_.minimizeToTray && trayIcon_ && trayIcon_->isVisible()) {
+            hide();
+        }
+    }
+    QMainWindow::changeEvent(event);
+}
+
+void INTcoinGUI::GotoOverviewPage()
+{
+    centralStack_->setCurrentWidget(overviewPage_);
+    overviewAction_->setChecked(true);
+}
+
+void INTcoinGUI::GotoSendCoinsPage()
+{
+    centralStack_->setCurrentWidget(sendPage_);
+    sendAction_->setChecked(true);
+}
+
+void INTcoinGUI::GotoReceivePage()
+{
+    centralStack_->setCurrentWidget(receivePage_);
+    receiveAction_->setChecked(true);
+}
+
+void INTcoinGUI::GotoTransactionsPage()
+{
+    centralStack_->setCurrentWidget(transactionsPage_);
+    transactionsAction_->setChecked(true);
+}
+
+void INTcoinGUI::ShowAboutDialog()
+{
+    AboutDialog dialog(this);
+    dialog.exec();
+}
+
+void INTcoinGUI::ShowSettingsDialog()
+{
+    SettingsDialog dialog(this);
+    dialog.SetSettings(settings_);
+
+    connect(&dialog, &SettingsDialog::settingsChanged,
+            this, &INTcoinGUI::OnSettingsChanged);
+    connect(&dialog, &SettingsDialog::displayUnitChanged,
+            this, &INTcoinGUI::OnDisplayUnitChanged);
+
+    dialog.exec();
+}
+
+void INTcoinGUI::ShowDebugWindow()
+{
+    // Placeholder for debug/console window
+    ShowInfo(this, tr("Debug Window"),
+            tr("Debug window not implemented yet."));
+}
+
+void INTcoinGUI::OnTrayIconActivated(QSystemTrayIcon::ActivationReason reason)
+{
+    if (reason == QSystemTrayIcon::DoubleClick ||
+        reason == QSystemTrayIcon::Trigger) {
+        ToggleHideWindow();
+    }
+}
+
+void INTcoinGUI::OnSettingsChanged(const AppSettings& settings)
+{
+    ApplySettings(settings);
+    Q_EMIT settingsChanged(settings);
+}
+
+void INTcoinGUI::OnDisplayUnitChanged(UnitDisplayType unit)
+{
+    SetDisplayUnit(unit);
+}
+
+void INTcoinGUI::ToggleMining()
+{
+    Q_EMIT miningToggled(!isMining_);
+}
+
+void INTcoinGUI::ToggleHideWindow()
+{
+    if (isHidden()) {
+        show();
+        activateWindow();
+        raise();
+    } else {
+        hide();
+    }
+}
+
+void INTcoinGUI::ApplySettings(const AppSettings& settings)
+{
+    settings_ = settings;
+
+    // Apply tray icon setting
+    if (trayIcon_) {
+        trayIcon_->setVisible(settings.showTrayIcon);
+    }
+}
+
+void INTcoinGUI::UpdateWindowTitle()
+{
+    QString title = APP_NAME;
+    if (currentBalance_ > 0) {
+        title += QString(" - %1").arg(
+            INTcoinAmount::FormatWithUnit(currentBalance_, displayUnit_));
+    }
+    setWindowTitle(title);
+}
+
+void INTcoinGUI::SaveWindowGeometry()
+{
+    QSettings settings;
+    settings.setValue("MainWindow/geometry", saveGeometry());
+    settings.setValue("MainWindow/state", saveState());
+}
+
+void INTcoinGUI::RestoreWindowGeometry()
+{
+    QSettings settings;
+    restoreGeometry(settings.value("MainWindow/geometry").toByteArray());
+    restoreState(settings.value("MainWindow/state").toByteArray());
+}
+
+} // namespace gui

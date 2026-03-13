@@ -1,0 +1,319 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#ifndef INTCOIN_NET_PEER_H
+#define INTCOIN_NET_PEER_H
+
+#include <net/netaddress.h>
+#include <net/protocol.h>
+#include <net/transport.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <queue>
+#include <string>
+#include <vector>
+
+namespace net {
+
+/**
+ * Peer connection state.
+ */
+enum class PeerState {
+    DISCONNECTED,       // Not connected
+    CONNECTING,         // TCP connection in progress
+    CONNECTED,          // TCP connected, handshake pending
+    HANDSHAKING,        // Protocol handshake in progress
+    READY,              // Fully connected and ready
+    DISCONNECTING,      // Disconnect in progress
+};
+
+/**
+ * Peer connection direction.
+ */
+enum class ConnectionDirection {
+    INBOUND,            // Peer connected to us
+    OUTBOUND,           // We connected to peer
+};
+
+/**
+ * Reason for disconnection.
+ */
+enum class DisconnectReason {
+    NONE,
+    REQUESTED,          // We requested disconnect
+    PEER_REQUESTED,     // Peer requested disconnect
+    TIMEOUT,            // Connection timed out
+    PROTOCOL_ERROR,     // Protocol violation
+    HANDSHAKE_FAILED,   // Handshake failed
+    MISBEHAVING,        // Peer misbehaved
+    DUPLICATE,          // Duplicate connection
+    TOO_MANY_CONNECTIONS,
+    BANNED,
+    SOCKET_ERROR,
+};
+
+/**
+ * Statistics for a peer connection.
+ */
+struct PeerStats {
+    // Bytes transferred
+    uint64_t nBytesSent{0};
+    uint64_t nBytesRecv{0};
+
+    // Messages transferred
+    uint64_t nMessagesSent{0};
+    uint64_t nMessagesRecv{0};
+
+    // Timing
+    int64_t nConnectTime{0};        // Unix timestamp of connection
+    int64_t nLastSend{0};           // Unix timestamp of last send
+    int64_t nLastRecv{0};           // Unix timestamp of last receive
+    int64_t nLastPing{0};           // Unix timestamp of last ping sent
+    int64_t nLastPong{0};           // Unix timestamp of last pong received
+
+    // Ping/latency
+    int64_t nPingTime{0};           // Last measured ping time (microseconds)
+    int64_t nMinPingTime{0};        // Minimum observed ping time
+    uint64_t nPingNonce{0};         // Nonce for current outstanding ping
+
+    // Version info
+    int32_t nVersion{0};            // Peer's protocol version
+    uint64_t nServices{0};          // Peer's service flags
+    std::string strSubVer;          // Peer's user agent
+    int32_t nStartingHeight{0};     // Peer's best known height at connect
+    bool fRelay{true};              // Whether peer relays transactions
+};
+
+/**
+ * Unique peer identifier.
+ */
+using PeerId = int64_t;
+
+/**
+ * Represents a connection to a peer.
+ *
+ * Thread Safety: Methods are thread-safe unless otherwise noted.
+ */
+class Peer {
+public:
+    /**
+     * Create a peer connection.
+     *
+     * @param id  Unique peer identifier
+     * @param addr  Peer address
+     * @param direction  Connection direction
+     * @param transport  Transport layer for this connection
+     */
+    Peer(PeerId id, const CAddress& addr, ConnectionDirection direction,
+         std::unique_ptr<ITransport> transport);
+
+    ~Peer();
+
+    // Non-copyable
+    Peer(const Peer&) = delete;
+    Peer& operator=(const Peer&) = delete;
+
+    // Movable
+    Peer(Peer&& other) noexcept;
+    Peer& operator=(Peer&& other) noexcept;
+
+    // Identification
+    PeerId GetId() const { return m_id; }
+    const CAddress& GetAddress() const { return m_addr; }
+    ConnectionDirection GetDirection() const { return m_direction; }
+    bool IsInbound() const { return m_direction == ConnectionDirection::INBOUND; }
+    bool IsOutbound() const { return m_direction == ConnectionDirection::OUTBOUND; }
+
+    // State
+    PeerState GetState() const;
+    void SetState(PeerState state);
+    bool IsConnected() const;
+    bool IsReady() const;
+
+    // Disconnect
+    void RequestDisconnect(DisconnectReason reason);
+    bool ShouldDisconnect() const;
+    DisconnectReason GetDisconnectReason() const;
+
+    // Transport
+    ITransport& GetTransport() { return *m_transport; }
+    const ITransport& GetTransport() const { return *m_transport; }
+    TransportVersion GetTransportVersion() const { return m_transport->Version(); }
+
+    // Statistics
+    const PeerStats& GetStats() const { return m_stats; }
+    PeerStats& GetStats() { return m_stats; }
+
+    // Timing
+    void UpdateLastSend();
+    void UpdateLastRecv();
+    int64_t GetLastSend() const { return m_stats.nLastSend; }
+    int64_t GetLastRecv() const { return m_stats.nLastRecv; }
+    int64_t GetConnectTime() const { return m_stats.nConnectTime; }
+
+    // Message queue
+    void QueueMessage(CNetMessage msg);
+    bool HasMessagesToSend() const;
+    std::optional<CNetMessage> GetNextMessage();
+    size_t GetSendQueueSize() const;
+
+    // Receive buffer
+    void AppendRecvData(const uint8_t* data, size_t len);
+    std::vector<uint8_t>& GetRecvBuffer() { return m_recvBuffer; }
+    void ConsumeRecvData(size_t len);
+
+    // Version info (from VERSION message)
+    void SetVersionInfo(int32_t version, uint64_t services,
+                        const std::string& subVer, int32_t height, bool relay);
+    bool HasVersionInfo() const { return m_stats.nVersion > 0; }
+
+    // Ping management
+    void SendPing(uint64_t nonce);
+    bool HasOutstandingPing() const { return m_stats.nPingNonce != 0; }
+    bool ProcessPong(uint64_t nonce);
+    int64_t GetPingTime() const { return m_stats.nPingTime; }
+    int64_t GetMinPingTime() const { return m_stats.nMinPingTime; }
+
+    // Service flags
+    bool HasService(ServiceFlags flag) const {
+        return (m_stats.nServices & flag) == flag;
+    }
+    bool SupportsPostQuantum() const { return HasService(NODE_PQ); }
+
+    // String representation
+    std::string ToString() const;
+
+private:
+    PeerId m_id;
+    CAddress m_addr;
+    ConnectionDirection m_direction;
+
+    std::atomic<PeerState> m_state{PeerState::DISCONNECTED};
+    std::atomic<DisconnectReason> m_disconnectReason{DisconnectReason::NONE};
+
+    std::unique_ptr<ITransport> m_transport;
+
+    PeerStats m_stats;
+
+    // Send queue (protected by mutex)
+    mutable std::mutex m_sendMutex;
+    std::queue<CNetMessage> m_sendQueue;
+
+    // Receive buffer (not thread-safe, caller must synchronize)
+    std::vector<uint8_t> m_recvBuffer;
+};
+
+/**
+ * Peer manager - tracks all connected peers.
+ *
+ * Thread Safety: All methods are thread-safe.
+ */
+class PeerManager {
+public:
+    PeerManager() = default;
+    ~PeerManager() = default;
+
+    // Non-copyable
+    PeerManager(const PeerManager&) = delete;
+    PeerManager& operator=(const PeerManager&) = delete;
+
+    /**
+     * Generate a new unique peer ID.
+     */
+    PeerId GeneratePeerId();
+
+    /**
+     * Add a peer.
+     *
+     * @param peer  Peer to add (takes ownership)
+     * @return true if added, false if duplicate ID
+     */
+    bool AddPeer(std::unique_ptr<Peer> peer);
+
+    /**
+     * Remove a peer by ID.
+     *
+     * @param id  Peer ID
+     * @return The removed peer, or nullptr if not found
+     */
+    std::unique_ptr<Peer> RemovePeer(PeerId id);
+
+    /**
+     * Get a peer by ID.
+     *
+     * @param id  Peer ID
+     * @return Pointer to peer, or nullptr if not found
+     */
+    Peer* GetPeer(PeerId id);
+    const Peer* GetPeer(PeerId id) const;
+
+    /**
+     * Get a peer by address.
+     */
+    Peer* GetPeerByAddress(const CService& addr);
+
+    /**
+     * Check if we're connected to an address.
+     */
+    bool IsConnected(const CService& addr) const;
+
+    /**
+     * Get all peer IDs.
+     */
+    std::vector<PeerId> GetPeerIds() const;
+
+    /**
+     * Get peer count.
+     */
+    size_t GetPeerCount() const;
+    size_t GetInboundCount() const;
+    size_t GetOutboundCount() const;
+
+    /**
+     * Iterate over all peers.
+     *
+     * @param func  Function to call for each peer (returns false to stop iteration)
+     */
+    void ForEachPeer(std::function<bool(Peer&)> func);
+    void ForEachPeer(std::function<bool(const Peer&)> func) const;
+
+    /**
+     * Get peers needing service (messages to send, etc.).
+     */
+    std::vector<PeerId> GetPeersWithPendingMessages() const;
+
+    /**
+     * Disconnect all peers.
+     */
+    void DisconnectAll(DisconnectReason reason);
+
+private:
+    mutable std::mutex m_mutex;
+    std::map<PeerId, std::unique_ptr<Peer>> m_peers;
+    std::atomic<PeerId> m_nextId{1};
+};
+
+/**
+ * Get current Unix timestamp in seconds.
+ */
+int64_t GetTime();
+
+/**
+ * Get current timestamp in microseconds.
+ */
+int64_t GetTimeMicros();
+
+/**
+ * Generate a random nonce for ping/pong.
+ */
+uint64_t GetRandNonce();
+
+} // namespace net
+
+#endif // INTCOIN_NET_PEER_H
