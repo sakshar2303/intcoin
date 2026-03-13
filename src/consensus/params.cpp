@@ -26,8 +26,8 @@ Params MainnetParams() {
     params.fPowNoRetargeting = false;
 
     // Block rewards
-    params.nInitialSubsidy = 50 * COIN;  // 50 INT per block
-    params.nSubsidyHalvingInterval = 210000;  // ~1 year at 2 min blocks
+    params.nInitialSubsidy = 105113636LL * COIN;  // 105,113,636 INT per block
+    params.nSubsidyHalvingInterval = 1051200;  // ~4 years at 2 min blocks
 
     // Block size limits
     params.nMaxBlockSize = 4000000;  // 4 MB (larger for PQ signatures)
@@ -60,8 +60,8 @@ Params TestnetParams() {
     params.fPowAllowMinDifficultyBlocks = true;  // Allow min difficulty
     params.fPowNoRetargeting = false;
 
-    params.nInitialSubsidy = 50 * COIN;
-    params.nSubsidyHalvingInterval = 210000;
+    params.nInitialSubsidy = 105113636LL * COIN;  // Same as mainnet
+    params.nSubsidyHalvingInterval = 1051200;
 
     params.nMaxBlockSize = 4000000;
     params.nMaxBlockWeight = 16000000;
@@ -89,7 +89,7 @@ Params RegtestParams() {
     params.fPowAllowMinDifficultyBlocks = true;
     params.fPowNoRetargeting = true;  // No retargeting for regtest
 
-    params.nInitialSubsidy = 50 * COIN;
+    params.nInitialSubsidy = 105113636LL * COIN;  // Same as mainnet
     params.nSubsidyHalvingInterval = 150;  // Fast halving for testing
 
     params.nMaxBlockSize = 4000000;
@@ -118,8 +118,8 @@ Params SignetParams() {
     params.fPowAllowMinDifficultyBlocks = false;
     params.fPowNoRetargeting = false;
 
-    params.nInitialSubsidy = 50 * COIN;
-    params.nSubsidyHalvingInterval = 210000;
+    params.nInitialSubsidy = 105113636LL * COIN;  // Same as mainnet
+    params.nSubsidyHalvingInterval = 1051200;
 
     params.nMaxBlockSize = 4000000;
     params.nMaxBlockWeight = 16000000;

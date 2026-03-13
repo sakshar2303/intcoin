@@ -94,8 +94,8 @@ BOOST_AUTO_TEST_CASE(mainnet_params) {
     BOOST_CHECK_EQUAL(params.nDigishieldMaxAdjustUp, 16);
 
     // Check block rewards
-    BOOST_CHECK_EQUAL(params.nInitialSubsidy, 50 * COIN);
-    BOOST_CHECK_EQUAL(params.nSubsidyHalvingInterval, 210000);
+    BOOST_CHECK_EQUAL(params.nInitialSubsidy, 105113636LL * COIN);
+    BOOST_CHECK_EQUAL(params.nSubsidyHalvingInterval, 1051200);
 
     // Check block limits
     BOOST_CHECK_EQUAL(params.nMaxBlockSize, 4000000u);
@@ -139,23 +139,26 @@ BOOST_AUTO_TEST_CASE(regtest_params) {
 BOOST_AUTO_TEST_CASE(subsidy_halving) {
     auto params = Consensus::MainnetParams();
 
-    // Initial subsidy
-    BOOST_CHECK_EQUAL(params.GetBlockSubsidy(0), 50 * COIN);
-    BOOST_CHECK_EQUAL(params.GetBlockSubsidy(1), 50 * COIN);
-    BOOST_CHECK_EQUAL(params.GetBlockSubsidy(209999), 50 * COIN);
+    // Initial subsidy: 105,113,636 INT
+    BOOST_CHECK_EQUAL(params.GetBlockSubsidy(0), 105113636LL * COIN);
+    BOOST_CHECK_EQUAL(params.GetBlockSubsidy(1), 105113636LL * COIN);
+    BOOST_CHECK_EQUAL(params.GetBlockSubsidy(1051199), 105113636LL * COIN);
 
-    // First halving
-    BOOST_CHECK_EQUAL(params.GetBlockSubsidy(210000), 25 * COIN);
-    BOOST_CHECK_EQUAL(params.GetBlockSubsidy(419999), 25 * COIN);
+    // First halving at block 1,051,200
+    // 105113636 * COIN >> 1 = 525,568,180,000 base units
+    BOOST_CHECK_EQUAL(params.GetBlockSubsidy(1051200), (105113636LL * COIN) >> 1);
+    BOOST_CHECK_EQUAL(params.GetBlockSubsidy(2102399), (105113636LL * COIN) >> 1);
 
-    // Second halving
-    BOOST_CHECK_EQUAL(params.GetBlockSubsidy(420000), 125000);  // 12.5 INT
+    // Second halving at block 2,102,400
+    // 105113636 * COIN >> 2 = 262,784,090,000 base units
+    BOOST_CHECK_EQUAL(params.GetBlockSubsidy(2102400), (105113636LL * COIN) >> 2);
 
-    // Third halving
-    BOOST_CHECK_EQUAL(params.GetBlockSubsidy(630000), 62500);   // 6.25 INT
+    // Third halving at block 3,153,600
+    // 105113636 * COIN >> 3 = 131,392,045,000 base units
+    BOOST_CHECK_EQUAL(params.GetBlockSubsidy(3153600), (105113636LL * COIN) >> 3);
 
     // Eventually reaches zero
-    BOOST_CHECK_EQUAL(params.GetBlockSubsidy(64 * 210000), 0);
+    BOOST_CHECK_EQUAL(params.GetBlockSubsidy(64 * 1051200), 0);
 }
 
 BOOST_AUTO_TEST_CASE(difficulty_interval) {
@@ -432,9 +435,9 @@ BOOST_AUTO_TEST_CASE(block_time_check) {
 BOOST_AUTO_TEST_CASE(block_subsidy) {
     auto params = Consensus::MainnetParams();
 
-    BOOST_CHECK_EQUAL(GetBlockSubsidy(0, params), 50 * COIN);
-    BOOST_CHECK_EQUAL(GetBlockSubsidy(210000, params), 25 * COIN);
-    BOOST_CHECK_EQUAL(GetBlockSubsidy(420000, params), 125000);
+    BOOST_CHECK_EQUAL(GetBlockSubsidy(0, params), 105113636LL * COIN);
+    BOOST_CHECK_EQUAL(GetBlockSubsidy(1051200, params), (105113636LL * COIN) >> 1);
+    BOOST_CHECK_EQUAL(GetBlockSubsidy(2102400, params), (105113636LL * COIN) >> 2);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
@@ -786,10 +789,11 @@ BOOST_AUTO_TEST_CASE(coinbase_value_check) {
     auto params = Consensus::MainnetParams();
     int nHeight = 0;
 
-    // Create coinbase with correct value
+    // Create coinbase with correct value (105,113,636 INT)
+    CAmount subsidy = params.GetBlockSubsidy(nHeight);
     CMutableTransaction coinbaseTx;
     coinbaseTx.vin.emplace_back(COutPoint(), CScript() << std::vector<uint8_t>(4, 0));
-    coinbaseTx.vout.emplace_back(50 * COIN, CScript());
+    coinbaseTx.vout.emplace_back(subsidy, CScript());
 
     CBlock block;
     block.vtx.push_back(MakeTransactionRef(ToTx(coinbaseTx)));
@@ -801,7 +805,7 @@ BOOST_AUTO_TEST_CASE(coinbase_value_check) {
     BOOST_CHECK(CheckCoinbaseValue(block, 1 * COIN, params, nHeight));
 
     // Over subsidy without fees should be invalid
-    coinbaseTx.vout[0].nValue = 51 * COIN;
+    coinbaseTx.vout[0].nValue = subsidy + 1 * COIN;
     CBlock block2;
     block2.vtx.push_back(MakeTransactionRef(ToTx(coinbaseTx)));
     BOOST_CHECK(!CheckCoinbaseValue(block2, 0, params, nHeight));
