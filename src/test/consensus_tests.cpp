@@ -78,6 +78,56 @@ BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE(consensus_params_tests)
 
+BOOST_AUTO_TEST_CASE(genesis_block) {
+    auto params = Consensus::MainnetParams();
+
+    // Verify genesis block hash
+    BOOST_CHECK_EQUAL(params.hashGenesisBlock.ToString(),
+                      "d47c30248e91c62c06eec2a698c1a2da0929d473189a88a5fea95cf5f7c60d58");
+
+    // Verify genesis block merkle root
+    BOOST_CHECK_EQUAL(params.genesisBlock.hashMerkleRoot.ToString(),
+                      "19277e91cd237dd15285d3c7eaaf546a178b7c5cb6698334454d9662748529a4");
+
+    // Verify genesis block header fields
+    BOOST_CHECK_EQUAL(params.genesisBlock.nVersion, 1);
+    BOOST_CHECK_EQUAL(params.genesisBlock.nTime, 1769299200u);  // Jan 25, 2026
+    BOOST_CHECK_EQUAL(params.genesisBlock.nBits, 0x1f007fffu);
+    BOOST_CHECK_EQUAL(params.genesisBlock.nNonce, 122280u);
+    BOOST_CHECK(params.genesisBlock.hashPrevBlock.IsNull());
+
+    // Verify genesis has exactly one transaction (coinbase)
+    BOOST_CHECK_EQUAL(params.genesisBlock.vtx.size(), 1u);
+
+    // Verify coinbase is provably unspendable (OP_RETURN)
+    const auto& coinbase = params.genesisBlock.vtx[0];
+    BOOST_CHECK_EQUAL(coinbase->vout.size(), 1u);
+    BOOST_CHECK_EQUAL(coinbase->vout[0].nValue, 105113636LL * COIN);
+    BOOST_CHECK(coinbase->vout[0].scriptPubKey.size() == 1);
+    BOOST_CHECK(coinbase->vout[0].scriptPubKey[0] == OP_RETURN);
+
+    // Verify computed hash matches stored hash
+    BOOST_CHECK_EQUAL(params.genesisBlock.GetHash(), params.hashGenesisBlock);
+}
+
+BOOST_AUTO_TEST_CASE(genesis_all_networks) {
+    auto mainnet = Consensus::MainnetParams();
+    auto testnet = Consensus::TestnetParams();
+    auto signet = Consensus::SignetParams();
+    auto regtest = Consensus::RegtestParams();
+
+    // Mainnet, testnet, and signet use the same genesis
+    BOOST_CHECK_EQUAL(mainnet.hashGenesisBlock, testnet.hashGenesisBlock);
+    BOOST_CHECK_EQUAL(mainnet.hashGenesisBlock, signet.hashGenesisBlock);
+
+    // Regtest uses different genesis (easier difficulty)
+    BOOST_CHECK(mainnet.hashGenesisBlock != regtest.hashGenesisBlock);
+
+    // Regtest genesis should have minimal difficulty
+    BOOST_CHECK_EQUAL(regtest.genesisBlock.nBits, 0x207fffffu);
+    BOOST_CHECK_EQUAL(regtest.genesisBlock.nNonce, 0u);
+}
+
 BOOST_AUTO_TEST_CASE(mainnet_params) {
     auto params = Consensus::MainnetParams();
 

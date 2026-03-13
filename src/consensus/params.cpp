@@ -4,13 +4,71 @@
 
 #include <consensus/params.h>
 
+#include <primitives/block.h>
+#include <primitives/transaction.h>
+#include <script/interpreter.h>
+#include <script/script.h>
+
+#include <cstring>
+
 namespace Consensus {
+
+/**
+ * Create genesis block coinbase transaction.
+ */
+static CBlock CreateGenesisBlock(const char* pszTimestamp, const CScript& genesisOutputScript,
+                                  uint32_t nTime, uint32_t nNonce, uint32_t nBits,
+                                  int32_t nVersion, const CAmount& genesisReward)
+{
+    CMutableTransaction txNew;
+    txNew.nVersion = 1;
+    txNew.vin.resize(1);
+    txNew.vout.resize(1);
+    txNew.vin[0].scriptSig = CScript() << 486604799 << CScriptNum(4).getvch()
+        << std::vector<uint8_t>((const uint8_t*)pszTimestamp,
+                                (const uint8_t*)pszTimestamp + strlen(pszTimestamp));
+    txNew.vout[0].nValue = genesisReward;
+    txNew.vout[0].scriptPubKey = genesisOutputScript;
+
+    CBlock genesis;
+    genesis.nTime = nTime;
+    genesis.nBits = nBits;
+    genesis.nNonce = nNonce;
+    genesis.nVersion = nVersion;
+    genesis.vtx.push_back(MakeTransactionRef(std::move(txNew)));
+    genesis.hashPrevBlock.SetNull();
+    genesis.hashMerkleRoot = BlockMerkleRoot(genesis);
+    return genesis;
+}
+
+/**
+ * Build the genesis block for INTcoin.
+ *
+ * INTcoin Genesis Block:
+ * - Timestamp: January 25, 2026 00:00:00 UTC (1769299200)
+ * - Message: "The Times 25/Jan/2026 UK jobless rate to hit 11-year high"
+ * - Initial reward: 105,113,636 INT (provably unspendable via OP_RETURN)
+ * - nBits: 0x1f007fff
+ * - nNonce: 122280
+ *
+ * Block Hash: d47c30248e91c62c06eec2a698c1a2da0929d473189a88a5fea95cf5f7c60d58
+ * Merkle Root: 19277e91cd237dd15285d3c7eaaf546a178b7c5cb6698334454d9662748529a4
+ */
+static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits,
+                                  int32_t nVersion, const CAmount& genesisReward)
+{
+    const char* pszTimestamp = "The Times 25/Jan/2026 UK jobless rate to hit 11-year high";
+    // Genesis coinbase is provably unspendable (OP_RETURN)
+    const CScript genesisOutputScript = CScript() << OP_RETURN;
+    return CreateGenesisBlock(pszTimestamp, genesisOutputScript, nTime, nNonce, nBits, nVersion, genesisReward);
+}
 
 Params MainnetParams() {
     Params params;
 
-    // Genesis block hash (from genesis block mining)
-    params.hashGenesisBlock = uint256("d47c30248e91c62c06eec2a698c1a2da0929d473189a88a5fea95cf5f7c60d58");
+    // Genesis block
+    params.genesisBlock = CreateGenesisBlock(1769299200, 122280, 0x1f007fff, 1, 105113636LL * COIN);
+    params.hashGenesisBlock = params.genesisBlock.GetHash();
 
     // Proof of Work - RandomX with Digishield
     // powLimit: 00ffffffffffffff... (difficulty 1)
@@ -46,8 +104,9 @@ Params MainnetParams() {
 Params TestnetParams() {
     Params params;
 
-    // Testnet genesis (different from mainnet)
-    params.hashGenesisBlock = uint256("0000000000000000000000000000000000000000000000000000000000000001");
+    // Testnet uses same genesis as mainnet
+    params.genesisBlock = CreateGenesisBlock(1769299200, 122280, 0x1f007fff, 1, 105113636LL * COIN);
+    params.hashGenesisBlock = params.genesisBlock.GetHash();
 
     // Easier PoW for testnet
     params.powLimit = uint256("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
@@ -76,7 +135,9 @@ Params TestnetParams() {
 Params RegtestParams() {
     Params params;
 
-    params.hashGenesisBlock = uint256("0000000000000000000000000000000000000000000000000000000000000002");
+    // Regtest uses minimal difficulty genesis (nNonce=0, nBits=0x207fffff)
+    params.genesisBlock = CreateGenesisBlock(1769299200, 0, 0x207fffff, 1, 105113636LL * COIN);
+    params.hashGenesisBlock = params.genesisBlock.GetHash();
 
     // Very easy for regtest
     params.powLimit = uint256("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
@@ -105,7 +166,9 @@ Params RegtestParams() {
 Params SignetParams() {
     Params params;
 
-    params.hashGenesisBlock = uint256("0000000000000000000000000000000000000000000000000000000000000003");
+    // Signet uses same genesis as mainnet
+    params.genesisBlock = CreateGenesisBlock(1769299200, 122280, 0x1f007fff, 1, 105113636LL * COIN);
+    params.hashGenesisBlock = params.genesisBlock.GetHash();
 
     // Same as testnet difficulty
     params.powLimit = uint256("00000377ae000000000000000000000000000000000000000000000000000000");

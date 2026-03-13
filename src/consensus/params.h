@@ -6,6 +6,7 @@
 #define INTCOIN_CONSENSUS_PARAMS_H
 
 #include <consensus/amount.h>
+#include <primitives/block.h>
 #include <primitives/uint256.h>
 
 #include <cstdint>
@@ -22,6 +23,9 @@ struct Params {
     // =========================================================================
     // Genesis Block
     // =========================================================================
+
+    /** The genesis block */
+    CBlock genesisBlock;
 
     /** Hash of the genesis block */
     uint256 hashGenesisBlock;
