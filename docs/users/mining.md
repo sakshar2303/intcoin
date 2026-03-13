@@ -96,10 +96,10 @@ Total hashrate = per-thread rate × thread count
 
 | Block Height | Reward |
 |--------------|--------|
-| 0 - 210,000 | 50 INT |
-| 210,001 - 420,000 | 25 INT |
-| 420,001 - 630,000 | 12.5 INT |
-| ... | (halves every 210,000 blocks) |
+| 0 - 1,051,199 | 105,113,636 INT |
+| 1,051,200 - 2,102,399 | 52,556,818 INT |
+| 2,102,400 - 3,153,599 | 26,278,409 INT |
+| ... | (halves every 1,051,200 blocks) |
 
 Block time target: 2 minutes (120 seconds)
 

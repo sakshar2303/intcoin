@@ -39,9 +39,9 @@ INTcoin is a post-quantum cryptocurrency using:
 | Parameter | Value |
 |-----------|-------|
 | Block Time | 2 minutes |
-| Initial Reward | 50 INT |
-| Halving Interval | 210,000 blocks |
-| Max Supply | 221 billion INT |
+| Initial Reward | 105,113,636 INT |
+| Halving Interval | 1,051,200 blocks (~4 years) |
+| Max Supply | 221 trillion INT |
 | Address Prefix | `int1q` (mainnet) |
 | P2P Port | 2210 |
 | RPC Port | 2211 |

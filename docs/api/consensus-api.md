@@ -67,8 +67,8 @@ Holds all consensus rules for a network.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `nInitialSubsidy` | `CAmount` | Initial block reward (50 INT) |
-| `nSubsidyHalvingInterval` | `int` | Blocks between halvings (210,000) |
+| `nInitialSubsidy` | `CAmount` | Initial block reward (105,113,636 INT) |
+| `nSubsidyHalvingInterval` | `int` | Blocks between halvings (1,051,200) |
 | `nCoinbaseMaturity` | `int` | Blocks before coinbase is spendable (100) |
 
 #### Block Size Limits
@@ -431,8 +431,8 @@ if (mining::GetPoW().Mine(header)) {
 
 auto params = Consensus::MainnetParams();
 
-CAmount subsidy0 = params.GetBlockSubsidy(0);       // 50 INT
-CAmount subsidy210k = params.GetBlockSubsidy(210000); // 25 INT (first halving)
+CAmount subsidy0 = params.GetBlockSubsidy(0);         // 105,113,636 INT
+CAmount subsidy1m = params.GetBlockSubsidy(1051200);  // 52,556,818 INT (first halving)
 ```
 
 ---
