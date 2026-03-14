@@ -37,6 +37,15 @@ echo ""
 echo "Configuring CMake for Windows cross-compilation..."
 echo ""
 
+# Detect available build system
+if command -v ninja &> /dev/null; then
+    GENERATOR="-GNinja"
+    BUILD_CMD="ninja -j$NPROC"
+else
+    GENERATOR="-G\"Unix Makefiles\""
+    BUILD_CMD="make -j$NPROC"
+fi
+
 # CMake cross-compilation
 cmake "$SRC_DIR" \
     -DCMAKE_TOOLCHAIN_FILE="$SRC_DIR/cmake/toolchains/mingw64.cmake" \
@@ -46,13 +55,13 @@ cmake "$SRC_DIR" \
     -DBUILD_TESTS=OFF \
     -DBUILD_WALLET_QT=OFF \
     -DUSE_MARCH_NATIVE=OFF \
-    -GNinja
+    -G "Unix Makefiles"
 
 echo ""
 echo "Building with $NPROC parallel jobs..."
 echo ""
 
-cmake --build . --config Release -j"$NPROC"
+make -j"$NPROC"
 
 echo ""
 echo "Packaging Windows binaries..."
