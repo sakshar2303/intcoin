@@ -83,7 +83,7 @@ QString FormatTimeOffset(int64_t offsetSecs)
 
 QDateTime UnixTimestampToDateTime(int64_t timestamp)
 {
-    return QDateTime::fromSecsSinceEpoch(timestamp, QTimeZone::UTC);
+    return QDateTime::fromSecsSinceEpoch(timestamp, Qt::UTC);
 }
 
 QString FormatBytes(uint64_t bytes)
