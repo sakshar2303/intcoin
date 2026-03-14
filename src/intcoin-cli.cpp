@@ -241,7 +241,7 @@ std::string buildRequest(const std::string& method, const std::vector<std::strin
                 if (param.find('.') != std::string::npos) {
                     paramsArray.push_back(rpc::JSONValue(std::stod(param)));
                 } else {
-                    paramsArray.push_back(rpc::JSONValue(std::stoll(param)));
+                    paramsArray.push_back(rpc::JSONValue(static_cast<int64_t>(std::stoll(param))));
                 }
             } catch (...) {
                 // Use as string
