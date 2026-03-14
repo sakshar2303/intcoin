@@ -33,6 +33,7 @@ target_link_libraries(intcoin_storage
         intcoin_primitives
         intcoin_crypto
         intcoin_consensus
+        intcoin_pow
         intcoin_util
 )
 
