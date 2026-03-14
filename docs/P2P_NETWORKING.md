@@ -200,7 +200,118 @@ Network groups:
 
 ## Protocol Messages
 
-### Handshake
+### VERSION/VERACK Handshake
+
+The VERSION/VERACK handshake is a dual-acknowledgment protocol that establishes peer connections. Both peers must exchange VERSION and VERACK messages before normal message processing begins.
+
+#### Handshake Flow
+
+```
+Peer A (Initiator)                    Peer B (Responder)
+    |                                      |
+    |  TCP connection established          |
+    |                                      |
+    |----------- VERSION ----------------->|
+    |                                      |
+    |<---------- VERSION ------------------|
+    |<---------- VERACK --------------------|
+    |                                      |
+    |----------- VERACK ------------------>|
+    |                                      |
+    |     Handshake Complete - READY       |
+```
+
+#### VERSION Message Fields
+
+| Field | Size | Description |
+|-------|------|-------------|
+| nVersion | 4 bytes | Protocol version (currently 70016) |
+| nServices | 8 bytes | Service flags (NODE_NETWORK, NODE_PQ) |
+| nTime | 8 bytes | Unix timestamp |
+| addrTo | 26 bytes | Recipient's address |
+| addrFrom | 26 bytes | Sender's address |
+| nNonce | 8 bytes | Random nonce (for self-connection detection) |
+| strSubVer | var | User agent string |
+| nStartingHeight | 4 bytes | Sender's best block height |
+| fRelay | 1 byte | Transaction relay flag |
+
+#### Handshake State Machine
+
+Each peer tracks handshake progress with atomic flags:
+
+```cpp
+struct HandshakeState {
+    std::atomic<bool> versionSent{false};
+    std::atomic<bool> verackSent{false};
+    std::atomic<bool> versionReceived{false};
+    std::atomic<bool> verackReceived{false};
+    std::atomic<int64_t> handshakeStartTime{0};
+};
+
+// Handshake is complete when all four flags are true
+bool IsComplete() const {
+    return versionSent && verackSent && versionReceived && verackReceived;
+}
+```
+
+#### Peer States
+
+| State | Description |
+|-------|-------------|
+| DISCONNECTED | No connection |
+| CONNECTING | TCP connection in progress |
+| CONNECTED | TCP established, handshake pending |
+| HANDSHAKING | VERSION/VERACK exchange in progress |
+| READY | Handshake complete, normal operation |
+| DISCONNECTING | Disconnect in progress |
+
+#### Protocol Validation
+
+During VERSION processing:
+
+1. **Protocol version check**: Reject if `nVersion < MIN_PEER_PROTO_VERSION` (70015)
+2. **Self-connection detection**: Reject if `nNonce == ourNonce`
+3. **Service validation**: Require `NODE_NETWORK` flag
+4. **Duplicate detection**: Reject duplicate VERSION messages
+
+During VERACK processing:
+
+1. **State validation**: Reject if we haven't sent VERSION yet
+2. **Duplicate detection**: Reject duplicate VERACK messages
+3. **State transition**: Move to READY if handshake now complete
+
+#### Timeouts
+
+| Timeout | Duration | Action |
+|---------|----------|--------|
+| Handshake | 60 seconds | Disconnect if handshake incomplete |
+| No data | 90 seconds | Disconnect if no messages received |
+
+#### Pre-Handshake Message Rejection
+
+Messages other than VERSION and VERACK are rejected until handshake completes:
+
+```cpp
+// In ProcessMessage:
+if (!peer->IsHandshakeComplete()) {
+    if (command != "version" && command != "verack") {
+        Misbehaving(peerId, 10);
+        return false;
+    }
+}
+```
+
+#### Service Flags
+
+| Flag | Value | Description |
+|------|-------|-------------|
+| NODE_NETWORK | 1 | Full node (required) |
+| NODE_BLOOM | 4 | Bloom filter support |
+| NODE_WITNESS | 8 | Witness data support |
+| NODE_CF | 64 | Compact filters support |
+| NODE_PQ | 256 | Post-quantum transport support |
+
+#### Handshake Summary
 
 | Message | Direction | Description |
 |---------|-----------|-------------|

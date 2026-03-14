@@ -67,6 +67,9 @@ set(TEST_SOURCES
 
     # P2P networking tests
     p2p_tests.cpp
+
+    # VERSION/VERACK handshake tests
+    handshake_tests.cpp
 )
 
 # Create test executable
@@ -187,6 +190,13 @@ set_tests_properties(protocol_tests netaddress_tests netmessage_tests netparams_
 
 set_tests_properties(transport_tests peer_tests connman_tests PROPERTIES
     LABELS "transport"
+)
+
+# VERSION/VERACK Handshake tests
+add_test(NAME handshake_tests COMMAND test_intcoin --run_test=handshake_tests)
+
+set_tests_properties(handshake_tests PROPERTIES
+    LABELS "net;handshake"
 )
 
 set_tests_properties(ibd_tests headerchain_tests syncman_tests orphanpool_tests staletip_tests headerspresync_tests compactblock_tests PROPERTIES

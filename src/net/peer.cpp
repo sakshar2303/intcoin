@@ -240,6 +240,53 @@ std::string Peer::ToString() const
 }
 
 // ============================================================================
+// Handshake state management
+// ============================================================================
+
+void Peer::StartHandshake()
+{
+    m_handshakeState.handshakeStartTime.store(GetTime());
+    SetState(PeerState::HANDSHAKING);
+}
+
+void Peer::MarkVersionSent()
+{
+    int64_t now = GetTime();
+    m_handshakeState.versionSent.store(true);
+    m_handshakeState.versionSentTime.store(now);
+
+    // Initialize handshake start time if not set (compare_exchange for atomicity)
+    int64_t expected = 0;
+    m_handshakeState.handshakeStartTime.compare_exchange_strong(expected, now);
+}
+
+void Peer::MarkVersionReceived()
+{
+    m_handshakeState.versionReceived.store(true);
+    m_handshakeState.versionRecvTime.store(GetTime());
+}
+
+void Peer::MarkVerackSent()
+{
+    m_handshakeState.verackSent.store(true);
+}
+
+void Peer::MarkVerackReceived()
+{
+    m_handshakeState.verackReceived.store(true);
+
+    // If handshake is now complete, transition to READY state
+    if (m_handshakeState.IsComplete()) {
+        SetState(PeerState::READY);
+    }
+}
+
+bool Peer::IsHandshakeTimedOut(int64_t timeoutSeconds) const
+{
+    return m_handshakeState.IsTimedOut(GetTime(), timeoutSeconds);
+}
+
+// ============================================================================
 // PeerManager implementation
 // ============================================================================
 

@@ -90,16 +90,30 @@ bool NetProcessing::ProcessMessages(uint64_t peerId) {
 
 bool NetProcessing::ProcessMessage(uint64_t peerId, const std::string& command,
                                     const std::vector<uint8_t>& payload) {
-    if (!m_initialized) {
+    if (!m_initialized || !m_connman) {
         return false;
     }
 
+    auto* peer = m_connman->GetPeer(peerId);
+    if (!peer) return false;
+
     // Route to appropriate handler
+    // VERSION and VERACK are always allowed (part of handshake)
     if (command == net::msg::VERSION) {
         return ProcessVersionMessage(peerId, payload);
     } else if (command == net::msg::VERACK) {
         return ProcessVerackMessage(peerId);
-    } else if (command == net::msg::INV) {
+    }
+
+    // All other messages require completed handshake
+    if (!peer->IsHandshakeComplete()) {
+        // Misbehaving: sent data message before completing handshake
+        Misbehaving(peerId, 10);
+        return false;
+    }
+
+    // Process data messages (handshake complete)
+    if (command == net::msg::INV) {
         return ProcessInvMessage(peerId, payload);
     } else if (command == net::msg::GETDATA) {
         return ProcessGetDataMessage(peerId, payload);
@@ -325,15 +339,105 @@ bool NetProcessing::Misbehaving(uint64_t peerId, int howmuch) {
 // ============================================================================
 
 bool NetProcessing::ProcessVersionMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
-    SendVerack(peerId);
+    if (!m_connman) return false;
+
+    auto* peer = m_connman->GetPeer(peerId);
+    if (!peer) return false;
+
+    // Reject duplicate VERSION messages
+    if (peer->GetHandshakeState().versionReceived) {
+        Misbehaving(peerId, 10);
+        return false;
+    }
+
+    // Deserialize VERSION message
+    try {
+        DataStream ss(payload);
+        net::CVersionMessage versionMsg;
+        ::Unserialize(ss, versionMsg);
+
+        // Check protocol version compatibility
+        if (versionMsg.nVersion < net::MIN_PEER_PROTO_VERSION) {
+            peer->RequestDisconnect(net::DisconnectReason::PROTOCOL_ERROR);
+            return false;
+        }
+
+        // Check PQ handshake version for post-quantum compatibility
+        if (versionMsg.nVersion < net::PQ_HANDSHAKE_VERSION) {
+            // Peer doesn't support post-quantum; may still connect but warn
+            // (Allow connection for gradual network upgrade)
+        }
+
+        // Check for self-connection using nonce
+        if (versionMsg.nNonce == m_connman->GetLocalNonce()) {
+            peer->RequestDisconnect(net::DisconnectReason::DUPLICATE);
+            return false;
+        }
+
+        // Validate minimum service requirements
+        // At minimum, peers should advertise NODE_NETWORK
+        if (!(versionMsg.nServices & net::NODE_NETWORK)) {
+            // Peer doesn't provide full node services; disconnect
+            peer->RequestDisconnect(net::DisconnectReason::PROTOCOL_ERROR);
+            return false;
+        }
+
+        // Update peer info from VERSION message
+        peer->SetVersionInfo(versionMsg.nVersion, versionMsg.nServices,
+                            versionMsg.strSubVer, versionMsg.nStartingHeight,
+                            versionMsg.fRelay);
+
+        // Mark VERSION as received in handshake state
+        peer->MarkVersionReceived();
+
+        // Send VERACK to acknowledge their VERSION
+        SendVerack(peerId);
+
+        // If we haven't sent our VERSION yet, send it now
+        if (!peer->GetHandshakeState().versionSent) {
+            SendVersion(peerId);
+        }
+
+    } catch (const std::exception& e) {
+        Misbehaving(peerId, 10);
+        return false;
+    }
+
     return true;
 }
 
 bool NetProcessing::ProcessVerackMessage(uint64_t peerId) {
-    if (ShouldRequestHeaders(peerId)) {
-        auto locator = m_chainState->ActiveChain().GetLocator();
-        SendGetHeaders(peerId, locator, uint256());
+    if (!m_connman) return false;
+
+    auto* peer = m_connman->GetPeer(peerId);
+    if (!peer) return false;
+
+    // Reject duplicate VERACK messages
+    if (peer->GetHandshakeState().verackReceived) {
+        Misbehaving(peerId, 10);
+        return false;
     }
+
+    // VERACK should only come after we sent VERSION
+    if (!peer->GetHandshakeState().versionSent) {
+        // Received VERACK but we never sent VERSION - protocol error
+        Misbehaving(peerId, 20);
+        return false;
+    }
+
+    // Mark VERACK as received - this may complete the handshake
+    peer->MarkVerackReceived();
+
+    // If handshake is now complete, begin normal operation
+    if (peer->IsHandshakeComplete()) {
+        // Transition peer to READY state (done in MarkVerackReceived)
+        // Now we can request headers to start syncing
+        if (ShouldRequestHeaders(peerId)) {
+            auto locator = m_chainState->ActiveChain().GetLocator();
+            SendGetHeaders(peerId, locator, uint256());
+        }
+    }
+
     return true;
 }
 
@@ -768,6 +872,9 @@ void NetProcessing::SendVersion(uint64_t peerId) {
     auto* peer = m_connman->GetPeer(peerId);
     if (!peer) return;
 
+    // Don't send VERSION twice
+    if (peer->GetHandshakeState().versionSent) return;
+
     net::CVersionMessage version;
     version.nVersion = net::PROTOCOL_VERSION;
     version.nServices = net::NODE_NETWORK | net::NODE_PQ;
@@ -786,14 +893,26 @@ void NetProcessing::SendVersion(uint64_t peerId) {
     version.fRelay = true;
 
     m_connman->SendTypedMessage(peerId, "version", version);
+
+    // Mark VERSION as sent in handshake state
+    peer->MarkVersionSent();
 }
 
 void NetProcessing::SendVerack(uint64_t peerId) {
     if (!m_connman) return;
 
+    auto* peer = m_connman->GetPeer(peerId);
+    if (!peer) return;
+
+    // Don't send VERACK twice
+    if (peer->GetHandshakeState().verackSent) return;
+
     // Verack has no payload, send empty message
     std::vector<uint8_t> emptyPayload;
     m_connman->SendMessage(peerId, "verack", emptyPayload);
+
+    // Mark VERACK as sent in handshake state
+    peer->MarkVerackSent();
 }
 
 void NetProcessing::SendInv(uint64_t peerId, const std::vector<net::CInv>& inv) {

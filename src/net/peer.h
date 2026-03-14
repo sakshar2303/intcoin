@@ -63,6 +63,63 @@ enum class DisconnectReason {
 };
 
 /**
+ * VERSION/VERACK handshake state for dual-acknowledgment protocol.
+ *
+ * Both peers must exchange VERSION and VERACK before the connection
+ * is considered ready for normal message processing.
+ *
+ * Flow:
+ *   1. Both peers send VERSION after transport is established
+ *   2. Upon receiving VERSION, send VERACK
+ *   3. Connection ready when both VERSION and VERACK received
+ *
+ * Thread Safety: Uses atomic bools for thread-safe flag access.
+ */
+struct HandshakeState {
+    // Our side (atomic for thread safety)
+    std::atomic<bool> versionSent{false};        // We sent our VERSION
+    std::atomic<bool> verackSent{false};         // We sent VERACK (after receiving their VERSION)
+
+    // Their side (atomic for thread safety)
+    std::atomic<bool> versionReceived{false};    // We received their VERSION
+    std::atomic<bool> verackReceived{false};     // We received their VERACK
+
+    // Timing (atomic for thread safety)
+    std::atomic<int64_t> handshakeStartTime{0};  // When handshake started (Unix timestamp)
+    std::atomic<int64_t> versionSentTime{0};     // When we sent VERSION
+    std::atomic<int64_t> versionRecvTime{0};     // When we received VERSION
+
+    // Check if handshake is complete (both sides acknowledged)
+    bool IsComplete() const {
+        return versionSent.load() && verackSent.load() &&
+               versionReceived.load() && verackReceived.load();
+    }
+
+    // Check if we're waiting for peer's response
+    bool IsWaitingForPeer() const {
+        return versionSent.load() && (!versionReceived.load() || !verackReceived.load());
+    }
+
+    // Check if handshake timed out (default: 60 seconds)
+    bool IsTimedOut(int64_t nowSeconds, int64_t timeoutSeconds = 60) const {
+        int64_t startTime = handshakeStartTime.load();
+        if (startTime == 0) return false;
+        return (nowSeconds - startTime) > timeoutSeconds;
+    }
+
+    // Reset handshake state
+    void Reset() {
+        versionSent.store(false);
+        verackSent.store(false);
+        versionReceived.store(false);
+        verackReceived.store(false);
+        handshakeStartTime.store(0);
+        versionSentTime.store(0);
+        versionRecvTime.store(0);
+    }
+};
+
+/**
  * Statistics for a peer connection.
  */
 struct PeerStats {
@@ -177,6 +234,46 @@ public:
                         const std::string& subVer, int32_t height, bool relay);
     bool HasVersionInfo() const { return m_stats.nVersion > 0; }
 
+    // VERSION/VERACK handshake management
+    HandshakeState& GetHandshakeState() { return m_handshakeState; }
+    const HandshakeState& GetHandshakeState() const { return m_handshakeState; }
+
+    /**
+     * Mark VERSION as sent. Call when sending VERSION message.
+     */
+    void MarkVersionSent();
+
+    /**
+     * Mark VERSION as received. Call when receiving VERSION message.
+     */
+    void MarkVersionReceived();
+
+    /**
+     * Mark VERACK as sent. Call when sending VERACK message.
+     */
+    void MarkVerackSent();
+
+    /**
+     * Mark VERACK as received. Call when receiving VERACK message.
+     */
+    void MarkVerackReceived();
+
+    /**
+     * Check if handshake is complete (both VERSION and VERACK exchanged).
+     */
+    bool IsHandshakeComplete() const { return m_handshakeState.IsComplete(); }
+
+    /**
+     * Check if handshake has timed out.
+     * @param timeoutSeconds Timeout in seconds (default 60)
+     */
+    bool IsHandshakeTimedOut(int64_t timeoutSeconds = 60) const;
+
+    /**
+     * Start the handshake timer.
+     */
+    void StartHandshake();
+
     // Ping management
     void SendPing(uint64_t nonce);
     bool HasOutstandingPing() const { return m_stats.nPingNonce != 0; }
@@ -204,6 +301,9 @@ private:
     std::unique_ptr<ITransport> m_transport;
 
     PeerStats m_stats;
+
+    // VERSION/VERACK handshake state
+    HandshakeState m_handshakeState;
 
     // Send queue (protected by mutex)
     mutable std::mutex m_sendMutex;

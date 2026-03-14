@@ -262,6 +262,126 @@ public:
 };
 ```
 
+### Peer and HandshakeState
+
+**Header:** `<net/peer.h>`
+
+Peer connection state and VERSION/VERACK handshake tracking.
+
+#### PeerState
+
+```cpp
+enum class PeerState {
+    DISCONNECTED,     // Not connected
+    CONNECTING,       // TCP connection in progress
+    CONNECTED,        // TCP connected, handshake pending
+    HANDSHAKING,      // Protocol handshake in progress
+    READY,            // Fully connected and ready
+    DISCONNECTING,    // Disconnect in progress
+};
+```
+
+#### HandshakeState
+
+Thread-safe tracking of VERSION/VERACK dual-acknowledgment handshake:
+
+```cpp
+struct HandshakeState {
+    std::atomic<bool> versionSent{false};
+    std::atomic<bool> verackSent{false};
+    std::atomic<bool> versionReceived{false};
+    std::atomic<bool> verackReceived{false};
+    std::atomic<int64_t> handshakeStartTime{0};
+    std::atomic<int64_t> versionSentTime{0};
+    std::atomic<int64_t> versionRecvTime{0};
+
+    // Handshake complete when all four flags are true
+    bool IsComplete() const;
+
+    // Check if waiting for peer's VERSION or VERACK
+    bool IsWaitingForPeer() const;
+
+    // Check if handshake exceeded timeout (default 60s)
+    bool IsTimedOut(int64_t nowSeconds, int64_t timeoutSeconds = 60) const;
+
+    // Reset all state
+    void Reset();
+};
+```
+
+#### Peer Class
+
+```cpp
+class Peer {
+public:
+    // Handshake state management
+    void StartHandshake();
+    void MarkVersionSent();
+    void MarkVersionReceived();
+    void MarkVerackSent();
+    void MarkVerackReceived();
+    bool IsHandshakeComplete() const;
+    bool IsHandshakeTimedOut(int64_t timeoutSeconds = 60) const;
+    HandshakeState& GetHandshakeState();
+
+    // State queries
+    PeerState GetState() const;
+    void SetState(PeerState state);
+    bool IsReady() const;  // Returns true when state == READY
+};
+```
+
+#### Handshake Protocol Flow
+
+1. **TCP Established**: Peer state transitions to `CONNECTED`
+2. **Send VERSION**: Call `MarkVersionSent()`, state becomes `HANDSHAKING`
+3. **Receive VERSION**: Call `MarkVersionReceived()`, send VERACK
+4. **Receive VERACK**: Call `MarkVerackReceived()`, if complete state becomes `READY`
+
+```cpp
+// Example: Processing VERSION message
+void OnVersionReceived(Peer* peer, const CVersionMessage& msg) {
+    if (peer->GetHandshakeState().versionReceived) {
+        // Duplicate VERSION - protocol violation
+        Misbehaving(peer->GetId(), 10);
+        return;
+    }
+
+    // Validate version
+    if (msg.nVersion < MIN_PEER_PROTO_VERSION) {
+        peer->RequestDisconnect(DisconnectReason::PROTOCOL_ERROR);
+        return;
+    }
+
+    // Self-connection check
+    if (msg.nNonce == GetSelfConnectionDetector().GetLocalNonce()) {
+        peer->RequestDisconnect(DisconnectReason::DUPLICATE);
+        return;
+    }
+
+    peer->SetVersionInfo(msg.nVersion, msg.nServices, ...);
+    peer->MarkVersionReceived();  // Mark received
+
+    SendVerack(peer->GetId());    // Send acknowledgment
+}
+
+// Example: Processing VERACK message
+void OnVerackReceived(Peer* peer) {
+    if (!peer->GetHandshakeState().versionSent) {
+        // VERACK before we sent VERSION - protocol violation
+        Misbehaving(peer->GetId(), 20);
+        return;
+    }
+
+    peer->MarkVerackReceived();  // May complete handshake
+
+    if (peer->IsHandshakeComplete()) {
+        // Peer is now READY - can send/receive data messages
+        RequestHeaders(peer->GetId());
+    }
+}
+```
+
 ### CAddrMessage
 
 List of known peers.
