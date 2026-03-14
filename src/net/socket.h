@@ -57,7 +57,7 @@ enum class SocketError {
     ADDRESS_IN_USE,        // Address already in use
     ADDRESS_NOT_AVAILABLE, // Address not available
     NOT_CONNECTED,         // Socket not connected
-    INVALID_SOCKET,        // Invalid socket
+    SOCKET_INVALID,        // Invalid socket (renamed to avoid Windows macro conflict)
     PERMISSION_DENIED,     // Permission denied
     TOO_MANY_OPEN_FILES,   // Too many open files
     UNKNOWN_ERROR          // Unknown error
@@ -300,7 +300,7 @@ private:
 enum class SocketEvent {
     READABLE = 1,
     WRITABLE = 2,
-    ERROR = 4
+    ERR = 4  // Renamed from ERROR to avoid Windows macro conflict
 };
 
 inline SocketEvent operator|(SocketEvent a, SocketEvent b) {

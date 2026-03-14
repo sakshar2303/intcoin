@@ -173,7 +173,7 @@ PeerId ConnectionManager::Connect(const CService& addr)
     // Register socket with event loop (watch for writability = connection complete)
     m_eventLoop.Register(
         handle,
-        SocketEvent::WRITABLE | SocketEvent::ERROR,
+        SocketEvent::WRITABLE | SocketEvent::ERR,
         [this, id](SocketHandle, SocketEvent events) {
             HandleSocketEvent(id, events);
         });
@@ -190,7 +190,7 @@ PeerId ConnectionManager::Connect(const CService& addr)
         std::lock_guard<std::mutex> lock(m_socketMutex);
         if (auto* sock = GetSocket(id)) {
             // Switch to read events
-            m_eventLoop.Modify(sock->GetHandle(), SocketEvent::READABLE | SocketEvent::ERROR);
+            m_eventLoop.Modify(sock->GetHandle(), SocketEvent::READABLE | SocketEvent::ERR);
         }
         auto* peer = m_peerManager.GetPeer(id);
         if (peer) {
@@ -273,7 +273,7 @@ bool ConnectionManager::SendMessage(PeerId id, CNetMessage msg)
         std::lock_guard<std::mutex> lock(m_socketMutex);
         if (auto* sock = GetSocket(id)) {
             m_eventLoop.Modify(sock->GetHandle(),
-                               SocketEvent::READABLE | SocketEvent::WRITABLE | SocketEvent::ERROR);
+                               SocketEvent::READABLE | SocketEvent::WRITABLE | SocketEvent::ERR);
         }
     }
 
@@ -612,7 +612,7 @@ void ConnectionManager::HandleSocketEvent(PeerId id, SocketEvent events)
     if (!peer) return;
 
     // Check for errors
-    if (events & SocketEvent::ERROR) {
+    if (events & SocketEvent::ERR) {
         Disconnect(id, DisconnectReason::NETWORK_ERROR);
         return;
     }
@@ -631,7 +631,7 @@ void ConnectionManager::HandleSocketEvent(PeerId id, SocketEvent events)
             if (err == SocketError::SUCCESS) {
                 peer->SetState(PeerState::CONNECTED);
                 // Switch to read events
-                m_eventLoop.Modify(sock->GetHandle(), SocketEvent::READABLE | SocketEvent::ERROR);
+                m_eventLoop.Modify(sock->GetHandle(), SocketEvent::READABLE | SocketEvent::ERR);
                 OnPeerConnected(id);
             } else if (err != SocketError::IN_PROGRESS && err != SocketError::WOULD_BLOCK) {
                 Disconnect(id, DisconnectReason::CONNECTION_FAILED);
@@ -689,7 +689,7 @@ void ConnectionManager::HandleListenEvent()
 
         m_eventLoop.Register(
             handle,
-            SocketEvent::READABLE | SocketEvent::ERROR,
+            SocketEvent::READABLE | SocketEvent::ERR,
             [this, id](SocketHandle, SocketEvent events) {
                 HandleSocketEvent(id, events);
             });
@@ -806,7 +806,7 @@ void ConnectionManager::ProcessSocketWrite(PeerId id)
 
     // If no more messages to send, stop watching for writability
     if (!peer->HasMessagesToSend()) {
-        m_eventLoop.Modify(sock->GetHandle(), SocketEvent::READABLE | SocketEvent::ERROR);
+        m_eventLoop.Modify(sock->GetHandle(), SocketEvent::READABLE | SocketEvent::ERR);
     }
 }
 

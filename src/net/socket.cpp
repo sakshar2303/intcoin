@@ -65,7 +65,7 @@ SocketError GetSocketError() {
         case WSAEADDRINUSE:     return SocketError::ADDRESS_IN_USE;
         case WSAEADDRNOTAVAIL:  return SocketError::ADDRESS_NOT_AVAILABLE;
         case WSAENOTCONN:       return SocketError::NOT_CONNECTED;
-        case WSAENOTSOCK:       return SocketError::INVALID_SOCKET;
+        case WSAENOTSOCK:       return SocketError::SOCKET_INVALID;
         case WSAEACCES:         return SocketError::PERMISSION_DENIED;
         case WSAEMFILE:         return SocketError::TOO_MANY_OPEN_FILES;
         default:                return SocketError::UNKNOWN_ERROR;
@@ -89,7 +89,7 @@ SocketError GetSocketError() {
         case EADDRNOTAVAIL:     return SocketError::ADDRESS_NOT_AVAILABLE;
         case ENOTCONN:          return SocketError::NOT_CONNECTED;
         case EBADF:
-        case ENOTSOCK:          return SocketError::INVALID_SOCKET;
+        case ENOTSOCK:          return SocketError::SOCKET_INVALID;
         case EACCES:            return SocketError::PERMISSION_DENIED;
         case EMFILE:
         case ENFILE:            return SocketError::TOO_MANY_OPEN_FILES;
@@ -113,7 +113,7 @@ std::string SocketErrorString(SocketError err) {
         case SocketError::ADDRESS_IN_USE:       return "Address in use";
         case SocketError::ADDRESS_NOT_AVAILABLE: return "Address not available";
         case SocketError::NOT_CONNECTED:        return "Not connected";
-        case SocketError::INVALID_SOCKET:       return "Invalid socket";
+        case SocketError::SOCKET_INVALID:       return "Invalid socket";
         case SocketError::PERMISSION_DENIED:    return "Permission denied";
         case SocketError::TOO_MANY_OPEN_FILES:  return "Too many open files";
         case SocketError::UNKNOWN_ERROR:        return "Unknown error";
@@ -297,7 +297,7 @@ SocketError Socket::Connect(const CService& addr, const SocketOptions& opts) {
 
 SocketError Socket::WaitConnect(int timeoutMs) {
     if (!IsValid()) {
-        return SocketError::INVALID_SOCKET;
+        return SocketError::SOCKET_INVALID;
     }
 
     if (m_connected.load()) {
@@ -333,7 +333,7 @@ SocketError Socket::Send(const uint8_t* data, size_t size, size_t& bytesSent) {
     bytesSent = 0;
 
     if (!IsValid()) {
-        return SocketError::INVALID_SOCKET;
+        return SocketError::SOCKET_INVALID;
     }
 
 #ifdef _WIN32
@@ -354,7 +354,7 @@ SocketError Socket::Receive(uint8_t* buffer, size_t size, size_t& bytesReceived)
     bytesReceived = 0;
 
     if (!IsValid()) {
-        return SocketError::INVALID_SOCKET;
+        return SocketError::SOCKET_INVALID;
     }
 
 #ifdef _WIN32
@@ -768,7 +768,7 @@ int SocketEventLoop::Poll(int timeoutMs) {
             events = events | SocketEvent::WRITABLE;
         }
         if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
-            events = events | SocketEvent::ERROR;
+            events = events | SocketEvent::ERR;
         }
 
         if (socketsCopy[i].callback) {
