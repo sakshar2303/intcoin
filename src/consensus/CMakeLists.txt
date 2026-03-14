@@ -4,6 +4,7 @@
 set(CONSENSUS_SOURCES
     params.cpp
     validation.cpp
+    fork.cpp
 )
 
 # Header files
@@ -11,6 +12,7 @@ set(CONSENSUS_HEADERS
     amount.h
     params.h
     validation.h
+    fork.h
 )
 
 # Create static library

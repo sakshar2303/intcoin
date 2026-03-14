@@ -869,6 +869,262 @@ intcoind -natpmp -natpmp-gateway=192.168.1.1
 intcoind -nonatpmp
 ```
 
+## Block Explorer
+
+INTcoin includes a built-in block explorer with web interface and REST API.
+
+### Configuration
+
+```cpp
+#include <explorer/explorer.h>
+
+explorer::ExplorerConfig config;
+config.http_port = 2280;              // Web/API port
+config.ws_port = 2281;                // WebSocket port for real-time updates
+config.bind_address = "0.0.0.0";      // Listen on all interfaces
+config.enable_websocket = true;       // Enable real-time updates
+config.enable_api = true;             // Enable REST API
+config.enable_rich_list = true;       // Enable rich list feature
+config.rich_list_size = 100;          // Top 100 addresses
+config.cache_ttl_seconds = 10;        // Cache lifetime
+```
+
+### Basic Usage
+
+```cpp
+#include <explorer/explorer.h>
+#include <storage/chainstate.h>
+#include <storage/utxo.h>
+
+// Create explorer
+explorer::Explorer exp;
+
+// Initialize with data sources
+exp.Initialize(config, chainstate, utxoSet, mempool);
+
+// Start server
+if (exp.Start()) {
+    std::cout << "Explorer running at http://localhost:" << config.http_port << std::endl;
+}
+
+// Notify of new blocks/transactions
+exp.NotifyNewBlock(block);
+exp.NotifyNewTransaction(tx);
+
+// Query data
+auto stats = exp.GetNetworkStats();
+auto block = exp.GetBlockByHeight(100);
+auto address = exp.GetAddressStats("int1q...");
+
+// Shutdown
+exp.Stop();
+```
+
+### REST API Endpoints
+
+| Endpoint | Description |
+|----------|-------------|
+| `GET /api/stats` | Network statistics |
+| `GET /api/blocks?page=1&per_page=10` | List blocks |
+| `GET /api/block/{hash_or_height}` | Block details |
+| `GET /api/tx/{txid}` | Transaction details |
+| `GET /api/address/{address}` | Address balance and stats |
+| `GET /api/address/{address}/txs` | Address transactions |
+| `GET /api/mempool` | Mempool contents |
+| `GET /api/richlist?count=100` | Top addresses by balance |
+| `GET /api/search?q={query}` | Search blocks, txs, addresses |
+
+### WebSocket Events
+
+Real-time updates via WebSocket on port 2281:
+
+```javascript
+const ws = new WebSocket('ws://localhost:2281');
+ws.onmessage = (event) => {
+    const data = JSON.parse(event.data);
+    switch (data.type) {
+        case 'NEW_BLOCK':
+            console.log('New block:', data.payload);
+            break;
+        case 'NEW_TRANSACTION':
+            console.log('New tx:', data.payload);
+            break;
+    }
+};
+```
+
+### Command Line Options
+
+```bash
+# Enable explorer on daemon
+intcoind -explorer
+intcoind -explorer -explorerport=2280 -explorerwsport=2281
+
+# Disable explorer (default)
+intcoind -noexplorer
+```
+
+## Fork Protection
+
+Fork protection monitors the blockchain for reorganizations and protects against deep reorgs, checkpoint violations, and eclipse attacks.
+
+### Configuration
+
+```cpp
+#include <consensus/fork.h>
+
+consensus::ForkProtectionConfig config;
+config.max_reorg_depth = 100;              // Reject reorgs deeper than this
+config.warning_reorg_depth = 6;            // Warn on reorgs deeper than this
+config.allow_deep_reorg = false;           // Reject deep reorgs automatically
+config.enforce_checkpoints = true;         // Enforce checkpoint validation
+config.add_automatic_checkpoints = true;   // Add checkpoints for old blocks
+config.automatic_checkpoint_depth = 2016;  // Checkpoint blocks this far back
+config.stale_tip_age_seconds = 3600;       // Alert after 1 hour without blocks
+config.finality_depth = 100;               // Blocks considered final
+config.enforce_finality = false;           // Reject reorgs past finality
+config.eclipse_detection_window = 10;      // Check last N blocks for diversity
+```
+
+### Basic Usage
+
+```cpp
+#include <consensus/fork.h>
+
+consensus::ForkProtection fp;
+fp.Initialize(config);
+
+// Add checkpoints
+fp.AddCheckpoint(consensus::Checkpoint(0, genesisHash, "Genesis"));
+fp.AddCheckpoints(consensus::GetMainnetCheckpoints());
+
+// Validate a potential reorg
+auto result = fp.ValidateReorg(
+    currentTip, currentHeight,
+    newTip, newHeight,
+    forkHeight
+);
+
+switch (result) {
+    case consensus::ForkResult::OK:
+        // Accept reorg
+        break;
+    case consensus::ForkResult::CHECKPOINT_VIOLATION:
+        // Reject - would orphan checkpoint
+        break;
+    case consensus::ForkResult::DEEP_REORG_REJECTED:
+        // Reject - too deep
+        break;
+}
+
+// Notify of completed reorg
+fp.NotifyReorg(oldTip, oldHeight, newTip, newHeight, forkHeight);
+
+// Update current tip
+fp.UpdateTip(hash, height, timestamp);
+
+// Check for stale tip
+if (fp.CheckStaleTip() == consensus::ForkResult::STALE_TIP) {
+    std::cerr << "Warning: No new blocks received recently" << std::endl;
+}
+
+// Check for eclipse attack
+if (fp.CheckEclipseAttack() == consensus::ForkResult::ECLIPSE_SUSPECTED) {
+    std::cerr << "Warning: Possible eclipse attack detected" << std::endl;
+}
+```
+
+### Checkpoints
+
+Checkpoints are known-good block hashes that cannot be reorged past:
+
+```cpp
+// Add checkpoint
+fp.AddCheckpoint(consensus::Checkpoint(100000, blockHash, "Description"));
+
+// Check block against checkpoints
+if (!fp.CheckAgainstCheckpoints(hash, height)) {
+    // Block violates checkpoint
+}
+
+// Get highest checkpoint
+auto highest = fp.GetHighestCheckpoint();
+```
+
+### Chain Lock
+
+Lock the chain to prevent all reorgs (emergency use):
+
+```cpp
+fp.LockChain();    // Reject all reorgs
+fp.UnlockChain();  // Allow reorgs again
+
+if (fp.IsChainLocked()) {
+    // Chain is locked
+}
+```
+
+### Force Accept Reorg
+
+Allow a specific deep reorg (admin override):
+
+```cpp
+fp.ForceAcceptReorg(newTip);
+
+// Next validation of this tip will succeed
+auto result = fp.ValidateReorg(..., newTip, ...);
+// result == ForkResult::OK
+```
+
+### Block Finality
+
+Check if a block is considered final (won't be reorged):
+
+```cpp
+if (fp.IsBlockFinal(height)) {
+    // Block is final
+}
+
+int depth = fp.GetFinalityDepth();  // Default: 100 blocks
+```
+
+### Event Callbacks
+
+```cpp
+config.on_fork_event = [](const consensus::ForkEvent& event) {
+    std::cout << "Fork event: " << consensus::ForkResultToString(event.type)
+              << " depth=" << event.reorg_depth << std::endl;
+};
+
+config.on_deep_reorg_request = [](const consensus::ForkEvent& event) -> bool {
+    // Return true to allow, false to reject
+    return UserConfirm("Accept deep reorg?");
+};
+```
+
+### Statistics
+
+```cpp
+auto stats = fp.GetStats();
+std::cout << "Total reorgs: " << stats.total_reorgs << std::endl;
+std::cout << "Max reorg depth: " << stats.max_reorg_seen << std::endl;
+std::cout << "Checkpoint violations: " << stats.checkpoint_violations << std::endl;
+```
+
+### Result Codes
+
+| Code | Description |
+|------|-------------|
+| `OK` | No issue, proceed normally |
+| `SHALLOW_REORG` | Small reorg within limits |
+| `DEEP_REORG_DETECTED` | Deep reorg detected |
+| `DEEP_REORG_REJECTED` | Deep reorg rejected by policy |
+| `CHECKPOINT_VIOLATION` | Block violates checkpoint |
+| `INVALID_CHAIN` | Chain is invalid |
+| `STALE_TIP` | No new blocks for too long |
+| `COMPETING_CHAINS` | Multiple competing tips |
+| `ECLIPSE_SUSPECTED` | Possible eclipse attack |
+
 ## Testing
 
 ### Running Unit Tests

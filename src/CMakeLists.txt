@@ -39,11 +39,15 @@ add_subdirectory(sync)
 # Full Node (integration)
 add_subdirectory(node)
 
+# Block Explorer
+add_subdirectory(explorer)
+
 # Daemon executable
 add_executable(intcoind intcoind.cpp)
 target_link_libraries(intcoind
     PRIVATE
         intcoin_node
+        intcoin_explorer
         intcoin_sync
         intcoin_wallet
         intcoin_mining

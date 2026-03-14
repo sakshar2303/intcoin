@@ -40,6 +40,12 @@ set(TEST_SOURCES
 
     # Phase 5 & 6: RPC Wallet, Mempool, Mining tests
     rpc_wallet_tests.cpp
+
+    # Fork protection tests
+    fork_tests.cpp
+
+    # Explorer tests
+    explorer_tests.cpp
 )
 
 # Create test executable
@@ -49,6 +55,7 @@ add_executable(test_intcoin ${TEST_SOURCES})
 target_link_libraries(test_intcoin
     PRIVATE
         intcoin_node
+        intcoin_explorer
         intcoin_sync
         intcoin_wallet
         intcoin_mining
@@ -243,6 +250,22 @@ add_test(NAME rpc_mining_tests COMMAND test_intcoin --run_test=rpc_mining_tests)
 
 set_tests_properties(rpc_wallet_tests rpc_mempool_tests rpc_rawtransaction_tests rpc_mining_tests PROPERTIES
     LABELS "rpc"
+)
+
+# Fork protection tests
+add_test(NAME fork_tests COMMAND test_intcoin --run_test=fork_tests)
+add_test(NAME fork_checkpoint_tests COMMAND test_intcoin --run_test=fork_tests/fork_protection_checkpoints)
+add_test(NAME fork_reorg_tests COMMAND test_intcoin --run_test=fork_tests/fork_protection_*)
+
+set_tests_properties(fork_tests fork_checkpoint_tests fork_reorg_tests PROPERTIES
+    LABELS "consensus;fork"
+)
+
+# Explorer tests
+add_test(NAME explorer_tests COMMAND test_intcoin --run_test=explorer_tests)
+
+set_tests_properties(explorer_tests PROPERTIES
+    LABELS "explorer"
 )
 
 # Layer 10: Qt GUI tests (conditional on Qt6)

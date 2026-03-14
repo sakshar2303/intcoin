@@ -1,0 +1,263 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#ifndef INTCOIN_EXPLORER_EXPLORER_H
+#define INTCOIN_EXPLORER_EXPLORER_H
+
+#include <storage/chainstate.h>
+#include <storage/utxo.h>
+#include <mempool/mempool.h>
+#include <primitives/block.h>
+#include <primitives/transaction.h>
+#include <consensus/amount.h>
+
+#include <atomic>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace explorer {
+
+// Forward declarations
+class WebSocketServer;
+
+/**
+ * Address statistics
+ */
+struct AddressStats {
+    std::string address;
+    CAmount balance{0};
+    CAmount total_received{0};
+    CAmount total_sent{0};
+    uint64_t tx_count{0};
+    uint64_t utxo_count{0};
+    std::vector<uint256> recent_txids;
+};
+
+/**
+ * Block summary for listing
+ */
+struct BlockSummary {
+    uint256 hash;
+    int32_t height{0};
+    int64_t timestamp{0};
+    uint32_t tx_count{0};
+    uint64_t size{0};
+    uint32_t weight{0};
+    CAmount total_fees{0};
+    CAmount reward{0};
+    std::string miner_address;
+};
+
+/**
+ * Transaction summary for listing
+ */
+struct TransactionSummary {
+    uint256 txid;
+    uint256 block_hash;
+    int32_t block_height{-1};  // -1 for mempool
+    int64_t timestamp{0};
+    CAmount value{0};
+    CAmount fee{0};
+    uint32_t size{0};
+    uint32_t vin_count{0};
+    uint32_t vout_count{0};
+    bool is_coinbase{false};
+    int32_t confirmations{0};
+};
+
+/**
+ * Rich list entry
+ */
+struct RichListEntry {
+    std::string address;
+    CAmount balance{0};
+    double percentage{0.0};
+    uint64_t tx_count{0};
+};
+
+/**
+ * Network statistics
+ */
+struct NetworkStats {
+    int32_t block_height{0};
+    uint256 best_block_hash;
+    double difficulty{0.0};
+    double network_hashrate{0.0};
+    uint64_t total_transactions{0};
+    CAmount total_supply{0};
+    CAmount circulating_supply{0};
+    uint32_t mempool_size{0};
+    CAmount mempool_fees{0};
+    uint64_t mempool_bytes{0};
+    int64_t median_time{0};
+    double avg_block_time{0.0};  // seconds
+    double avg_tx_per_block{0.0};
+};
+
+/**
+ * Search result types
+ */
+enum class SearchResultType {
+    NONE,
+    BLOCK_HASH,
+    BLOCK_HEIGHT,
+    TRANSACTION,
+    ADDRESS
+};
+
+struct SearchResult {
+    SearchResultType type{SearchResultType::NONE};
+    std::string value;
+    std::string display_name;
+};
+
+/**
+ * Explorer configuration
+ */
+struct ExplorerConfig {
+    uint16_t http_port{2280};
+    uint16_t ws_port{2281};
+    std::string bind_address{"0.0.0.0"};
+    std::string static_dir{"explorer/static"};
+    bool enable_websocket{true};
+    bool enable_api{true};
+    bool enable_rich_list{true};
+    uint32_t rich_list_size{100};
+    uint32_t cache_ttl_seconds{10};
+    uint32_t max_tx_per_address{1000};
+    uint32_t rate_limit_requests{100};  // per minute
+};
+
+/**
+ * WebSocket event types
+ */
+enum class WsEventType {
+    NEW_BLOCK,
+    NEW_TRANSACTION,
+    PRICE_UPDATE,
+    NETWORK_STATS
+};
+
+/**
+ * WebSocket message
+ */
+struct WsMessage {
+    WsEventType type;
+    std::string payload;  // JSON
+};
+
+/**
+ * Block Explorer Server
+ *
+ * Provides web interface and REST API for exploring the blockchain.
+ * Features:
+ * - Block browsing with pagination
+ * - Transaction details and history
+ * - Address balance and transaction history
+ * - Network statistics
+ * - Rich list
+ * - Real-time updates via WebSocket
+ * - Search functionality
+ */
+class Explorer {
+public:
+    Explorer();
+    ~Explorer();
+
+    // Non-copyable
+    Explorer(const Explorer&) = delete;
+    Explorer& operator=(const Explorer&) = delete;
+
+    /**
+     * Initialize the explorer
+     */
+    bool Initialize(const ExplorerConfig& config,
+                    std::shared_ptr<storage::ChainStateManager> chainstate,
+                    std::shared_ptr<storage::UTXOSet> utxo_set,
+                    std::shared_ptr<mempool::Mempool> mempool = nullptr);
+
+    /**
+     * Start the explorer server
+     */
+    bool Start();
+
+    /**
+     * Stop the explorer server
+     */
+    void Stop();
+
+    /**
+     * Check if explorer is running
+     */
+    bool IsRunning() const { return m_running.load(); }
+
+    // Network statistics
+    NetworkStats GetNetworkStats() const;
+
+    // Address validation
+    bool IsValidAddress(const std::string& address) const;
+
+    // Notifications for real-time updates
+    void NotifyNewBlock(const CBlock& block);
+    void NotifyNewTransaction(const CTransaction& tx);
+
+    // API handlers
+    std::string HandleApiRequest(const std::string& method,
+                                  const std::string& path,
+                                  const std::string& body);
+
+private:
+    // HTTP request handling
+    void HttpServerLoop();
+    std::string RenderHomePage() const;
+
+    // Configuration
+    ExplorerConfig m_config;
+
+    // Data sources
+    std::shared_ptr<storage::ChainStateManager> m_chainstate;
+    std::shared_ptr<storage::UTXOSet> m_utxo_set;
+    std::shared_ptr<mempool::Mempool> m_mempool;
+
+    // Server state
+    std::atomic<bool> m_running{false};
+    std::atomic<bool> m_initialized{false};
+
+    // HTTP server
+    int m_http_socket{-1};
+    std::thread m_http_thread;
+};
+
+/**
+ * Simple WebSocket server for real-time updates (stub)
+ */
+class WebSocketServer {
+public:
+    WebSocketServer(uint16_t port, const std::string& bind_address);
+    ~WebSocketServer();
+
+    bool Start();
+    void Stop();
+    bool IsRunning() const { return m_running.load(); }
+
+    void Broadcast(const std::string& message);
+    void BroadcastJson(const std::string& event_type, const std::string& data);
+
+    size_t GetConnectionCount() const;
+
+private:
+    uint16_t m_port;
+    std::string m_bind_address;
+    std::atomic<bool> m_running{false};
+};
+
+} // namespace explorer
+
+#endif // INTCOIN_EXPLORER_EXPLORER_H
