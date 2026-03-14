@@ -217,7 +217,7 @@ void ChainStateManager::Shutdown()
         return;
     }
 
-    Flush();
+    FlushUnlocked();  // Don't call Flush() - we already hold the lock
 
     if (m_utxoSet) {
         m_utxoSet->Shutdown();
@@ -633,8 +633,13 @@ size_t ChainStateManager::GetBlockCount() const
 void ChainStateManager::Flush()
 {
     std::unique_lock lock(m_mutex);
+    FlushUnlocked();
+}
 
+void ChainStateManager::FlushUnlocked()
+{
     // Flush in lock order (see class documentation)
+    // Caller must hold m_mutex
     if (m_blockStore) {
         m_blockStore->Flush();
     }

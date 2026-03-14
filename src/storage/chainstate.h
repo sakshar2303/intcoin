@@ -440,6 +440,9 @@ private:
      */
     bool ConnectBlock(CBlockIndex* pindex, CCoinsViewCache& view);
 
+    /** Flush without acquiring lock (caller must hold m_mutex) */
+    void FlushUnlocked();
+
     std::filesystem::path m_datadir;
     std::unique_ptr<IDatabase> m_blockIndexDB;
     std::unique_ptr<IBlockStore> m_blockStore;
