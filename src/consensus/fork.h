@@ -113,7 +113,9 @@ struct ForkProtectionConfig {
 
     // Eclipse attack protection
     int32_t min_chain_tips{1};                 // Minimum competing tips expected
-    int32_t eclipse_detection_window{10};      // Check last N blocks for diversity
+    int32_t eclipse_detection_window{50};      // Check last N blocks for diversity (50 = ~1.5 hours at 2-min blocks)
+    double eclipse_diversity_threshold{0.3};   // Minimum diversity ratio (30% unique sources)
+    int32_t eclipse_min_sample_size{10};       // Minimum blocks before making a decision
     bool alert_on_eclipse_suspected{true};
 
     // Finality
@@ -123,6 +125,13 @@ struct ForkProtectionConfig {
     // Callbacks
     std::function<void(const ForkEvent&)> on_fork_event;
     std::function<bool(const ForkEvent&)> on_deep_reorg_request;  // Returns true to allow
+
+    /**
+     * Callback to look up block hash at a specific height.
+     * Required for automatic checkpoints to work.
+     * Returns nullopt if height is invalid or block not found.
+     */
+    std::function<std::optional<uint256>(int32_t height)> get_block_hash_at_height;
 };
 
 /**

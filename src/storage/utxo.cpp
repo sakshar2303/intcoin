@@ -4,6 +4,7 @@
 
 #include <storage/utxo.h>
 
+#include <consensus/params.h>
 #include <crypto/interface/hash.h>
 #include <util/serialize.h>
 
@@ -194,7 +195,13 @@ bool UTXOSet::AddCoin(const COutPoint& outpoint, Coin coin, bool overwrite)
     ss << coin;
     std::vector<uint8_t> value(ss.begin(), ss.end());
 
-    return m_db->Put(key, value) == DBError::OK;
+    if (m_db->Put(key, value) != DBError::OK) {
+        return false;
+    }
+
+    // Update cached stats
+    UpdateStatsOnAdd(coin);
+    return true;
 }
 
 bool UTXOSet::SpendCoin(const COutPoint& outpoint)
@@ -225,7 +232,13 @@ bool UTXOSet::SpendCoin(const COutPoint& outpoint, Coin& coin)
         return false;
     }
 
-    return m_db->Delete(key) == DBError::OK;
+    if (m_db->Delete(key) != DBError::OK) {
+        return false;
+    }
+
+    // Update cached stats
+    UpdateStatsOnSpend(coin);
+    return true;
 }
 
 void UTXOSet::AddCoins(const CTransaction& tx, int32_t height)
@@ -270,6 +283,12 @@ UTXOStats UTXOSet::GetStats() const
 {
     std::shared_lock lock(m_mutex);
 
+    // Return cached stats if valid
+    if (m_statsValid) {
+        return m_cachedStats;
+    }
+
+    // Recalculate stats (expensive for large UTXO sets)
     UTXOStats stats;
 
     if (!m_initialized || !m_db) {
@@ -324,7 +343,43 @@ UTXOStats UTXOSet::GetStats() const
     auto hashResult = hasher->Finalize();
     std::copy(hashResult.begin(), hashResult.end(), stats.hashSerialized.begin());
 
+    // Cache the results
+    m_cachedStats = stats;
+    m_statsValid = true;
+
     return stats;
+}
+
+void UTXOSet::UpdateStatsOnAdd(const Coin& coin)
+{
+    // Note: Caller must hold unique lock
+    if (m_statsValid) {
+        m_cachedStats.nCoins++;
+        m_cachedStats.nTotalAmount += coin.GetValue();
+        m_cachedStats.nBogoSize += 32 + 4 + 8 + coin.out.scriptPubKey.size();
+        // Hash is invalidated - would need more complex tracking to update incrementally
+        m_cachedStats.hashSerialized.SetNull();
+    }
+}
+
+void UTXOSet::UpdateStatsOnSpend(const Coin& coin)
+{
+    // Note: Caller must hold unique lock
+    if (m_statsValid && m_cachedStats.nCoins > 0) {
+        m_cachedStats.nCoins--;
+        m_cachedStats.nTotalAmount -= coin.GetValue();
+        if (m_cachedStats.nBogoSize >= 32 + 4 + 8 + coin.out.scriptPubKey.size()) {
+            m_cachedStats.nBogoSize -= 32 + 4 + 8 + coin.out.scriptPubKey.size();
+        }
+        // Hash is invalidated
+        m_cachedStats.hashSerialized.SetNull();
+    }
+}
+
+void UTXOSet::InvalidateStatsCache()
+{
+    std::unique_lock lock(m_mutex);
+    m_statsValid = false;
 }
 
 uint64_t UTXOSet::GetCoinCount() const
@@ -378,7 +433,13 @@ bool UTXOSet::BatchWrite(
         m_bestBlock = hashBlock;
     }
 
-    return m_db->Write(*batch) == DBError::OK;
+    if (m_db->Write(*batch) != DBError::OK) {
+        return false;
+    }
+
+    // Invalidate stats cache after bulk update
+    m_statsValid = false;
+    return true;
 }
 
 uint64_t UTXOSet::ForEachCoin(
@@ -1206,6 +1267,11 @@ SnapshotResult LoadUTXOSnapshot(
 
     if (metadata.version != UTXOSnapshotMetadata::SNAPSHOT_VERSION) {
         return SnapshotResult::INVALID_VERSION;
+    }
+
+    // Validate height is in valid range
+    if (metadata.height < 0 || metadata.height > Consensus::MAX_BLOCK_HEIGHT) {
+        return SnapshotResult::INVALID_VERSION;  // Re-use error code for invalid metadata
     }
 
     // Read expected coin count

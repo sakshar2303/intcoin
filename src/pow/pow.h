@@ -9,6 +9,7 @@
 #include <primitives/uint256.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace mining {
@@ -52,18 +53,47 @@ public:
      * Compute the PoW hash of a block header.
      *
      * @param header Block header to hash
-     * @return 256-bit hash result
+     * @return 256-bit hash result, or null hash if not initialized
+     * @note Prefer HashSafe() for explicit error handling
      */
     virtual uint256 Hash(const CBlockHeader& header) const = 0;
+
+    /**
+     * Compute the PoW hash of a block header with explicit error handling.
+     *
+     * @param header Block header to hash
+     * @return Hash result, or nullopt if algorithm not initialized
+     */
+    virtual std::optional<uint256> HashSafe(const CBlockHeader& header) const {
+        if (!IsInitialized()) {
+            return std::nullopt;
+        }
+        return Hash(header);
+    }
 
     /**
      * Compute the PoW hash of raw bytes.
      *
      * @param data Input data
      * @param len Length of data
-     * @return 256-bit hash result
+     * @return 256-bit hash result, or null hash if not initialized
+     * @note Prefer HashBytesSafe() for explicit error handling
      */
     virtual uint256 HashBytes(const uint8_t* data, size_t len) const = 0;
+
+    /**
+     * Compute the PoW hash of raw bytes with explicit error handling.
+     *
+     * @param data Input data
+     * @param len Length of data
+     * @return Hash result, or nullopt if algorithm not initialized
+     */
+    virtual std::optional<uint256> HashBytesSafe(const uint8_t* data, size_t len) const {
+        if (!IsInitialized()) {
+            return std::nullopt;
+        }
+        return HashBytes(data, len);
+    }
 
     /**
      * Check if a block header meets its difficulty target.
@@ -137,6 +167,14 @@ public:
      */
     void SetLightMode(bool light) { m_lightMode = light; }
     bool IsLightMode() const { return m_lightMode; }
+
+    /**
+     * Check if using SHA3 fallback instead of true RandomX.
+     *
+     * Returns true if RandomX initialization failed or if librandomx
+     * is not available, and we're using SHA3 as a fallback.
+     */
+    bool IsUsingFallback() const;
 
 private:
     struct Impl;

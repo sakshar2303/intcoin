@@ -3,15 +3,21 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <consensus/fork.h>
+#include <util/logging.h>
 
 #include <algorithm>
 #include <chrono>
-#include <cstdio>
 
-// Simple logging macro (TODO: integrate with proper logging system)
-#ifndef LogPrintf
-#define LogPrintf(fmt, ...) do { fprintf(stderr, fmt, ##__VA_ARGS__); } while(0)
-#endif
+// Fork protection logging - uses the proper logging system
+#define LogForkInfo(fmt, ...) \
+    logging::GetLogger().Info(logging::Category::FORK, __FILE__, \
+        logging::FormatLogMessage(fmt, ##__VA_ARGS__))
+#define LogForkWarn(fmt, ...) \
+    logging::GetLogger().Warning(logging::Category::FORK, __FILE__, \
+        logging::FormatLogMessage(fmt, ##__VA_ARGS__))
+#define LogForkError(fmt, ...) \
+    logging::GetLogger().Error(logging::Category::FORK, __FILE__, \
+        logging::FormatLogMessage(fmt, ##__VA_ARGS__))
 
 namespace consensus {
 
@@ -41,7 +47,7 @@ void ForkProtection::AddCheckpoint(const Checkpoint& checkpoint) {
     std::lock_guard<std::mutex> lock(m_checkpoint_mutex);
     m_checkpoints[checkpoint.height] = checkpoint;
 
-    LogPrintf("ForkProtection: Added checkpoint at height %d: %s\n",
+    LogForkInfo("ForkProtection: Added checkpoint at height %d: %s\n",
               checkpoint.height, checkpoint.hash.GetHex().c_str());
 }
 
@@ -51,7 +57,7 @@ void ForkProtection::AddCheckpoints(const std::vector<Checkpoint>& checkpoints) 
         m_checkpoints[cp.height] = cp;
     }
 
-    LogPrintf("ForkProtection: Added %zu checkpoints\n", checkpoints.size());
+    LogForkInfo("ForkProtection: Added %zu checkpoints\n", checkpoints.size());
 }
 
 void ForkProtection::RemoveCheckpoint(int32_t height) {
@@ -97,7 +103,7 @@ bool ForkProtection::CheckAgainstCheckpoints(const uint256& hash, int32_t height
     auto it = m_checkpoints.find(height);
     if (it != m_checkpoints.end()) {
         if (it->second.hash != hash) {
-            LogPrintf("ForkProtection: Block %s at height %d violates checkpoint (expected %s)\n",
+            LogForkInfo("ForkProtection: Block %s at height %d violates checkpoint (expected %s)\n",
                       hash.GetHex().c_str(), height, it->second.hash.GetHex().c_str());
             return false;
         }
@@ -120,7 +126,7 @@ ForkResult ForkProtection::ValidateReorg(const uint256& current_tip, int32_t cur
                                           int32_t fork_height) {
     // Chain is locked - reject all reorgs
     if (m_chain_locked.load()) {
-        LogPrintf("ForkProtection: Chain is locked, rejecting reorg to %s\n",
+        LogForkInfo("ForkProtection: Chain is locked, rejecting reorg to %s\n",
                   new_tip.GetHex().c_str());
         return ForkResult::DEEP_REORG_REJECTED;
     }
@@ -133,7 +139,7 @@ ForkResult ForkProtection::ValidateReorg(const uint256& current_tip, int32_t cur
         for (const auto& [cp_height, cp] : m_checkpoints) {
             if (cp_height > fork_height && cp_height <= current_height) {
                 // Reorg would orphan a checkpointed block
-                LogPrintf("ForkProtection: Reorg to %s would orphan checkpoint at height %d\n",
+                LogForkInfo("ForkProtection: Reorg to %s would orphan checkpoint at height %d\n",
                           new_tip.GetHex().c_str(), cp_height);
 
                 // Update stats
@@ -159,7 +165,7 @@ ForkResult ForkProtection::ValidateReorg(const uint256& current_tip, int32_t cur
 
     // Check finality
     if (m_config.enforce_finality && reorg_depth > m_config.finality_depth) {
-        LogPrintf("ForkProtection: Reorg depth %d exceeds finality depth %d\n",
+        LogForkInfo("ForkProtection: Reorg depth %d exceeds finality depth %d\n",
                   reorg_depth, m_config.finality_depth);
 
         ForkEvent event;
@@ -182,14 +188,14 @@ ForkResult ForkProtection::ValidateReorg(const uint256& current_tip, int32_t cur
 
     // Check if this is a pre-approved reorg
     if (m_allowed_reorgs.count(new_tip)) {
-        LogPrintf("ForkProtection: Reorg to %s is pre-approved\n", new_tip.GetHex().c_str());
+        LogForkInfo("ForkProtection: Reorg to %s is pre-approved\n", new_tip.GetHex().c_str());
         m_allowed_reorgs.erase(new_tip);
         return ForkResult::OK;
     }
 
     // Deep reorg detection
     if (reorg_depth > m_config.max_reorg_depth) {
-        LogPrintf("ForkProtection: Deep reorg detected (depth %d, max %d)\n",
+        LogForkInfo("ForkProtection: Deep reorg detected (depth %d, max %d)\n",
                   reorg_depth, m_config.max_reorg_depth);
 
         ForkEvent event;
@@ -212,11 +218,24 @@ ForkResult ForkProtection::ValidateReorg(const uint256& current_tip, int32_t cur
         }
 
         // Check if we should allow with confirmation
-        if (m_config.allow_deep_reorg && m_config.on_deep_reorg_request) {
-            if (m_config.on_deep_reorg_request(event)) {
-                LogPrintf("ForkProtection: Deep reorg to %s approved by user\n",
+        if (m_config.allow_deep_reorg) {
+            if (m_config.on_deep_reorg_request) {
+                // User confirmation callback is configured
+                if (m_config.on_deep_reorg_request(event)) {
+                    LogForkInfo("ForkProtection: Deep reorg to %s approved by user\n",
+                              new_tip.GetHex().c_str());
+                    return ForkResult::OK;
+                }
+                // User rejected the reorg
+                LogForkInfo("ForkProtection: Deep reorg to %s rejected by user\n",
                           new_tip.GetHex().c_str());
-                return ForkResult::OK;
+            } else {
+                // No callback configured - log warning about missing handler
+                // This is a configuration issue that should be fixed
+                LogForkInfo("ForkProtection: WARNING - Deep reorg detected but no "
+                          "confirmation callback configured. Set on_deep_reorg_request "
+                          "callback to handle reorg depth %d. Rejecting reorg by default.\n",
+                          reorg_depth);
             }
         }
 
@@ -225,7 +244,7 @@ ForkResult ForkProtection::ValidateReorg(const uint256& current_tip, int32_t cur
 
     // Warning for medium depth reorgs
     if (reorg_depth > m_config.warning_reorg_depth) {
-        LogPrintf("ForkProtection: Warning - reorg depth %d (warning threshold %d)\n",
+        LogForkInfo("ForkProtection: Warning - reorg depth %d (warning threshold %d)\n",
                   reorg_depth, m_config.warning_reorg_depth);
 
         ForkEvent event;
@@ -263,7 +282,7 @@ void ForkProtection::NotifyReorg(const uint256& old_tip, int32_t old_height,
                                   int32_t fork_height) {
     int32_t reorg_depth = old_height - fork_height;
 
-    LogPrintf("ForkProtection: Reorg completed - depth %d, old tip %s, new tip %s\n",
+    LogForkInfo("ForkProtection: Reorg completed - depth %d, old tip %s, new tip %s\n",
               reorg_depth, old_tip.GetHex().c_str(), new_tip.GetHex().c_str());
 
     ForkEvent event;
@@ -316,7 +335,7 @@ ForkResult ForkProtection::CheckStaleTip() const {
     int64_t age = now - m_last_block_time;
 
     if (age > m_config.stale_tip_age_seconds) {
-        LogPrintf("ForkProtection: Stale tip detected - no new blocks for %lld seconds\n", (long long)age);
+        LogForkInfo("ForkProtection: Stale tip detected - no new blocks for %lld seconds\n", (long long)age);
         return ForkResult::STALE_TIP;
     }
 
@@ -344,7 +363,7 @@ void ForkProtection::RegisterChainTip(const ChainTip& tip) {
         }
 
         if (valid_fork_count > 0) {
-            LogPrintf("ForkProtection: %d competing chain tips detected\n", valid_fork_count);
+            LogForkInfo("ForkProtection: %d competing chain tips detected\n", valid_fork_count);
 
             ForkEvent event;
             event.type = ForkResult::COMPETING_CHAINS;
@@ -393,8 +412,10 @@ ForkResult ForkProtection::CheckEclipseAttack() const {
 
     std::lock_guard<std::mutex> lock(m_sources_mutex);
 
-    if (m_recent_block_sources.size() < static_cast<size_t>(m_config.eclipse_detection_window)) {
-        // Not enough data yet
+    // Need minimum sample size before making a determination
+    size_t sample_size = m_recent_block_sources.size();
+    if (sample_size < static_cast<size_t>(m_config.eclipse_min_sample_size)) {
+        // Not enough data yet - can't make a reliable determination
         return ForkResult::OK;
     }
 
@@ -403,16 +424,23 @@ ForkResult ForkProtection::CheckEclipseAttack() const {
                                       m_recent_block_sources.end());
 
     // If all recent blocks came from the same peer, suspect eclipse
-    if (unique_sources.size() <= 1 && m_recent_block_sources.size() >= 5) {
-        LogPrintf("ForkProtection: Possible eclipse attack - all recent blocks from same source\n");
+    if (unique_sources.size() <= 1) {
+        LogForkInfo("ForkProtection: Possible eclipse attack - all %zu recent blocks from same source\n",
+                  sample_size);
         return ForkResult::ECLIPSE_SUSPECTED;
     }
 
-    // If less than 20% diversity, warn
+    // Check diversity against configurable threshold
     double diversity = static_cast<double>(unique_sources.size()) /
-                       static_cast<double>(m_recent_block_sources.size());
-    if (diversity < 0.2) {
-        LogPrintf("ForkProtection: Low block source diversity (%.1f%%)\n", diversity * 100);
+                       static_cast<double>(sample_size);
+
+    if (diversity < m_config.eclipse_diversity_threshold) {
+        LogForkInfo("ForkProtection: Low block source diversity (%.1f%%) below threshold (%.1f%%) - "
+                  "%zu unique sources in %zu blocks\n",
+                  diversity * 100,
+                  m_config.eclipse_diversity_threshold * 100,
+                  unique_sources.size(),
+                  sample_size);
         return ForkResult::ECLIPSE_SUSPECTED;
     }
 
@@ -459,18 +487,18 @@ bool ForkProtection::RequestDeepReorgConfirmation(const ForkEvent& event) {
 }
 
 void ForkProtection::ForceAcceptReorg(const uint256& new_tip) {
-    LogPrintf("ForkProtection: Force accepting reorg to %s\n", new_tip.GetHex().c_str());
+    LogForkInfo("ForkProtection: Force accepting reorg to %s\n", new_tip.GetHex().c_str());
     m_allowed_reorgs.insert(new_tip);
 }
 
 void ForkProtection::LockChain() {
     m_chain_locked.store(true);
-    LogPrintf("ForkProtection: Chain locked - no reorgs will be accepted\n");
+    LogForkInfo("ForkProtection: Chain locked - no reorgs will be accepted\n");
 }
 
 void ForkProtection::UnlockChain() {
     m_chain_locked.store(false);
-    LogPrintf("ForkProtection: Chain unlocked - reorgs allowed\n");
+    LogForkInfo("ForkProtection: Chain unlocked - reorgs allowed\n");
 }
 
 void ForkProtection::RecordEvent(const ForkEvent& event) {
@@ -484,8 +512,14 @@ void ForkProtection::RecordEvent(const ForkEvent& event) {
     }
 }
 
-void ForkProtection::MaybeAddAutomaticCheckpoint(int32_t height, const uint256& hash) {
+void ForkProtection::MaybeAddAutomaticCheckpoint(int32_t height, const uint256& /* hash */) {
     if (height <= m_config.automatic_checkpoint_depth) {
+        return;
+    }
+
+    // Verify callback is set
+    if (!m_config.get_block_hash_at_height) {
+        // Cannot add automatic checkpoints without hash lookup capability
         return;
     }
 
@@ -500,8 +534,21 @@ void ForkProtection::MaybeAddAutomaticCheckpoint(int32_t height, const uint256& 
         return;
     }
 
-    // Note: We'd need the block hash at checkpoint_height
-    // For now, skip automatic checkpoints (require explicit addition)
+    // Look up the block hash at checkpoint height
+    auto checkpoint_hash = m_config.get_block_hash_at_height(checkpoint_height);
+    if (!checkpoint_hash) {
+        // Block not found at checkpoint height (shouldn't happen for valid height)
+        LogForkInfo("ForkProtection: Cannot add automatic checkpoint at height %d - hash lookup failed\n",
+                  checkpoint_height);
+        return;
+    }
+
+    // Add the automatic checkpoint
+    Checkpoint cp(checkpoint_height, *checkpoint_hash, "auto");
+    m_checkpoints[checkpoint_height] = cp;
+
+    LogForkInfo("ForkProtection: Added automatic checkpoint at height %d: %s\n",
+              checkpoint_height, checkpoint_hash->GetHex().c_str());
 }
 
 // Helper functions
@@ -512,11 +559,23 @@ bool ShouldAssumeValid(const uint256& block_hash, int32_t height,
         return false;
     }
 
+    // Height must be at or before the assumed-valid height
     if (height > config.height) {
         return false;
     }
 
-    // For blocks at or before the assumed-valid block, skip script verification
+    // For the exact assumed-valid block, verify the hash matches
+    // This prevents an attacker from claiming any block at that height is valid
+    if (height == config.height) {
+        if (block_hash != config.block_hash) {
+            // Block at assumed-valid height has wrong hash - don't assume valid
+            return false;
+        }
+    }
+
+    // For blocks BEFORE the assumed-valid block, we trust the chain
+    // because the assumed-valid block implicitly validates its ancestors.
+    // The assumed-valid hash was verified by developers/community.
     return true;
 }
 

@@ -39,6 +39,9 @@ add_subdirectory(sync)
 # Full Node (integration)
 add_subdirectory(node)
 
+# Block Filters (BIP 157/158)
+add_subdirectory(blockfilter)
+
 # Block Explorer
 add_subdirectory(explorer)
 
@@ -48,6 +51,7 @@ target_link_libraries(intcoind
     PRIVATE
         intcoin_node
         intcoin_explorer
+        intcoin_blockfilter
         intcoin_sync
         intcoin_wallet
         intcoin_mining

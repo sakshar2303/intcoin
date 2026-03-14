@@ -2554,4 +2554,304 @@ BOOST_AUTO_TEST_CASE(snapshot_dump_load_roundtrip)
 
 BOOST_AUTO_TEST_SUITE_END() // assumeutxo_tests
 
+// ============================================================================
+// Undo Data Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(undo_data_tests)
+
+BOOST_AUTO_TEST_CASE(undo_data_write_read_consistency)
+{
+    // Create a temporary directory for the test
+    auto tempDir = std::filesystem::temp_directory_path() / "intcoin_undo_test";
+    std::filesystem::create_directories(tempDir);
+
+    // Create block store
+    auto blockStore = storage::CreateBlockStore("memory");
+    BOOST_REQUIRE(blockStore != nullptr);
+    BOOST_CHECK(blockStore->Init(tempDir));
+
+    // Create a simple block
+    CBlock block;
+    block.nVersion = 1;
+    block.nTime = 1234567890;
+    block.nBits = 0x1f00ffff;
+    block.nNonce = 42;
+
+    CMutableTransaction mtx;
+    mtx.nVersion = 1;
+    mtx.vin.emplace_back();
+    mtx.vin[0].prevout.hash = uint256();
+    mtx.vin[0].prevout.n = 0xFFFFFFFF;
+    mtx.vout.emplace_back(50 * COIN, CScript());
+
+    auto tx = std::make_shared<const CTransaction>(
+        std::vector<CTxIn>(mtx.vin),
+        std::vector<CTxOut>(mtx.vout),
+        mtx.nVersion,
+        mtx.nLockTime
+    );
+    block.vtx.push_back(tx);
+    block.hashMerkleRoot = BlockMerkleRoot(block);
+
+    // Write the block first
+    storage::BlockLocation location;
+    BOOST_CHECK(blockStore->WriteBlock(block, 0, location));
+
+    // Create undo data
+    storage::BlockUndo undo;
+    std::vector<uint8_t> undoEntry1 = {0x01, 0x02, 0x03, 0x04};
+    std::vector<uint8_t> undoEntry2 = {0x10, 0x20, 0x30, 0x40, 0x50};
+    undo.vtxundo.push_back(undoEntry1);
+    undo.vtxundo.push_back(undoEntry2);
+
+    // Write undo data
+    uint256 blockHash = block.GetHash();
+    BOOST_CHECK(blockStore->WriteUndo(blockHash, undo));
+
+    // Read undo data back
+    storage::BlockUndo readUndo;
+    BOOST_CHECK(blockStore->ReadUndo(blockHash, readUndo));
+
+    // Verify undo data matches
+    BOOST_CHECK_EQUAL(readUndo.vtxundo.size(), undo.vtxundo.size());
+    BOOST_CHECK(readUndo.vtxundo[0] == undoEntry1);
+    BOOST_CHECK(readUndo.vtxundo[1] == undoEntry2);
+
+    blockStore->Shutdown();
+    std::filesystem::remove_all(tempDir);
+}
+
+BOOST_AUTO_TEST_CASE(undo_data_nonexistent_block)
+{
+    auto blockStore = storage::CreateBlockStore("memory");
+    BOOST_REQUIRE(blockStore != nullptr);
+    BOOST_CHECK(blockStore->Init(""));
+
+    // Try to read undo for a block that doesn't exist
+    uint256 nonexistentHash;
+    nonexistentHash.SetHex("deadbeef");
+
+    storage::BlockUndo undo;
+    BOOST_CHECK(!blockStore->ReadUndo(nonexistentHash, undo));
+
+    blockStore->Shutdown();
+}
+
+BOOST_AUTO_TEST_SUITE_END() // undo_data_tests
+
+// ============================================================================
+// Stats Caching Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(stats_caching_tests)
+
+BOOST_AUTO_TEST_CASE(stats_cache_basic)
+{
+    auto utxoSet = storage::CreateUTXOSet("memory");
+    BOOST_REQUIRE(utxoSet != nullptr);
+    BOOST_CHECK(utxoSet->Init(""));
+
+    // Add some coins
+    COutPoint outpoint1(uint256(uint8_t{1}), 0);
+    COutPoint outpoint2(uint256(uint8_t{2}), 0);
+
+    CTxOut out1(100 * COIN, CScript());
+    CTxOut out2(200 * COIN, CScript());
+
+    storage::Coin coin1(out1, 10, false);
+    storage::Coin coin2(out2, 20, false);
+
+    BOOST_CHECK(utxoSet->AddCoin(outpoint1, coin1));
+    BOOST_CHECK(utxoSet->AddCoin(outpoint2, coin2));
+
+    // Get stats (should calculate and cache)
+    auto stats1 = utxoSet->GetStats();
+    BOOST_CHECK_EQUAL(stats1.nCoins, 2);
+    BOOST_CHECK_EQUAL(stats1.nTotalAmount, 300 * COIN);
+
+    // Get stats again (should return cached)
+    auto stats2 = utxoSet->GetStats();
+    BOOST_CHECK_EQUAL(stats2.nCoins, stats1.nCoins);
+    BOOST_CHECK_EQUAL(stats2.nTotalAmount, stats1.nTotalAmount);
+
+    // Add another coin (should update cache incrementally)
+    COutPoint outpoint3(uint256(uint8_t{3}), 0);
+    CTxOut out3(50 * COIN, CScript());
+    storage::Coin coin3(out3, 30, false);
+    BOOST_CHECK(utxoSet->AddCoin(outpoint3, coin3));
+
+    // Get stats after add
+    auto stats3 = utxoSet->GetStats();
+    BOOST_CHECK_EQUAL(stats3.nCoins, 3);
+    BOOST_CHECK_EQUAL(stats3.nTotalAmount, 350 * COIN);
+
+    utxoSet->Shutdown();
+}
+
+BOOST_AUTO_TEST_CASE(stats_cache_after_spend)
+{
+    auto utxoSet = storage::CreateUTXOSet("memory");
+    BOOST_REQUIRE(utxoSet != nullptr);
+    BOOST_CHECK(utxoSet->Init(""));
+
+    // Add coins
+    COutPoint outpoint1(uint256(uint8_t{1}), 0);
+    COutPoint outpoint2(uint256(uint8_t{2}), 0);
+
+    CTxOut out1(100 * COIN, CScript());
+    CTxOut out2(200 * COIN, CScript());
+
+    storage::Coin coin1(out1, 10, false);
+    storage::Coin coin2(out2, 20, false);
+
+    BOOST_CHECK(utxoSet->AddCoin(outpoint1, coin1));
+    BOOST_CHECK(utxoSet->AddCoin(outpoint2, coin2));
+
+    // Get initial stats
+    auto stats1 = utxoSet->GetStats();
+    BOOST_CHECK_EQUAL(stats1.nCoins, 2);
+    BOOST_CHECK_EQUAL(stats1.nTotalAmount, 300 * COIN);
+
+    // Spend one coin
+    BOOST_CHECK(utxoSet->SpendCoin(outpoint1));
+
+    // Get stats after spend
+    auto stats2 = utxoSet->GetStats();
+    BOOST_CHECK_EQUAL(stats2.nCoins, 1);
+    BOOST_CHECK_EQUAL(stats2.nTotalAmount, 200 * COIN);
+
+    utxoSet->Shutdown();
+}
+
+BOOST_AUTO_TEST_CASE(stats_cache_invalidation_on_batch_write)
+{
+    auto utxoSet = storage::CreateUTXOSet("memory");
+    BOOST_REQUIRE(utxoSet != nullptr);
+    BOOST_CHECK(utxoSet->Init(""));
+
+    // Add initial coin
+    COutPoint outpoint1(uint256(uint8_t{1}), 0);
+    CTxOut out1(100 * COIN, CScript());
+    storage::Coin coin1(out1, 10, false);
+    BOOST_CHECK(utxoSet->AddCoin(outpoint1, coin1));
+
+    // Get initial stats
+    auto stats1 = utxoSet->GetStats();
+    BOOST_CHECK_EQUAL(stats1.nCoins, 1);
+
+    // Batch write multiple coins
+    std::unordered_map<COutPoint, storage::Coin, storage::OutPointHasher> coins;
+    COutPoint outpoint2(uint256(uint8_t{2}), 0);
+    COutPoint outpoint3(uint256(uint8_t{3}), 0);
+    CTxOut out2(200 * COIN, CScript());
+    CTxOut out3(300 * COIN, CScript());
+    coins[outpoint2] = storage::Coin(out2, 20, false);
+    coins[outpoint3] = storage::Coin(out3, 30, false);
+
+    uint256 newBestBlock;
+    newBestBlock.SetHex("abcd");
+    BOOST_CHECK(utxoSet->BatchWrite(coins, newBestBlock));
+
+    // Stats should reflect all coins
+    auto stats2 = utxoSet->GetStats();
+    BOOST_CHECK_EQUAL(stats2.nCoins, 3);
+    BOOST_CHECK_EQUAL(stats2.nTotalAmount, 600 * COIN);
+
+    utxoSet->Shutdown();
+}
+
+BOOST_AUTO_TEST_SUITE_END() // stats_caching_tests
+
+// ============================================================================
+// Reorg Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(reorg_tests)
+
+BOOST_AUTO_TEST_CASE(chain_find_fork)
+{
+    // Create a simple chain structure to test fork finding
+    storage::CBlockIndex genesis;
+    genesis.nHeight = 0;
+    genesis.hash.SetHex("0000");
+
+    storage::CBlockIndex block1;
+    block1.nHeight = 1;
+    block1.hash.SetHex("1111");
+    block1.pprev = &genesis;
+
+    storage::CBlockIndex block2;
+    block2.nHeight = 2;
+    block2.hash.SetHex("2222");
+    block2.pprev = &block1;
+
+    storage::CBlockIndex block3;
+    block3.nHeight = 3;
+    block3.hash.SetHex("3333");
+    block3.pprev = &block2;
+
+    // Create an alternate chain forking from block1
+    storage::CBlockIndex altBlock2;
+    altBlock2.nHeight = 2;
+    altBlock2.hash.SetHex("2222alt");
+    altBlock2.pprev = &block1;
+
+    storage::CBlockIndex altBlock3;
+    altBlock3.nHeight = 3;
+    altBlock3.hash.SetHex("3333alt");
+    altBlock3.pprev = &altBlock2;
+
+    // Set up main chain
+    storage::CChain mainChain;
+    mainChain.SetTip(&block3);
+
+    // Find fork with alternate chain
+    auto* fork = mainChain.FindFork(&altBlock3);
+    BOOST_REQUIRE(fork != nullptr);
+    BOOST_CHECK(fork->hash == block1.hash);
+    BOOST_CHECK_EQUAL(fork->nHeight, 1);
+}
+
+BOOST_AUTO_TEST_CASE(chain_set_tip_reorg)
+{
+    // Test SetTip correctly handles switching to a different branch
+    storage::CBlockIndex genesis;
+    genesis.nHeight = 0;
+    genesis.hash.SetHex("0000");
+
+    storage::CBlockIndex block1;
+    block1.nHeight = 1;
+    block1.hash.SetHex("1111");
+    block1.pprev = &genesis;
+
+    storage::CBlockIndex block2a;
+    block2a.nHeight = 2;
+    block2a.hash.SetHex("2222a");
+    block2a.pprev = &block1;
+
+    storage::CBlockIndex block2b;
+    block2b.nHeight = 2;
+    block2b.hash.SetHex("2222b");
+    block2b.pprev = &block1;
+
+    // Start with chain A
+    storage::CChain chain;
+    chain.SetTip(&block2a);
+    BOOST_CHECK(chain.Tip() == &block2a);
+    BOOST_CHECK(chain.Contains(&block2a));
+    BOOST_CHECK(chain.Contains(&block1));
+    BOOST_CHECK(chain.Contains(&genesis));
+
+    // Switch to chain B (reorg)
+    chain.SetTip(&block2b);
+    BOOST_CHECK(chain.Tip() == &block2b);
+    BOOST_CHECK(chain.Contains(&block2b));
+    BOOST_CHECK(chain.Contains(&block1));
+    BOOST_CHECK(chain.Contains(&genesis));
+    BOOST_CHECK(!chain.Contains(&block2a));  // 2a should not be in chain anymore
+}
+
+BOOST_AUTO_TEST_SUITE_END() // reorg_tests
+
 BOOST_AUTO_TEST_SUITE_END() // storage_tests

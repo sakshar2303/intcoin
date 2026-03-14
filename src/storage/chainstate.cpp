@@ -446,11 +446,104 @@ bool ChainStateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
     return true;
 }
 
+bool ChainStateManager::DisconnectBlock(CBlockIndex* pindex, CCoinsViewCache& view)
+{
+    // Read the block
+    CBlock block;
+    if (!m_blockStore->ReadBlock(pindex->location, block)) {
+        return false;
+    }
+
+    // Read undo data
+    BlockUndo undo;
+    if (!m_blockStore->ReadUndo(pindex->hash, undo)) {
+        return false;
+    }
+
+    // Apply undo data in reverse order
+    // Restore spent outputs (skip coinbase which has no undo data)
+    size_t undoIdx = 0;
+    for (size_t txIdx = 1; txIdx < block.vtx.size(); ++txIdx) {
+        const auto& tx = block.vtx[txIdx];
+
+        // Restore inputs (they were spent, now unspend them)
+        for (size_t inIdx = 0; inIdx < tx->vin.size() && undoIdx < undo.vtxundo.size(); ++inIdx) {
+            const auto& undoData = undo.vtxundo[undoIdx++];
+            if (!undoData.empty()) {
+                try {
+                    DataStream ss(undoData);
+                    Coin coin;
+                    ss >> coin;
+                    view.AddCoin(tx->vin[inIdx].prevout, std::move(coin), true);
+                } catch (...) {
+                    return false;
+                }
+            }
+        }
+    }
+
+    // Remove all outputs created by this block
+    for (const auto& tx : block.vtx) {
+        uint256 txid = tx->GetHash();
+        for (uint32_t i = 0; i < tx->vout.size(); ++i) {
+            view.SpendCoin(COutPoint(txid, i));
+        }
+    }
+
+    return true;
+}
+
+bool ChainStateManager::ConnectBlock(CBlockIndex* pindex, CCoinsViewCache& view)
+{
+    // Read the block
+    CBlock block;
+    if (!m_blockStore->ReadBlock(pindex->location, block)) {
+        return false;
+    }
+
+    // Collect spent coins for undo data
+    BlockUndo undo;
+
+    // Process transactions
+    for (size_t txIdx = 0; txIdx < block.vtx.size(); ++txIdx) {
+        const auto& tx = block.vtx[txIdx];
+
+        // Spend inputs (skip coinbase)
+        if (!tx->IsCoinBase()) {
+            for (const auto& txin : tx->vin) {
+                Coin coin;
+                if (view.SpendCoin(txin.prevout, coin)) {
+                    // Serialize coin for undo
+                    DataStream ss;
+                    ss << coin;
+                    undo.vtxundo.push_back(std::vector<uint8_t>(ss.begin(), ss.end()));
+                } else {
+                    return false;  // Input not found
+                }
+            }
+        }
+
+        // Add outputs
+        view.AddCoins(*tx, pindex->nHeight);
+    }
+
+    // Write undo data
+    if (!m_blockStore->WriteUndo(pindex->hash, undo)) {
+        return false;
+    }
+
+    // Mark block as having undo data
+    pindex->nStatus |= BlockStatus::BLOCK_HAVE_UNDO;
+    WriteBlockIndexToDB(*pindex);
+
+    return true;
+}
+
 bool ChainStateManager::ActivateBestChain()
 {
     std::unique_lock lock(m_mutex);
 
-    // Find best chain tip
+    // Find best chain tip (most work with valid data)
     CBlockIndex* pindexBest = nullptr;
     for (auto& [hash, pindex] : m_blockIndex) {
         if (pindex->IsValid(BlockStatus::VALID_TRANSACTIONS) && pindex->HasData()) {
@@ -460,12 +553,59 @@ bool ChainStateManager::ActivateBestChain()
         }
     }
 
-    if (pindexBest && pindexBest != m_activeChain.Tip()) {
-        // Simple case: just extend the chain
-        // (In production, we'd handle reorgs here)
-        m_activeChain.SetTip(pindexBest);
-        m_utxoSet->SetBestBlock(pindexBest->hash);
+    if (!pindexBest) {
+        return true;  // No valid blocks
     }
+
+    CBlockIndex* pindexOldTip = m_activeChain.Tip();
+
+    if (pindexBest == pindexOldTip) {
+        return true;  // Already at best tip
+    }
+
+    // Create a view cache for UTXO modifications
+    CCoinsViewCache view(m_utxoSet.get());
+
+    // Find the fork point
+    CBlockIndex* pindexFork = m_activeChain.FindFork(pindexBest);
+
+    // Disconnect blocks from old chain back to fork point
+    if (pindexOldTip && pindexFork) {
+        CBlockIndex* pindexDisconnect = pindexOldTip;
+        while (pindexDisconnect != pindexFork) {
+            if (!DisconnectBlock(pindexDisconnect, view)) {
+                // Disconnect failed - chain state may be corrupted
+                return false;
+            }
+            pindexDisconnect = pindexDisconnect->pprev;
+        }
+    }
+
+    // Build list of blocks to connect (from fork to new tip)
+    std::vector<CBlockIndex*> blocksToConnect;
+    CBlockIndex* pindexConnect = pindexBest;
+    while (pindexConnect != pindexFork) {
+        blocksToConnect.push_back(pindexConnect);
+        pindexConnect = pindexConnect->pprev;
+    }
+    // Reverse to connect from fork to tip
+    std::reverse(blocksToConnect.begin(), blocksToConnect.end());
+
+    // Connect blocks
+    for (CBlockIndex* pindex : blocksToConnect) {
+        if (!ConnectBlock(pindex, view)) {
+            // Connect failed - need to roll back
+            // In production, would restore old chain here
+            return false;
+        }
+    }
+
+    // Flush UTXO changes
+    view.SetBestBlock(pindexBest->hash);
+    view.Flush();
+
+    // Update active chain
+    m_activeChain.SetTip(pindexBest);
 
     return true;
 }
@@ -492,6 +632,9 @@ size_t ChainStateManager::GetBlockCount() const
 
 void ChainStateManager::Flush()
 {
+    std::unique_lock lock(m_mutex);
+
+    // Flush in lock order (see class documentation)
     if (m_blockStore) {
         m_blockStore->Flush();
     }

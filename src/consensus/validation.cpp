@@ -3,6 +3,7 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <consensus/validation.h>
+#include <consensus/versionbits.h>
 #include <util/serialize.h>
 
 #include <algorithm>
@@ -118,56 +119,69 @@ bool IsValidBits(uint32_t nBits) {
 }
 
 uint256 GetTargetFromBits(uint32_t nBits) {
-    // Extract exponent and mantissa
-    int nShift = (nBits >> 24) & 0xFF;
+    // Compact bits format (same as Bitcoin's "nBits"):
+    //   Bits 24-31: exponent (nSize) - number of bytes in the full target
+    //   Bits 0-22:  mantissa (nWord) - the significant 3 bytes
+    //   Bit 23:     sign bit (must be 0 for valid targets)
+    //
+    // Target = mantissa * 256^(exponent-3)
+    //
+    // The mantissa bytes are placed at position [exponent-3, exponent-1] in the
+    // little-endian uint256, with byte 0 of mantissa at position exponent-3.
+    //
+    // This O(1) implementation replaces the previous O(n) byte-shifting algorithm.
+
+    int nSize = (nBits >> 24) & 0xFF;
     uint32_t nWord = nBits & 0x007FFFFF;
 
-    // Handle negative encoding - return zero target (will fail PoW check)
+    // Handle negative encoding (sign bit set) - return zero target
     if (nBits & 0x00800000) {
         return uint256();
     }
 
-    // Handle overflow - return zero target
-    if (nShift > 34) {
+    // Handle overflow - nSize > 32 would place bytes outside uint256
+    // Also reject nSize > 34 which is clearly invalid
+    if (nSize > 34) {
         return uint256();
     }
 
-    uint256 target;
-    if (nShift <= 3) {
-        nWord >>= 8 * (3 - nShift);
-        target = uint256(static_cast<uint8_t>(nWord & 0xFF));
-    } else {
-        target = uint256(static_cast<uint8_t>(nWord & 0xFF));
-        for (int i = 1; i < 3 && nWord > 0; i++) {
-            nWord >>= 8;
-            // Shift target left by 8 bits and add next byte
-            std::array<uint8_t, 32> data{};
-            for (size_t j = 0; j < 32; j++) {
-                data[j] = target[j];
-            }
-            // Shift left by 8
-            for (int j = 31; j > 0; j--) {
-                data[j] = data[j - 1];
-            }
-            data[0] = static_cast<uint8_t>(nWord & 0xFF);
-            target = uint256(std::span<const uint8_t>(data));
-        }
-        // Shift left by remaining bytes
-        int nLeftShift = 8 * (nShift - 3);
-        for (int i = 0; i < nLeftShift / 8; i++) {
-            std::array<uint8_t, 32> data{};
-            for (size_t j = 0; j < 32; j++) {
-                data[j] = target[j];
-            }
-            for (int j = 31; j > 0; j--) {
-                data[j] = data[j - 1];
-            }
-            data[0] = 0;
-            target = uint256(std::span<const uint8_t>(data));
-        }
+    // Zero mantissa means zero target
+    if (nWord == 0) {
+        return uint256();
     }
 
-    return target;
+    // Build target directly in a single pass - O(1) instead of O(nSize)
+    std::array<uint8_t, 32> data{};
+
+    if (nSize <= 3) {
+        // Mantissa is right-shifted to fit in nSize bytes
+        // Example: nSize=2, nWord=0x00ABCD -> target = 0x00AB (shift right by 8)
+        nWord >>= 8 * (3 - nSize);
+        for (int i = 0; i < nSize && i < 32; i++) {
+            data[i] = static_cast<uint8_t>(nWord & 0xFF);
+            nWord >>= 8;
+        }
+    } else {
+        // Mantissa is left-shifted by (nSize - 3) bytes
+        // Place 3 mantissa bytes starting at position (nSize - 3)
+        int pos = nSize - 3;
+        if (pos + 2 < 32) {
+            // All 3 bytes fit within uint256
+            data[pos] = static_cast<uint8_t>(nWord & 0xFF);
+            data[pos + 1] = static_cast<uint8_t>((nWord >> 8) & 0xFF);
+            data[pos + 2] = static_cast<uint8_t>((nWord >> 16) & 0xFF);
+        } else if (pos + 1 < 32) {
+            // Only 2 bytes fit
+            data[pos] = static_cast<uint8_t>(nWord & 0xFF);
+            data[pos + 1] = static_cast<uint8_t>((nWord >> 8) & 0xFF);
+        } else if (pos < 32) {
+            // Only 1 byte fits
+            data[pos] = static_cast<uint8_t>(nWord & 0xFF);
+        }
+        // If pos >= 32, all bytes overflow - result is all zeros (already initialized)
+    }
+
+    return uint256(std::span<const uint8_t>(data));
 }
 
 uint32_t GetBitsFromTarget(const uint256& target) {
@@ -387,60 +401,85 @@ bool CheckBlockTime(int64_t nTime, int64_t nMedianTimePast, int64_t nTimeNow) {
 // Signature Operations
 // ============================================================================
 
+/**
+ * Count signature operations in a single script.
+ * Helper function to avoid code duplication between input and output counting.
+ *
+ * @param script The script bytes to analyze
+ * @return Number of sigops found (capped at reasonable maximum)
+ */
+static int64_t CountScriptSigOps(const std::vector<uint8_t>& script) {
+    int64_t nSigOps = 0;
+    static constexpr int64_t MAX_SIGOPS_PER_SCRIPT = 1000;  // Sanity cap
+
+    size_t i = 0;
+    while (i < script.size()) {
+        uint8_t opcode = script[i++];
+
+        // Check for CHECKSIG opcodes
+        if (opcode == 0xac || opcode == 0xc0) {  // OP_CHECKSIG or OP_CHECKSIG_DILITHIUM
+            nSigOps++;
+        } else if (opcode == 0xae) {  // OP_CHECKMULTISIG
+            // Count as 20 sigops (conservative estimate)
+            nSigOps += 20;
+        } else if (opcode == 0xad || opcode == 0xaf) {  // OP_CHECKSIGVERIFY, OP_CHECKMULTISIGVERIFY
+            nSigOps += (opcode == 0xad) ? 1 : 20;
+        }
+
+        // Early exit if we hit the cap (prevents DoS from malicious scripts)
+        if (nSigOps >= MAX_SIGOPS_PER_SCRIPT) {
+            return MAX_SIGOPS_PER_SCRIPT;
+        }
+
+        // Skip push data with bounds checking
+        // CRITICAL: Ensure we don't read past end of script
+        if (opcode <= 0x4b) {
+            // Direct push of N bytes
+            i += opcode;
+            if (i > script.size()) break;  // Bounds check
+        } else if (opcode == 0x4c) {  // OP_PUSHDATA1
+            if (i >= script.size()) break;  // Bounds check
+            size_t len = script[i];
+            i += 1 + len;
+            if (i > script.size()) break;  // Bounds check
+        } else if (opcode == 0x4d) {  // OP_PUSHDATA2
+            if (i + 1 >= script.size()) break;  // Bounds check
+            uint16_t len = script[i] | (static_cast<uint16_t>(script[i + 1]) << 8);
+            i += 2 + len;
+            if (i > script.size()) break;  // Bounds check
+        } else if (opcode == 0x4e) {  // OP_PUSHDATA4
+            if (i + 3 >= script.size()) break;  // Bounds check
+            uint32_t len = script[i] | (static_cast<uint32_t>(script[i + 1]) << 8) |
+                           (static_cast<uint32_t>(script[i + 2]) << 16) |
+                           (static_cast<uint32_t>(script[i + 3]) << 24);
+            i += 4 + len;
+            if (i > script.size()) break;  // Bounds check
+        }
+    }
+
+    return nSigOps;
+}
+
 int64_t GetTransactionSigOpCount(const CTransaction& tx) {
-    // Count signature operations in outputs
-    // For post-quantum, each CHECKSIG is 1 sigop
-    // We must properly parse the script to count only actual opcodes,
-    // not raw bytes that happen to match opcode values
+    // Count signature operations in both inputs and outputs.
+    // For post-quantum, each CHECKSIG is 1 sigop.
+    // We must properly parse scripts to count only actual opcodes,
+    // not raw bytes that happen to match opcode values.
 
     int64_t nSigOps = 0;
 
     // Count sigops in outputs (scriptPubKey)
     for (const auto& txout : tx.vout) {
-        const auto& script = txout.scriptPubKey;
-        size_t i = 0;
-        while (i < script.size()) {
-            uint8_t opcode = script[i++];
-
-            // Check for CHECKSIG opcodes
-            if (opcode == 0xac || opcode == 0xc0) {  // OP_CHECKSIG or OP_CHECKSIG_DILITHIUM
-                nSigOps++;
-            } else if (opcode == 0xae) {  // OP_CHECKMULTISIG
-                // Count as 20 sigops (conservative estimate)
-                nSigOps += 20;
-            } else if (opcode == 0xad || opcode == 0xaf) {  // OP_CHECKSIGVERIFY, OP_CHECKMULTISIGVERIFY
-                nSigOps += (opcode == 0xad) ? 1 : 20;
-            }
-
-            // Skip push data with bounds checking
-            // CRITICAL: Ensure we don't read past end of script
-            if (opcode <= 0x4b) {
-                // Direct push of N bytes
-                i += opcode;
-                if (i > script.size()) break;  // Bounds check
-            } else if (opcode == 0x4c) {  // OP_PUSHDATA1
-                if (i >= script.size()) break;  // Bounds check
-                size_t len = script[i];
-                i += 1 + len;
-                if (i > script.size()) break;  // Bounds check
-            } else if (opcode == 0x4d) {  // OP_PUSHDATA2
-                if (i + 1 >= script.size()) break;  // Bounds check
-                uint16_t len = script[i] | (static_cast<uint16_t>(script[i + 1]) << 8);
-                i += 2 + len;
-                if (i > script.size()) break;  // Bounds check
-            } else if (opcode == 0x4e) {  // OP_PUSHDATA4
-                if (i + 3 >= script.size()) break;  // Bounds check
-                uint32_t len = script[i] | (static_cast<uint32_t>(script[i + 1]) << 8) |
-                               (static_cast<uint32_t>(script[i + 2]) << 16) |
-                               (static_cast<uint32_t>(script[i + 3]) << 24);
-                i += 4 + len;
-                if (i > script.size()) break;  // Bounds check
-            }
-        }
+        nSigOps += CountScriptSigOps(txout.scriptPubKey);
     }
 
-    // scriptSig should only contain push operations (signatures/pubkeys)
-    // so we don't count sigops in inputs - that would be malformed
+    // Count sigops in inputs (scriptSig)
+    // Note: For standard transactions, scriptSig should only contain push operations.
+    // However, malformed/malicious scripts might include sigops, so we count them
+    // for DoS protection. This follows Bitcoin Core's approach.
+    for (const auto& txin : tx.vin) {
+        nSigOps += CountScriptSigOps(txin.scriptSig);
+    }
 
     return nSigOps;
 }
@@ -552,7 +591,8 @@ bool ContextualCheckBlock(const CBlock& block,
     }
 
     // Block time must be greater than median time past
-    if (static_cast<int64_t>(block.nTime) <= nMedianTimePast) {
+    // Genesis block (no previous block) is exempt from this check
+    if (pindexPrev != nullptr && static_cast<int64_t>(block.nTime) <= nMedianTimePast) {
         return stateMachine.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
                                      "time-too-old",
                                      "Block timestamp before median time past");
@@ -788,6 +828,24 @@ bool CheckBlockScripts(const CBlock& block,
         nFees += nTxFee;
     }
 
+    // CRITICAL: Final sanity check on accumulated values
+    // This guards against any edge cases missed by incremental checks
+    if (!MoneyRange(nFees)) {
+        return stateMachine.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                     "bad-txns-fee-outofrange",
+                                     "Total fees out of valid money range");
+    }
+    if (!MoneyRange(nTotalInputValue)) {
+        return stateMachine.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                     "bad-txns-total-inputs-outofrange",
+                                     "Total input values out of valid money range");
+    }
+    if (!MoneyRange(nTotalOutputValue)) {
+        return stateMachine.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                     "bad-txns-total-outputs-outofrange",
+                                     "Total output values out of valid money range");
+    }
+
     // Verify coinbase value doesn't exceed allowed
     if (!CheckCoinbaseValue(block, nFees, params, nHeight)) {
         return stateMachine.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
@@ -832,7 +890,9 @@ bool ValidateBlock(const CBlock& block,
     int nHeight = pindexPrev ? (pindexPrev->nHeight + 1) : 0;
 
     // Stage 3: Script validation
-    if (!CheckBlockScripts(block, stateMachine, utxoView, SCRIPT_VERIFY_STANDARD, nHeight, params)) {
+    // Use height-based script flags to enable gradual softfork activation
+    uint32_t scriptFlags = Consensus::GetScriptFlags(pindexPrev, params, nullptr);
+    if (!CheckBlockScripts(block, stateMachine, utxoView, scriptFlags, nHeight, params)) {
         return false;
     }
 

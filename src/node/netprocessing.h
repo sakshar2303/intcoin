@@ -7,7 +7,9 @@
 
 #include <consensus/params.h>
 #include <mempool/mempool.h>
+#include <net/bloom.h>
 #include <net/connman.h>
+#include <net/p2p_features.h>
 #include <net/peer.h>
 #include <net/protocol.h>
 #include <primitives/block.h>
@@ -19,6 +21,7 @@
 #include <sync/staletip.h>
 #include <sync/syncman.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <deque>
@@ -69,6 +72,67 @@ struct TxRateLimiter {
 };
 
 /**
+ * Constants for peer state tracking limits.
+ */
+constexpr size_t MAX_KNOWN_TXS_PER_PEER = 10000;
+constexpr size_t MAX_KNOWN_BLOCKS_PER_PEER = 1000;
+constexpr size_t MAX_REQUESTED_TXS_PER_PEER = 1000;
+constexpr size_t MAX_REQUESTED_BLOCKS_PER_PEER = 128;
+
+/**
+ * Bounded set that evicts oldest entries when full.
+ * Uses insertion order for eviction (FIFO).
+ */
+template<typename T>
+class BoundedSet {
+public:
+    explicit BoundedSet(size_t maxSize) : m_maxSize(maxSize) {}
+
+    bool insert(const T& value) {
+        auto [it, inserted] = m_set.insert(value);
+        if (inserted) {
+            m_order.push_back(value);
+            while (m_set.size() > m_maxSize) {
+                m_set.erase(m_order.front());
+                m_order.pop_front();
+            }
+        }
+        return inserted;
+    }
+
+    bool contains(const T& value) const {
+        return m_set.count(value) > 0;
+    }
+
+    size_t count(const T& value) const {
+        return m_set.count(value);
+    }
+
+    void erase(const T& value) {
+        if (m_set.erase(value)) {
+            // Remove from order deque to prevent memory leak
+            auto it = std::find(m_order.begin(), m_order.end(), value);
+            if (it != m_order.end()) {
+                m_order.erase(it);
+            }
+        }
+    }
+
+    size_t size() const { return m_set.size(); }
+    bool empty() const { return m_set.empty(); }
+    void clear() { m_set.clear(); m_order.clear(); }
+
+    // For range-based for loops
+    auto begin() const { return m_set.begin(); }
+    auto end() const { return m_set.end(); }
+
+private:
+    std::set<T> m_set;
+    std::deque<T> m_order;
+    size_t m_maxSize;
+};
+
+/**
  * Peer state for net processing.
  */
 struct PeerState {
@@ -76,13 +140,13 @@ struct PeerState {
     int startingHeight{0};
     uint256 bestKnownBlock;
 
-    // What we know they have
-    std::set<uint256> knownTxs;
-    std::set<uint256> knownBlocks;
+    // What we know they have (bounded to prevent memory exhaustion)
+    BoundedSet<uint256> knownTxs{MAX_KNOWN_TXS_PER_PEER};
+    BoundedSet<uint256> knownBlocks{MAX_KNOWN_BLOCKS_PER_PEER};
 
-    // What we've requested
-    std::set<uint256> requestedTxs;
-    std::set<uint256> requestedBlocks;
+    // What we've requested (bounded)
+    BoundedSet<uint256> requestedTxs{MAX_REQUESTED_TXS_PER_PEER};
+    BoundedSet<uint256> requestedBlocks{MAX_REQUESTED_BLOCKS_PER_PEER};
 
     // Timing
     std::chrono::steady_clock::time_point lastSend;
@@ -106,6 +170,13 @@ struct PeerState {
 
     // Transaction relay rate limiter
     TxRateLimiter txRateLimiter;
+
+    // Bloom filter (BIP37) - for SPV clients
+    std::unique_ptr<net::CBloomFilter> bloomFilter;
+    bool fRelayTxes{true};  // Whether to relay transactions to this peer
+
+    // Fee filter (BIP133)
+    int64_t minFeeFilter{0};  // Minimum fee rate (sat/KB) peer wants
 };
 
 /**
@@ -339,6 +410,27 @@ private:
     bool ProcessGetBlockTxnMessage(uint64_t peerId, const std::vector<uint8_t>& payload);
     bool ProcessBlockTxnMessage(uint64_t peerId, const std::vector<uint8_t>& payload);
 
+    // Bloom filter message handlers (BIP37)
+    bool ProcessFilterLoadMessage(uint64_t peerId, const std::vector<uint8_t>& payload);
+    bool ProcessFilterAddMessage(uint64_t peerId, const std::vector<uint8_t>& payload);
+    bool ProcessFilterClearMessage(uint64_t peerId);
+    bool ProcessMerkleBlockMessage(uint64_t peerId, const std::vector<uint8_t>& payload);
+
+    // Fee filter message handler (BIP133)
+    bool ProcessFeeFilterMessage(uint64_t peerId, const std::vector<uint8_t>& payload);
+
+    // Compact filter message handlers (BIP157/158)
+    bool ProcessGetCFiltersMessage(uint64_t peerId, const std::vector<uint8_t>& payload);
+    bool ProcessCFilterMessage(uint64_t peerId, const std::vector<uint8_t>& payload);
+    bool ProcessGetCFHeadersMessage(uint64_t peerId, const std::vector<uint8_t>& payload);
+    bool ProcessCFHeadersMessage(uint64_t peerId, const std::vector<uint8_t>& payload);
+    bool ProcessGetCFCheckptMessage(uint64_t peerId, const std::vector<uint8_t>& payload);
+    bool ProcessCFCheckptMessage(uint64_t peerId, const std::vector<uint8_t>& payload);
+
+    // Other message handlers
+    bool ProcessNotFoundMessage(uint64_t peerId, const std::vector<uint8_t>& payload);
+    bool ProcessRejectMessage(uint64_t peerId, const std::vector<uint8_t>& payload);
+
     // Message sending
     void SendVersion(uint64_t peerId);
     void SendVerack(uint64_t peerId);
@@ -357,6 +449,18 @@ private:
     void SendGetBlockTxn(uint64_t peerId, const blocksync::BlockTransactionsRequest& req);
     void SendBlockTxn(uint64_t peerId, const blocksync::BlockTransactions& txs);
 
+    // Bloom/SPV message sending
+    void SendMerkleBlock(uint64_t peerId, const net::CMerkleBlock& merkleBlock);
+    void SendNotFound(uint64_t peerId, const std::vector<net::CInv>& inv);
+
+    // Fee filter message sending
+    void SendFeeFilter(uint64_t peerId, int64_t minFeeRate);
+
+    // Reject message sending (deprecated but useful for debugging)
+    void SendReject(uint64_t peerId, const std::string& message,
+                    net::RejectCode code, const std::string& reason,
+                    const uint256& data = uint256());
+
     // Helper functions
     PeerState* GetPeerState(uint64_t peerId);
     const PeerState* GetPeerState(uint64_t peerId) const;
@@ -369,6 +473,10 @@ private:
     void ProcessOrphanBlocks(const uint256& parentHash);
     void UpdateStaleTipDetector(int height, int64_t timestamp);
     void CheckStaleTip();
+
+    // Relay filtering helpers
+    bool PassesBloomFilter(uint64_t peerId, const CTransaction& tx) const;
+    bool PassesFeeFilter(uint64_t peerId, const CTransaction& tx) const;
 
     // Compact block helpers
     bool TryReconstructBlock(const blocksync::CompactBlock& cmpct, uint64_t peerId);
@@ -422,13 +530,13 @@ private:
 
     // Headers presync for DoS protection
     blocksync::HeadersPresync m_headersPresync;
-    bool m_presyncComplete{false};
+    std::atomic<bool> m_presyncComplete{false};
 
     // Compact block configuration
     static constexpr uint64_t CMPCTBLOCK_VERSION = 1;
     static constexpr size_t MAX_CMPCT_RECONSTRUCTION = 10;
 
-    bool m_initialized{false};
+    std::atomic<bool> m_initialized{false};
 };
 
 } // namespace node

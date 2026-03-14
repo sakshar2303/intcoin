@@ -9,6 +9,7 @@
 #include <net/netaddress.h>
 #include <net/params.h>
 #include <net/peer.h>
+#include <net/socket.h>
 #include <net/transport.h>
 
 #include <atomic>
@@ -17,6 +18,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace net {
@@ -187,6 +189,16 @@ public:
     bool SendMessage(PeerId id, CNetMessage msg);
 
     /**
+     * Send a message with raw payload.
+     *
+     * @param id  Peer ID
+     * @param command  Message command
+     * @param payload  Raw message payload
+     * @return true if queued successfully
+     */
+    bool SendMessage(PeerId id, std::string_view command, const std::vector<uint8_t>& payload);
+
+    /**
      * Broadcast a message to all peers.
      *
      * @param msg  Message to send
@@ -277,6 +289,11 @@ public:
      */
     uint64_t GetLocalNonce() const { return m_localNonce; }
 
+    /**
+     * Get the socket event loop for external monitoring.
+     */
+    SocketEventLoop& GetEventLoop() { return m_eventLoop; }
+
 private:
     ConnmanOptions m_options;
     ChainParams m_chainParams;
@@ -289,6 +306,16 @@ private:
 
     // Peer management
     PeerManager m_peerManager;
+
+    // Socket management
+    SocketEventLoop m_eventLoop;
+    std::unique_ptr<ListenSocket> m_listenSocket;
+    std::map<PeerId, std::unique_ptr<Socket>> m_sockets;
+    mutable std::mutex m_socketMutex;
+
+    // I/O thread
+    std::thread m_ioThread;
+    std::atomic<bool> m_ioThreadRunning{false};
 
     // Address management
     mutable std::mutex m_addrMutex;
@@ -315,6 +342,14 @@ private:
     void OnPeerConnected(PeerId id);
     void OnPeerDisconnected(PeerId id, DisconnectReason reason);
     void CleanupDisconnectedPeers();
+
+    // Socket I/O methods
+    void IOThreadFunc();
+    void HandleSocketEvent(PeerId id, SocketEvent events);
+    void HandleListenEvent();
+    void ProcessSocketRead(PeerId id);
+    void ProcessSocketWrite(PeerId id);
+    Socket* GetSocket(PeerId id);
 };
 
 // Template implementation

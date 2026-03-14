@@ -6,6 +6,7 @@
 #define INTCOIN_STORAGE_UTXO_H
 
 #include <consensus/amount.h>
+#include <consensus/params.h>
 #include <primitives/transaction.h>
 #include <primitives/uint256.h>
 #include <storage/db.h>
@@ -80,10 +81,13 @@ public:
         // The result fits in int32_t since we only use 31 bits for height
         nHeight = static_cast<int32_t>(code >> 1);
 
-        // Safety: Validate deserialized height is non-negative
-        // Corrupted data could produce negative heights after cast
+        // Safety: Validate deserialized height is in valid range
+        // Corrupted data could produce invalid heights
         if (nHeight < 0) {
-            nHeight = 0;
+            throw std::runtime_error("Coin deserialization: negative height");
+        }
+        if (nHeight > Consensus::MAX_BLOCK_HEIGHT) {
+            throw std::runtime_error("Coin deserialization: height exceeds maximum");
         }
 
         fCoinBase = (code & 1) != 0;
@@ -239,6 +243,19 @@ public:
 
 /**
  * UTXO set backed by database.
+ *
+ * Thread Safety:
+ *   All public methods are thread-safe. Uses a shared_mutex (m_mutex):
+ *   - Read operations (Get*, Have*, GetStats) acquire shared locks
+ *   - Write operations (Add*, Spend*, Set*, BatchWrite, Flush) acquire unique locks
+ *
+ * Lock Ordering:
+ *   This class should be locked AFTER ChainStateManager::m_mutex and
+ *   BlockStore::m_mutex. See ChainStateManager documentation for full ordering.
+ *
+ * Performance Note:
+ *   GetStats() iterates the entire UTXO set while holding a shared lock.
+ *   For large UTXO sets, consider caching stats and updating incrementally.
  */
 class UTXOSet : public IUTXOSet {
 public:
@@ -275,14 +292,28 @@ public:
     uint64_t ForEachCoin(
         std::function<bool(const COutPoint&, const Coin&)> callback) const override;
 
+    /**
+     * Invalidate cached statistics.
+     *
+     * Call after bulk operations that modify many coins.
+     * Stats will be recalculated on next GetStats() call.
+     */
+    void InvalidateStatsCache();
+
 private:
     std::vector<uint8_t> MakeKey(const COutPoint& outpoint) const;
+    void UpdateStatsOnAdd(const Coin& coin);
+    void UpdateStatsOnSpend(const Coin& coin);
 
     std::unique_ptr<IDatabase> m_db;
     mutable std::shared_mutex m_mutex;
     uint256 m_bestBlock;
     bool m_initialized{false};
     bool m_useMemoryDb{false};
+
+    // Cached statistics
+    mutable UTXOStats m_cachedStats;
+    mutable bool m_statsValid{false};
 };
 
 /**
@@ -328,6 +359,17 @@ private:
  * UTXO set view for caching.
  *
  * Provides a layer that caches modifications before flushing to backing store.
+ *
+ * Thread Safety:
+ *   All public methods are thread-safe. Uses a mutex (m_mutex) to protect
+ *   the cache and dirty state.
+ *
+ *   IMPORTANT: When iterating with ForEachCoin(), the base UTXO set is
+ *   accessed while holding m_mutex. Ensure the base's locking is compatible
+ *   with being called while this mutex is held.
+ *
+ *   For best performance with concurrent access, consider flushing the cache
+ *   before read-heavy operations to avoid cache+base iteration overhead.
  */
 class CCoinsViewCache : public IUTXOSet {
 public:

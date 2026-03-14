@@ -11,6 +11,8 @@ set(NET_SOURCES
     netgroup.cpp
     addrman.cpp
     selfconn.cpp
+    bloom.cpp
+    p2p_features.cpp
 )
 
 # Layer 6: Connection & Transport
@@ -18,6 +20,7 @@ list(APPEND NET_SOURCES
     transport.cpp
     peer.cpp
     connman.cpp
+    socket.cpp
     natpmp.cpp
     dnsseeds.cpp
 )
@@ -36,8 +39,11 @@ set(NET_HEADERS
     transport.h
     peer.h
     connman.h
+    socket.h
     natpmp.h
     dnsseeds.h
+    bloom.h
+    p2p_features.h
 )
 
 # Create static library

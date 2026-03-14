@@ -253,6 +253,24 @@ private:
 
 /**
  * Chain state manager - manages chain state and block index.
+ *
+ * Thread Safety:
+ *   This class uses a shared_mutex (m_mutex) to protect internal state.
+ *   - Read operations (Get*, Have*, Active*) acquire shared locks
+ *   - Write operations (Add*, Accept*, Activate*, Flush) acquire unique locks
+ *
+ * Lock Ordering:
+ *   When multiple locks are needed, acquire in this order to prevent deadlock:
+ *   1. ChainStateManager::m_mutex
+ *   2. BlockStore::m_mutex
+ *   3. UTXOSet::m_mutex
+ *
+ *   In practice, the ChainStateManager manages its components, so most
+ *   operations only need the ChainStateManager lock. Component methods
+ *   handle their own locking internally.
+ *
+ *   IMPORTANT: Never call back into ChainStateManager while holding
+ *   BlockStore or UTXOSet locks, as this would violate lock ordering.
  */
 class ChainStateManager {
 public:
@@ -398,6 +416,29 @@ private:
     bool LoadBlockIndex();
     bool WriteBlockIndexToDB(const CBlockIndex& index);
     void UpdateTip(CBlockIndex* pindexNew);
+
+    /**
+     * Disconnect a block from the chain (for reorgs).
+     *
+     * Restores spent outputs using undo data and removes
+     * outputs created by the block.
+     *
+     * @param pindex  Block to disconnect
+     * @param view    UTXO view to modify
+     * @return true on success
+     */
+    bool DisconnectBlock(CBlockIndex* pindex, CCoinsViewCache& view);
+
+    /**
+     * Connect a block to the chain.
+     *
+     * Spends inputs, adds outputs, and creates undo data.
+     *
+     * @param pindex  Block to connect
+     * @param view    UTXO view to modify
+     * @return true on success
+     */
+    bool ConnectBlock(CBlockIndex* pindex, CCoinsViewCache& view);
 
     std::filesystem::path m_datadir;
     std::unique_ptr<IDatabase> m_blockIndexDB;

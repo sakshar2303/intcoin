@@ -15,6 +15,7 @@ namespace storage {
 static constexpr uint8_t DB_BLOCK_LOCATION = 'b';  // hash -> BlockLocation
 static constexpr uint8_t DB_FILE_INFO = 'f';       // filenum -> BlockFileInfo
 static constexpr uint8_t DB_LAST_FILE = 'l';       // -> last file number
+static constexpr uint8_t DB_UNDO_LOCATION = 'u';   // hash -> undo file:pos
 
 // ============================================================================
 // BlockStore implementation
@@ -185,7 +186,20 @@ bool BlockStore::WriteBlock(const CBlock& block, int32_t height, BlockLocation& 
 
     // Get current position
     file.seekp(0, std::ios::end);
-    uint32_t pos = static_cast<uint32_t>(file.tellp());
+    if (!file) {
+        return false;
+    }
+
+    auto tellResult = file.tellp();
+    if (tellResult == std::ofstream::pos_type(-1)) {
+        return false;  // tellp() failed
+    }
+
+    // Safety: Check for position overflow before casting
+    if (static_cast<uint64_t>(tellResult) > std::numeric_limits<uint32_t>::max()) {
+        return false;  // File too large for 32-bit position
+    }
+    uint32_t pos = static_cast<uint32_t>(tellResult);
 
     // Write block data
     file.write(reinterpret_cast<const char*>(data.data()), data.size());
@@ -251,15 +265,15 @@ bool BlockStore::WriteUndo(const uint256& hash, const BlockUndo& undo)
         return false;
     }
 
-    // Serialize undo data
-    DataStream ss;
-    ss << undo;
-
     // Get block location to determine file number
-    auto locOpt = GetBlockLocation(hash);
+    auto locOpt = GetBlockLocationUnlocked(hash);
     if (!locOpt) {
         return false;
     }
+
+    // Serialize undo data
+    DataStream ss;
+    ss << undo;
 
     auto filepath = GetUndoFilePath(locOpt->nFile);
     std::ofstream file(filepath, std::ios::binary | std::ios::app);
@@ -267,12 +281,39 @@ bool BlockStore::WriteUndo(const uint256& hash, const BlockUndo& undo)
         return false;
     }
 
+    // Get current position for undo location
+    file.seekp(0, std::ios::end);
+    if (!file) {
+        return false;
+    }
+    uint32_t undoPos = static_cast<uint32_t>(file.tellp());
+
     // Write with size prefix
     uint32_t size = static_cast<uint32_t>(ss.size());
     file.write(reinterpret_cast<const char*>(&size), sizeof(size));
     file.write(reinterpret_cast<const char*>(ss.data()), ss.size());
 
-    return file.good();
+    if (!file.good()) {
+        return false;
+    }
+
+    // Store undo location in database (hash -> file:pos)
+    std::vector<uint8_t> key;
+    key.push_back(DB_UNDO_LOCATION);
+    key.insert(key.end(), hash.begin(), hash.end());
+
+    // Store file number and position
+    std::vector<uint8_t> value;
+    value.push_back(static_cast<uint8_t>(locOpt->nFile & 0xFF));
+    value.push_back(static_cast<uint8_t>((locOpt->nFile >> 8) & 0xFF));
+    value.push_back(static_cast<uint8_t>((locOpt->nFile >> 16) & 0xFF));
+    value.push_back(static_cast<uint8_t>((locOpt->nFile >> 24) & 0xFF));
+    value.push_back(static_cast<uint8_t>(undoPos & 0xFF));
+    value.push_back(static_cast<uint8_t>((undoPos >> 8) & 0xFF));
+    value.push_back(static_cast<uint8_t>((undoPos >> 16) & 0xFF));
+    value.push_back(static_cast<uint8_t>((undoPos >> 24) & 0xFF));
+
+    return m_db->Put(key, value) == DBError::OK;
 }
 
 bool BlockStore::ReadUndo(const uint256& hash, BlockUndo& undo) const
@@ -283,18 +324,54 @@ bool BlockStore::ReadUndo(const uint256& hash, BlockUndo& undo) const
         return false;
     }
 
-    // For simplicity, undo data is stored in memory database with hash key
+    // Get undo location from database
     std::vector<uint8_t> key;
-    key.push_back('u');  // undo prefix
+    key.push_back(DB_UNDO_LOCATION);
     key.insert(key.end(), hash.begin(), hash.end());
 
     std::vector<uint8_t> value;
-    if (m_db->Get(key, value) != DBError::OK) {
+    if (m_db->Get(key, value) != DBError::OK || value.size() < 8) {
+        return false;
+    }
+
+    // Extract file number and position
+    int32_t fileNum = static_cast<int32_t>(value[0]) |
+                      (static_cast<int32_t>(value[1]) << 8) |
+                      (static_cast<int32_t>(value[2]) << 16) |
+                      (static_cast<int32_t>(value[3]) << 24);
+    uint32_t pos = static_cast<uint32_t>(value[4]) |
+                   (static_cast<uint32_t>(value[5]) << 8) |
+                   (static_cast<uint32_t>(value[6]) << 16) |
+                   (static_cast<uint32_t>(value[7]) << 24);
+
+    // Read from undo file
+    auto filepath = GetUndoFilePath(fileNum);
+    std::ifstream file(filepath, std::ios::binary);
+    if (!file) {
+        return false;
+    }
+
+    file.seekg(pos);
+    if (!file) {
+        return false;
+    }
+
+    // Read size prefix
+    uint32_t size = 0;
+    file.read(reinterpret_cast<char*>(&size), sizeof(size));
+    if (!file || size == 0 || size > MAX_BLOCKFILE_SIZE) {
+        return false;
+    }
+
+    // Read undo data
+    std::vector<uint8_t> data(size);
+    file.read(reinterpret_cast<char*>(data.data()), size);
+    if (!file) {
         return false;
     }
 
     try {
-        DataStream ss(value);
+        DataStream ss(data);
         ss >> undo;
         return true;
     } catch (...) {
@@ -310,7 +387,12 @@ bool BlockStore::HasBlock(const uint256& hash) const
 std::optional<BlockLocation> BlockStore::GetBlockLocation(const uint256& hash) const
 {
     std::shared_lock lock(m_mutex);
+    return GetBlockLocationUnlocked(hash);
+}
 
+std::optional<BlockLocation> BlockStore::GetBlockLocationUnlocked(const uint256& hash) const
+{
+    // Note: Caller must hold lock (shared or unique)
     if (!m_initialized) {
         return std::nullopt;
     }

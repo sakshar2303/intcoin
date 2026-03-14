@@ -22,6 +22,18 @@ uint32_t GetNextWorkRequired(
         return GetMinDifficultyBits(params);
     }
 
+    // Safety: Validate height is within valid range
+    if (!Consensus::IsValidBlockHeight(nHeight)) {
+        return pindexLast->nBits;
+    }
+
+    // Safety: Validate critical params to prevent overflow/UB
+    // These checks defend against misconfigured chain params
+    if (params.nPowTargetSpacing <= 0 || params.nDigishieldAveragingWindow <= 0) {
+        // Invalid params - return unchanged difficulty
+        return pindexLast->nBits;
+    }
+
     // Collect timestamps from the averaging window
     int windowSize = static_cast<int>(params.nDigishieldAveragingWindow);
     int startHeight = std::max(1, nHeight - windowSize);
@@ -264,22 +276,21 @@ double GetDifficulty(uint32_t nBits) {
     // 2. Exact precision is not required - approximation is acceptable
     // 3. The calculation is never compared across nodes for consensus
     //
+    // Precision limitations:
+    // - double has ~15-17 significant decimal digits
+    // - For difficulty > 10^15, expect some precision loss
+    // - For typical blockchain difficulties, precision is adequate
+    //
     // DO NOT use this value for consensus decisions.
 
-    // Extract target from compact bits
-    uint256 target = GetTargetFromBits(nBits);
-
-    if (target.IsNull()) {
+    // Handle invalid input early
+    if (nBits == 0) {
         return 0.0;
     }
 
-    // Difficulty = maxTarget / currentTarget
-    // maxTarget for INTcoin is 0x00ffffffffffffff... (powLimit)
-    // For display purposes, we use a simplified calculation
-
     // Extract the mantissa and exponent from nBits
     int nShift = (nBits >> 24) & 0xff;
-    uint32_t nMantissa = nBits & 0x00ffffff;
+    uint32_t nMantissa = nBits & 0x007fffff;  // 23 bits, not including sign bit
 
     // Safety: prevent division by zero
     // A mantissa of 0 is invalid (would represent target = 0, infinite difficulty)
@@ -287,18 +298,33 @@ double GetDifficulty(uint32_t nBits) {
         return 0.0;  // Return 0 for invalid difficulty bits
     }
 
-    double dDiff = static_cast<double>(0x0000ffff) / static_cast<double>(nMantissa);
+    // Check for sign bit (bit 23) - if set, target is negative which is invalid
+    if (nBits & 0x00800000) {
+        return 0.0;  // Invalid negative target
+    }
 
+    // Use higher precision for intermediate calculation
+    // This reduces precision loss for extreme difficulty values
+    long double dDiff = static_cast<long double>(0x0000ffff) /
+                        static_cast<long double>(nMantissa);
+
+    // Normalize exponent relative to difficulty 1 (nShift = 29 for 0x1d00ffff)
     while (nShift < 29) {
-        dDiff *= 256.0;
+        dDiff *= 256.0L;
         nShift++;
     }
     while (nShift > 29) {
-        dDiff /= 256.0;
+        dDiff /= 256.0L;
         nShift--;
     }
 
-    return dDiff;
+    // Clamp to reasonable bounds to handle edge cases
+    // Negative difficulty is impossible, near-zero is suspicious
+    if (dDiff < 0.0L) {
+        return 0.0;
+    }
+
+    return static_cast<double>(dDiff);
 }
 
 uint32_t GetMinDifficultyBits(const Consensus::Params& params) {
@@ -399,6 +425,265 @@ int64_t GetBlockProof(uint32_t nBits) {
 
     // Cap at INT64_MAX for CAmount storage
     return static_cast<int64_t>(work > INT64_MAX ? INT64_MAX : work);
+}
+
+// ============================================================================
+// Digishield V5 Implementation
+// ============================================================================
+
+uint32_t GetNextWorkRequiredV5(
+    const CBlockHeader* pindexLast,
+    int nHeight,
+    const Consensus::Params& params,
+    std::function<CBlockHeader(int)> getBlockHeader)
+{
+    // Genesis block or first few blocks
+    if (nHeight <= 1 || pindexLast == nullptr) {
+        return GetMinDifficultyBits(params);
+    }
+
+    // Safety: Validate height is within valid range
+    if (!Consensus::IsValidBlockHeight(nHeight)) {
+        return pindexLast->nBits;
+    }
+
+    // Validate params
+    if (params.nPowTargetSpacing <= 0 || params.nDigishieldAveragingWindow <= 0) {
+        return pindexLast->nBits;
+    }
+
+    // V5 uses a larger window for more stability
+    int windowSize = static_cast<int>(params.nDigishieldAveragingWindow);
+    int startHeight = std::max(1, nHeight - windowSize);
+
+    std::vector<int64_t> blockTimes;
+    blockTimes.reserve(windowSize + 1);
+
+    // Get timestamps from newest to oldest
+    for (int h = nHeight - 1; h >= startHeight - 1 && h >= 0; --h) {
+        CBlockHeader header = getBlockHeader(h);
+        blockTimes.push_back(header.nTime);
+    }
+
+    if (blockTimes.size() < 2) {
+        return pindexLast->nBits;
+    }
+
+    // Get previous target
+    uint256 prevTarget = GetTargetFromBits(pindexLast->nBits);
+
+    // Calculate new target using V5 algorithm
+    uint256 newTarget = CalculateDigishieldTargetV5(blockTimes, prevTarget, params);
+
+    // Ensure we don't exceed powLimit
+    if (newTarget > params.powLimit) {
+        newTarget = params.powLimit;
+    }
+
+    return GetBitsFromTarget(newTarget);
+}
+
+uint256 CalculateDigishieldTargetV5(
+    const std::vector<int64_t>& blockTimes,
+    const uint256& prevTarget,
+    const Consensus::Params& params)
+{
+    if (blockTimes.size() < 2) {
+        return prevTarget;
+    }
+
+    // V5 uses weighted average timespan
+    // This gives recent blocks more influence, improving responsiveness
+    int64_t actualTimespan = CalculateWeightedTimespan(blockTimes, 0.85);
+
+    // Safety clamps
+    constexpr int64_t MAX_REASONABLE_TIMESPAN = 365 * 24 * 60 * 60;
+    if (actualTimespan < 0) {
+        actualTimespan = 0;
+    }
+    if (actualTimespan > MAX_REASONABLE_TIMESPAN) {
+        actualTimespan = MAX_REASONABLE_TIMESPAN;
+    }
+
+    // Calculate expected timespan
+    int64_t targetTimespan = params.nPowTargetSpacing * (static_cast<int64_t>(blockTimes.size()) - 1);
+
+    if (targetTimespan <= 0) {
+        return prevTarget;
+    }
+
+    // Apply asymmetric damping (V5 specific)
+    // Difficulty increases faster than it decreases - protects against hashrate dumps
+    int64_t adjustedTimespan = ApplyAsymmetricDamping(
+        actualTimespan,
+        targetTimespan,
+        params.nDigishieldMaxAdjustUp,    // Max increase (typically 16%)
+        params.nDigishieldMaxAdjustDown / 4  // Max decrease (1/4 of maxAdjustDown, ~8%)
+    );
+
+    if (adjustedTimespan <= 0) {
+        adjustedTimespan = 1;
+    }
+
+    // Scale target using compact bits
+    uint32_t prevBits = GetBitsFromTarget(prevTarget);
+
+    int nShift = (prevBits >> 24) & 0xFF;
+    int64_t nMantissa = prevBits & 0x007FFFFF;
+
+    if (nMantissa & 0x00800000) {
+        nMantissa = 0;
+    }
+
+    // Overflow check
+    if (nMantissa > 0 && adjustedTimespan > 0 && nMantissa > INT64_MAX / adjustedTimespan) {
+        nMantissa = INT64_MAX / adjustedTimespan;
+    }
+
+    // Scale mantissa
+    nMantissa = nMantissa * adjustedTimespan / targetTimespan;
+
+    // Normalize
+    while (nMantissa > 0x007FFFFF && nShift < 32) {
+        nMantissa >>= 8;
+        nShift++;
+    }
+
+    while (nMantissa > 0 && (nMantissa & 0x00FF0000) == 0 && nShift > 3) {
+        nMantissa <<= 8;
+        nShift--;
+    }
+
+    if (nMantissa & 0x00800000) {
+        nMantissa >>= 8;
+        nShift++;
+    }
+
+    if (nShift > 32) nShift = 32;
+    if (nShift < 3) nShift = 3;
+
+    uint32_t newBits = (static_cast<uint32_t>(nShift) << 24) | static_cast<uint32_t>(nMantissa & 0x007FFFFF);
+
+    return GetTargetFromBits(newBits);
+}
+
+int64_t CalculateWeightedTimespan(
+    const std::vector<int64_t>& blockTimes,
+    double decayFactor)
+{
+    if (blockTimes.size() < 2) {
+        return 0;
+    }
+
+    // Compute weighted sum of individual block times
+    // Weight decreases exponentially for older blocks
+    double weightedSum = 0.0;
+    double totalWeight = 0.0;
+    double weight = 1.0;
+
+    // blockTimes[0] is newest, blockTimes[n-1] is oldest
+    // Calculate individual block intervals
+    for (size_t i = 0; i < blockTimes.size() - 1; ++i) {
+        int64_t interval = blockTimes[i] - blockTimes[i + 1];
+
+        // Clamp negative intervals (timestamp manipulation)
+        if (interval < 0) {
+            interval = 0;
+        }
+
+        weightedSum += static_cast<double>(interval) * weight;
+        totalWeight += weight;
+        weight *= decayFactor;
+    }
+
+    if (totalWeight <= 0.0) {
+        return blockTimes.front() - blockTimes.back();  // Fallback to simple span
+    }
+
+    // Return weighted average scaled by window size
+    return static_cast<int64_t>(weightedSum);
+}
+
+int64_t ApplyAsymmetricDamping(
+    int64_t actualTimespan,
+    int64_t targetTimespan,
+    int64_t maxIncreasePercent,
+    int64_t maxDecreasePercent)
+{
+    // Apply V5 damping: weight actual 75%, target 25%
+    // Same as V3 but with asymmetric bounds
+    constexpr int64_t MAX_SAFE_ACTUAL = INT64_MAX / 3;
+    int64_t safeActual = actualTimespan;
+    if (safeActual > MAX_SAFE_ACTUAL) {
+        safeActual = MAX_SAFE_ACTUAL;
+    }
+
+    int64_t triple = safeActual * 3;
+    int64_t adjustedTimespan;
+    if (targetTimespan > 0 && triple > INT64_MAX - targetTimespan) {
+        adjustedTimespan = INT64_MAX / 4;
+    } else {
+        adjustedTimespan = (triple + targetTimespan) / 4;
+    }
+
+    // Asymmetric bounds
+    // If blocks are fast (actualTimespan < targetTimespan), difficulty increases
+    // Bound: adjustedTimespan >= targetTimespan * (100 - maxIncreasePercent) / 100
+    int64_t minTimespan;
+    int64_t minFactor = 100 - maxIncreasePercent;
+    if (minFactor <= 0) {
+        minTimespan = 1;
+    } else if (targetTimespan > INT64_MAX / minFactor) {
+        minTimespan = (targetTimespan / 100) * minFactor;
+    } else {
+        minTimespan = targetTimespan * minFactor / 100;
+    }
+    if (minTimespan < 1) minTimespan = 1;
+
+    // If blocks are slow (actualTimespan > targetTimespan), difficulty decreases
+    // Bound: adjustedTimespan <= targetTimespan * (100 + maxDecreasePercent) / 100
+    int64_t maxTimespan;
+    int64_t maxFactor = 100 + maxDecreasePercent;
+    if (maxFactor <= 0 || targetTimespan > INT64_MAX / maxFactor) {
+        maxTimespan = INT64_MAX;
+    } else {
+        maxTimespan = targetTimespan * maxFactor / 100;
+    }
+
+    // Apply bounds
+    if (adjustedTimespan > maxTimespan) {
+        adjustedTimespan = maxTimespan;
+    }
+    if (adjustedTimespan < minTimespan) {
+        adjustedTimespan = minTimespan;
+    }
+
+    return adjustedTimespan;
+}
+
+int64_t MedianTimestamp(
+    const std::vector<int64_t>& timestamps,
+    size_t count)
+{
+    if (timestamps.empty()) {
+        return 0;
+    }
+
+    size_t n = std::min(count, timestamps.size());
+    if (n == 1) {
+        return timestamps[0];
+    }
+
+    // Copy first n elements and sort
+    std::vector<int64_t> sorted(timestamps.begin(), timestamps.begin() + n);
+    std::sort(sorted.begin(), sorted.end());
+
+    // Return median
+    if (n % 2 == 0) {
+        return (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
+    } else {
+        return sorted[n / 2];
+    }
 }
 
 } // namespace mining

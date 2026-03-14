@@ -56,6 +56,9 @@ enum class DisconnectReason {
     TOO_MANY_CONNECTIONS,
     BANNED,
     SOCKET_ERROR,
+    NETWORK_ERROR,      // General network error
+    CONNECTION_FAILED,  // Connection attempt failed
+    DISCONNECTED,       // Peer disconnected normally
 };
 
 /**

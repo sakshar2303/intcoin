@@ -5,8 +5,12 @@
 #include <net/connman.h>
 
 #include <algorithm>
+#include <chrono>
 
 namespace net {
+
+// I/O polling interval (milliseconds)
+static constexpr int IO_POLL_INTERVAL_MS = 50;
 
 ConnectionManager::ConnectionManager(const ConnmanOptions& options, BanMan* banman)
     : m_options{options}
@@ -36,13 +40,43 @@ bool ConnectionManager::Start()
         return true;
     }
 
+    // Initialize socket subsystem
+    if (!InitSocketSubsystem()) {
+        return false;
+    }
+
     m_startTime = GetTime();
     m_running.store(true);
 
-    // Start listening (in a real implementation, this would create a socket)
+    // Start listening socket
     if (m_options.fListen) {
-        m_listening.store(true);
+        m_listenSocket = std::make_unique<ListenSocket>();
+
+        // Bind to all interfaces
+        CService bindAddr;
+        std::array<uint8_t, 4> anyAddr = {0, 0, 0, 0};
+        bindAddr.SetIPv4(anyAddr);
+        bindAddr.SetPort(m_listenPort);
+
+        SocketError err = m_listenSocket->Listen(bindAddr, 128);
+        if (err == SocketError::SUCCESS) {
+            m_listening.store(true);
+
+            // Register listen socket with event loop
+            m_eventLoop.Register(
+                m_listenSocket->GetHandle(),
+                SocketEvent::READABLE,
+                [this](SocketHandle, SocketEvent) {
+                    HandleListenEvent();
+                });
+        } else {
+            m_listenSocket.reset();
+        }
     }
+
+    // Start I/O thread
+    m_ioThreadRunning.store(true);
+    m_ioThread = std::thread(&ConnectionManager::IOThreadFunc, this);
 
     return true;
 }
@@ -56,8 +90,36 @@ void ConnectionManager::Stop()
     m_running.store(false);
     m_listening.store(false);
 
+    // Stop I/O thread
+    m_ioThreadRunning.store(false);
+    m_eventLoop.Interrupt();
+    if (m_ioThread.joinable()) {
+        m_ioThread.join();
+    }
+
+    // Close listen socket
+    if (m_listenSocket) {
+        m_eventLoop.Unregister(m_listenSocket->GetHandle());
+        m_listenSocket->Close();
+        m_listenSocket.reset();
+    }
+
     // Disconnect all peers
     DisconnectAll();
+
+    // Close all sockets
+    {
+        std::lock_guard<std::mutex> lock(m_socketMutex);
+        for (auto& [id, sock] : m_sockets) {
+            if (sock) {
+                m_eventLoop.Unregister(sock->GetHandle());
+                sock->Close();
+            }
+        }
+        m_sockets.clear();
+    }
+
+    CleanupSocketSubsystem();
 }
 
 PeerId ConnectionManager::Connect(const CService& addr)
@@ -81,6 +143,17 @@ PeerId ConnectionManager::Connect(const CService& addr)
         return -1;
     }
 
+    // Create socket
+    auto socket = std::make_unique<Socket>();
+    SocketOptions opts;
+    opts.nonBlocking = true;
+    opts.connectTimeout = m_options.nConnectTimeout * 1000;
+
+    SocketError err = socket->Connect(addr, opts);
+    if (err != SocketError::SUCCESS && err != SocketError::IN_PROGRESS) {
+        return -1;
+    }
+
     // Create peer
     PeerId id = m_peerManager.GeneratePeerId();
     CAddress caddr(addr, NODE_NETWORK | NODE_PQ, GetTime());
@@ -90,15 +163,42 @@ PeerId ConnectionManager::Connect(const CService& addr)
 
     peer->SetState(PeerState::CONNECTING);
 
-    // In a real implementation, we would initiate the TCP connection here
-    // For now, simulate immediate connection
-    peer->SetState(PeerState::CONNECTED);
+    // Store socket
+    SocketHandle handle = socket->GetHandle();
+    {
+        std::lock_guard<std::mutex> lock(m_socketMutex);
+        m_sockets[id] = std::move(socket);
+    }
+
+    // Register socket with event loop (watch for writability = connection complete)
+    m_eventLoop.Register(
+        handle,
+        SocketEvent::WRITABLE | SocketEvent::ERROR,
+        [this, id](SocketHandle, SocketEvent events) {
+            HandleSocketEvent(id, events);
+        });
 
     if (!m_peerManager.AddPeer(std::move(peer))) {
+        std::lock_guard<std::mutex> lock(m_socketMutex);
+        m_eventLoop.Unregister(handle);
+        m_sockets.erase(id);
         return -1;
     }
 
-    OnPeerConnected(id);
+    // If connection completed immediately (local connections)
+    if (err == SocketError::SUCCESS) {
+        std::lock_guard<std::mutex> lock(m_socketMutex);
+        if (auto* sock = GetSocket(id)) {
+            // Switch to read events
+            m_eventLoop.Modify(sock->GetHandle(), SocketEvent::READABLE | SocketEvent::ERROR);
+        }
+        auto* peer = m_peerManager.GetPeer(id);
+        if (peer) {
+            peer->SetState(PeerState::CONNECTED);
+        }
+        OnPeerConnected(id);
+    }
+
     return id;
 }
 
@@ -107,6 +207,17 @@ void ConnectionManager::Disconnect(PeerId id, DisconnectReason reason)
     auto peer = m_peerManager.GetPeer(id);
     if (peer) {
         peer->RequestDisconnect(reason);
+
+        // Close socket
+        {
+            std::lock_guard<std::mutex> lock(m_socketMutex);
+            auto it = m_sockets.find(id);
+            if (it != m_sockets.end()) {
+                m_eventLoop.Unregister(it->second->GetHandle());
+                it->second->Close();
+                m_sockets.erase(it);
+            }
+        }
     }
 }
 
@@ -156,7 +267,23 @@ bool ConnectionManager::SendMessage(PeerId id, CNetMessage msg)
     }
 
     peer->QueueMessage(std::move(msg));
+
+    // Enable write events to send the message
+    {
+        std::lock_guard<std::mutex> lock(m_socketMutex);
+        if (auto* sock = GetSocket(id)) {
+            m_eventLoop.Modify(sock->GetHandle(),
+                               SocketEvent::READABLE | SocketEvent::WRITABLE | SocketEvent::ERROR);
+        }
+    }
+
     return true;
+}
+
+bool ConnectionManager::SendMessage(PeerId id, std::string_view command, const std::vector<uint8_t>& payload)
+{
+    CNetMessage msg(m_chainParams.pchMessageStart, command, payload);
+    return SendMessage(id, std::move(msg));
 }
 
 void ConnectionManager::BroadcastMessage(const CNetMessage& msg,
@@ -441,10 +568,252 @@ void ConnectionManager::CleanupDisconnectedPeers()
         auto peer = m_peerManager.GetPeer(id);
         if (peer && peer->ShouldDisconnect()) {
             auto reason = peer->GetDisconnectReason();
+
+            // Close and remove socket
+            {
+                std::lock_guard<std::mutex> lock(m_socketMutex);
+                auto it = m_sockets.find(id);
+                if (it != m_sockets.end()) {
+                    m_eventLoop.Unregister(it->second->GetHandle());
+                    it->second->Close();
+                    m_sockets.erase(it);
+                }
+            }
+
             OnPeerDisconnected(id, reason);
             m_peerManager.RemovePeer(id);
         }
     }
+}
+
+// ============================================================================
+// Socket I/O Implementation
+// ============================================================================
+
+void ConnectionManager::IOThreadFunc()
+{
+    while (m_ioThreadRunning.load()) {
+        // Poll for events
+        int result = m_eventLoop.Poll(IO_POLL_INTERVAL_MS);
+
+        if (result < 0) {
+            // Error - brief sleep to avoid spin
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+
+        // Process pending messages for all peers
+        ProcessIO();
+    }
+}
+
+void ConnectionManager::HandleSocketEvent(PeerId id, SocketEvent events)
+{
+    auto peer = m_peerManager.GetPeer(id);
+    if (!peer) return;
+
+    // Check for errors
+    if (events & SocketEvent::ERROR) {
+        Disconnect(id, DisconnectReason::NETWORK_ERROR);
+        return;
+    }
+
+    // Handle based on connection state
+    if (peer->GetState() == PeerState::CONNECTING) {
+        // Connection attempt completed
+        Socket* sock = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(m_socketMutex);
+            sock = GetSocket(id);
+        }
+
+        if (sock) {
+            SocketError err = sock->WaitConnect(0);  // Non-blocking check
+            if (err == SocketError::SUCCESS) {
+                peer->SetState(PeerState::CONNECTED);
+                // Switch to read events
+                m_eventLoop.Modify(sock->GetHandle(), SocketEvent::READABLE | SocketEvent::ERROR);
+                OnPeerConnected(id);
+            } else if (err != SocketError::IN_PROGRESS && err != SocketError::WOULD_BLOCK) {
+                Disconnect(id, DisconnectReason::CONNECTION_FAILED);
+            }
+        }
+        return;
+    }
+
+    // Handle read/write events
+    if (events & SocketEvent::READABLE) {
+        ProcessSocketRead(id);
+    }
+
+    if (events & SocketEvent::WRITABLE) {
+        ProcessSocketWrite(id);
+    }
+}
+
+void ConnectionManager::HandleListenEvent()
+{
+    if (!m_listenSocket || !m_listening.load()) return;
+
+    // Accept new connections
+    while (true) {
+        CService clientAddr;
+        auto clientSocket = m_listenSocket->Accept(clientAddr);
+        if (!clientSocket) break;  // No more pending connections
+
+        // Check if banned
+        if (m_banman && m_banman->IsBanned(clientAddr)) {
+            clientSocket->Close();
+            continue;
+        }
+
+        // Check connection limits
+        if (m_peerManager.GetInboundCount() >= static_cast<size_t>(m_options.nMaxInbound)) {
+            clientSocket->Close();
+            continue;
+        }
+
+        // Create peer
+        PeerId id = m_peerManager.GeneratePeerId();
+        CAddress caddr(clientAddr, NODE_NETWORK | NODE_PQ, GetTime());
+
+        auto transport = CreateTransport(false /* responder */);
+        auto peer = std::make_unique<Peer>(id, caddr, ConnectionDirection::INBOUND, std::move(transport));
+        peer->SetState(PeerState::CONNECTED);
+
+        // Store socket and register with event loop
+        SocketHandle handle = clientSocket->GetHandle();
+        {
+            std::lock_guard<std::mutex> lock(m_socketMutex);
+            m_sockets[id] = std::move(clientSocket);
+        }
+
+        m_eventLoop.Register(
+            handle,
+            SocketEvent::READABLE | SocketEvent::ERROR,
+            [this, id](SocketHandle, SocketEvent events) {
+                HandleSocketEvent(id, events);
+            });
+
+        if (!m_peerManager.AddPeer(std::move(peer))) {
+            std::lock_guard<std::mutex> lock(m_socketMutex);
+            m_eventLoop.Unregister(handle);
+            m_sockets.erase(id);
+            continue;
+        }
+
+        OnPeerConnected(id);
+    }
+}
+
+void ConnectionManager::ProcessSocketRead(PeerId id)
+{
+    auto peer = m_peerManager.GetPeer(id);
+    if (!peer) return;
+
+    Socket* sock = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(m_socketMutex);
+        sock = GetSocket(id);
+    }
+    if (!sock) return;
+
+    // Read data into peer's receive buffer
+    uint8_t buffer[65536];
+    size_t bytesReceived;
+
+    while (true) {
+        SocketError err = sock->Receive(buffer, sizeof(buffer), bytesReceived);
+
+        if (err == SocketError::WOULD_BLOCK) {
+            break;  // No more data available
+        }
+
+        if (err == SocketError::CONNECTION_RESET) {
+            peer->RequestDisconnect(DisconnectReason::DISCONNECTED);
+            break;
+        }
+
+        if (err != SocketError::SUCCESS) {
+            peer->RequestDisconnect(DisconnectReason::NETWORK_ERROR);
+            break;
+        }
+
+        if (bytesReceived == 0) {
+            break;
+        }
+
+        // Add to peer's receive buffer
+        peer->AppendRecvData(buffer, bytesReceived);
+        m_totalBytesRecv.fetch_add(bytesReceived);
+
+        if (bytesReceived < sizeof(buffer)) {
+            break;  // Got less than requested, no more data
+        }
+    }
+}
+
+void ConnectionManager::ProcessSocketWrite(PeerId id)
+{
+    auto peer = m_peerManager.GetPeer(id);
+    if (!peer) return;
+
+    Socket* sock = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(m_socketMutex);
+        sock = GetSocket(id);
+    }
+    if (!sock) return;
+
+    // Send queued messages
+    while (peer->HasMessagesToSend()) {
+        auto msgOpt = peer->GetNextMessage();
+        if (!msgOpt) break;
+
+        auto& transport = peer->GetTransport();
+        std::vector<uint8_t> data;
+        auto result = transport.EncryptMessage(*msgOpt, data);
+
+        if (result != TransportResult::SUCCESS) {
+            peer->RequestDisconnect(DisconnectReason::PROTOCOL_ERROR);
+            break;
+        }
+
+        // Send data
+        size_t offset = 0;
+        while (offset < data.size()) {
+            size_t bytesSent;
+            SocketError err = sock->Send(data.data() + offset, data.size() - offset, bytesSent);
+
+            if (err == SocketError::WOULD_BLOCK) {
+                // Can't send more now, re-queue remaining data
+                // For simplicity, we'll retry later
+                break;
+            }
+
+            if (err != SocketError::SUCCESS) {
+                peer->RequestDisconnect(DisconnectReason::NETWORK_ERROR);
+                return;
+            }
+
+            offset += bytesSent;
+            peer->GetStats().nBytesSent += bytesSent;
+            peer->GetStats().nMessagesSent++;
+            m_totalBytesSent.fetch_add(bytesSent);
+        }
+
+        peer->UpdateLastSend();
+    }
+
+    // If no more messages to send, stop watching for writability
+    if (!peer->HasMessagesToSend()) {
+        m_eventLoop.Modify(sock->GetHandle(), SocketEvent::READABLE | SocketEvent::ERROR);
+    }
+}
+
+Socket* ConnectionManager::GetSocket(PeerId id)
+{
+    auto it = m_sockets.find(id);
+    return it != m_sockets.end() ? it->second.get() : nullptr;
 }
 
 } // namespace net

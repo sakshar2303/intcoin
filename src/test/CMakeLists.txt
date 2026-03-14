@@ -49,6 +49,24 @@ set(TEST_SOURCES
 
     # Explorer tests
     explorer_tests.cpp
+
+    # Block filter tests (BIP 157/158)
+    blockfilter_tests.cpp
+
+    # PoW tests
+    pow_tests.cpp
+
+    # Version bits cache tests
+    versionbits_cache_tests.cpp
+
+    # Logging tests
+    logging_tests.cpp
+
+    # Security tests
+    security_tests.cpp
+
+    # P2P networking tests
+    p2p_tests.cpp
 )
 
 # Create test executable
@@ -59,6 +77,7 @@ target_link_libraries(test_intcoin
     PRIVATE
         intcoin_node
         intcoin_explorer
+        intcoin_blockfilter
         intcoin_sync
         intcoin_wallet
         intcoin_mining
@@ -284,6 +303,61 @@ set_tests_properties(explorer_tests PROPERTIES
     LABELS "explorer"
 )
 
+# Block filter tests (BIP 157/158)
+add_test(NAME blockfilter_tests COMMAND test_intcoin --run_test=blockfilter_tests)
+add_test(NAME gcs_tests COMMAND test_intcoin --run_test=blockfilter_tests/gcs_*)
+add_test(NAME block_filter_index_tests COMMAND test_intcoin --run_test=blockfilter_tests/block_filter_index_*)
+
+set_tests_properties(blockfilter_tests gcs_tests block_filter_index_tests PROPERTIES
+    LABELS "blockfilter"
+)
+
+# PoW subtests (pow_tests already added in consensus tests section)
+add_test(NAME sha3_pow_tests COMMAND test_intcoin --run_test=pow_tests/sha3_pow_*)
+add_test(NAME randomx_pow_tests COMMAND test_intcoin --run_test=pow_tests/randomx_pow_*)
+add_test(NAME global_pow_tests COMMAND test_intcoin --run_test=pow_tests/global_pow_*)
+
+set_tests_properties(sha3_pow_tests randomx_pow_tests global_pow_tests PROPERTIES
+    LABELS "pow"
+)
+
+# Version bits cache tests
+add_test(NAME versionbits_cache_tests COMMAND test_intcoin --run_test=versionbits_cache_tests)
+
+set_tests_properties(versionbits_cache_tests PROPERTIES
+    LABELS "consensus;versionbits"
+)
+
+# Logging tests
+add_test(NAME logging_tests COMMAND test_intcoin --run_test=logging_tests)
+
+set_tests_properties(logging_tests PROPERTIES
+    LABELS "util;logging"
+)
+
+# Security tests
+add_test(NAME security_tests COMMAND test_intcoin --run_test=security_tests)
+add_test(NAME signature_safety_tests COMMAND test_intcoin --run_test=security_tests/signature_safety_*)
+add_test(NAME memory_safety_tests COMMAND test_intcoin --run_test=security_tests/memory_safety_*)
+add_test(NAME dos_protection_tests COMMAND test_intcoin --run_test=security_tests/dos_protection_*)
+
+set_tests_properties(security_tests signature_safety_tests memory_safety_tests dos_protection_tests PROPERTIES
+    LABELS "security"
+)
+
+# P2P networking tests
+add_test(NAME p2p_tests COMMAND test_intcoin --run_test=p2p_tests)
+add_test(NAME base32_tests COMMAND test_intcoin --run_test=p2p_tests/base32_*)
+add_test(NAME tor_i2p_tests COMMAND test_intcoin --run_test=p2p_tests/tor_i2p_*)
+add_test(NAME bloom_filter_tests COMMAND test_intcoin --run_test=p2p_tests/bloom_filter_*)
+add_test(NAME peer_eviction_tests COMMAND test_intcoin --run_test=p2p_tests/peer_eviction_*)
+add_test(NAME socket_tests COMMAND test_intcoin --run_test=p2p_tests/socket_*)
+add_test(NAME netaddr_tests COMMAND test_intcoin --run_test=p2p_tests/netaddr_*)
+
+set_tests_properties(p2p_tests base32_tests tor_i2p_tests bloom_filter_tests peer_eviction_tests socket_tests netaddr_tests PROPERTIES
+    LABELS "p2p"
+)
+
 # Layer 10: Qt GUI tests (conditional on Qt6)
 find_package(Qt6 COMPONENTS Core QUIET)
 if(Qt6_FOUND)
@@ -320,4 +394,55 @@ if(Qt6_FOUND)
     set_tests_properties(qt_tests unit_display_tests qt_amount_tests guiutil_tests transaction_record_tests address_model_tests transaction_model_tests platform_style_tests gui_constants_tests PROPERTIES
         LABELS "qt"
     )
+endif()
+
+# Fuzz testing targets (conditional on ENABLE_FUZZING)
+option(ENABLE_FUZZING "Build fuzz testing targets" OFF)
+if(ENABLE_FUZZING)
+    # Check for Clang (required for libFuzzer)
+    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        message(WARNING "Fuzz testing requires Clang. Skipping fuzz targets.")
+    else()
+        # Fuzz testing infrastructure
+        set(FUZZ_COMMON_SOURCES
+            fuzz/fuzz.cpp
+        )
+
+        # Signature fuzz target
+        add_executable(fuzz_signature
+            ${FUZZ_COMMON_SOURCES}
+            fuzz/fuzz_signature.cpp
+        )
+        target_link_libraries(fuzz_signature
+            PRIVATE
+                intcoin_crypto
+                intcoin_primitives
+        )
+        target_include_directories(fuzz_signature
+            PRIVATE
+                ${CMAKE_SOURCE_DIR}/src
+        )
+        target_compile_options(fuzz_signature PRIVATE -fsanitize=fuzzer)
+        target_link_options(fuzz_signature PRIVATE -fsanitize=fuzzer)
+
+        # Deserialization fuzz target
+        add_executable(fuzz_deserialize
+            ${FUZZ_COMMON_SOURCES}
+            fuzz/fuzz_deserialize.cpp
+        )
+        target_link_libraries(fuzz_deserialize
+            PRIVATE
+                intcoin_primitives
+                intcoin_script
+                intcoin_consensus
+        )
+        target_include_directories(fuzz_deserialize
+            PRIVATE
+                ${CMAKE_SOURCE_DIR}/src
+        )
+        target_compile_options(fuzz_deserialize PRIVATE -fsanitize=fuzzer)
+        target_link_options(fuzz_deserialize PRIVATE -fsanitize=fuzzer)
+
+        message(STATUS "Fuzz testing targets enabled")
+    endif()
 endif()

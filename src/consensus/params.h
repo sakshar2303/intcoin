@@ -6,9 +6,11 @@
 #define INTCOIN_CONSENSUS_PARAMS_H
 
 #include <consensus/amount.h>
+#include <consensus/deployment.h>
 #include <primitives/block.h>
 #include <primitives/uint256.h>
 
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -128,6 +130,32 @@ struct Params {
     int nPostQuantumMandatoryHeight;
 
     // =========================================================================
+    // Version Bits Deployments (BIP 9 / BIP 8)
+    // =========================================================================
+
+    /**
+     * Softfork deployment parameters.
+     *
+     * Each deployment tracks a potential consensus change that miners can
+     * signal support for. When threshold is reached, the new rules activate.
+     *
+     * See deployment.h for DeploymentPos enum defining available deployments.
+     */
+    std::array<DeploymentParams, NumDeployments()> deployments;
+
+    /**
+     * Period for version bits state transitions (blocks).
+     * Typically 2016 blocks (~2.8 days at 2-minute blocks).
+     */
+    int nVersionBitsPeriod;
+
+    /**
+     * Threshold for version bits activation (blocks signaling per period).
+     * Typically 90% of period (1815 out of 2016).
+     */
+    int nVersionBitsThreshold;
+
+    // =========================================================================
     // Coinbase Maturity
     // =========================================================================
 
@@ -220,6 +248,83 @@ struct Params {
         CAmount nSubsidy = nInitialSubsidy;
         nSubsidy >>= halvings;
         return nSubsidy;
+    }
+
+    /**
+     * Validate consensus parameters.
+     *
+     * Checks that all parameters are within safe ranges to prevent:
+     * - Division by zero in difficulty calculations
+     * - Integer overflow in arithmetic operations
+     * - Invalid configuration that could break consensus
+     *
+     * @param error Optional pointer to receive error description
+     * @return true if parameters are valid
+     */
+    bool Validate(std::string* error = nullptr) const {
+        auto setError = [&error](const std::string& msg) {
+            if (error) *error = msg;
+            return false;
+        };
+
+        // Block time must be positive
+        if (nPowTargetSpacing <= 0) {
+            return setError("nPowTargetSpacing must be positive");
+        }
+
+        // Digishield window must be positive
+        if (nDigishieldAveragingWindow <= 0) {
+            return setError("nDigishieldAveragingWindow must be positive");
+        }
+
+        // Adjustment limits must be reasonable (0-100%)
+        if (nDigishieldMaxAdjustDown < 0 || nDigishieldMaxAdjustDown > 100) {
+            return setError("nDigishieldMaxAdjustDown must be 0-100");
+        }
+        if (nDigishieldMaxAdjustUp < 0 || nDigishieldMaxAdjustUp > 100) {
+            return setError("nDigishieldMaxAdjustUp must be 0-100");
+        }
+
+        // Halving interval must be positive
+        if (nSubsidyHalvingInterval <= 0) {
+            return setError("nSubsidyHalvingInterval must be positive");
+        }
+
+        // Initial subsidy must be in MoneyRange
+        if (nInitialSubsidy < 0 || nInitialSubsidy > MAX_MONEY) {
+            return setError("nInitialSubsidy out of range");
+        }
+
+        // Block size limits must be positive
+        if (nMaxBlockSize == 0) {
+            return setError("nMaxBlockSize must be positive");
+        }
+        if (nMaxBlockWeight == 0) {
+            return setError("nMaxBlockWeight must be positive");
+        }
+
+        // Coinbase maturity must be reasonable
+        if (nCoinbaseMaturity < 0 || nCoinbaseMaturity > 10000) {
+            return setError("nCoinbaseMaturity out of range (0-10000)");
+        }
+
+        // Version bits period must be positive
+        if (nVersionBitsPeriod <= 0) {
+            return setError("nVersionBitsPeriod must be positive");
+        }
+
+        // Version bits threshold must be positive and <= period
+        if (nVersionBitsThreshold <= 0 || nVersionBitsThreshold > nVersionBitsPeriod) {
+            return setError("nVersionBitsThreshold must be positive and <= period");
+        }
+
+        // Prevent overflow in timespan calculations
+        // TargetTimespan = nDigishieldAveragingWindow * nPowTargetSpacing
+        if (nDigishieldAveragingWindow > INT64_MAX / nPowTargetSpacing) {
+            return setError("nDigishieldAveragingWindow * nPowTargetSpacing would overflow");
+        }
+
+        return true;
     }
 };
 

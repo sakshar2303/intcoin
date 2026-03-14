@@ -4,15 +4,22 @@
 set(CONSENSUS_SOURCES
     params.cpp
     validation.cpp
+    versionbits.cpp
     fork.cpp
+    sequence.cpp
+    dos_protection.cpp
 )
 
 # Header files
 set(CONSENSUS_HEADERS
     amount.h
+    deployment.h
     params.h
     validation.h
+    versionbits.h
     fork.h
+    sequence.h
+    dos_protection.h
 )
 
 # Create static library

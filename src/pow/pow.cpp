@@ -11,6 +11,10 @@
 #include <memory>
 #include <mutex>
 
+#ifdef HAVE_RANDOMX
+#include <randomx.h>
+#endif
+
 namespace mining {
 
 // ============================================================================
@@ -110,17 +114,19 @@ bool SHA3PoW::Mine(CBlockHeader& header, uint32_t startNonce, uint32_t maxNonce)
 // RandomX PoW Implementation
 // ============================================================================
 
-// RandomX implementation details (requires librandomx)
-// For now, we provide a stub that falls back to SHA3
-
 struct RandomXPoW::Impl {
-    // In production, this would hold:
-    // - randomx_cache* cache
-    // - randomx_dataset* dataset
-    // - randomx_vm* vm
-    // For now, use SHA3 as fallback
+#ifdef HAVE_RANDOMX
+    // RandomX resources
+    randomx_cache* cache{nullptr};
+    randomx_dataset* dataset{nullptr};
+    randomx_vm* vm{nullptr};
+    randomx_flags flags{RANDOMX_FLAG_DEFAULT};
+    bool light_mode{false};
+#endif
+    // SHA3 fallback for when RandomX is not available
     SHA3PoW fallback;
     bool initialized{false};
+    bool using_fallback{true};  // Track if using SHA3 fallback
 };
 
 RandomXPoW::RandomXPoW() : m_impl(std::make_unique<Impl>()) {}
@@ -147,24 +153,111 @@ RandomXPoW& RandomXPoW::operator=(RandomXPoW&& other) noexcept {
 bool RandomXPoW::Initialize(const std::string& epochKey) {
     m_epochKey = epochKey;
 
-    // TODO: Initialize RandomX with librandomx
-    // For now, use SHA3 fallback
-    m_impl->fallback.Initialize(epochKey);
-    m_impl->initialized = true;
+#ifdef HAVE_RANDOMX
+    // Determine RandomX flags based on hardware capabilities
+    m_impl->flags = randomx_get_flags();
 
+    // Light mode uses cache only (256MB) instead of full dataset (2GB)
+    m_impl->light_mode = m_lightMode;
+    if (m_impl->light_mode) {
+        m_impl->flags |= RANDOMX_FLAG_DEFAULT;
+    } else {
+        m_impl->flags |= RANDOMX_FLAG_FULL_MEM;
+    }
+
+    // Allocate cache
+    m_impl->cache = randomx_alloc_cache(m_impl->flags);
+    if (m_impl->cache == nullptr) {
+        // Fall back to SHA3
+        m_impl->fallback.Initialize(epochKey);
+        m_impl->using_fallback = true;
+        m_impl->initialized = true;
+        return true;
+    }
+
+    // Initialize cache with epoch key
+    randomx_init_cache(m_impl->cache,
+                       epochKey.data(),
+                       epochKey.size());
+
+    // Full dataset mode for mining (faster but uses 2GB RAM)
+    if (!m_impl->light_mode) {
+        m_impl->dataset = randomx_alloc_dataset(m_impl->flags);
+        if (m_impl->dataset == nullptr) {
+            // Fall back to light mode
+            m_impl->light_mode = true;
+        } else {
+            // Initialize dataset (single-threaded for simplicity)
+            unsigned long datasetItemCount = randomx_dataset_item_count();
+            randomx_init_dataset(m_impl->dataset, m_impl->cache, 0, datasetItemCount);
+        }
+    }
+
+    // Create VM
+    if (m_impl->light_mode || m_impl->dataset == nullptr) {
+        m_impl->vm = randomx_create_vm(m_impl->flags, m_impl->cache, nullptr);
+    } else {
+        m_impl->vm = randomx_create_vm(m_impl->flags | RANDOMX_FLAG_FULL_MEM,
+                                        nullptr, m_impl->dataset);
+    }
+
+    if (m_impl->vm == nullptr) {
+        // Cleanup and fall back to SHA3
+        if (m_impl->dataset) {
+            randomx_release_dataset(m_impl->dataset);
+            m_impl->dataset = nullptr;
+        }
+        randomx_release_cache(m_impl->cache);
+        m_impl->cache = nullptr;
+        m_impl->fallback.Initialize(epochKey);
+        m_impl->using_fallback = true;
+        m_impl->initialized = true;
+        return true;
+    }
+
+    m_impl->using_fallback = false;
+    m_impl->initialized = true;
     return true;
+#else
+    // No RandomX available - use SHA3 fallback
+    m_impl->fallback.Initialize(epochKey);
+    m_impl->using_fallback = true;
+    m_impl->initialized = true;
+    return true;
+#endif
 }
 
 void RandomXPoW::Shutdown() {
     if (m_impl && m_impl->initialized) {
-        // TODO: Free RandomX resources
-        m_impl->fallback.Shutdown();
+#ifdef HAVE_RANDOMX
+        if (!m_impl->using_fallback) {
+            if (m_impl->vm) {
+                randomx_destroy_vm(m_impl->vm);
+                m_impl->vm = nullptr;
+            }
+            if (m_impl->dataset) {
+                randomx_release_dataset(m_impl->dataset);
+                m_impl->dataset = nullptr;
+            }
+            if (m_impl->cache) {
+                randomx_release_cache(m_impl->cache);
+                m_impl->cache = nullptr;
+            }
+        }
+#endif
+        if (m_impl->using_fallback) {
+            m_impl->fallback.Shutdown();
+        }
         m_impl->initialized = false;
     }
 }
 
 bool RandomXPoW::IsInitialized() const {
     return m_impl && m_impl->initialized;
+}
+
+bool RandomXPoW::IsUsingFallback() const {
+    return !m_impl || m_impl->using_fallback;
 }
 
 uint256 RandomXPoW::Hash(const CBlockHeader& header) const {
@@ -185,8 +278,16 @@ uint256 RandomXPoW::HashBytes(const uint8_t* data, size_t len) const {
         return uint256();
     }
 
-    // TODO: Use RandomX hash
-    // For now, use SHA3 fallback
+#ifdef HAVE_RANDOMX
+    if (!m_impl->using_fallback && m_impl->vm) {
+        // Use RandomX hash
+        uint8_t hash[RANDOMX_HASH_SIZE];
+        randomx_calculate_hash(m_impl->vm, data, len, hash);
+        return uint256(std::vector<uint8_t>(hash, hash + 32));
+    }
+#endif
+
+    // SHA3 fallback
     return m_impl->fallback.HashBytes(data, len);
 }
 

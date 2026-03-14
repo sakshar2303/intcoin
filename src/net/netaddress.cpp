@@ -3,6 +3,7 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <net/netaddress.h>
+#include <net/p2p_features.h>
 
 #include <algorithm>
 #include <cstring>
@@ -163,12 +164,18 @@ std::string CNetAddr::ToString() const {
             return FormatIPv6(arr);
         }
         case Network::ONION: {
-            // Tor v3 address encoding (placeholder - would need base32 encoding)
-            return "[tor]";
+            // Tor v3 address encoding
+            if (m_addr.size() != 32) return "";
+            std::array<uint8_t, 32> pubkey;
+            std::copy_n(m_addr.begin(), 32, pubkey.begin());
+            return EncodeTorV3Address(pubkey) + ".onion";
         }
         case Network::I2P: {
-            // I2P address encoding (placeholder)
-            return "[i2p]";
+            // I2P address encoding
+            if (m_addr.size() != 32) return "";
+            std::array<uint8_t, 32> hash;
+            std::copy_n(m_addr.begin(), 32, hash.begin());
+            return EncodeI2PAddress(hash) + ".b32.i2p";
         }
         default:
             return "";
@@ -190,7 +197,26 @@ bool CNetAddr::SetFromString(const std::string& str) {
         return true;
     }
 
-    // TODO: Parse .onion and .i2p addresses
+    // Try Tor v3 address (.onion)
+    if (str.size() > 6 && str.substr(str.size() - 6) == ".onion") {
+        std::string addrPart = str.substr(0, str.size() - 6);
+        std::array<uint8_t, 32> pubkey;
+        if (ParseTorV3Address(addrPart, pubkey)) {
+            SetTorV3(pubkey);
+            return true;
+        }
+    }
+
+    // Try I2P address (.b32.i2p)
+    if (str.size() > 8 && str.substr(str.size() - 8) == ".b32.i2p") {
+        std::string addrPart = str.substr(0, str.size() - 8);
+        std::array<uint8_t, 32> hash;
+        if (ParseI2PAddress(addrPart, hash)) {
+            SetI2P(hash);
+            return true;
+        }
+    }
+
     return false;
 }
 

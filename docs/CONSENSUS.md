@@ -1,8 +1,8 @@
 # INTcoin Consensus Mechanism
 
-**Version**: 1.6.0
-**Status**: Production (Consensus Critical Fixes)
-**Tests**: 82/82 test suites passing (100%)
+**Version**: 1.7.0
+**Status**: Production (Consensus Safety Enhancements)
+**Tests**: 86/86 test suites passing (100%)
 **Last Updated**: March 14, 2026
 
 INTcoin uses a hybrid consensus mechanism combining RandomX Proof-of-Work with Digishield V3 dynamic difficulty adjustment, enhanced with intelligent transaction prioritization.
@@ -19,6 +19,9 @@ INTcoin uses a hybrid consensus mechanism combining RandomX Proof-of-Work with D
 6. [Security Considerations](#security-considerations)
 7. [Chain Reorganization](#chain-reorganization)
 8. [Test Coverage](#test-coverage)
+9. [Version Bits and Softfork Deployments](#version-bits-and-softfork-deployments)
+10. [Compact Bits Encoding](#compact-bits-encoding)
+11. [Consensus Safety Enhancements](#consensus-safety-enhancements-v170)
 
 ---
 
@@ -935,6 +938,218 @@ Critical fixes for chain synchronization issues:
 
 ---
 
+## Version Bits and Softfork Deployments
+
+### Overview
+
+INTcoin implements BIP 9-style version bits for coordinating consensus rule changes (softforks). This allows miners to signal support for new features, enabling smooth network upgrades without hard forks.
+
+**Status**: ✅ Complete (v1.7.0)
+
+### Why Version Bits?
+
+1. **Coordination**: Miners signal readiness before rules activate
+2. **Safety**: Threshold ensures sufficient hashrate supports the change
+3. **Flexibility**: Multiple deployments can proceed independently
+4. **Reversibility**: Failed deployments can be retried with different parameters
+
+### Deployment States
+
+A deployment progresses through these states based on miner signaling:
+
+```
+DEFINED → STARTED → LOCKED_IN → ACTIVE
+             ↓
+          FAILED (if timeout reached)
+```
+
+| State | Description |
+|-------|-------------|
+| `DEFINED` | Deployment known but start time not reached |
+| `STARTED` | Signaling period has begun, miners can signal |
+| `LOCKED_IN` | Threshold reached, activation imminent |
+| `ACTIVE` | New consensus rules enforced |
+| `FAILED` | Timeout reached without achieving lock-in |
+
+### Block Version Format
+
+Block versions use the BIP 9 format:
+
+```
+Bits 29-31: Version indicator (must be 001 = 0x20000000)
+Bits 0-28:  Deployment signaling bits (1 = signal support)
+```
+
+Example: Version `0x20000003` signals support for deployments 0 and 1.
+
+### Deployment Parameters
+
+Each deployment is configured with:
+
+| Parameter | Description |
+|-----------|-------------|
+| `bit` | Version bit (0-28) used for signaling |
+| `nStartTime` | Start of signaling period (timestamp or height) |
+| `nTimeout` | Timeout for achieving lock-in |
+| `min_activation_height` | Minimum height before ACTIVE state |
+| `threshold` | Required signals per period (default: 90%) |
+| `period` | Blocks per signaling period (default: 2016) |
+
+### Activation Thresholds
+
+```cpp
+// Default: 90% of period must signal
+threshold = period * 90 / 100;  // 1815 out of 2016
+
+// Period boundary check
+signals_this_period >= threshold → LOCKED_IN
+```
+
+### Script Flag Activation
+
+The `GetScriptFlags()` function computes appropriate script verification flags based on height and deployment states:
+
+```cpp
+uint32_t GetScriptFlags(
+    const storage::CBlockIndex* pindexPrev,
+    const Consensus::Params& params,
+    const IChainState* chainState);
+```
+
+**Always-active flags** (from genesis):
+- `SCRIPT_VERIFY_STRICTENC` - Strict signature encoding
+- `SCRIPT_VERIFY_DILITHIUM` - Dilithium5 signatures required
+- `SCRIPT_VERIFY_MINIMALDATA` - Minimal push encoding
+- `SCRIPT_VERIFY_NULLFAIL` - Failed signatures must be empty
+- `SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY` - Absolute timelocks
+- `SCRIPT_VERIFY_CHECKSEQUENCEVERIFY` - Relative timelocks
+
+**Version-bits activated flags** (future):
+```cpp
+// Example: when TAPROOT deployment becomes ACTIVE
+if (GetDeploymentState(pos) == DeploymentState::ACTIVE) {
+    flags |= SCRIPT_VERIFY_TAPROOT;
+}
+```
+
+### Implementation Files
+
+| File | Purpose |
+|------|---------|
+| `src/consensus/deployment.h` | Deployment enums and parameters |
+| `src/consensus/versionbits.h` | State tracking interface |
+| `src/consensus/versionbits.cpp` | State machine implementation |
+| `src/consensus/params.h` | Network-specific deployments |
+
+### API Usage
+
+```cpp
+#include <consensus/versionbits.h>
+
+// Check deployment state
+DeploymentState state = VersionBitsState::GetState(
+    pindexPrev, params, DeploymentPos::DEPLOYMENT_TAPROOT, chainState);
+
+if (state == DeploymentState::ACTIVE) {
+    // Apply new consensus rules
+}
+
+// Get signaling statistics
+auto stats = VersionBitsState::GetStatistics(
+    pindexPrev, params, DeploymentPos::DEPLOYMENT_TAPROOT, chainState);
+
+printf("Period: %d, Threshold: %d, Count: %d/%d\n",
+    stats.period, stats.threshold, stats.count, stats.elapsed);
+
+// Compute block version for mining
+int32_t version = ComputeBlockVersion(pindexPrev, params, chainState);
+```
+
+### Current Deployments
+
+| Deployment | Bit | Start | Timeout | Status |
+|------------|-----|-------|---------|--------|
+| TESTDUMMY | 0 | Never | Never | Reserved |
+| TAPROOT | 1 | TBD | TBD | Planned |
+| ATOMICSWAP | 2 | TBD | TBD | Planned |
+| PRIVACY | 3 | TBD | TBD | Planned |
+
+### Special Values
+
+```cpp
+BIP9::ALWAYS_ACTIVE = -1;  // Deployment always active (testing)
+BIP9::NEVER_ACTIVE = -2;   // Deployment never activates
+BIP9::NO_TIMEOUT = INT64_MAX;  // No timeout, runs forever
+```
+
+### Security Considerations
+
+1. **Threshold Safety**: 90% threshold ensures overwhelming support
+2. **Timeout Protection**: Failed deployments don't block future attempts
+3. **Height-Based Option**: BIP 8-style activation available for safety
+4. **Cache Management**: State caching improves performance, cleared on reorg
+
+---
+
+## Compact Bits Encoding
+
+### GetTargetFromBits - O(1) Implementation
+
+The compact bits encoding (nBits) stores difficulty targets efficiently:
+
+```
+Bits 24-31: Exponent (nSize) - number of bytes in full target
+Bits 0-22:  Mantissa (nWord) - significant 3 bytes
+Bit 23:     Sign bit (must be 0 for valid targets)
+
+Target = mantissa × 256^(exponent-3)
+```
+
+**Example**: `0x1d00ffff` (Bitcoin genesis)
+- Exponent: 0x1d = 29
+- Mantissa: 0x00ffff
+- Target: 0x00ffff × 256^26 = 0x00ffff followed by 26 zero bytes
+
+### Implementation
+
+The v1.7.0 implementation uses O(1) direct construction instead of the previous O(n) byte-shifting:
+
+```cpp
+uint256 GetTargetFromBits(uint32_t nBits) {
+    int nSize = (nBits >> 24) & 0xFF;
+    uint32_t nWord = nBits & 0x007FFFFF;
+
+    // Reject negative encoding (sign bit set)
+    if (nBits & 0x00800000) return uint256();
+
+    // Reject overflow
+    if (nSize > 34) return uint256();
+
+    // Build target directly - O(1)
+    std::array<uint8_t, 32> data{};
+
+    if (nSize <= 3) {
+        // Right-shift mantissa to fit
+        nWord >>= 8 * (3 - nSize);
+        // Place bytes at positions 0, 1, 2
+    } else {
+        // Place 3 mantissa bytes at position (nSize - 3)
+        int pos = nSize - 3;
+        if (pos + 2 < 32) {
+            data[pos] = nWord & 0xFF;
+            data[pos + 1] = (nWord >> 8) & 0xFF;
+            data[pos + 2] = (nWord >> 16) & 0xFF;
+        }
+    }
+
+    return uint256(std::span<const uint8_t>(data));
+}
+```
+
+**Performance**: Previous O(nSize) implementation performed up to 31 byte-by-byte copies with array reconstructions. The new O(1) implementation directly places bytes at the computed position.
+
+---
+
 ## Test Coverage
 
 ### RandomX Tests (tests/test_randomx.cpp)
@@ -994,6 +1209,205 @@ cd build
 # ✓ All RandomX tests passed!
 # ========================================
 ```
+
+---
+
+## Consensus Safety Enhancements (v1.7.0)
+
+This section documents critical consensus safety improvements implemented in v1.7.0.
+
+### 1. Automatic Checkpoints
+
+Automatic checkpoints are now fully functional with chain state integration:
+
+```cpp
+// Configure automatic checkpoints with hash lookup callback
+ForkProtectionConfig config;
+config.add_automatic_checkpoints = true;
+config.automatic_checkpoint_depth = 2016;  // 2016 blocks behind tip
+
+// Required: Callback to look up block hash at height
+config.get_block_hash_at_height = [&chainState](int32_t height)
+    -> std::optional<uint256> {
+    return chainState.GetBlockHash(height);
+};
+```
+
+When a new block extends the chain, automatic checkpoints are added for blocks that are `automatic_checkpoint_depth` blocks behind the tip, preventing deep reorganizations of confirmed blocks.
+
+### 2. Genesis Block Exemptions
+
+Genesis block (height 0) is properly exempt from contextual validation rules that don't apply to it:
+
+- **Median Time Past (MTP) check**: Genesis has no prior blocks to compute MTP from
+- **BIP34 height encoding**: Genesis doesn't require height in coinbase
+
+```cpp
+// In ContextualCheckBlock:
+// Genesis block (pindexPrev == nullptr) is exempt from MTP check
+if (pindexPrev != nullptr && static_cast<int64_t>(block.nTime) <= nMedianTimePast) {
+    // Reject only non-genesis blocks that violate MTP
+}
+```
+
+### 3. Comprehensive Sigop Counting
+
+`GetTransactionSigOpCount()` now counts signature operations in both inputs and outputs:
+
+```cpp
+int64_t GetTransactionSigOpCount(const CTransaction& tx) {
+    int64_t nSigOps = 0;
+
+    // Count sigops in outputs (scriptPubKey)
+    for (const auto& txout : tx.vout) {
+        nSigOps += CountScriptSigOps(txout.scriptPubKey);
+    }
+
+    // Count sigops in inputs (scriptSig) - for DoS protection
+    for (const auto& txin : tx.vin) {
+        nSigOps += CountScriptSigOps(txin.scriptSig);
+    }
+
+    return nSigOps;
+}
+```
+
+Additionally, a per-script cap of 1000 sigops prevents DoS attacks from malicious scripts with excessive sigop counts.
+
+### 4. Safe PoW Hash Methods
+
+New `HashSafe()` and `HashBytesSafe()` methods provide explicit error handling for uninitialized PoW algorithms:
+
+```cpp
+// Traditional method (returns null hash on failure)
+uint256 hash = pow.Hash(header);
+if (hash.IsNull()) {
+    // Could be failure or legitimate zero hash (unlikely)
+}
+
+// Safe method (explicit error handling)
+std::optional<uint256> hashOpt = pow.HashSafe(header);
+if (!hashOpt) {
+    // Definitely a failure - algorithm not initialized
+}
+```
+
+### 5. Final Fee Validation
+
+After accumulating all transaction fees in a block, explicit final MoneyRange checks verify the values are within valid bounds:
+
+```cpp
+// After processing all transactions...
+
+// Final sanity check on accumulated values
+if (!MoneyRange(nFees)) {
+    return Invalid("bad-txns-fee-outofrange");
+}
+if (!MoneyRange(nTotalInputValue)) {
+    return Invalid("bad-txns-total-inputs-outofrange");
+}
+if (!MoneyRange(nTotalOutputValue)) {
+    return Invalid("bad-txns-total-outputs-outofrange");
+}
+```
+
+This guards against edge cases that might bypass incremental overflow checks.
+
+### 6. Deep Reorg Callback Handling
+
+When `allow_deep_reorg` is enabled but no confirmation callback is configured, the system now logs a clear warning:
+
+```cpp
+if (m_config.allow_deep_reorg) {
+    if (m_config.on_deep_reorg_request) {
+        // User confirmation callback handles the decision
+        if (m_config.on_deep_reorg_request(event)) {
+            return ForkResult::OK;
+        }
+    } else {
+        // Warning: Configuration issue - callback should be set
+        LogPrintf("ForkProtection: WARNING - Deep reorg detected but no "
+                  "confirmation callback configured. Rejecting by default.\n");
+    }
+}
+```
+
+This helps operators identify misconfiguration rather than silently rejecting valid reorgs.
+
+### 7. AssumeValid Hash Verification
+
+The `ShouldAssumeValid()` function now verifies the block hash for blocks at the assumed-valid height:
+
+```cpp
+// For the exact assumed-valid block, verify the hash matches
+if (height == config.height) {
+    if (block_hash != config.block_hash) {
+        // Block at assumed-valid height has wrong hash - don't assume valid
+        return false;
+    }
+}
+```
+
+This prevents an attacker from crafting a malicious block at the assumed-valid height.
+
+### 8. Consensus Params Validation
+
+A new `Params::Validate()` method verifies all consensus parameters are within safe ranges:
+
+```cpp
+bool Validate(std::string* error = nullptr) const {
+    // Block time must be positive
+    if (nPowTargetSpacing <= 0) return setError("nPowTargetSpacing must be positive");
+
+    // Digishield window must be positive
+    if (nDigishieldAveragingWindow <= 0) return setError("...");
+
+    // Prevent overflow in timespan calculations
+    if (nDigishieldAveragingWindow > INT64_MAX / nPowTargetSpacing) return setError("...");
+
+    // ... more validation
+    return true;
+}
+```
+
+### 9. Enhanced Eclipse Detection
+
+Eclipse attack detection now uses configurable thresholds and a larger sample window:
+
+```cpp
+// Default configuration
+eclipse_detection_window = 50;        // ~1.5 hours at 2-min blocks
+eclipse_diversity_threshold = 0.3;    // Require 30% unique sources
+eclipse_min_sample_size = 10;         // Need minimum data before deciding
+```
+
+The improved algorithm provides better statistical significance while allowing customization.
+
+### 10. GetDifficulty Precision
+
+The `GetDifficulty()` function now uses `long double` for intermediate calculations:
+
+```cpp
+// Use higher precision for intermediate calculation
+long double dDiff = static_cast<long double>(0x0000ffff) /
+                    static_cast<long double>(nMantissa);
+```
+
+This reduces precision loss for extreme difficulty values while maintaining the display-only purpose.
+
+### Test Coverage
+
+All safety enhancements are covered by unit tests:
+
+| Test | Description |
+|------|-------------|
+| `sigop_count_includes_inputs` | Verifies input sigops are counted |
+| `sigop_count_per_script_cap` | Verifies per-script sigop limit |
+| `genesis_block_mtp_exempt` | Verifies genesis MTP exemption |
+| `fee_final_money_range_check` | Verifies final fee validation |
+| `params_validation_basic` | Verifies Params::Validate catches errors |
+| `get_difficulty_edge_cases` | Verifies GetDifficulty handles edge cases |
+| `digishield_invalid_params_protection` | Verifies invalid params handling |
 
 ---
 

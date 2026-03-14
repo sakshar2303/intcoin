@@ -185,6 +185,18 @@ public:
 
 /**
  * Block store implementation.
+ *
+ * Thread Safety:
+ *   All public methods are thread-safe. Uses a shared_mutex (m_mutex):
+ *   - Read operations acquire shared locks
+ *   - Write operations acquire unique locks
+ *
+ *   Private methods assume the caller holds the appropriate lock.
+ *   Methods ending in "Unlocked" require caller to hold m_mutex.
+ *
+ * Lock Ordering:
+ *   This class should be locked AFTER ChainStateManager::m_mutex.
+ *   See ChainStateManager documentation for full ordering.
  */
 class BlockStore : public IBlockStore {
 public:
@@ -220,6 +232,7 @@ private:
     std::filesystem::path GetBlockFilePath(int32_t fileNumber) const;
     std::filesystem::path GetUndoFilePath(int32_t fileNumber) const;
     bool AllocateFileSpace(int32_t fileNumber, size_t minSize);
+    std::optional<BlockLocation> GetBlockLocationUnlocked(const uint256& hash) const;
 
     std::filesystem::path m_blocksDir;
     std::unique_ptr<IDatabase> m_db;

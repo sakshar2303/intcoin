@@ -1,10 +1,22 @@
-# Layer 2: Utility library (serialization)
+# Layer 2: Utility library (serialization, logging)
 
-add_library(intcoin_util INTERFACE)
+# Source files
+set(UTIL_SOURCES
+    logging.cpp
+)
 
-target_include_directories(intcoin_util INTERFACE
+# Header files
+set(UTIL_HEADERS
+    serialize.h
+    logging.h
+)
+
+# Create static library
+add_library(intcoin_util STATIC ${UTIL_SOURCES})
+
+target_include_directories(intcoin_util PUBLIC
     ${CMAKE_SOURCE_DIR}/src
 )
 
 # Require C++20
-target_compile_features(intcoin_util INTERFACE cxx_std_20)
+target_compile_features(intcoin_util PUBLIC cxx_std_20)

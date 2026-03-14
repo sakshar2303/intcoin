@@ -11,6 +11,7 @@ set(CRYPTO_SOURCES
     # Core
     engine.cpp
     random.cpp
+    signature_safety.cpp
 
     # Implementations
     impl/dilithium5/dilithium5.cpp

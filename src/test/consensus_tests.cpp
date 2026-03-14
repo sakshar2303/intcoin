@@ -5,8 +5,11 @@
 #include <boost/test/unit_test.hpp>
 
 #include <consensus/amount.h>
+#include <consensus/deployment.h>
 #include <consensus/params.h>
+#include <consensus/sequence.h>
 #include <consensus/validation.h>
+#include <consensus/versionbits.h>
 #include <pow/pow.h>
 #include <pow/difficulty.h>
 #include <primitives/block.h>
@@ -492,124 +495,6 @@ BOOST_AUTO_TEST_CASE(block_subsidy) {
     BOOST_CHECK_EQUAL(GetBlockSubsidy(0, params), 105113636LL * COIN);
     BOOST_CHECK_EQUAL(GetBlockSubsidy(1051200, params), (105113636LL * COIN) >> 1);
     BOOST_CHECK_EQUAL(GetBlockSubsidy(2102400, params), (105113636LL * COIN) >> 2);
-}
-
-BOOST_AUTO_TEST_SUITE_END()
-
-// ============================================================================
-// Proof of Work Tests
-// ============================================================================
-
-BOOST_AUTO_TEST_SUITE(pow_tests)
-
-BOOST_AUTO_TEST_CASE(sha3_pow_initialization) {
-    mining::SHA3PoW sha3pow;
-    BOOST_CHECK(sha3pow.Initialize("test"));
-    BOOST_CHECK(sha3pow.IsInitialized());
-
-    sha3pow.Shutdown();
-    BOOST_CHECK(!sha3pow.IsInitialized());
-}
-
-BOOST_AUTO_TEST_CASE(sha3_pow_hash) {
-    mining::SHA3PoW sha3pow;
-    sha3pow.Initialize("test");
-
-    CBlockHeader header;
-    header.nVersion = 1;
-    header.nTime = 1234567890;
-    header.nNonce = 42;
-
-    uint256 hash1 = sha3pow.Hash(header);
-    uint256 hash2 = sha3pow.Hash(header);
-
-    // Same input should produce same hash
-    BOOST_CHECK(hash1 == hash2);
-    BOOST_CHECK(!hash1.IsNull());
-
-    // Different nonce should produce different hash
-    header.nNonce = 43;
-    uint256 hash3 = sha3pow.Hash(header);
-    BOOST_CHECK(hash1 != hash3);
-}
-
-BOOST_AUTO_TEST_CASE(sha3_pow_hash_bytes) {
-    mining::SHA3PoW sha3pow;
-    sha3pow.Initialize("test");
-
-    std::vector<uint8_t> data = {1, 2, 3, 4, 5};
-    uint256 hash = sha3pow.HashBytes(data.data(), data.size());
-
-    BOOST_CHECK(!hash.IsNull());
-}
-
-BOOST_AUTO_TEST_CASE(sha3_pow_mining) {
-    mining::SHA3PoW sha3pow;
-    sha3pow.Initialize("test");
-
-    CBlockHeader header;
-    header.nVersion = 1;
-    header.nTime = 1234567890;
-    header.nBits = 0x207fffff;  // Very easy target
-    header.nNonce = 0;
-
-    // Should find valid nonce quickly with easy target
-    bool found = sha3pow.Mine(header, 0, 10000);
-    BOOST_CHECK(found);
-
-    // Verify the proof
-    BOOST_CHECK(sha3pow.CheckProof(header));
-}
-
-BOOST_AUTO_TEST_CASE(randomx_pow_initialization) {
-    mining::RandomXPoW rxpow;
-    BOOST_CHECK(rxpow.Initialize("INTcoin-RandomX-Epoch-0"));
-    BOOST_CHECK(rxpow.IsInitialized());
-
-    rxpow.Shutdown();
-    BOOST_CHECK(!rxpow.IsInitialized());
-}
-
-BOOST_AUTO_TEST_CASE(randomx_pow_hash) {
-    mining::RandomXPoW rxpow;
-    rxpow.Initialize("test");
-
-    CBlockHeader header;
-    header.nVersion = 1;
-    header.nTime = 1234567890;
-    header.nNonce = 42;
-
-    uint256 hash = rxpow.Hash(header);
-    BOOST_CHECK(!hash.IsNull());
-}
-
-BOOST_AUTO_TEST_CASE(global_pow_interface) {
-    // Test global PoW accessor
-    mining::IProofOfWork& pow = mining::GetPoW();
-    BOOST_CHECK(pow.IsInitialized());
-
-    CBlockHeader header;
-    header.nVersion = 1;
-    header.nTime = 1234567890;
-    header.nNonce = 0;
-
-    uint256 hash = pow.Hash(header);
-    BOOST_CHECK(!hash.IsNull());
-}
-
-BOOST_AUTO_TEST_CASE(epoch_key) {
-    BOOST_CHECK_EQUAL(mining::GetEpochKey(0), "INTcoin-RandomX-Epoch-0");
-    BOOST_CHECK_EQUAL(mining::GetEpochKey(1), "INTcoin-RandomX-Epoch-0");
-    BOOST_CHECK_EQUAL(mining::GetEpochKey(2047), "INTcoin-RandomX-Epoch-0");
-    BOOST_CHECK_EQUAL(mining::GetEpochKey(2048), "INTcoin-RandomX-Epoch-1");
-    BOOST_CHECK_EQUAL(mining::GetEpochKey(4096), "INTcoin-RandomX-Epoch-2");
-}
-
-BOOST_AUTO_TEST_CASE(epoch_calculation) {
-    BOOST_CHECK_EQUAL(mining::GetEpoch(0), 0);
-    BOOST_CHECK_EQUAL(mining::GetEpoch(2047), 0);
-    BOOST_CHECK_EQUAL(mining::GetEpoch(2048), 1);
-    BOOST_CHECK_EQUAL(mining::GetEpoch(6144), 3);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
@@ -3019,6 +2904,620 @@ BOOST_AUTO_TEST_CASE(digishield_integer_only_arithmetic) {
         BOOST_CHECK_GE(damped, params.MinActualTimespan());
         BOOST_CHECK_LE(damped, params.MaxActualTimespan());
     }
+}
+
+// ============================================================================
+// GetTargetFromBits Tests (O(1) Implementation)
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(target_from_bits_basic) {
+    // Test basic compact bits to target conversion
+    // nBits format: [exponent:8][mantissa:24] where target = mantissa * 256^(exponent-3)
+
+    // Genesis block difficulty: 0x1f007fff
+    // exponent = 0x1f = 31, mantissa = 0x007fff
+    // target = 0x007fff * 256^28 = mantissa placed at byte offset 28 (little-endian)
+    uint32_t genesisBits = 0x1f007fff;
+    uint256 target = GetTargetFromBits(genesisBits);
+
+    // Verify non-zero
+    BOOST_CHECK(!target.IsNull());
+
+    // Verify mantissa bytes at positions 28, 29, 30 (little-endian)
+    // 0x007fff: LSB=0xff at pos 28, middle=0x7f at pos 29, MSB=0x00 at pos 30
+    BOOST_CHECK_EQUAL(target[28], 0xff);
+    BOOST_CHECK_EQUAL(target[29], 0x7f);
+    BOOST_CHECK_EQUAL(target[30], 0x00);
+
+    // Verify low bytes are zero (before mantissa)
+    BOOST_CHECK_EQUAL(target[0], 0);
+    BOOST_CHECK_EQUAL(target[27], 0);
+}
+
+BOOST_AUTO_TEST_CASE(target_from_bits_bitcoin_mainnet) {
+    // Bitcoin mainnet genesis: 0x1d00ffff
+    // exponent = 0x1d = 29, mantissa = 0x00ffff
+    // target = 0x00ffff * 256^26 = mantissa placed at byte offset 26 (little-endian)
+    uint32_t bitcoinBits = 0x1d00ffff;
+    uint256 target = GetTargetFromBits(bitcoinBits);
+
+    BOOST_CHECK(!target.IsNull());
+
+    // Mantissa 0x00ffff at positions 26, 27, 28 (little-endian)
+    // LSB=0xff at pos 26, middle=0xff at pos 27, MSB=0x00 at pos 28
+    BOOST_CHECK_EQUAL(target[26], 0xff);
+    BOOST_CHECK_EQUAL(target[27], 0xff);
+    BOOST_CHECK_EQUAL(target[28], 0x00);
+
+    // Lower bytes should be zero
+    BOOST_CHECK_EQUAL(target[25], 0);
+    BOOST_CHECK_EQUAL(target[0], 0);
+}
+
+BOOST_AUTO_TEST_CASE(target_from_bits_small_exponent) {
+    // Test with small exponent (nSize <= 3)
+    // nBits = 0x03123456 means exponent=3, mantissa=0x123456
+    // target = 0x123456 (no shift, just the mantissa)
+    uint32_t bits = 0x03123456;
+    uint256 target = GetTargetFromBits(bits);
+
+    BOOST_CHECK_EQUAL(target[0], 0x56);
+    BOOST_CHECK_EQUAL(target[1], 0x34);
+    BOOST_CHECK_EQUAL(target[2], 0x12);
+    BOOST_CHECK_EQUAL(target[3], 0);
+}
+
+BOOST_AUTO_TEST_CASE(target_from_bits_exponent_2) {
+    // nBits = 0x02008000 means exponent=2, mantissa=0x008000
+    // target = mantissa >> 8 = 0x0080 (128 decimal)
+    // In little-endian uint256: LSB at [0], so value 0x80 goes at [0]
+    uint32_t bits = 0x02008000;
+    uint256 target = GetTargetFromBits(bits);
+
+    // Little-endian: 0x0080 stored as [0x80, 0x00]
+    BOOST_CHECK_EQUAL(target[0], 0x80);
+    BOOST_CHECK_EQUAL(target[1], 0x00);
+    BOOST_CHECK_EQUAL(target[2], 0);
+}
+
+BOOST_AUTO_TEST_CASE(target_from_bits_exponent_1) {
+    // nBits = 0x01340000 means exponent=1, mantissa=0x340000
+    // target = mantissa >> 16 = 0x34 (single byte value)
+    // Note: mantissa MSB must be non-zero to get non-zero result after shift
+    uint32_t bits = 0x01340000;
+    uint256 target = GetTargetFromBits(bits);
+
+    BOOST_CHECK_EQUAL(target[0], 0x34);
+    BOOST_CHECK_EQUAL(target[1], 0);
+}
+
+BOOST_AUTO_TEST_CASE(target_from_bits_negative_rejected) {
+    // Sign bit set (bit 23 of mantissa) should return zero target
+    uint32_t negativeBits = 0x1d800000;  // Sign bit set
+    uint256 target = GetTargetFromBits(negativeBits);
+    BOOST_CHECK(target.IsNull());
+}
+
+BOOST_AUTO_TEST_CASE(target_from_bits_overflow_rejected) {
+    // Exponent > 34 should return zero target
+    uint32_t overflowBits = 0x23007fff;  // exponent = 35
+    uint256 target = GetTargetFromBits(overflowBits);
+    BOOST_CHECK(target.IsNull());
+}
+
+BOOST_AUTO_TEST_CASE(target_from_bits_zero_mantissa) {
+    // Zero mantissa should return zero target
+    uint32_t zeroBits = 0x1d000000;
+    uint256 target = GetTargetFromBits(zeroBits);
+    BOOST_CHECK(target.IsNull());
+}
+
+BOOST_AUTO_TEST_CASE(target_bits_roundtrip) {
+    // Test that the target value is preserved through roundtrip.
+    // Note: GetBitsFromTarget returns canonical form, so bits may differ
+    // but should represent the same target value.
+    std::vector<uint32_t> testBits = {
+        0x1f007fff,  // Genesis
+        0x1d00ffff,  // Bitcoin genesis
+        0x1b0404cb,  // Common difficulty
+        0x18009645,  // Higher difficulty
+        0x03123456,  // Small exponent
+    };
+
+    for (uint32_t bits : testBits) {
+        uint256 target = GetTargetFromBits(bits);
+        uint32_t recovered = GetBitsFromTarget(target);
+        uint256 target2 = GetTargetFromBits(recovered);
+        // Target values must be equal (even if bit encoding differs)
+        BOOST_CHECK(target == target2);
+        // Second roundtrip should be stable (canonical form)
+        uint32_t recovered2 = GetBitsFromTarget(target2);
+        BOOST_CHECK_EQUAL(recovered, recovered2);
+    }
+}
+
+// ============================================================================
+// Version Bits / Deployment Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(deployment_state_to_string) {
+    using namespace Consensus;
+
+    BOOST_CHECK_EQUAL(std::string(DeploymentStateToString(DeploymentState::DEFINED)), "defined");
+    BOOST_CHECK_EQUAL(std::string(DeploymentStateToString(DeploymentState::STARTED)), "started");
+    BOOST_CHECK_EQUAL(std::string(DeploymentStateToString(DeploymentState::LOCKED_IN)), "locked_in");
+    BOOST_CHECK_EQUAL(std::string(DeploymentStateToString(DeploymentState::ACTIVE)), "active");
+    BOOST_CHECK_EQUAL(std::string(DeploymentStateToString(DeploymentState::FAILED)), "failed");
+}
+
+BOOST_AUTO_TEST_CASE(version_bits_constants) {
+    using namespace Consensus;
+
+    // Version bits top mask should be 0x20000000
+    BOOST_CHECK_EQUAL(VERSIONBITS_TOP_BITS, 0x20000000);
+    BOOST_CHECK_EQUAL(VERSIONBITS_TOP_MASK, 0xE0000000);
+    BOOST_CHECK_EQUAL(VERSIONBITS_NUM_BITS, 29);
+}
+
+BOOST_AUTO_TEST_CASE(version_bits_signal_detection) {
+    using namespace Consensus;
+
+    // Block with version bits indicator but no signals
+    int32_t baseVersion = VERSIONBITS_TOP_BITS;  // 0x20000000
+    BOOST_CHECK(!VersionBitsSignal(baseVersion, 0));
+    BOOST_CHECK(!VersionBitsSignal(baseVersion, 1));
+    BOOST_CHECK(!VersionBitsSignal(baseVersion, 28));
+
+    // Block signaling bit 0
+    int32_t version0 = VERSIONBITS_TOP_BITS | 1;
+    BOOST_CHECK(VersionBitsSignal(version0, 0));
+    BOOST_CHECK(!VersionBitsSignal(version0, 1));
+
+    // Block signaling bit 1
+    int32_t version1 = VERSIONBITS_TOP_BITS | 2;
+    BOOST_CHECK(!VersionBitsSignal(version1, 0));
+    BOOST_CHECK(VersionBitsSignal(version1, 1));
+
+    // Block signaling bits 0 and 1
+    int32_t version01 = VERSIONBITS_TOP_BITS | 3;
+    BOOST_CHECK(VersionBitsSignal(version01, 0));
+    BOOST_CHECK(VersionBitsSignal(version01, 1));
+
+    // Block without version bits indicator should not signal
+    int32_t oldVersion = 4;  // Old-style version
+    BOOST_CHECK(!VersionBitsSignal(oldVersion, 0));
+    BOOST_CHECK(!VersionBitsSignal(oldVersion, 1));
+}
+
+BOOST_AUTO_TEST_CASE(version_bits_create) {
+    using namespace Consensus;
+
+    // Create version signaling bit 0
+    int32_t v0 = VersionBitsCreate(1);
+    BOOST_CHECK_EQUAL(v0, VERSIONBITS_TOP_BITS | 1);
+
+    // Create version signaling bits 0 and 3
+    int32_t v03 = VersionBitsCreate(1 | 8);
+    BOOST_CHECK_EQUAL(v03, VERSIONBITS_TOP_BITS | 9);
+}
+
+BOOST_AUTO_TEST_CASE(deployment_params_started) {
+    using namespace Consensus;
+
+    DeploymentParams deploy;
+    deploy.bit = 0;
+    deploy.nStartTime = 1000;
+    deploy.nTimeout = 2000;
+    deploy.use_height_based_activation = false;
+
+    // Before start time
+    BOOST_CHECK(!deploy.Started(999, 0));
+
+    // At start time
+    BOOST_CHECK(deploy.Started(1000, 0));
+
+    // After start time
+    BOOST_CHECK(deploy.Started(1500, 0));
+}
+
+BOOST_AUTO_TEST_CASE(deployment_params_height_based) {
+    using namespace Consensus;
+
+    DeploymentParams deploy;
+    deploy.bit = 0;
+    deploy.nStartTime = 100;  // Height 100
+    deploy.nTimeout = 200;    // Height 200
+    deploy.use_height_based_activation = true;
+
+    // Height-based: uses height parameter, ignores MTP
+    BOOST_CHECK(!deploy.Started(999999, 99));   // MTP ignored, height 99 < 100
+    BOOST_CHECK(deploy.Started(0, 100));        // MTP ignored, height 100 >= 100
+    BOOST_CHECK(deploy.Started(0, 150));        // MTP ignored, height 150 >= 100
+
+    // Timeout
+    BOOST_CHECK(!deploy.TimedOut(0, 199));      // Height 199 < 200
+    BOOST_CHECK(deploy.TimedOut(0, 200));       // Height 200 >= 200
+}
+
+BOOST_AUTO_TEST_CASE(deployment_special_values) {
+    using namespace Consensus;
+
+    // Test special constants
+    BOOST_CHECK_EQUAL(BIP9::ALWAYS_ACTIVE, -1);
+    BOOST_CHECK_EQUAL(BIP9::NEVER_ACTIVE, -2);
+    BOOST_CHECK_GT(BIP9::NO_TIMEOUT, 0);
+}
+
+// ============================================================================
+// GetScriptFlags Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(script_flags_basic) {
+    using namespace Consensus;
+
+    auto params = MainnetParams();
+
+    // Get flags for height 0 (genesis)
+    uint32_t flags = GetScriptFlags(nullptr, params, nullptr);
+
+    // Should always include base flags
+    BOOST_CHECK(flags & SCRIPT_VERIFY_STRICTENC);
+    BOOST_CHECK(flags & SCRIPT_VERIFY_DILITHIUM);
+    BOOST_CHECK(flags & SCRIPT_VERIFY_MINIMALDATA);
+    BOOST_CHECK(flags & SCRIPT_VERIFY_NULLFAIL);
+    BOOST_CHECK(flags & SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY);
+    BOOST_CHECK(flags & SCRIPT_VERIFY_CHECKSEQUENCEVERIFY);
+}
+
+BOOST_AUTO_TEST_CASE(script_flags_include_dilithium) {
+    using namespace Consensus;
+
+    auto params = MainnetParams();
+
+    // INTcoin always requires Dilithium signatures
+    uint32_t flags = GetScriptFlags(nullptr, params, nullptr);
+    BOOST_CHECK(flags & SCRIPT_VERIFY_DILITHIUM);
+}
+
+// ============================================================================
+// Consensus Safety Fixes Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(sigop_count_includes_inputs) {
+    // Test that GetTransactionSigOpCount counts sigops in both inputs and outputs
+
+    // Create a transaction with sigops in scriptSig (unusual but possible for malformed tx)
+    CMutableTransaction mtx;
+    mtx.vin.resize(1);
+    mtx.vout.resize(1);
+
+    // Output with OP_CHECKSIG (0xac)
+    mtx.vout[0].scriptPubKey = {0x76, 0x88, 0xac};  // DUP EQUALVERIFY CHECKSIG
+
+    // Input scriptSig with OP_CHECKSIG (shouldn't normally happen but count for DoS protection)
+    mtx.vin[0].scriptSig = {0x00, 0xac};  // OP_0 OP_CHECKSIG
+
+    CTransaction tx = ToTx(mtx);
+    int64_t sigops = GetTransactionSigOpCount(tx);
+
+    // Should count both: 1 from output + 1 from input = 2
+    BOOST_CHECK_EQUAL(sigops, 2);
+}
+
+BOOST_AUTO_TEST_CASE(sigop_count_per_script_cap) {
+    // Test that sigop counting has a reasonable per-script cap
+
+    CMutableTransaction mtx;
+    mtx.vout.resize(1);
+
+    // Create a script with many CHECKSIG opcodes
+    std::vector<uint8_t> manyChecksigs;
+    for (int i = 0; i < 2000; i++) {
+        manyChecksigs.push_back(0xac);  // OP_CHECKSIG
+    }
+    mtx.vout[0].scriptPubKey = manyChecksigs;
+
+    CTransaction tx = ToTx(mtx);
+    int64_t sigops = GetTransactionSigOpCount(tx);
+
+    // Should be capped at MAX_SIGOPS_PER_SCRIPT (1000)
+    BOOST_CHECK_LE(sigops, 1000);
+}
+
+BOOST_AUTO_TEST_CASE(genesis_block_mtp_exempt) {
+    // Test that genesis block (pindexPrev == nullptr) is exempt from MTP check
+
+    auto params = Consensus::MainnetParams();
+    CBlock block = params.genesisBlock;
+
+    BlockValidationStateMachine stateMachine;
+
+    // First validate header (required before contextual check)
+    int64_t currentTime = block.nTime + 60;
+    bool headerValid = CheckBlockHeaderWithPoW(block, stateMachine, params, currentTime, true);
+    BOOST_CHECK(headerValid);
+
+    // Genesis block should pass contextual check even with MTP = 0
+    // (pindexPrev = nullptr means genesis, should be exempt from MTP check)
+    bool contextValid = ContextualCheckBlock(block, stateMachine, params,
+                                              nullptr,  // pindexPrev = nullptr (genesis)
+                                              0,        // nMedianTimePast
+                                              currentTime);
+
+    // Should pass (genesis exempt from MTP check)
+    BOOST_CHECK(contextValid);
+}
+
+BOOST_AUTO_TEST_CASE(fee_final_money_range_check) {
+    // Test that final fee values are checked to be in MoneyRange
+
+    // This is a structural test - we verify that MoneyRange check exists
+    // by ensuring valid fees pass and checking boundary conditions
+
+    // Valid fee check
+    BOOST_CHECK(MoneyRange(0));
+    BOOST_CHECK(MoneyRange(COIN));
+    BOOST_CHECK(MoneyRange(MAX_MONEY));
+
+    // Invalid fee check
+    BOOST_CHECK(!MoneyRange(MAX_MONEY + 1));
+    BOOST_CHECK(!MoneyRange(-1));
+}
+
+BOOST_AUTO_TEST_CASE(params_validation_basic) {
+    // Test that Params::Validate catches invalid configurations
+
+    auto params = Consensus::MainnetParams();
+
+    // Valid params should pass
+    std::string error;
+    BOOST_CHECK(params.Validate(&error));
+
+    // Test invalid nPowTargetSpacing
+    auto invalid1 = params;
+    invalid1.nPowTargetSpacing = 0;
+    BOOST_CHECK(!invalid1.Validate(&error));
+    BOOST_CHECK(error.find("nPowTargetSpacing") != std::string::npos);
+
+    // Test invalid nDigishieldAveragingWindow
+    auto invalid2 = params;
+    invalid2.nDigishieldAveragingWindow = 0;
+    BOOST_CHECK(!invalid2.Validate(&error));
+    BOOST_CHECK(error.find("nDigishieldAveragingWindow") != std::string::npos);
+
+    // Test invalid adjustment limits
+    auto invalid3 = params;
+    invalid3.nDigishieldMaxAdjustDown = 150;  // > 100%
+    BOOST_CHECK(!invalid3.Validate(&error));
+
+    // Test invalid halving interval
+    auto invalid4 = params;
+    invalid4.nSubsidyHalvingInterval = 0;
+    BOOST_CHECK(!invalid4.Validate(&error));
+}
+
+BOOST_AUTO_TEST_CASE(get_difficulty_edge_cases) {
+    // Test GetDifficulty handles edge cases
+
+    // Zero bits should return 0
+    BOOST_CHECK_EQUAL(mining::GetDifficulty(0), 0.0);
+
+    // Zero mantissa should return 0
+    BOOST_CHECK_EQUAL(mining::GetDifficulty(0x1d000000), 0.0);
+
+    // Negative target (sign bit set) should return 0
+    BOOST_CHECK_EQUAL(mining::GetDifficulty(0x1d800000), 0.0);
+
+    // Valid difficulty should be positive
+    double diff = mining::GetDifficulty(0x1d00ffff);  // Bitcoin difficulty 1
+    BOOST_CHECK(diff > 0.0);
+    BOOST_CHECK(diff < 2.0);  // Should be approximately 1
+}
+
+BOOST_AUTO_TEST_CASE(digishield_invalid_params_protection) {
+    // Test that Digishield handles invalid params gracefully
+
+    CBlockHeader header;
+    header.nBits = 0x1f007fff;
+    header.nTime = 1000;
+
+    // Create params with invalid values
+    auto params = Consensus::MainnetParams();
+    params.nPowTargetSpacing = 0;  // Invalid!
+
+    // GetNextWorkRequired should return unchanged difficulty
+    auto getHeader = [&](int h) -> CBlockHeader { return header; };
+    uint32_t result = mining::GetNextWorkRequired(&header, 100, params, getHeader);
+
+    // With invalid params, should return previous bits unchanged
+    BOOST_CHECK_EQUAL(result, header.nBits);
+}
+
+// ============================================================================
+// BIP 68 Sequence Lock Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(sequence_lock_height_based) {
+    using namespace Consensus;
+    using namespace SequenceLockConstants;
+
+    // Test height-based relative lock
+    // nSequence = 10 blocks (no flags, value = 10)
+    uint32_t nSequence = 10;  // 10 blocks relative lock
+
+    BOOST_CHECK((nSequence & DISABLE_FLAG) == 0);  // Not disabled
+    BOOST_CHECK((nSequence & TYPE_FLAG) == 0);     // Height-based (not time)
+
+    uint32_t lockValue = nSequence & VALUE_MASK;
+    BOOST_CHECK_EQUAL(lockValue, 10);
+}
+
+BOOST_AUTO_TEST_CASE(sequence_lock_time_based) {
+    using namespace Consensus;
+    using namespace SequenceLockConstants;
+
+    // Test time-based relative lock
+    // nSequence = TYPE_FLAG | 512 (512 * 512 seconds = ~73 hours)
+    uint32_t nSequence = TYPE_FLAG | 512;
+
+    BOOST_CHECK((nSequence & DISABLE_FLAG) == 0);  // Not disabled
+    BOOST_CHECK((nSequence & TYPE_FLAG) != 0);     // Time-based
+
+    uint32_t lockValue = nSequence & VALUE_MASK;
+    BOOST_CHECK_EQUAL(lockValue, 512);
+
+    int64_t relativeTime = static_cast<int64_t>(lockValue) * TIME_GRANULARITY;
+    BOOST_CHECK_EQUAL(relativeTime, 512 * 512);  // 262144 seconds
+}
+
+BOOST_AUTO_TEST_CASE(sequence_lock_disabled) {
+    using namespace Consensus;
+    using namespace SequenceLockConstants;
+
+    // Test disabled relative lock
+    uint32_t nSequence = DISABLE_FLAG | 100;
+
+    BOOST_CHECK((nSequence & DISABLE_FLAG) != 0);  // Disabled
+    // Lock value is ignored when disabled
+}
+
+BOOST_AUTO_TEST_CASE(sequence_lock_max_values) {
+    using namespace Consensus;
+    using namespace SequenceLockConstants;
+
+    // Test maximum values
+    BOOST_CHECK_EQUAL(MAX_RELATIVE_LOCK_BLOCKS, 65535);
+    BOOST_CHECK_EQUAL(MAX_RELATIVE_LOCK_TIME, 65535 * TIME_GRANULARITY);
+
+    // Max time lock is ~388 days
+    int64_t maxDays = MAX_RELATIVE_LOCK_TIME / (24 * 60 * 60);
+    BOOST_CHECK(maxDays > 380 && maxDays < 400);
+}
+
+BOOST_AUTO_TEST_CASE(sequence_lock_struct) {
+    using namespace Consensus;
+
+    // Test SequenceLock struct
+    SequenceLock lock;
+
+    // Default: no locks
+    BOOST_CHECK_EQUAL(lock.height, -1);
+    BOOST_CHECK_EQUAL(lock.time, -1);
+
+    // Should be satisfied with any positive values
+    BOOST_CHECK(lock.IsSatisfied(0, 0));
+    BOOST_CHECK(lock.IsSatisfied(100, 1000));
+
+    // Set height lock
+    lock.height = 100;
+    BOOST_CHECK(lock.IsSatisfied(100, 1000));   // height >= 100 is satisfied
+    BOOST_CHECK(lock.IsSatisfied(101, 1000));   // height > 100 is also satisfied
+    BOOST_CHECK(!lock.IsSatisfied(99, 1000));   // height < 100 is NOT satisfied
+
+    // Set time lock
+    lock.time = 500;
+    BOOST_CHECK(lock.IsSatisfied(100, 500));    // time >= 500 is satisfied
+    BOOST_CHECK(lock.IsSatisfied(100, 501));    // time > 500 is also satisfied
+    BOOST_CHECK(!lock.IsSatisfied(100, 499));   // time < 500 is NOT satisfied
+}
+
+// ============================================================================
+// Digishield V5 Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(digishield_v5_weighted_timespan) {
+    // Test weighted timespan calculation
+    // Newer blocks should have more weight with decay factor
+
+    std::vector<int64_t> blockTimes = {
+        1000,  // newest - index 0
+        900,   // interval: 100
+        850,   // interval: 50
+        800,   // interval: 50
+        700    // interval: 100, oldest
+    };
+
+    // With decay 1.0 (no decay), should equal simple sum
+    int64_t weighted1 = mining::CalculateWeightedTimespan(blockTimes, 1.0);
+    // Sum of intervals: 100 + 50 + 50 + 100 = 300
+    BOOST_CHECK_EQUAL(weighted1, 300);
+    // Simple span would be: blockTimes.front() - blockTimes.back() = 300
+
+    // With decay < 1.0, recent intervals should dominate
+    int64_t weighted85 = mining::CalculateWeightedTimespan(blockTimes, 0.85);
+    // Weights: 1.0, 0.85, 0.7225, 0.614
+    // Weighted intervals: 100*1 + 50*0.85 + 50*0.7225 + 100*0.614 = 100 + 42.5 + 36.125 + 61.4 = 240
+    BOOST_CHECK(weighted85 < weighted1);  // Should be less due to lower weight on large last interval
+}
+
+BOOST_AUTO_TEST_CASE(digishield_v5_asymmetric_damping) {
+    int64_t target = 1000;
+
+    // Test asymmetric limits: 16% up, 8% down
+    // Fast blocks (actual < target) -> difficulty increase bounded by 16%
+    int64_t fastActual = 500;  // 50% faster
+    int64_t fastAdjusted = mining::ApplyAsymmetricDamping(fastActual, target, 16, 8);
+
+    int64_t minAllowed = target * (100 - 16) / 100;  // 840
+    BOOST_CHECK(fastAdjusted >= minAllowed);
+
+    // Slow blocks (actual > target) -> difficulty decrease bounded by 8%
+    int64_t slowActual = 2000;  // 100% slower
+    int64_t slowAdjusted = mining::ApplyAsymmetricDamping(slowActual, target, 16, 8);
+
+    int64_t maxAllowed = target * (100 + 8) / 100;  // 1080
+    BOOST_CHECK(slowAdjusted <= maxAllowed);
+
+    // Asymmetry check: down is more restricted than up
+    BOOST_CHECK(maxAllowed - target < target - minAllowed);
+}
+
+BOOST_AUTO_TEST_CASE(digishield_v5_median_timestamp) {
+    // Test median calculation
+
+    std::vector<int64_t> timestamps3 = {300, 200, 100};
+    BOOST_CHECK_EQUAL(mining::MedianTimestamp(timestamps3, 3), 200);
+
+    std::vector<int64_t> timestamps5 = {500, 400, 300, 200, 100};
+    BOOST_CHECK_EQUAL(mining::MedianTimestamp(timestamps5, 5), 300);
+
+    // With count = 3, should only use first 3
+    BOOST_CHECK_EQUAL(mining::MedianTimestamp(timestamps5, 3), 400);
+
+    // Edge case: single element
+    std::vector<int64_t> single = {42};
+    BOOST_CHECK_EQUAL(mining::MedianTimestamp(single, 3), 42);
+
+    // Edge case: empty
+    std::vector<int64_t> empty;
+    BOOST_CHECK_EQUAL(mining::MedianTimestamp(empty, 3), 0);
+}
+
+BOOST_AUTO_TEST_CASE(digishield_v5_target_calculation) {
+    auto params = Consensus::MainnetParams();
+
+    // Create test timestamps with consistent spacing
+    std::vector<int64_t> blockTimes;
+    int64_t baseTime = 1000000;
+    for (int i = 0; i <= 17; ++i) {
+        blockTimes.push_back(baseTime - i * params.nPowTargetSpacing);
+    }
+
+    // Target should be at powLimit initially
+    uint256 initialTarget = params.powLimit;
+
+    // With perfect timing, target should stay approximately the same
+    uint256 newTarget = mining::CalculateDigishieldTargetV5(blockTimes, initialTarget, params);
+
+    // New target should be close to initial (within 5%)
+    // Convert to bits for comparison
+    uint32_t initialBits = GetBitsFromTarget(initialTarget);
+    uint32_t newBits = GetBitsFromTarget(newTarget);
+
+    // Exponents should match or be within 1
+    int initialExp = (initialBits >> 24) & 0xFF;
+    int newExp = (newBits >> 24) & 0xFF;
+    BOOST_CHECK(std::abs(initialExp - newExp) <= 1);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

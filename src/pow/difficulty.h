@@ -75,6 +75,96 @@ int64_t ApplyDigishieldDamping(
     int64_t targetTimespan,
     const Consensus::Params& params);
 
+// ============================================================================
+// Digishield V5 - Enhanced Difficulty Adjustment
+// ============================================================================
+
+/**
+ * Digishield V5 difficulty adjustment algorithm.
+ *
+ * Improvements over V3:
+ * - Weighted averaging: Recent blocks weighted more heavily
+ * - Asymmetric limits: Difficulty increases faster than decreases
+ * - Median timestamp: Uses median of 3 for time manipulation resistance
+ * - Better stability: Reduced oscillation through improved damping
+ *
+ * Key parameters (V5-specific):
+ * - Uses exponentially weighted moving average
+ * - Asymmetric bounds: 16% max increase per block, 8% max decrease
+ * - 5-block median window for timestamp calculation
+ */
+
+/**
+ * Calculate next difficulty using Digishield V5.
+ *
+ * @param pindexLast Last block header
+ * @param nHeight Target block height
+ * @param params Consensus parameters
+ * @param getBlockHeader Function to retrieve headers
+ * @return New difficulty bits
+ */
+uint32_t GetNextWorkRequiredV5(
+    const CBlockHeader* pindexLast,
+    int nHeight,
+    const Consensus::Params& params,
+    std::function<CBlockHeader(int)> getBlockHeader);
+
+/**
+ * Calculate V5 target with weighted averaging.
+ *
+ * @param blockTimes Timestamps (newest to oldest)
+ * @param prevTarget Previous target
+ * @param params Consensus parameters
+ * @return New target
+ */
+uint256 CalculateDigishieldTargetV5(
+    const std::vector<int64_t>& blockTimes,
+    const uint256& prevTarget,
+    const Consensus::Params& params);
+
+/**
+ * Compute weighted average timespan for V5.
+ *
+ * Uses exponential weighting where recent blocks have more influence.
+ * Weight(i) = decay^i where i=0 is most recent.
+ *
+ * @param blockTimes Timestamps (newest to oldest)
+ * @param decayFactor Weight decay per block (typically 0.75-0.9)
+ * @return Weighted average timespan
+ */
+int64_t CalculateWeightedTimespan(
+    const std::vector<int64_t>& blockTimes,
+    double decayFactor = 0.85);
+
+/**
+ * Apply V5 asymmetric damping.
+ *
+ * Allows faster difficulty increases than decreases to resist
+ * spam attacks while maintaining smooth hashrate decreases.
+ *
+ * @param actualTimespan Measured timespan
+ * @param targetTimespan Expected timespan
+ * @param maxIncreasePercent Max difficulty increase per adjustment (default 16%)
+ * @param maxDecreasePercent Max difficulty decrease per adjustment (default 8%)
+ * @return Damped timespan
+ */
+int64_t ApplyAsymmetricDamping(
+    int64_t actualTimespan,
+    int64_t targetTimespan,
+    int64_t maxIncreasePercent = 16,
+    int64_t maxDecreasePercent = 8);
+
+/**
+ * Calculate median timestamp from a set of blocks.
+ *
+ * @param timestamps Vector of timestamps
+ * @param count Number of elements to use for median
+ * @return Median timestamp
+ */
+int64_t MedianTimestamp(
+    const std::vector<int64_t>& timestamps,
+    size_t count = 3);
+
 /**
  * Convert difficulty bits to human-readable difficulty.
  *

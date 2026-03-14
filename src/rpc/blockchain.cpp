@@ -5,6 +5,7 @@
 #include <rpc/blockchain.h>
 
 #include <consensus/amount.h>
+#include <pow/difficulty.h>
 
 #include <iomanip>
 #include <set>
@@ -44,7 +45,7 @@ JSONValue getblockchaininfo(const JSONRPCRequest& request)
 
     if (tip) {
         result.emplace_back("bestblockhash", JSONValue{tip->GetBlockHash().ToString()});
-        result.emplace_back("difficulty", JSONValue{1.0});  // TODO: Calculate actual difficulty
+        result.emplace_back("difficulty", JSONValue{mining::GetDifficulty(tip->nBits)});
         result.emplace_back("time", JSONValue{tip->GetBlockTime()});
         result.emplace_back("mediantime", JSONValue{tip->GetMedianTimePast()});
         result.emplace_back("chainwork", JSONValue{tip->nChainWork});
@@ -350,8 +351,14 @@ JSONValue getchaintips(const JSONRPCRequest& request)
 
 JSONValue getdifficulty(const JSONRPCRequest& request)
 {
-    // TODO: Calculate actual difficulty from nBits
-    return JSONValue{1.0};
+    auto& chainman = GetChainman();
+    const auto* tip = chainman.ActiveTip();
+
+    if (!tip) {
+        return JSONValue{0.0};
+    }
+
+    return JSONValue{mining::GetDifficulty(tip->nBits)};
 }
 
 // ============================================================================
