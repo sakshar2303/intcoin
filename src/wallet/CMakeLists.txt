@@ -6,6 +6,7 @@ set(WALLET_SOURCES
     hdchain.cpp
     walletdb.cpp
     txbuilder.cpp
+    bip39.cpp
 )
 
 # Header files
@@ -14,6 +15,7 @@ set(WALLET_HEADERS
     hdchain.h
     walletdb.h
     txbuilder.h
+    bip39.h
 )
 
 # Create static library
