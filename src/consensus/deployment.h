@@ -5,9 +5,10 @@
 #ifndef INTCOIN_CONSENSUS_DEPLOYMENT_H
 #define INTCOIN_CONSENSUS_DEPLOYMENT_H
 
-#include <cstdint>
-#include <string>
 #include <array>
+#include <cstdint>
+#include <limits>
+#include <string>
 
 namespace Consensus {
 
