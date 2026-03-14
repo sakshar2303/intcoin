@@ -66,11 +66,32 @@ uint256 CalculateDigishieldTarget(
     // Calculate actual timespan
     int64_t actualTimespan = CalculateAverageTimespan(blockTimes);
 
+    // Safety: clamp actualTimespan to reasonable bounds to prevent overflow
+    // Extreme negative values indicate timestamp manipulation
+    // Extreme positive values indicate very long block times (unlikely)
+    constexpr int64_t MAX_REASONABLE_TIMESPAN = 365 * 24 * 60 * 60;  // 1 year in seconds
+    if (actualTimespan < 0) {
+        actualTimespan = 0;  // Treat backwards timestamps as instant (max difficulty increase)
+    }
+    if (actualTimespan > MAX_REASONABLE_TIMESPAN) {
+        actualTimespan = MAX_REASONABLE_TIMESPAN;
+    }
+
     // Calculate expected timespan
     int64_t targetTimespan = params.nPowTargetSpacing * (static_cast<int64_t>(blockTimes.size()) - 1);
 
+    // Safety: prevent division by zero from misconfigured params
+    if (targetTimespan <= 0) {
+        return prevTarget;  // Return unchanged if params are invalid
+    }
+
     // Apply Digishield damping
     int64_t adjustedTimespan = ApplyDigishieldDamping(actualTimespan, targetTimespan, params);
+
+    // Safety: adjustedTimespan must be positive for valid division
+    if (adjustedTimespan <= 0) {
+        adjustedTimespan = 1;
+    }
 
     // Calculate new target by scaling: newTarget = prevTarget * adjustedTimespan / targetTimespan
     // Work with compact bits representation to avoid needing full 256-bit arithmetic
@@ -85,6 +106,18 @@ uint256 CalculateDigishieldTarget(
     // Handle sign bit (shouldn't be set for valid targets)
     if (nMantissa & 0x00800000) {
         nMantissa = 0;
+    }
+
+    // Safety: prevent overflow in mantissa scaling
+    // nMantissa max is 0x007FFFFF = 8,388,607
+    // adjustedTimespan max is ~targetTimespan * 1.32 (bounded by maxTimespan)
+    // To prevent overflow: check if nMantissa * adjustedTimespan would exceed INT64_MAX
+    //
+    // Use division to check: if nMantissa > INT64_MAX / adjustedTimespan, overflow would occur
+    if (nMantissa > 0 && adjustedTimespan > 0 && nMantissa > INT64_MAX / adjustedTimespan) {
+        // Would overflow - cap the multiplication
+        // This is a defensive measure; in practice adjustedTimespan is bounded much lower
+        nMantissa = INT64_MAX / adjustedTimespan;
     }
 
     // Scale the mantissa
@@ -136,22 +169,73 @@ int64_t ApplyDigishieldDamping(
     const Consensus::Params& params)
 {
     // Digishield v3 damping formula:
-    // adjustedTimespan = (actualTimespan * 3 + targetTimespan) / 4
-    // This dampens the adjustment to 75% of what it would otherwise be
+    //   adjustedTimespan = (actualTimespan * 3 + targetTimespan) / 4
+    //
+    // This weights actual timespan at 75% and target at 25%, providing:
+    //   - Responsive adjustment to hashrate changes (75% actual)
+    //   - Smoothing to prevent oscillation (25% target anchor)
+    //
+    // Example: If blocks are coming 2x too fast (actualTimespan = targetTimespan/2):
+    //   adjustedTimespan = (target/2 * 3 + target) / 4 = (2.5 * target) / 4 = 0.625 * target
+    //   This increases difficulty by ~60% (target/0.625 = 1.6x harder)
+    //
+    // CRITICAL: Do NOT swap operands. The formula must weight actualTimespan
+    // more heavily (multiply by 3) for proper Digishield behavior.
 
-    int64_t adjustedTimespan = (actualTimespan + targetTimespan * 3) / 4;
+    // Safety: prevent overflow in damping formula
+    // actualTimespan * 3 can overflow if actualTimespan > INT64_MAX / 3
+    // We must check before multiplication to prevent undefined behavior
+    constexpr int64_t MAX_SAFE_ACTUAL = INT64_MAX / 3;
+    int64_t safeActual = actualTimespan;
+    if (safeActual > MAX_SAFE_ACTUAL) {
+        safeActual = MAX_SAFE_ACTUAL;
+    }
+    // Note: negative actualTimespan is already clamped to 0 in CalculateDigishieldTarget
+
+    // Compute damped timespan with overflow-safe values
+    // (safeActual * 3 + targetTimespan) / 4
+    // Even with clamped safeActual, addition could overflow if targetTimespan is extreme
+    int64_t triple = safeActual * 3;
+    int64_t adjustedTimespan;
+    if (targetTimespan > 0 && triple > INT64_MAX - targetTimespan) {
+        // Addition would overflow - cap at INT64_MAX before division
+        adjustedTimespan = INT64_MAX / 4;
+    } else {
+        adjustedTimespan = (triple + targetTimespan) / 4;
+    }
 
     // Apply min/max bounds
     // Max adjust down: difficulty can decrease by at most nDigishieldMaxAdjustDown%
     // Max adjust up: difficulty can increase by at most nDigishieldMaxAdjustUp%
 
+    // Safety: prevent overflow in bound calculations
+    // targetTimespan * (100 + X) can overflow if targetTimespan > INT64_MAX / (100 + X)
+    // For typical values (maxAdjustDown=32), divisor is 132, so limit is ~7e16
+    int64_t maxAdjustFactor = 100 + params.nDigishieldMaxAdjustDown;
+    int64_t minAdjustFactor = 100 - params.nDigishieldMaxAdjustUp;
+
+    // Calculate maxTimespan with overflow protection
     // If adjustedTimespan > targetTimespan, difficulty decreases (easier)
     // Bound: adjustedTimespan <= targetTimespan * (100 + maxAdjustDown) / 100
-    int64_t maxTimespan = targetTimespan * (100 + params.nDigishieldMaxAdjustDown) / 100;
+    int64_t maxTimespan;
+    if (maxAdjustFactor <= 0 || targetTimespan > INT64_MAX / maxAdjustFactor) {
+        maxTimespan = INT64_MAX;  // Overflow - effectively no upper bound
+    } else {
+        maxTimespan = targetTimespan * maxAdjustFactor / 100;
+    }
 
+    // Calculate minTimespan with overflow protection
     // If adjustedTimespan < targetTimespan, difficulty increases (harder)
     // Bound: adjustedTimespan >= targetTimespan * (100 - maxAdjustUp) / 100
-    int64_t minTimespan = targetTimespan * (100 - params.nDigishieldMaxAdjustUp) / 100;
+    int64_t minTimespan;
+    if (minAdjustFactor <= 0) {
+        minTimespan = 1;  // Invalid config - use minimum safe value
+    } else if (targetTimespan > INT64_MAX / minAdjustFactor) {
+        // Overflow in multiplication - use a proportional safe value
+        minTimespan = (targetTimespan / 100) * minAdjustFactor;
+    } else {
+        minTimespan = targetTimespan * minAdjustFactor / 100;
+    }
 
     // Ensure minTimespan is at least 1 to avoid division by zero
     if (minTimespan < 1) {
@@ -169,6 +253,19 @@ int64_t ApplyDigishieldDamping(
 }
 
 double GetDifficulty(uint32_t nBits) {
+    // DISPLAY-ONLY FUNCTION: This uses floating-point arithmetic intentionally.
+    //
+    // This function is NOT used in consensus-critical calculations. All consensus
+    // operations (difficulty adjustment, target comparison, PoW verification) use
+    // integer arithmetic via compact bits (uint32_t) and uint256 targets.
+    //
+    // Floating-point is appropriate here because:
+    // 1. This is purely for human-readable display (RPC getdifficulty, logging)
+    // 2. Exact precision is not required - approximation is acceptable
+    // 3. The calculation is never compared across nodes for consensus
+    //
+    // DO NOT use this value for consensus decisions.
+
     // Extract target from compact bits
     uint256 target = GetTargetFromBits(nBits);
 
@@ -182,7 +279,15 @@ double GetDifficulty(uint32_t nBits) {
 
     // Extract the mantissa and exponent from nBits
     int nShift = (nBits >> 24) & 0xff;
-    double dDiff = static_cast<double>(0x0000ffff) / static_cast<double>(nBits & 0x00ffffff);
+    uint32_t nMantissa = nBits & 0x00ffffff;
+
+    // Safety: prevent division by zero
+    // A mantissa of 0 is invalid (would represent target = 0, infinite difficulty)
+    if (nMantissa == 0) {
+        return 0.0;  // Return 0 for invalid difficulty bits
+    }
+
+    double dDiff = static_cast<double>(0x0000ffff) / static_cast<double>(nMantissa);
 
     while (nShift < 29) {
         dDiff *= 256.0;

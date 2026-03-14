@@ -1,0 +1,509 @@
+name: Security Scan
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+  schedule:
+    # Run weekly on Mondays at 00:00 UTC
+    - cron: '0 0 * * 1'
+
+jobs:
+  # ============================================================================
+  # CodeQL Analysis
+  # ============================================================================
+  codeql:
+    name: CodeQL Analysis
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [ 'cpp' ]
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Initialize CodeQL
+      uses: github/codeql-action/init@v3
+      with:
+        languages: ${{ matrix.language }}
+        config-file: ./.github/codeql/codeql-config.yml
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y \
+          build-essential \
+          cmake \
+          ninja-build \
+          libssl-dev \
+          libboost-all-dev \
+          librocksdb-dev
+
+    - name: Cache liboqs
+      id: cache-liboqs
+      uses: actions/cache@v4
+      with:
+        path: ~/liboqs
+        key: ${{ runner.os }}-liboqs-0.15.0
+
+    - name: Build liboqs
+      if: steps.cache-liboqs.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch 0.15.0 https://github.com/open-quantum-safe/liboqs.git ~/liboqs-src
+        cd ~/liboqs-src
+        mkdir build && cd build
+        cmake -GNinja -DCMAKE_INSTALL_PREFIX=$HOME/liboqs -DCMAKE_BUILD_TYPE=Release ..
+        ninja
+        ninja install
+
+    - name: Cache RandomX
+      id: cache-randomx
+      uses: actions/cache@v4
+      with:
+        path: ~/randomx
+        key: ${{ runner.os }}-randomx-1.2.1
+
+    - name: Build RandomX
+      if: steps.cache-randomx.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch v1.2.1 https://github.com/tevador/RandomX.git ~/randomx-src
+        cd ~/randomx-src
+        mkdir build && cd build
+        cmake -DCMAKE_INSTALL_PREFIX=$HOME/randomx -DCMAKE_BUILD_TYPE=Release ..
+        make -j$(nproc)
+        make install
+
+    - name: Build
+      run: |
+        cmake -B build \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_PREFIX_PATH="$HOME/liboqs;$HOME/randomx" \
+          -DRELAXED_DEPENDENCIES=ON \
+          -DWARNINGS_AS_ERRORS=OFF \
+          -DBUILD_TESTS=OFF \
+          -DBUILD_WALLET_QT=OFF \
+          -GNinja
+        cmake --build build --config Release
+
+    - name: Perform CodeQL Analysis
+      uses: github/codeql-action/analyze@v3
+      with:
+        category: "/language:${{ matrix.language }}"
+
+  # ============================================================================
+  # Dependency Scanning
+  # ============================================================================
+  dependency-scan:
+    name: Dependency Scan
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Run Trivy vulnerability scanner
+      uses: aquasecurity/trivy-action@0.28.0
+      with:
+        scan-type: 'fs'
+        scan-ref: '.'
+        format: 'sarif'
+        output: 'trivy-results.sarif'
+
+    - name: Upload Trivy results to GitHub Security tab
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: 'trivy-results.sarif'
+
+  # ============================================================================
+  # License Compliance
+  # ============================================================================
+  license-check:
+    name: License Compliance
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Check LICENSE file exists
+      run: |
+        if [ ! -f LICENSE ]; then
+          echo "::error::LICENSE file not found"
+          exit 1
+        fi
+
+    - name: Verify MIT License
+      run: |
+        if ! grep -q "MIT License" LICENSE; then
+          echo "::error::LICENSE file does not contain MIT License text"
+          exit 1
+        fi
+
+    - name: Check for license headers
+      run: |
+        total=0
+        missing=0
+        for file in $(find src include -name '*.cpp' -o -name '*.h'); do
+          total=$((total + 1))
+          if ! grep -q "MIT License" "$file"; then
+            echo "::warning::Missing license header: $file"
+            missing=$((missing + 1))
+          fi
+        done
+
+        echo "Files checked: $total"
+        echo "Missing headers: $missing"
+
+        coverage=$((100 * (total - missing) / total))
+        echo "License header coverage: $coverage%"
+
+        if [ $coverage -lt 90 ]; then
+          echo "::warning::License header coverage is below 90%"
+        fi
+
+  # ============================================================================
+  # Snyk Security Scan (SAST)
+  # ============================================================================
+  snyk:
+    name: Snyk SAST
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      security-events: write
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Snyk CLI
+      uses: snyk/actions/setup@master
+
+    - name: Run Snyk Code analysis
+      continue-on-error: true
+      env:
+        SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+      run: |
+        snyk code test --sarif > snyk-code.sarif || true
+
+    - name: Upload Snyk results to GitHub Security tab
+      uses: github/codeql-action/upload-sarif@v3
+      if: always()
+      with:
+        sarif_file: snyk-code.sarif
+
+  # ============================================================================
+  # DAST - RPC Endpoint Security Testing
+  # ============================================================================
+  dast:
+    name: DAST (RPC Security)
+    runs-on: ubuntu-24.04
+    needs: [codeql]  # Only run DAST after build succeeds
+    permissions:
+      contents: read
+      security-events: write
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y \
+          build-essential \
+          cmake \
+          ninja-build \
+          libssl-dev \
+          libboost-all-dev \
+          librocksdb-dev \
+          libcurl4-openssl-dev \
+          libsodium-dev \
+          libjsoncpp-dev \
+          curl \
+          jq
+
+    - name: Cache liboqs
+      id: cache-liboqs-dast
+      uses: actions/cache@v4
+      with:
+        path: ~/liboqs
+        key: ${{ runner.os }}-liboqs-0.15.0
+
+    - name: Build liboqs
+      if: steps.cache-liboqs-dast.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch 0.15.0 https://github.com/open-quantum-safe/liboqs.git ~/liboqs-src
+        cd ~/liboqs-src
+        mkdir build && cd build
+        cmake -GNinja -DCMAKE_INSTALL_PREFIX=$HOME/liboqs -DCMAKE_BUILD_TYPE=Release ..
+        ninja
+        ninja install
+
+    - name: Cache RandomX
+      id: cache-randomx-dast
+      uses: actions/cache@v4
+      with:
+        path: ~/randomx
+        key: ${{ runner.os }}-randomx-1.2.1
+
+    - name: Build RandomX
+      if: steps.cache-randomx-dast.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch v1.2.1 https://github.com/tevador/RandomX.git ~/randomx-src
+        cd ~/randomx-src
+        mkdir build && cd build
+        cmake -DCMAKE_INSTALL_PREFIX=$HOME/randomx -DCMAKE_BUILD_TYPE=Release ..
+        make -j$(nproc)
+        make install
+
+    - name: Build intcoind
+      run: |
+        cmake -B build \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_PREFIX_PATH="$HOME/liboqs;$HOME/randomx" \
+          -DRELAXED_DEPENDENCIES=ON \
+          -DWARNINGS_AS_ERRORS=OFF \
+          -DBUILD_TESTS=OFF \
+          -DBUILD_WALLET_QT=OFF \
+          -GNinja
+        cmake --build build --config Release
+
+    - name: Create test data directory
+      run: |
+        mkdir -p /tmp/intcoin-dast-test
+
+    - name: Start intcoind for DAST
+      run: |
+        ./build/bin/intcoind \
+          -datadir=/tmp/intcoin-dast-test \
+          -testnet \
+          -rpcuser=dasttest \
+          -rpcpassword=dasttest123 \
+          -rpcbind=127.0.0.1 \
+          -rpcport=2213 \
+          -daemon
+        # Wait for RPC to be ready
+        sleep 10
+
+    - name: Install Nuclei
+      run: |
+        curl -sSL https://github.com/projectdiscovery/nuclei/releases/download/v3.3.8/nuclei_3.3.8_linux_amd64.zip -o nuclei.zip
+        unzip nuclei.zip
+        chmod +x nuclei
+
+    - name: Run Nuclei RPC security scan
+      continue-on-error: true
+      run: |
+        # Create custom RPC security template
+        mkdir -p nuclei-templates
+        cat > nuclei-templates/rpc-security.yaml << 'EOF'
+        id: intcoin-rpc-security
+
+        info:
+          name: INTcoin RPC Security Check
+          author: INTcoin CI
+          severity: medium
+          description: Security checks for INTcoin RPC endpoints
+
+        requests:
+          # Test unauthorized access (should fail without auth)
+          - method: POST
+            path:
+              - "{{BaseURL}}"
+            headers:
+              Content-Type: application/json
+            body: '{"jsonrpc":"2.0","method":"getblockchaininfo","params":[],"id":1}'
+            matchers:
+              - type: status
+                status:
+                  - 401
+                  - 403
+
+          # Test command injection attempt
+          - method: POST
+            path:
+              - "{{BaseURL}}"
+            headers:
+              Content-Type: application/json
+            body: '{"jsonrpc":"2.0","method":"$(id)","params":[],"id":1}'
+            matchers:
+              - type: word
+                words:
+                  - "Method not found"
+                negative: false
+
+          # Test path traversal in RPC
+          - method: POST
+            path:
+              - "{{BaseURL}}"
+            headers:
+              Content-Type: application/json
+            body: '{"jsonrpc":"2.0","method":"dumpwallet","params":["../../../etc/passwd"],"id":1}'
+            matchers:
+              - type: word
+                words:
+                  - "Invalid path"
+                  - "path traversal"
+                  - "error"
+                negative: false
+        EOF
+
+        ./nuclei -u http://127.0.0.1:12211 \
+          -t nuclei-templates/ \
+          -j -o nuclei-results.json || true
+
+    - name: Run custom RPC security tests
+      continue-on-error: true
+      run: |
+        echo "=== RPC Security Tests ===" > dast-report.txt
+
+        # Test 1: Unauthorized access should be denied
+        echo "Test 1: Unauthorized Access" >> dast-report.txt
+        response=$(curl -s -w "\n%{http_code}" -X POST http://127.0.0.1:12211 \
+          -H "Content-Type: application/json" \
+          -d '{"jsonrpc":"2.0","method":"getblockchaininfo","params":[],"id":1}')
+        http_code=$(echo "$response" | tail -1)
+        if [ "$http_code" = "401" ] || [ "$http_code" = "403" ]; then
+          echo "  PASS: Unauthorized request properly rejected ($http_code)" >> dast-report.txt
+        else
+          echo "  FAIL: Unauthorized request not rejected (got $http_code)" >> dast-report.txt
+        fi
+
+        # Test 2: Invalid JSON-RPC should be handled gracefully
+        echo "Test 2: Malformed JSON Handling" >> dast-report.txt
+        response=$(curl -s -X POST http://127.0.0.1:12211 \
+          -u dasttest:dasttest123 \
+          -H "Content-Type: application/json" \
+          -d 'invalid json{{{')
+        if echo "$response" | grep -qi "parse error\|invalid"; then
+          echo "  PASS: Malformed JSON properly rejected" >> dast-report.txt
+        else
+          echo "  WARN: Unexpected response to malformed JSON" >> dast-report.txt
+        fi
+
+        # Test 3: Large payload handling (DoS prevention)
+        echo "Test 3: Large Payload Handling" >> dast-report.txt
+        large_payload=$(python3 -c "print('{\"jsonrpc\":\"2.0\",\"method\":\"getblock\",\"params\":[\"' + 'A'*100000 + '\"],\"id\":1}')")
+        response=$(curl -s -w "\n%{http_code}" -X POST http://127.0.0.1:12211 \
+          -u dasttest:dasttest123 \
+          -H "Content-Type: application/json" \
+          -d "$large_payload" \
+          --max-time 10) || true
+        echo "  INFO: Large payload test completed" >> dast-report.txt
+
+        # Test 4: SQL Injection attempt (should be safe)
+        echo "Test 4: SQL Injection Check" >> dast-report.txt
+        response=$(curl -s -X POST http://127.0.0.1:12211 \
+          -u dasttest:dasttest123 \
+          -H "Content-Type: application/json" \
+          -d '{"jsonrpc":"2.0","method":"getblock","params":["1; DROP TABLE blocks;--"],"id":1}')
+        if ! echo "$response" | grep -qi "syntax\|sql\|database"; then
+          echo "  PASS: No SQL injection vulnerability detected" >> dast-report.txt
+        else
+          echo "  WARN: Potential SQL-related response" >> dast-report.txt
+        fi
+
+        cat dast-report.txt
+        echo ""
+        echo "DAST testing completed"
+
+    - name: Stop intcoind
+      if: always()
+      run: |
+        pkill intcoind || true
+
+    - name: Upload DAST results
+      uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: dast-results
+        path: |
+          dast-report.txt
+          nuclei-results.json
+
+  # ============================================================================
+  # Linting - C++ and Python
+  # ============================================================================
+  lint:
+    name: Code Linting
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Install linting tools
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y clang-tidy cppcheck python3-pip
+        pip3 install ruff
+
+    - name: Run cppcheck (C++ static analysis)
+      continue-on-error: true
+      run: |
+        cppcheck \
+          --enable=warning,style,performance,portability \
+          --suppress=missingIncludeSystem \
+          --suppress=unusedFunction \
+          --error-exitcode=0 \
+          --xml \
+          --xml-version=2 \
+          -I include \
+          src/ 2> cppcheck-results.xml
+
+        echo "=== Cppcheck Summary ==="
+        cppcheck \
+          --enable=warning,style,performance,portability \
+          --suppress=missingIncludeSystem \
+          --suppress=unusedFunction \
+          -I include \
+          src/ 2>&1 | tail -20
+
+    - name: Run ruff (Python linting)
+      continue-on-error: true
+      run: |
+        echo "=== Python Linting with Ruff ==="
+        ruff check scripts/ --output-format=github || true
+        ruff check scripts/ --statistics || true
+
+    - name: Check C++ code formatting suggestions
+      continue-on-error: true
+      run: |
+        echo "=== Checking common C++ issues ==="
+        # Check for raw pointers (prefer smart pointers)
+        echo "Raw pointer usage (consider smart pointers):"
+        grep -rn "new [A-Z]" src/ --include="*.cpp" | head -20 || echo "  None found"
+
+        # Check for unsafe functions
+        echo ""
+        echo "Potentially unsafe functions:"
+        grep -rn "strcpy\|strcat\|sprintf\|gets\|scanf" src/ --include="*.cpp" | head -10 || echo "  None found"
+
+        # Check for missing const references
+        echo ""
+        echo "Large objects passed by value (consider const&):"
+        grep -rn "std::string [a-z_]*)" src/ --include="*.cpp" | grep -v "const" | head -10 || echo "  None found"
+
+    - name: Upload lint results
+      uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: lint-results
+        path: |
+          cppcheck-results.xml

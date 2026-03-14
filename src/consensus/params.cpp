@@ -91,6 +91,7 @@ Params MainnetParams() {
     params.nMaxBlockSize = 4000000;  // 4 MB (larger for PQ signatures)
     params.nMaxBlockWeight = 16000000;  // 16 MB weight
     params.nMaxBlockSigOps = 80000;
+    params.nMaxBlockTransactions = 10000;  // Limit transaction count for DoS protection
 
     // Activation heights
     params.nPostQuantumMandatoryHeight = 0;  // PQ from genesis
@@ -125,6 +126,7 @@ Params TestnetParams() {
     params.nMaxBlockSize = 4000000;
     params.nMaxBlockWeight = 16000000;
     params.nMaxBlockSigOps = 80000;
+    params.nMaxBlockTransactions = 10000;
 
     params.nPostQuantumMandatoryHeight = 0;
     params.nCoinbaseMaturity = 100;
@@ -156,6 +158,7 @@ Params RegtestParams() {
     params.nMaxBlockSize = 4000000;
     params.nMaxBlockWeight = 16000000;
     params.nMaxBlockSigOps = 80000;
+    params.nMaxBlockTransactions = 10000;
 
     params.nPostQuantumMandatoryHeight = 0;
     params.nCoinbaseMaturity = 100;
@@ -187,6 +190,7 @@ Params SignetParams() {
     params.nMaxBlockSize = 4000000;
     params.nMaxBlockWeight = 16000000;
     params.nMaxBlockSigOps = 80000;
+    params.nMaxBlockTransactions = 10000;
 
     params.nPostQuantumMandatoryHeight = 0;
     params.nCoinbaseMaturity = 100;

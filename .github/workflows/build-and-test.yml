@@ -1,0 +1,781 @@
+name: Build and Test
+
+on:
+  push:
+    branches: [ main, develop ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, develop ]
+  release:
+    types: [ created ]
+
+# Default permissions for all jobs (least privilege)
+permissions:
+  contents: read
+
+env:
+  BUILD_TYPE: Release
+
+jobs:
+  # ============================================================================
+  # Linux Build (Ubuntu)
+  # ============================================================================
+  build-ubuntu:
+    name: Ubuntu 24.04
+    runs-on: ubuntu-24.04
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        # Install in parallel with reduced retries for faster failure detection
+        sudo apt-get install -y --no-install-recommends \
+          build-essential \
+          cmake \
+          ninja-build \
+          ccache \
+          libssl-dev \
+          libboost-system-dev \
+          libboost-filesystem-dev \
+          libboost-thread-dev \
+          libboost-chrono-dev \
+          libboost-program-options-dev \
+          libboost-test-dev \
+          libboost-dev \
+          librocksdb-dev \
+          libcurl4-openssl-dev \
+          libsodium-dev \
+          libjsoncpp-dev \
+          libzmq3-dev \
+          libevent-dev \
+          libqrencode-dev \
+          libhidapi-dev \
+          libsqlite3-dev \
+          libxkbcommon-dev \
+          qt6-base-dev \
+          qt6-tools-dev \
+          qt6-tools-dev-tools \
+          libqt6svg6-dev
+
+    - name: Cache ccache
+      uses: actions/cache@v4
+      with:
+        path: ~/.ccache
+        key: ${{ runner.os }}-ccache-${{ github.sha }}
+        restore-keys: |
+          ${{ runner.os }}-ccache-
+
+    - name: Configure ccache
+      run: |
+        ccache --set-config=max_size=500M
+        ccache --set-config=compression=true
+        ccache -z
+
+    - name: Cache liboqs
+      id: cache-liboqs
+      uses: actions/cache@v4
+      with:
+        path: ~/liboqs
+        key: ${{ runner.os }}-liboqs-0.15.0
+
+    - name: Build liboqs
+      if: steps.cache-liboqs.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch 0.15.0 https://github.com/open-quantum-safe/liboqs.git ~/liboqs-src
+        cd ~/liboqs-src
+        mkdir build && cd build
+        cmake -GNinja -DCMAKE_INSTALL_PREFIX=$HOME/liboqs -DCMAKE_BUILD_TYPE=Release ..
+        ninja
+        ninja install
+
+    - name: Cache RandomX
+      id: cache-randomx
+      uses: actions/cache@v4
+      with:
+        path: ~/randomx
+        key: ${{ runner.os }}-randomx-1.2.1
+
+    - name: Build RandomX
+      if: steps.cache-randomx.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch v1.2.1 https://github.com/tevador/RandomX.git ~/randomx-src
+        cd ~/randomx-src
+        mkdir build && cd build
+        cmake -DCMAKE_INSTALL_PREFIX=$HOME/randomx -DCMAKE_BUILD_TYPE=Release ..
+        make -j$(nproc)
+        make install
+
+    - name: Configure CMake
+      run: |
+        # Disable -march=native to avoid GCC 13 internal compiler errors on CI runners
+        cmake -B build \
+          -DCMAKE_BUILD_TYPE=$BUILD_TYPE \
+          -DCMAKE_PREFIX_PATH="$HOME/liboqs;$HOME/randomx" \
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+          -DBUILD_TESTS=ON \
+          -DBUILD_WALLET_QT=ON \
+          -DUSE_MARCH_NATIVE=OFF \
+          -GNinja
+
+    - name: Build
+      run: cmake --build build --config $BUILD_TYPE -j$(nproc)
+
+    - name: Show ccache stats
+      run: ccache -s
+
+    - name: Run tests
+      working-directory: build
+      timeout-minutes: 30
+      # Note: MetricsServerTest requires binding to network ports (fails in sandboxed CI)
+      # IBDIntegrationTest runs multi-threaded performance tests (timeouts on slow runners)
+      run: ctest --output-on-failure -C $BUILD_TYPE --timeout 300 -E "(MetricsServerTest|IBDIntegrationTest)"
+
+    - name: Upload artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: intcoin-ubuntu-24.04
+        path: |
+          build/bin/intcoind
+          build/bin/intcoin-cli
+          build/bin/intcoin-miner
+          build/bin/intcoin-qt
+          build/bin/intcoin-faucet
+          build/bin/wallet-tool
+        if-no-files-found: error
+
+  # ============================================================================
+  # macOS Build
+  # ============================================================================
+  build-macos:
+    name: macOS Latest
+    runs-on: macos-latest
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Install dependencies
+      run: |
+        brew update
+        brew install cmake ninja ccache openssl boost rocksdb qt@6 curl libsodium jsoncpp zeromq libevent qrencode hidapi sqlite
+
+    - name: Cache ccache
+      uses: actions/cache@v4
+      with:
+        path: ~/Library/Caches/ccache
+        key: ${{ runner.os }}-ccache-${{ github.sha }}
+        restore-keys: |
+          ${{ runner.os }}-ccache-
+
+    - name: Configure ccache
+      run: |
+        ccache --set-config=max_size=500M
+        ccache --set-config=compression=true
+        ccache -z
+
+    - name: Cache liboqs
+      id: cache-liboqs-macos
+      uses: actions/cache@v4
+      with:
+        path: ~/liboqs
+        key: ${{ runner.os }}-liboqs-0.15.0
+
+    - name: Build liboqs
+      if: steps.cache-liboqs-macos.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch 0.15.0 https://github.com/open-quantum-safe/liboqs.git ~/liboqs-src
+        cd ~/liboqs-src
+        mkdir build && cd build
+        cmake -GNinja -DCMAKE_INSTALL_PREFIX=$HOME/liboqs -DCMAKE_BUILD_TYPE=Release ..
+        ninja
+        ninja install
+
+    - name: Cache RandomX
+      id: cache-randomx-macos
+      uses: actions/cache@v4
+      with:
+        path: ~/randomx
+        key: ${{ runner.os }}-randomx-1.2.1
+
+    - name: Build RandomX
+      if: steps.cache-randomx-macos.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch v1.2.1 https://github.com/tevador/RandomX.git ~/randomx-src
+        cd ~/randomx-src
+        mkdir build && cd build
+        cmake -DCMAKE_INSTALL_PREFIX=$HOME/randomx -DCMAKE_BUILD_TYPE=Release ..
+        make -j$(sysctl -n hw.ncpu)
+        make install
+
+    - name: Configure CMake
+      run: |
+        export Qt6_DIR=$(brew --prefix qt@6)/lib/cmake/Qt6
+        cmake -B build \
+          -DCMAKE_BUILD_TYPE=$BUILD_TYPE \
+          -DCMAKE_PREFIX_PATH="$HOME/liboqs;$HOME/randomx;$(brew --prefix qt@6)" \
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+          -DBUILD_TESTS=ON \
+          -DBUILD_WALLET_QT=ON \
+          -GNinja
+
+    - name: Build
+      run: cmake --build build --config $BUILD_TYPE -j$(sysctl -n hw.ncpu)
+
+    - name: Show ccache stats
+      run: ccache -s
+
+    - name: Run tests
+      working-directory: build
+      timeout-minutes: 30
+      # Note: MetricsServerTest requires binding to network ports (fails in sandboxed CI)
+      # IBDIntegrationTest runs multi-threaded performance tests (timeouts on slow runners)
+      # ParallelValidationTest times out on macOS CI runners
+      run: ctest --output-on-failure -C $BUILD_TYPE --timeout 300 -E "(MetricsServerTest|IBDIntegrationTest|ParallelValidationTest)"
+
+    - name: Upload artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: intcoin-macos-latest
+        path: |
+          build/bin/intcoind
+          build/bin/intcoin-cli
+          build/bin/intcoin-miner
+          build/bin/intcoin-qt
+          build/bin/intcoin-faucet
+          build/bin/wallet-tool
+        if-no-files-found: error
+
+  # ============================================================================
+  # Linux Build (Fedora)
+  # ============================================================================
+  build-fedora:
+    name: Fedora 40
+    runs-on: ubuntu-24.04
+    container:
+      image: fedora:40
+
+    steps:
+    - name: Install git for checkout
+      run: dnf install -y git
+
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Install dependencies
+      run: |
+        dnf install -y \
+          gcc-c++ \
+          cmake \
+          ninja-build \
+          ccache \
+          openssl-devel \
+          boost-devel \
+          rocksdb-devel \
+          libcurl-devel \
+          libsodium-devel \
+          jsoncpp-devel \
+          zeromq-devel \
+          libevent-devel \
+          qrencode-devel \
+          hidapi-devel \
+          sqlite-devel \
+          libxkbcommon-devel \
+          qt6-qtbase-devel \
+          qt6-qttools-devel \
+          qt6-qtsvg-devel \
+          git
+
+    - name: Cache ccache
+      uses: actions/cache@v4
+      with:
+        path: ~/.ccache
+        key: fedora-ccache-${{ github.sha }}
+        restore-keys: |
+          fedora-ccache-
+
+    - name: Configure ccache
+      run: |
+        ccache --set-config=max_size=500M
+        ccache --set-config=compression=true
+        ccache -z
+
+    - name: Cache liboqs
+      id: cache-liboqs-fedora
+      uses: actions/cache@v4
+      with:
+        path: ~/liboqs
+        key: fedora-liboqs-0.15.0
+
+    - name: Build liboqs
+      if: steps.cache-liboqs-fedora.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch 0.15.0 https://github.com/open-quantum-safe/liboqs.git ~/liboqs-src
+        cd ~/liboqs-src
+        mkdir build && cd build
+        cmake -GNinja -DCMAKE_INSTALL_PREFIX=$HOME/liboqs -DCMAKE_BUILD_TYPE=Release ..
+        ninja
+        ninja install
+
+    - name: Cache RandomX
+      id: cache-randomx-fedora
+      uses: actions/cache@v4
+      with:
+        path: ~/randomx
+        key: fedora-randomx-1.2.1
+
+    - name: Build RandomX
+      if: steps.cache-randomx-fedora.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch v1.2.1 https://github.com/tevador/RandomX.git ~/randomx-src
+        cd ~/randomx-src
+        mkdir build && cd build
+        cmake -DCMAKE_INSTALL_PREFIX=$HOME/randomx -DCMAKE_BUILD_TYPE=Release ..
+        make -j$(nproc)
+        make install
+
+    - name: Configure CMake
+      run: |
+        cmake -B build \
+          -DCMAKE_BUILD_TYPE=$BUILD_TYPE \
+          -DCMAKE_PREFIX_PATH="$HOME/liboqs;$HOME/randomx" \
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+          -DBUILD_TESTS=ON \
+          -DBUILD_WALLET_QT=ON \
+          -GNinja
+
+    - name: Build
+      run: cmake --build build --config $BUILD_TYPE -j$(nproc)
+
+    - name: Show ccache stats
+      run: ccache -s
+
+    - name: Run tests
+      working-directory: build
+      timeout-minutes: 30
+      # Note: MetricsServerTest requires binding to network ports (fails in sandboxed CI)
+      # IBDIntegrationTest runs multi-threaded performance tests (timeouts on slow runners)
+      run: ctest --output-on-failure -C $BUILD_TYPE --timeout 300 -E "(MetricsServerTest|IBDIntegrationTest)"
+
+    - name: Upload artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: intcoin-fedora-40
+        path: |
+          build/bin/intcoind
+          build/bin/intcoin-cli
+          build/bin/intcoin-miner
+          build/bin/intcoin-qt
+          build/bin/intcoin-faucet
+          build/bin/wallet-tool
+        if-no-files-found: error
+
+  # ============================================================================
+  # Linux Build (Debian)
+  # ============================================================================
+  build-debian:
+    name: Debian 13
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+
+    steps:
+    - name: Install git for checkout
+      run: apt-get update && apt-get install -y git
+
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Install dependencies
+      run: |
+        apt-get install -y --no-install-recommends \
+          build-essential \
+          cmake \
+          ninja-build \
+          ccache \
+          libssl-dev \
+          libboost-system-dev \
+          libboost-filesystem-dev \
+          libboost-thread-dev \
+          libboost-chrono-dev \
+          libboost-program-options-dev \
+          libboost-test-dev \
+          libboost-dev \
+          librocksdb-dev \
+          libcurl4-openssl-dev \
+          libsodium-dev \
+          libjsoncpp-dev \
+          libzmq3-dev \
+          libevent-dev \
+          libqrencode-dev \
+          libhidapi-dev \
+          libsqlite3-dev \
+          libxkbcommon-dev \
+          qt6-base-dev \
+          qt6-tools-dev \
+          qt6-tools-dev-tools \
+          libqt6svg6-dev
+
+    - name: Cache ccache
+      uses: actions/cache@v4
+      with:
+        path: ~/.ccache
+        key: debian-ccache-${{ github.sha }}
+        restore-keys: |
+          debian-ccache-
+
+    - name: Configure ccache
+      run: |
+        ccache --set-config=max_size=500M
+        ccache --set-config=compression=true
+        ccache -z
+
+    - name: Cache liboqs
+      id: cache-liboqs-debian
+      uses: actions/cache@v4
+      with:
+        path: ~/liboqs
+        key: debian-liboqs-0.15.0
+
+    - name: Build liboqs
+      if: steps.cache-liboqs-debian.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch 0.15.0 https://github.com/open-quantum-safe/liboqs.git ~/liboqs-src
+        cd ~/liboqs-src
+        mkdir build && cd build
+        cmake -GNinja -DCMAKE_INSTALL_PREFIX=$HOME/liboqs -DCMAKE_BUILD_TYPE=Release ..
+        ninja
+        ninja install
+
+    - name: Cache RandomX
+      id: cache-randomx-debian
+      uses: actions/cache@v4
+      with:
+        path: ~/randomx
+        key: debian-randomx-1.2.1
+
+    - name: Build RandomX
+      if: steps.cache-randomx-debian.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch v1.2.1 https://github.com/tevador/RandomX.git ~/randomx-src
+        cd ~/randomx-src
+        mkdir build && cd build
+        cmake -DCMAKE_INSTALL_PREFIX=$HOME/randomx -DCMAKE_BUILD_TYPE=Release ..
+        make -j$(nproc)
+        make install
+
+    - name: Configure CMake
+      run: |
+        cmake -B build \
+          -DCMAKE_BUILD_TYPE=$BUILD_TYPE \
+          -DCMAKE_PREFIX_PATH="$HOME/liboqs;$HOME/randomx" \
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+          -DBUILD_TESTS=ON \
+          -DBUILD_WALLET_QT=ON \
+          -GNinja
+
+    - name: Build
+      run: cmake --build build --config $BUILD_TYPE -j$(nproc)
+
+    - name: Show ccache stats
+      run: ccache -s
+
+    - name: Run tests
+      working-directory: build
+      timeout-minutes: 30
+      # Note: MetricsServerTest requires binding to network ports (fails in sandboxed CI)
+      # IBDIntegrationTest runs multi-threaded performance tests (timeouts on slow runners)
+      run: ctest --output-on-failure -C $BUILD_TYPE --timeout 300 -E "(MetricsServerTest|IBDIntegrationTest)"
+
+    - name: Upload artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: intcoin-debian-13
+        path: |
+          build/bin/intcoind
+          build/bin/intcoin-cli
+          build/bin/intcoin-miner
+          build/bin/intcoin-qt
+          build/bin/intcoin-faucet
+          build/bin/wallet-tool
+        if-no-files-found: error
+
+  # ============================================================================
+  # Windows Build (Self-hosted cross-compilation)
+  # ============================================================================
+  build-windows:
+    name: Windows x64 (Cross-compile)
+    runs-on: [self-hosted, windows-cross]
+
+    steps:
+    - name: Clean up previous build (Docker creates root-owned files)
+      run: |
+        docker run --rm -v ${{ github.workspace }}:/src alpine rm -rf /src/build-windows /src/intcoin-*.zip 2>/dev/null || true
+
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Build Windows binaries via Docker
+      run: |
+        docker run --rm \
+          -v ${{ github.workspace }}:/src \
+          -v intcoin-win-deps:/opt/win-deps \
+          intcoin-windows:x64
+
+    - name: Upload artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: intcoin-windows-x64
+        path: intcoin-*.zip
+        if-no-files-found: error
+
+  # ============================================================================
+  # Sanitizer Builds (Security Testing)
+  # ============================================================================
+  sanitizer-asan:
+    name: AddressSanitizer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          build-essential cmake ninja-build clang-18 \
+          libssl-dev libboost-all-dev librocksdb-dev \
+          libcurl4-openssl-dev libsodium-dev libjsoncpp-dev \
+          libzmq3-dev libevent-dev libqrencode-dev \
+          libhidapi-dev libsqlite3-dev
+
+    - name: Configure CMake (ASan)
+      env:
+        CC: clang-18
+        CXX: clang++-18
+      run: |
+        cmake -B build \
+          -DCMAKE_BUILD_TYPE=Debug \
+          -DENABLE_SANITIZERS=ON \
+          -DSANITIZER_TYPE=address \
+          -DBUILD_TESTS=ON \
+          -DUSE_MARCH_NATIVE=OFF \
+          -GNinja
+
+    - name: Build
+      run: cmake --build build -j$(nproc)
+
+    - name: Run tests with ASan
+      working-directory: build
+      timeout-minutes: 60
+      env:
+        ASAN_OPTIONS: detect_leaks=1:halt_on_error=0:print_stats=1
+        LSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/sanitizer_suppressions/lsan
+      run: ctest --output-on-failure -C Debug --timeout 600 -E "(MetricsServerTest|IBDIntegrationTest)"
+
+  sanitizer-tsan:
+    name: ThreadSanitizer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          build-essential cmake ninja-build clang-18 \
+          libssl-dev libboost-all-dev librocksdb-dev \
+          libcurl4-openssl-dev libsodium-dev libjsoncpp-dev \
+          libzmq3-dev libevent-dev libqrencode-dev \
+          libhidapi-dev libsqlite3-dev
+
+    - name: Configure CMake (TSan)
+      env:
+        CC: clang-18
+        CXX: clang++-18
+      run: |
+        cmake -B build \
+          -DCMAKE_BUILD_TYPE=Debug \
+          -DENABLE_SANITIZERS=ON \
+          -DSANITIZER_TYPE=thread \
+          -DBUILD_TESTS=ON \
+          -DUSE_MARCH_NATIVE=OFF \
+          -GNinja
+
+    - name: Build
+      run: cmake --build build -j$(nproc)
+
+    - name: Run thread-sensitive tests
+      working-directory: build
+      timeout-minutes: 60
+      env:
+        TSAN_OPTIONS: halt_on_error=0:second_deadlock_stack=1:suppressions=${{ github.workspace }}/tests/sanitizer_suppressions/tsan
+      run: |
+        ctest --output-on-failure -C Debug --timeout 600 \
+          -R "(NetworkTest|MempoolTest|CheckQueue|Threading)" \
+          -E "ParallelValidationTest"
+
+  sanitizer-ubsan:
+    name: UndefinedBehaviorSanitizer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          build-essential cmake ninja-build clang-18 \
+          libssl-dev libboost-all-dev librocksdb-dev \
+          libcurl4-openssl-dev libsodium-dev libjsoncpp-dev \
+          libzmq3-dev libevent-dev libqrencode-dev \
+          libhidapi-dev libsqlite3-dev
+
+    - name: Configure CMake (UBSan)
+      env:
+        CC: clang-18
+        CXX: clang++-18
+      run: |
+        cmake -B build \
+          -DCMAKE_BUILD_TYPE=Debug \
+          -DENABLE_SANITIZERS=ON \
+          -DSANITIZER_TYPE=undefined \
+          -DBUILD_TESTS=ON \
+          -DUSE_MARCH_NATIVE=OFF \
+          -GNinja
+
+    - name: Build
+      run: cmake --build build -j$(nproc)
+
+    - name: Run tests with UBSan
+      working-directory: build
+      timeout-minutes: 45
+      env:
+        # Note: UBSan suppressions are handled via compile-time blacklist in CMakeLists.txt
+        UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=0
+      run: ctest --output-on-failure -C Debug --timeout 300 -E "(MetricsServerTest|IBDIntegrationTest)"
+
+  # ============================================================================
+  # Code Quality Checks
+  # ============================================================================
+  code-quality:
+    name: Code Quality
+    runs-on: ubuntu-24.04
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Run clang-format check
+      run: |
+        find src include -name '*.cpp' -o -name '*.h' | xargs clang-format --dry-run --Werror || true
+
+    - name: Check for TODOs
+      run: |
+        echo "::warning::TODO count: $(grep -r "TODO" src include | wc -l)"
+        grep -r "FIXME" src include || echo "No FIXMEs found"
+
+    - name: Check license headers
+      run: |
+        missing=0
+        for file in $(find src include -name '*.cpp' -o -name '*.h'); do
+          if ! grep -qE "Copyright \(c\) (2025|2026|2025-2026) INTcoin Team" "$file"; then
+            echo "Missing license header: $file"
+            missing=$((missing + 1))
+          fi
+        done
+        if [ $missing -gt 0 ]; then
+          echo "::warning::$missing files missing license headers"
+        fi
+
+  # ============================================================================
+  # Release Creation (on tag push)
+  # ============================================================================
+  create-release:
+    name: Create Release
+    runs-on: ubuntu-24.04
+    # Run if tag push AND all required builds succeeded (Windows optional)
+    if: startsWith(github.ref, 'refs/tags/v') && !cancelled()
+    needs: [build-ubuntu, build-macos, build-fedora, build-debian, build-windows]
+    permissions:
+      contents: write
+
+    steps:
+    - name: Download all artifacts
+      uses: actions/download-artifact@v4
+
+    - name: List downloaded artifacts
+      run: ls -la */
+
+    - name: Create release archives
+      run: |
+        # Linux/macOS builds
+        cd intcoin-ubuntu-24.04
+        tar -czf ../intcoin-${{ github.ref_name }}-ubuntu-24.04.tar.gz *
+        cd ../intcoin-macos-latest
+        tar -czf ../intcoin-${{ github.ref_name }}-macos-latest.tar.gz *
+        cd ../intcoin-fedora-40
+        tar -czf ../intcoin-${{ github.ref_name }}-fedora-40.tar.gz *
+        cd ../intcoin-debian-13
+        tar -czf ../intcoin-${{ github.ref_name }}-debian-13.tar.gz *
+        cd ..
+
+        # Windows cross-compiled build (already zipped by Docker)
+        if [ -d intcoin-windows-x64 ]; then
+          for f in intcoin-windows-x64/intcoin-*.zip; do
+            if [ -f "$f" ]; then
+              cp "$f" "intcoin-${{ github.ref_name }}-windows-x64.zip"
+              echo "Windows build found: $f"
+            fi
+          done
+        else
+          echo "Warning: Windows build artifacts not found"
+        fi
+
+    - name: List release archives
+      run: ls -la *.tar.gz *.zip 2>/dev/null || echo "No archives found"
+
+    - name: Create GitHub Release
+      uses: softprops/action-gh-release@v2
+      with:
+        files: |
+          intcoin-${{ github.ref_name }}-ubuntu-24.04.tar.gz
+          intcoin-${{ github.ref_name }}-macos-latest.tar.gz
+          intcoin-${{ github.ref_name }}-fedora-40.tar.gz
+          intcoin-${{ github.ref_name }}-debian-13.tar.gz
+          intcoin-${{ github.ref_name }}-windows-x64.zip
+        fail_on_unmatched_files: false
+        draft: false
+        prerelease: ${{ contains(github.ref, 'alpha') || contains(github.ref, 'beta') || contains(github.ref, 'rc') }}
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

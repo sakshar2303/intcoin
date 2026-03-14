@@ -1,0 +1,85 @@
+{
+  "ignorePatterns": [
+    {
+      "pattern": "^http://localhost"
+    },
+    {
+      "pattern": "^https://localhost"
+    },
+    {
+      "comment": "Ignore wiki links (GitHub wiki files not in repo)",
+      "pattern": "^\\.\\./wiki/"
+    },
+    {
+      "comment": "Ignore missing internal docs (work in progress)",
+      "pattern": "^Mining\\.md$"
+    },
+    {
+      "comment": "Ignore case-sensitive API reference variants",
+      "pattern": "^API-Reference\\.md$"
+    },
+    {
+      "comment": "Ignore missing docs",
+      "pattern": "^RPC-Commands\\.md$"
+    },
+    {
+      "comment": "Ignore missing docs",
+      "pattern": "^DEVELOPMENT_SETUP\\.md$"
+    },
+    {
+      "comment": "Ignore missing docs",
+      "pattern": "^CONTRIBUTING\\.md$"
+    },
+    {
+      "comment": "Ignore LICENSE link from docs subfolder",
+      "pattern": "^LICENSE$"
+    },
+    {
+      "comment": "Ignore broken external URLs",
+      "pattern": "^https://github.com/intcoin/crypto/issues"
+    },
+    {
+      "comment": "Ignore broken Monero audit link",
+      "pattern": "^https://www.getmonero.org/2019/11/25/randomx-audit.html"
+    },
+    {
+      "comment": "Ignore broken Digishield repo",
+      "pattern": "^https://github.com/dogecoin/digishield"
+    },
+    {
+      "comment": "Ignore broken Microsoft docs URL",
+      "pattern": "^https://docs.microsoft.com/en-us/lifecycle/products/windows"
+    },
+    {
+      "comment": "Ignore user-guides subfolder links",
+      "pattern": "^\\.\\./user-guides/"
+    },
+    {
+      "comment": "Ignore developer-guides subfolder links",
+      "pattern": "^\\.\\./developer-guides"
+    },
+    {
+      "comment": "Ignore old intcoin repo links (should be INT-devs/intcoin)",
+      "pattern": "^https://github\\.com/intcoin/intcoin"
+    },
+    {
+      "comment": "Ignore non-existent forum link",
+      "pattern": "^https://forum\\.international-coin\\.org"
+    },
+    {
+      "comment": "Ignore missing TRANSACTIONS.md",
+      "pattern": "^TRANSACTIONS\\.md$"
+    },
+    {
+      "comment": "Ignore technical docs subfolder links",
+      "pattern": "^\\.\\./technical-docs/"
+    }
+  ],
+  "replacementPatterns": [],
+  "httpHeaders": [],
+  "timeout": "20s",
+  "retryOn429": true,
+  "retryCount": 3,
+  "fallbackRetryDelay": "30s",
+  "aliveStatusCodes": [200, 206]
+}

@@ -56,7 +56,7 @@ size_t OutPointHasher::operator()(const COutPoint& outpoint) const noexcept
 // UTXOSet implementation
 // ============================================================================
 
-UTXOSet::UTXOSet() = default;
+UTXOSet::UTXOSet(bool useMemoryDb) : m_useMemoryDb{useMemoryDb} {}
 
 UTXOSet::~UTXOSet()
 {
@@ -79,7 +79,15 @@ bool UTXOSet::Init(const std::filesystem::path& datadir)
         return false;
     }
 
-    m_db = CreateDatabase("memory");  // TODO: Use LevelDB in production
+    if (m_useMemoryDb) {
+        m_db = CreateDatabase("memory");
+    } else {
+#ifdef USE_LEVELDB
+        m_db = CreateDatabase("leveldb");
+#else
+        m_db = CreateDatabase("memory");
+#endif
+    }
     if (!m_db) {
         return false;
     }
@@ -373,6 +381,58 @@ bool UTXOSet::BatchWrite(
     return m_db->Write(*batch) == DBError::OK;
 }
 
+uint64_t UTXOSet::ForEachCoin(
+    std::function<bool(const COutPoint&, const Coin&)> callback) const
+{
+    std::shared_lock lock(m_mutex);
+
+    if (!m_initialized || !m_db) {
+        return 0;
+    }
+
+    uint64_t count = 0;
+    auto iter = m_db->NewIterator();
+    std::vector<uint8_t> prefix = {DB_COIN};
+    iter->Seek(prefix);
+
+    while (iter->Valid()) {
+        auto key = iter->Key();
+        if (key.empty() || key[0] != DB_COIN) {
+            break;
+        }
+
+        // Extract outpoint from key (prefix + 32-byte txid + 4-byte index)
+        if (key.size() >= 37) {
+            COutPoint outpoint;
+            std::copy(key.begin() + 1, key.begin() + 33, outpoint.hash.begin());
+            outpoint.n = static_cast<uint32_t>(key[33]) |
+                        (static_cast<uint32_t>(key[34]) << 8) |
+                        (static_cast<uint32_t>(key[35]) << 16) |
+                        (static_cast<uint32_t>(key[36]) << 24);
+
+            auto value = iter->Value();
+            try {
+                DataStream ss(std::vector<uint8_t>(value.begin(), value.end()));
+                Coin coin;
+                ss >> coin;
+
+                if (!coin.IsSpent()) {
+                    ++count;
+                    if (!callback(outpoint, coin)) {
+                        break;  // Caller requested early termination
+                    }
+                }
+            } catch (...) {
+                // Skip invalid entries
+            }
+        }
+
+        iter->Next();
+    }
+
+    return count;
+}
+
 // ============================================================================
 // MemoryUTXOSet implementation
 // ============================================================================
@@ -484,16 +544,61 @@ UTXOStats MemoryUTXOSet::GetStats() const
     UTXOStats stats;
     std::set<uint256> seenTxids;
 
+    // Create hasher for deterministic UTXO set hash
+    auto hasher = crypto::CreateSHA3_256();
+    hasher->Init();
+
+    // For deterministic hash, we need to process entries in sorted order.
+    // Collect outpoints and sort them.
+    std::vector<COutPoint> sortedOutpoints;
+    sortedOutpoints.reserve(m_coins.size());
     for (const auto& [outpoint, coin] : m_coins) {
         if (!coin.IsSpent()) {
-            ++stats.nCoins;
-            stats.nTotalAmount += coin.GetValue();
-            stats.nBogoSize += 32 + 4 + 8 + coin.out.scriptPubKey.size();
-            seenTxids.insert(outpoint.hash);
+            sortedOutpoints.push_back(outpoint);
         }
     }
 
+    // Sort by txid then output index for deterministic ordering
+    std::sort(sortedOutpoints.begin(), sortedOutpoints.end(),
+        [](const COutPoint& a, const COutPoint& b) {
+            if (a.hash != b.hash) {
+                return a.hash < b.hash;
+            }
+            return a.n < b.n;
+        });
+
+    // Process in sorted order
+    for (const COutPoint& outpoint : sortedOutpoints) {
+        auto it = m_coins.find(outpoint);
+        if (it == m_coins.end()) continue;
+
+        const Coin& coin = it->second;
+        if (coin.IsSpent()) continue;
+
+        ++stats.nCoins;
+        stats.nTotalAmount += coin.GetValue();
+        stats.nBogoSize += 32 + 4 + 8 + coin.out.scriptPubKey.size();
+        seenTxids.insert(outpoint.hash);
+
+        // Update hash with serialized outpoint and coin
+        std::vector<uint8_t> keyData;
+        VectorWriter keyWriter(keyData, 0);
+        ::Serialize(keyWriter, outpoint);
+
+        std::vector<uint8_t> coinData;
+        VectorWriter coinWriter(coinData, 0);
+        ::Serialize(coinWriter, coin);
+
+        hasher->Update(crypto::ByteSpan{keyData.data(), keyData.size()});
+        hasher->Update(crypto::ByteSpan{coinData.data(), coinData.size()});
+    }
+
     stats.nTransactions = seenTxids.size();
+
+    // Finalize hash
+    auto hashResult = hasher->Finalize();
+    std::copy(hashResult.begin(), hashResult.end(), stats.hashSerialized.begin());
+
     return stats;
 }
 
@@ -542,6 +647,40 @@ bool MemoryUTXOSet::BatchWrite(
     }
 
     return true;
+}
+
+uint64_t MemoryUTXOSet::ForEachCoin(
+    std::function<bool(const COutPoint&, const Coin&)> callback) const
+{
+    std::lock_guard lock(m_mutex);
+
+    // For deterministic iteration, sort outpoints first
+    std::vector<COutPoint> sortedOutpoints;
+    sortedOutpoints.reserve(m_coins.size());
+    for (const auto& [outpoint, coin] : m_coins) {
+        if (!coin.IsSpent()) {
+            sortedOutpoints.push_back(outpoint);
+        }
+    }
+
+    std::sort(sortedOutpoints.begin(), sortedOutpoints.end(),
+        [](const COutPoint& a, const COutPoint& b) {
+            if (a.hash != b.hash) return a.hash < b.hash;
+            return a.n < b.n;
+        });
+
+    uint64_t count = 0;
+    for (const COutPoint& outpoint : sortedOutpoints) {
+        auto it = m_coins.find(outpoint);
+        if (it != m_coins.end() && !it->second.IsSpent()) {
+            ++count;
+            if (!callback(outpoint, it->second)) {
+                break;  // Caller requested early termination
+            }
+        }
+    }
+
+    return count;
 }
 
 // ============================================================================
@@ -668,8 +807,77 @@ void CCoinsViewCache::SetBestBlock(const uint256& hash)
 
 UTXOStats CCoinsViewCache::GetStats() const
 {
-    // For accurate stats, flush cache first
-    return m_base->GetStats();
+    // Combine base stats with cached changes for accurate statistics.
+    //
+    // IMPORTANT: This provides a view of the UTXO set including unflushed
+    // cache modifications. For consensus-critical operations, ensure the
+    // cache is flushed first to get authoritative base statistics.
+
+    std::lock_guard lock(m_mutex);
+
+    // Start with base stats
+    UTXOStats stats = m_base->GetStats();
+
+    // Create hasher for combined hash
+    auto hasher = crypto::CreateSHA3_256();
+    hasher->Init();
+
+    // Include base hash in combined hash
+    hasher->Update(crypto::ByteSpan{stats.hashSerialized.begin(), 32});
+
+    // Track txids for transaction count adjustment
+    std::set<uint256> cachedTxids;
+
+    // Adjust stats for cached modifications
+    for (const auto& [outpoint, coin] : m_cache) {
+        // Check if this outpoint exists in base
+        auto baseCoin = m_base->GetCoin(outpoint);
+
+        if (coin.IsSpent()) {
+            // Coin is marked spent in cache
+            if (baseCoin && !baseCoin->IsSpent()) {
+                // Was in base, now spent - subtract from stats
+                --stats.nCoins;
+                stats.nTotalAmount -= baseCoin->GetValue();
+                stats.nBogoSize -= 32 + 4 + 8 + baseCoin->out.scriptPubKey.size();
+            }
+        } else {
+            // Coin is unspent in cache
+            if (!baseCoin || baseCoin->IsSpent()) {
+                // New coin not in base - add to stats
+                ++stats.nCoins;
+                stats.nTotalAmount += coin.GetValue();
+                stats.nBogoSize += 32 + 4 + 8 + coin.out.scriptPubKey.size();
+                cachedTxids.insert(outpoint.hash);
+            } else if (baseCoin->GetValue() != coin.GetValue()) {
+                // Modified coin (different value) - adjust
+                stats.nTotalAmount += coin.GetValue() - baseCoin->GetValue();
+            }
+        }
+
+        // Update hash with cached entry
+        std::vector<uint8_t> keyData;
+        VectorWriter keyWriter(keyData, 0);
+        ::Serialize(keyWriter, outpoint);
+
+        std::vector<uint8_t> coinData;
+        VectorWriter coinWriter(coinData, 0);
+        ::Serialize(coinWriter, coin);
+
+        hasher->Update(crypto::ByteSpan{keyData.data(), keyData.size()});
+        hasher->Update(crypto::ByteSpan{coinData.data(), coinData.size()});
+    }
+
+    // Note: Transaction count adjustment is approximate - we add new txids
+    // but don't subtract txids that may have had all outputs spent.
+    // For precise transaction count, flush the cache first.
+    stats.nTransactions += cachedTxids.size();
+
+    // Update combined hash
+    auto hashResult = hasher->Finalize();
+    std::copy(hashResult.begin(), hashResult.end(), stats.hashSerialized.begin());
+
+    return stats;
 }
 
 uint64_t CCoinsViewCache::GetCoinCount() const
@@ -690,8 +898,23 @@ void CCoinsViewCache::Flush()
         return;
     }
 
-    m_base->BatchWrite(m_cache, m_hashBlockDirty ? m_hashBlock : uint256());
+    // CRITICAL: Only clear dirty state if write succeeds.
+    // If BatchWrite fails, we must retain the dirty data so that:
+    // 1. Subsequent flush attempts can retry the write
+    // 2. GetBestBlock() continues returning the pending value
+    // 3. No data is silently lost
+    //
+    // Clearing dirty state on failure would cause:
+    // - Silent data loss (coins and best block updates)
+    // - Chain state corruption (UTXO set out of sync with chain)
+    // - Unrecoverable state (dirty flag cleared, can't retry)
+    if (!m_base->BatchWrite(m_cache, m_hashBlockDirty ? m_hashBlock : uint256())) {
+        // Write failed - retain dirty state for retry
+        // In production, this should also be logged as a critical error
+        return;
+    }
 
+    // Write succeeded - safe to clear dirty state
     m_cache.clear();
     m_hashBlockDirty = false;
 }
@@ -712,6 +935,12 @@ bool CCoinsViewCache::BatchWrite(
     }
 
     return true;
+}
+
+bool CCoinsViewCache::HasUnflushedData() const
+{
+    std::lock_guard lock(m_mutex);
+    return !m_cache.empty() || m_hashBlockDirty;
 }
 
 size_t CCoinsViewCache::GetCacheSize() const
@@ -758,6 +987,55 @@ bool CCoinsViewCache::HaveInputs(const CTransaction& tx) const
     return true;
 }
 
+uint64_t CCoinsViewCache::ForEachCoin(
+    std::function<bool(const COutPoint&, const Coin&)> callback) const
+{
+    // For accurate iteration, we need to combine base and cache.
+    // This is expensive for large UTXO sets; consider flushing first.
+
+    std::lock_guard lock(m_mutex);
+
+    // Track which outpoints we've seen from cache
+    std::set<COutPoint> seenFromCache;
+
+    uint64_t count = 0;
+
+    // First, iterate through base (will include items not in cache)
+    m_base->ForEachCoin([&](const COutPoint& outpoint, const Coin& baseCoin) {
+        // Check if this outpoint is overridden in cache
+        auto cacheIt = m_cache.find(outpoint);
+        if (cacheIt != m_cache.end()) {
+            // Use cached version
+            if (!cacheIt->second.IsSpent()) {
+                ++count;
+                if (!callback(outpoint, cacheIt->second)) {
+                    return false;
+                }
+            }
+            seenFromCache.insert(outpoint);
+        } else {
+            // Use base version
+            ++count;
+            if (!callback(outpoint, baseCoin)) {
+                return false;
+            }
+        }
+        return true;
+    });
+
+    // Then add any cache entries not in base
+    for (const auto& [outpoint, coin] : m_cache) {
+        if (!coin.IsSpent() && seenFromCache.find(outpoint) == seenFromCache.end()) {
+            ++count;
+            if (!callback(outpoint, coin)) {
+                break;
+            }
+        }
+    }
+
+    return count;
+}
+
 // ============================================================================
 // Factory function
 // ============================================================================
@@ -765,8 +1043,14 @@ bool CCoinsViewCache::HaveInputs(const CTransaction& tx) const
 std::unique_ptr<IUTXOSet> CreateUTXOSet(const std::string& type)
 {
     if (type == "memory") {
+        // Use pure in-memory UTXO set (no database at all)
         return std::make_unique<MemoryUTXOSet>();
     }
+    if (type == "leveldb") {
+        // Use LevelDB-backed UTXO set (persists to disk)
+        return std::make_unique<UTXOSet>(false);
+    }
+    // Default: use LevelDB if available, otherwise memory database
     return std::make_unique<UTXOSet>();
 }
 
@@ -833,20 +1117,53 @@ SnapshotResult DumpUTXOSnapshot(
 
     // Write metadata
     std::vector<uint8_t> metadataBytes;
-    VectorWriter writer(metadataBytes, 0);
-    metadata.Serialize(writer);
+    VectorWriter metaWriter(metadataBytes, 0);
+    metadata.Serialize(metaWriter);
 
     file.write(reinterpret_cast<const char*>(metadataBytes.data()), metadataBytes.size());
     if (!file) {
         return SnapshotResult::WRITE_FAILED;
     }
 
-    // For disk-backed UTXO sets, we need to iterate over the database.
-    // This is a simplified implementation that works for MemoryUTXOSet.
-    // For production, we'd need to add an iterator interface to IUTXOSet.
+    // Write number of coins
+    uint64_t coinCount = stats.nCoins;
+    file.write(reinterpret_cast<const char*>(&coinCount), sizeof(coinCount));
+    if (!file) {
+        return SnapshotResult::WRITE_FAILED;
+    }
 
-    // Write a marker indicating end of snapshot (will be extended when iterator is available)
-    uint64_t endMarker = 0;
+    // Iterate over all coins and serialize them
+    uint64_t writtenCoins = 0;
+    bool writeError = false;
+
+    utxoSet.ForEachCoin([&](const COutPoint& outpoint, const Coin& coin) {
+        if (writeError) return false;
+
+        std::vector<uint8_t> coinData;
+        VectorWriter coinWriter(coinData, 0);
+        ::Serialize(coinWriter, outpoint);
+        ::Serialize(coinWriter, coin);
+
+        // Write length-prefixed coin data
+        uint32_t dataLen = static_cast<uint32_t>(coinData.size());
+        file.write(reinterpret_cast<const char*>(&dataLen), sizeof(dataLen));
+        file.write(reinterpret_cast<const char*>(coinData.data()), coinData.size());
+
+        if (!file) {
+            writeError = true;
+            return false;
+        }
+
+        ++writtenCoins;
+        return true;
+    });
+
+    if (writeError) {
+        return SnapshotResult::WRITE_FAILED;
+    }
+
+    // Write end marker (zero length)
+    uint32_t endMarker = 0;
     file.write(reinterpret_cast<const char*>(&endMarker), sizeof(endMarker));
 
     if (!file) {
@@ -880,8 +1197,8 @@ SnapshotResult LoadUTXOSnapshot(
         return SnapshotResult::READ_FAILED;
     }
 
-    VectorReader reader(metadataBytes);
-    metadata.Unserialize(reader);
+    VectorReader metaReader(metadataBytes);
+    metadata.Unserialize(metaReader);
 
     if (metadata.magic != UTXOSnapshotMetadata::SNAPSHOT_MAGIC) {
         return SnapshotResult::INVALID_MAGIC;
@@ -891,22 +1208,67 @@ SnapshotResult LoadUTXOSnapshot(
         return SnapshotResult::INVALID_VERSION;
     }
 
-    // Set the best block
-    utxoSet.SetBestBlock(metadata.blockhash);
+    // Read expected coin count
+    uint64_t expectedCoins = 0;
+    file.read(reinterpret_cast<char*>(&expectedCoins), sizeof(expectedCoins));
+    if (!file) {
+        return SnapshotResult::READ_FAILED;
+    }
 
-    // Read coins until end marker
-    // (Simplified implementation - production would read actual coins)
-    uint64_t endMarker = 0;
-    file.read(reinterpret_cast<char*>(&endMarker), sizeof(endMarker));
+    // Read coins
+    uint64_t loadedCoins = 0;
+    std::unordered_map<COutPoint, Coin, OutPointHasher> coinsToWrite;
+
+    while (true) {
+        // Read length prefix
+        uint32_t dataLen = 0;
+        file.read(reinterpret_cast<char*>(&dataLen), sizeof(dataLen));
+        if (!file) {
+            return SnapshotResult::READ_FAILED;
+        }
+
+        // End marker (zero length)
+        if (dataLen == 0) {
+            break;
+        }
+
+        // Read coin data
+        std::vector<uint8_t> coinData(dataLen);
+        file.read(reinterpret_cast<char*>(coinData.data()), dataLen);
+        if (!file) {
+            return SnapshotResult::READ_FAILED;
+        }
+
+        // Deserialize outpoint and coin
+        try {
+            VectorReader coinReader(coinData);
+            COutPoint outpoint;
+            Coin coin;
+            ::Unserialize(coinReader, outpoint);
+            ::Unserialize(coinReader, coin);
+
+            coinsToWrite[outpoint] = std::move(coin);
+            ++loadedCoins;
+        } catch (...) {
+            return SnapshotResult::READ_FAILED;
+        }
+    }
+
+    // Verify coin count matches
+    if (loadedCoins != expectedCoins || loadedCoins != metadata.nCoins) {
+        return SnapshotResult::COIN_COUNT_MISMATCH;
+    }
+
+    // Write all coins to UTXO set
+    if (!utxoSet.BatchWrite(coinsToWrite, metadata.blockhash)) {
+        return SnapshotResult::WRITE_FAILED;
+    }
 
     if (verify) {
         // Verify hash matches
         auto stats = utxoSet.GetStats();
         if (stats.hashSerialized != metadata.utxoSetHash) {
             return SnapshotResult::HASH_MISMATCH;
-        }
-        if (stats.nCoins != metadata.nCoins) {
-            return SnapshotResult::COIN_COUNT_MISMATCH;
         }
     }
 

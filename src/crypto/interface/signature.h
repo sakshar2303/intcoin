@@ -97,6 +97,23 @@ public:
      * @return true if valid format
      */
     virtual bool ValidateSignature(ByteSpan sig) const = 0;
+
+    /**
+     * Generate a key pair deterministically from a seed.
+     *
+     * This enables HD wallet functionality by deriving reproducible keys
+     * from a master seed. Uses SHAKE256 XOF for entropy expansion.
+     *
+     * @param[in]  seed  32-byte deterministic seed
+     * @param[out] sk    Secret key
+     * @param[out] pk    Public key
+     * @return CryptoError::OK on success
+     */
+    virtual CryptoError GenerateKeyPairFromSeed(ByteSpan seed, SecretKeyBytes& sk, PublicKeyBytes& pk) const {
+        // Default implementation: not supported
+        (void)seed; (void)sk; (void)pk;
+        return CryptoError::INTERNAL_ERROR;
+    }
 };
 
 // Factory functions for creating signature scheme instances

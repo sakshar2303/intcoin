@@ -38,6 +38,7 @@ const char* ScriptErrorString(ScriptError err) {
         case ScriptError::VERIFY: return "OP_VERIFY failed";
         case ScriptError::EQUALVERIFY: return "OP_EQUALVERIFY failed";
         case ScriptError::NUMEQUALVERIFY: return "OP_NUMEQUALVERIFY failed";
+        case ScriptError::CHECKMULTISIG_UNSUPPORTED: return "OP_CHECKMULTISIG not supported - INTcoin uses post-quantum single signatures only";
         default: return "Unknown error";
     }
 }
@@ -299,6 +300,11 @@ bool TransactionSignatureChecker::CheckSequence(int64_t nSequence) const {
     }
 
     return txSequence >= reqSequence;
+}
+
+uint256 TransactionSignatureChecker::ComputeSigHash(const CScript& scriptCode,
+                                                     uint32_t nHashType) const {
+    return SignatureHash(scriptCode, *m_tx, m_nIn, nHashType, m_amount);
 }
 
 // Evaluate script
@@ -773,9 +779,8 @@ bool EvalScript(std::vector<std::vector<uint8_t>>& stack,
                         // Compute scriptCode (from last OP_CODESEPARATOR or script start)
                         CScript scriptCode(pbegincodehash, pend);
 
-                        // Compute sighash (using uint256::ONE as placeholder)
-                        // In real verification, this would compute from tx data
-                        uint256 sighash = uint256::ONE;  // Placeholder
+                        // Compute sighash from transaction data
+                        uint256 sighash = checker.ComputeSigHash(scriptCode, nHashType);
 
                         bool fSuccess = checker.CheckSignature(vchSig, vchPubKey, sighash);
 
@@ -850,6 +855,26 @@ bool EvalScript(std::vector<std::vector<uint8_t>>& stack,
                     case OP_NOP10:
                         // Reserved for future soft-fork upgrades
                         break;
+
+                    // POST-QUANTUM DESIGN DECISION: CHECKMULTISIG not supported
+                    //
+                    // INTcoin uses Dilithium5 (ML-DSA-87) post-quantum signatures which
+                    // are single-signature only. Traditional CHECKMULTISIG semantics
+                    // (m-of-n threshold signatures) are not supported because:
+                    //
+                    // 1. Dilithium has no native multisig support (unlike Schnorr)
+                    // 2. Each Dilithium5 signature is 4627 bytes - m-of-n would be huge
+                    // 3. Threshold schemes for lattice-based crypto are complex and
+                    //    have different security properties
+                    //
+                    // For multi-party authorization, use:
+                    // - P2SH with multiple CHECKSIG operations
+                    // - Time-locked escrow patterns
+                    // - Future threshold signature schemes when standardized
+                    case OP_CHECKMULTISIG:
+                    case OP_CHECKMULTISIGVERIFY:
+                        if (serror) *serror = ScriptError::CHECKMULTISIG_UNSUPPORTED;
+                        return false;
 
                     default:
                         if (serror) *serror = ScriptError::BAD_OPCODE;

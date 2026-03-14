@@ -1,0 +1,24 @@
+# CodeQL Configuration for INTcoin
+# https://docs.github.com/en/code-security/code-scanning/creating-an-advanced-setup-for-code-scanning/customizing-your-advanced-setup-for-code-scanning
+
+name: "INTcoin CodeQL Config"
+
+# Use security-and-quality queries
+queries:
+  - uses: security-and-quality
+
+# Path filters - exclude test files and generated code
+paths-ignore:
+  - tests/**
+  - '**/test_*.cpp'
+  - build/**
+
+# Query filters to suppress known false positives
+query-filters:
+  # Suppress cleartext-transmission for Tor control port communication
+  # The Tor control protocol is designed to be localhost-only (127.0.0.1)
+  # by the Tor Project. External privacy is handled by the Tor network itself.
+  # See: https://spec.torproject.org/control-spec
+  - exclude:
+      id: cpp/cleartext-transmission
+      path-regex: src/privacy/privacy\.cpp

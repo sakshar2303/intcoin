@@ -3,13 +3,23 @@
 # Source files
 set(SYNC_SOURCES
     headerchain.cpp
+    headerspresync.cpp
     syncman.cpp
+    ibd.cpp
+    staletip.cpp
+    orphanpool.cpp
+    compactblock.cpp
 )
 
 # Header files
 set(SYNC_HEADERS
     headerchain.h
+    headerspresync.h
     syncman.h
+    ibd.h
+    staletip.h
+    orphanpool.h
+    compactblock.h
 )
 
 # Create static library
@@ -22,6 +32,7 @@ target_link_libraries(intcoin_sync
         intcoin_primitives
         intcoin_consensus
         intcoin_pow
+        intcoin_mempool
 )
 
 # Include directories

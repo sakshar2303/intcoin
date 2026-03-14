@@ -188,7 +188,13 @@ public:
  */
 class BlockStore : public IBlockStore {
 public:
-    BlockStore();
+    /**
+     * Construct a block store.
+     *
+     * @param useMemoryDb  If true, use in-memory database (for testing).
+     *                     If false, use LevelDB for persistent storage.
+     */
+    explicit BlockStore(bool useMemoryDb = false);
     ~BlockStore() override;
 
     bool Init(const std::filesystem::path& datadir) override;
@@ -222,6 +228,7 @@ private:
     int32_t m_lastFileNumber{0};
     std::map<int32_t, BlockFileInfo> m_fileInfoCache;
     bool m_initialized{false};
+    bool m_useMemoryDb{false};
 };
 
 /**

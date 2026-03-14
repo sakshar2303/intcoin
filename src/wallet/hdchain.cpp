@@ -7,9 +7,11 @@
 #include <crypto/impl/sha3/sha3.h>
 #include <crypto/interface/random.h>
 
+#include <algorithm>
 #include <charconv>
 #include <cstring>
 #include <sstream>
+#include <unordered_map>
 
 namespace wallet {
 
@@ -209,47 +211,16 @@ bool HDMasterKey::DeriveKey(const HDPath& path, CKey& key) const {
     seedHasher.Update(crypto::ByteSpan{currentEntropy.data(), MASTER_SEED_SIZE});
     auto seedHash = seedHasher.Finalize();
 
-    // Generate key pair using the deterministic seed
-    // Note: This requires liboqs to support deterministic key generation,
-    // or we use the seed to initialize a deterministic RNG.
-    //
-    // For now, we use a workaround: generate a fresh key and store the mapping
-    // This is temporary until we have proper deterministic Dilithium key gen.
-    //
-    // TODO: Implement proper deterministic key derivation for Dilithium5
-    // using the seed to initialize liboqs's internal RNG.
-
-    // Workaround: Use SHAKE256 to expand the seed into enough entropy
-    // for Dilithium5 key generation (requires ~32 bytes of seed)
+    // Generate key pair deterministically from the seed
     crypto::SecretKeyBytes sk;
     crypto::PublicKeyBytes pk;
 
-    // We need to use a deterministic approach. For now, we hash the entropy
-    // multiple times to create the required key material.
-    // This is a simplified approach - in production, we'd use SHAKE256 XOF.
+    auto err = sig.GenerateKeyPairFromSeed(
+        crypto::ByteSpan{seedHash.data(), seedHash.size()},
+        sk, pk
+    );
 
-    // Expand entropy into enough bytes for the secret key
-    std::vector<uint8_t> expandedSeed;
-    expandedSeed.reserve(crypto::DILITHIUM5_SECRETKEY_SIZE);
-
-    crypto::SHA3_256 expander;
-    uint8_t counter = 0;
-    while (expandedSeed.size() < crypto::DILITHIUM5_SECRETKEY_SIZE) {
-        expander.Init();
-        expander.Update(crypto::ByteSpan{seedHash.data(), seedHash.size()});
-        expander.Update(crypto::ByteSpan{&counter, 1});
-        auto block = expander.Finalize();
-        for (size_t i = 0; i < block.size() && expandedSeed.size() < crypto::DILITHIUM5_SECRETKEY_SIZE; i++) {
-            expandedSeed.push_back(block[i]);
-        }
-        counter++;
-    }
-
-    // Generate key pair from expanded seed
-    // Note: liboqs doesn't directly support seeded key generation for all algorithms
-    // For production, we'd need to patch liboqs or use internal APIs
-    // For now, we generate a fresh key pair (non-deterministic fallback)
-    if (sig.GenerateKeyPair(sk, pk) != crypto::CryptoError::OK) {
+    if (err != crypto::CryptoError::OK) {
         return false;
     }
 
@@ -756,9 +727,6 @@ bool CExtKey::Derive(CExtKey& out, uint32_t nChildIn) const {
     auto derivedHash = hasher.Finalize();
 
     // Use hash as entropy for new key generation
-    // Note: This is a simplified approach. For proper deterministic key derivation,
-    // we would need to use the hash to seed liboqs's internal RNG.
-
     out.nDepth = nDepth + 1;
     out.nFingerprint = GetKeyFingerprint(CPubKey(pubkeyData.data(), pubkeyData.size()));
     out.nChild = nChildIn;
@@ -771,14 +739,17 @@ bool CExtKey::Derive(CExtKey& out, uint32_t nChildIn) const {
     auto childChain = chainHasher.Finalize();
     std::copy(childChain.begin(), childChain.end(), out.chaincode.begin());
 
-    // Generate child key (deterministic derivation)
-    // For now, generate a fresh key - proper deterministic derivation requires
-    // seeded RNG support in liboqs
+    // Generate child key deterministically using the derived hash as seed
     auto& sig = crypto::GetSignatureScheme();
     crypto::SecretKeyBytes sk;
     crypto::PublicKeyBytes pk;
 
-    if (sig.GenerateKeyPair(sk, pk) != crypto::CryptoError::OK) {
+    auto err = sig.GenerateKeyPairFromSeed(
+        crypto::ByteSpan{derivedHash.data(), derivedHash.size()},
+        sk, pk
+    );
+
+    if (err != crypto::CryptoError::OK) {
         return false;
     }
 
@@ -797,28 +768,32 @@ bool CExtKey::SetMaster(std::span<const uint8_t> seed) {
     nFingerprint = 0;
     nChild = 0;
 
-    // Derive master chain code using HMAC-style construction
+    // Derive master entropy and chain code using HMAC-style construction
     static const uint8_t hmac_key[] = "INTcoin HD seed";
 
     crypto::SHA3_256 hasher;
     hasher.Init();
     hasher.Update(crypto::ByteSpan{hmac_key, sizeof(hmac_key) - 1});
     hasher.Update(seed);
-    auto hash1 = hasher.Finalize();
+    auto masterEntropy = hasher.Finalize();
 
     hasher.Init();
-    hasher.Update(crypto::ByteSpan{hash1.data(), hash1.size()});
+    hasher.Update(crypto::ByteSpan{masterEntropy.data(), masterEntropy.size()});
     hasher.Update(crypto::ByteSpan{hmac_key, sizeof(hmac_key) - 1});
     auto chainHash = hasher.Finalize();
     std::copy(chainHash.begin(), chainHash.end(), chaincode.begin());
 
-    // Generate master key
-    // Note: For proper deterministic derivation, we'd seed the RNG
+    // Generate master key deterministically from the seed
     auto& sig = crypto::GetSignatureScheme();
     crypto::SecretKeyBytes sk;
     crypto::PublicKeyBytes pk;
 
-    if (sig.GenerateKeyPair(sk, pk) != crypto::CryptoError::OK) {
+    auto err = sig.GenerateKeyPairFromSeed(
+        crypto::ByteSpan{masterEntropy.data(), masterEntropy.size()},
+        sk, pk
+    );
+
+    if (err != crypto::CryptoError::OK) {
         return false;
     }
 

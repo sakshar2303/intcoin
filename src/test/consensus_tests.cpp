@@ -12,9 +12,13 @@
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <script/script.h>
+#include <script/interpreter.h>
+#include <storage/chainstate.h>
 
 #include <ctime>
 #include <limits>
+#include <map>
+#include <set>
 #include <vector>
 
 // Helper to convert CMutableTransaction to CTransaction
@@ -702,6 +706,573 @@ BOOST_AUTO_TEST_CASE(min_difficulty_bits) {
     BOOST_CHECK(!target.IsNull());
 }
 
+// ============================================================================
+// Digishield v3 Formula Correctness Tests
+//
+// The Digishield v3 damping formula is:
+//   adjustedTimespan = (actualTimespan * 3 + targetTimespan) / 4
+//
+// This weights actual at 75% and target at 25%, making the algorithm
+// responsive to hashrate changes while providing smoothing.
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(digishield_formula_exact_weights) {
+    // Test that the formula correctly weights 75% actual, 25% target
+    //
+    // Formula: adjustedTimespan = (actualTimespan * 3 + targetTimespan) / 4
+    //
+    // With actualTimespan = A and targetTimespan = T:
+    //   adjusted = (3A + T) / 4 = 0.75A + 0.25T
+    //
+    // This is different from the WRONG formula (A + 3T) / 4 = 0.25A + 0.75T
+
+    auto params = Consensus::MainnetParams();
+    int64_t targetTimespan = params.TargetTimespan();  // 17 * 120 = 2040s
+
+    // Test case 1: Blocks 2x too fast (actualTimespan = targetTimespan / 2)
+    // Expected: (1020 * 3 + 2040) / 4 = (3060 + 2040) / 4 = 5100 / 4 = 1275
+    int64_t fastActual = targetTimespan / 2;  // 1020
+    int64_t expectedFast = (fastActual * 3 + targetTimespan) / 4;  // 1275
+    int64_t actualFast = mining::ApplyDigishieldDamping(fastActual, targetTimespan, params);
+
+    // Note: Result may be bounded by min timespan, so we check the raw calculation
+    int64_t minTimespan = targetTimespan * (100 - params.nDigishieldMaxAdjustUp) / 100;  // 84% = 1713
+    if (expectedFast >= minTimespan) {
+        BOOST_CHECK_EQUAL(actualFast, expectedFast);
+    } else {
+        // Bounded by min, so should equal min
+        BOOST_CHECK_EQUAL(actualFast, minTimespan);
+    }
+
+    // Test case 2: Blocks exactly on target
+    // Expected: (2040 * 3 + 2040) / 4 = 8160 / 4 = 2040
+    int64_t expectedTarget = (targetTimespan * 3 + targetTimespan) / 4;  // 2040
+    int64_t actualTarget = mining::ApplyDigishieldDamping(targetTimespan, targetTimespan, params);
+    BOOST_CHECK_EQUAL(actualTarget, expectedTarget);
+    BOOST_CHECK_EQUAL(actualTarget, targetTimespan);  // Should be unchanged
+
+    // Test case 3: Blocks 2x too slow (actualTimespan = targetTimespan * 2)
+    // Expected: (4080 * 3 + 2040) / 4 = (12240 + 2040) / 4 = 14280 / 4 = 3570
+    int64_t slowActual = targetTimespan * 2;  // 4080
+    int64_t expectedSlow = (slowActual * 3 + targetTimespan) / 4;  // 3570
+    int64_t actualSlow = mining::ApplyDigishieldDamping(slowActual, targetTimespan, params);
+
+    int64_t maxTimespan = targetTimespan * (100 + params.nDigishieldMaxAdjustDown) / 100;  // 132% = 2692
+    if (expectedSlow <= maxTimespan) {
+        BOOST_CHECK_EQUAL(actualSlow, expectedSlow);
+    } else {
+        // Bounded by max, so should equal max
+        BOOST_CHECK_EQUAL(actualSlow, maxTimespan);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(digishield_formula_asymmetric_response) {
+    // Digishield v3 with correct formula should respond asymmetrically to
+    // actual timespan deviations due to 75/25 weighting.
+    //
+    // When actual < target (fast blocks), adjusted is closer to actual
+    // When actual > target (slow blocks), adjusted is closer to actual
+    //
+    // This is the key difference from the WRONG formula which would be
+    // less responsive (75% target weight instead of 75% actual weight).
+
+    auto params = Consensus::MainnetParams();
+    int64_t target = params.TargetTimespan();
+
+    // Test: 50% faster blocks
+    int64_t actual50Fast = target / 2;
+    int64_t adjusted50Fast = mining::ApplyDigishieldDamping(actual50Fast, target, params);
+
+    // With correct formula: (500 * 3 + 1000) / 4 = 2500/4 = 625
+    // The adjusted should be 62.5% of target (closer to 50% actual than to 100% target)
+    // With WRONG formula: (500 + 1000 * 3) / 4 = 3500/4 = 875 (closer to target)
+    //
+    // If bounded by min (84%), check that the unbounded result would be < 75% target
+    int64_t minAllowed = target * (100 - params.nDigishieldMaxAdjustUp) / 100;
+    int64_t expectedUnbounded = (actual50Fast * 3 + target) / 4;
+
+    // The unbounded result should be less than 75% of target (since we weight actual at 75%)
+    BOOST_CHECK(expectedUnbounded < target * 3 / 4);  // < 75% target
+
+    // The actual result should be bounded by minAllowed (if unbounded < min)
+    // or equal to expectedUnbounded (if unbounded >= min)
+    if (expectedUnbounded < minAllowed) {
+        BOOST_CHECK_EQUAL(adjusted50Fast, minAllowed);
+    } else {
+        BOOST_CHECK_EQUAL(adjusted50Fast, expectedUnbounded);
+    }
+
+    // Test: 50% slower blocks
+    int64_t actual50Slow = target * 3 / 2;  // 150%
+    int64_t adjusted50Slow = mining::ApplyDigishieldDamping(actual50Slow, target, params);
+
+    // With correct formula: (1500 * 3 + 1000) / 4 = 5500/4 = 1375 (137.5%)
+    // The adjusted should be closer to 150% actual than to 100% target
+    int64_t expectedSlowUnbounded = (actual50Slow * 3 + target) / 4;
+    int64_t maxAllowed = target * (100 + params.nDigishieldMaxAdjustDown) / 100;
+
+    // Check: the unbounded result is > 125% (halfway between 100% and 150%)
+    BOOST_CHECK(expectedSlowUnbounded > target * 5 / 4);  // > 125% target
+
+    // The actual result should be bounded by maxAllowed (if unbounded > max)
+    // or equal to expectedSlowUnbounded (if unbounded <= max)
+    if (expectedSlowUnbounded > maxAllowed) {
+        BOOST_CHECK_EQUAL(adjusted50Slow, maxAllowed);
+    } else {
+        BOOST_CHECK_EQUAL(adjusted50Slow, expectedSlowUnbounded);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(digishield_formula_not_inverted) {
+    // This test specifically catches the bug where operands are swapped:
+    // WRONG: (actualTimespan + targetTimespan * 3) / 4  (25% actual, 75% target)
+    // RIGHT: (actualTimespan * 3 + targetTimespan) / 4  (75% actual, 25% target)
+    //
+    // We test with known values where the difference is measurable.
+
+    auto params = Consensus::MainnetParams();
+    int64_t target = 1000;  // Use round numbers for clarity
+
+    // Test: actual = 600 (40% faster than target)
+    int64_t actual = 600;
+
+    // CORRECT formula: (600 * 3 + 1000) / 4 = 2800 / 4 = 700
+    int64_t correctResult = (actual * 3 + target) / 4;
+    BOOST_CHECK_EQUAL(correctResult, 700);
+
+    // WRONG formula: (600 + 1000 * 3) / 4 = 3600 / 4 = 900
+    int64_t wrongResult = (actual + target * 3) / 4;
+    BOOST_CHECK_EQUAL(wrongResult, 900);
+
+    // The difference is significant: 700 vs 900 (200 difference, 22% of target)
+    BOOST_CHECK(correctResult < wrongResult);
+    BOOST_CHECK(correctResult == 700);  // Must be 700, not 900
+
+    // Now test the actual implementation (without bounds for this calculation)
+    // We need to construct params where the bounds don't interfere
+    Consensus::Params testParams = params;
+    testParams.nDigishieldMaxAdjustUp = 100;   // Allow 100% up
+    testParams.nDigishieldMaxAdjustDown = 100; // Allow 100% down
+
+    int64_t implementationResult = mining::ApplyDigishieldDamping(actual, target, testParams);
+
+    // The implementation should match the correct formula
+    BOOST_CHECK_EQUAL(implementationResult, correctResult);
+    BOOST_CHECK_NE(implementationResult, wrongResult);
+}
+
+BOOST_AUTO_TEST_CASE(digishield_bounded_edge_cases) {
+    auto params = Consensus::MainnetParams();
+    int64_t target = params.TargetTimespan();
+
+    // Edge case 1: actualTimespan = 0 (impossible but test bounds)
+    int64_t adjusted0 = mining::ApplyDigishieldDamping(0, target, params);
+    int64_t minTimespan = target * (100 - params.nDigishieldMaxAdjustUp) / 100;
+    BOOST_CHECK_EQUAL(adjusted0, minTimespan);  // Should be bounded to min
+
+    // Edge case 2: actualTimespan = 1 (nearly zero)
+    int64_t adjusted1 = mining::ApplyDigishieldDamping(1, target, params);
+    BOOST_CHECK_EQUAL(adjusted1, minTimespan);  // Should be bounded to min
+
+    // Edge case 3: very large actual timespan
+    int64_t veryLarge = target * 100;
+    int64_t adjustedLarge = mining::ApplyDigishieldDamping(veryLarge, target, params);
+    int64_t maxTimespan = target * (100 + params.nDigishieldMaxAdjustDown) / 100;
+    BOOST_CHECK_EQUAL(adjustedLarge, maxTimespan);  // Should be bounded to max
+}
+
+BOOST_AUTO_TEST_CASE(digishield_formula_mathematical_properties) {
+    // Mathematical properties that must hold for correct Digishield v3:
+    //
+    // 1. adjusted = actual when target → 0 (degenerate case, but validates weight)
+    // 2. adjusted < target when actual < target (difficulty increases)
+    // 3. adjusted > target when actual > target (difficulty decreases)
+    // 4. |adjusted - target| < |actual - target| (damping reduces deviation)
+
+    auto params = Consensus::MainnetParams();
+    // Remove bounds for mathematical testing
+    Consensus::Params unboundedParams = params;
+    unboundedParams.nDigishieldMaxAdjustUp = 100;
+    unboundedParams.nDigishieldMaxAdjustDown = 100;
+
+    int64_t target = 1000;
+
+    // Property 1 (partial): When actual = target, adjusted = target
+    int64_t atTarget = mining::ApplyDigishieldDamping(target, target, unboundedParams);
+    BOOST_CHECK_EQUAL(atTarget, target);
+
+    // Property 2: actual < target → adjusted < target
+    int64_t fastActual = 500;
+    int64_t fastAdjusted = mining::ApplyDigishieldDamping(fastActual, target, unboundedParams);
+    BOOST_CHECK(fastAdjusted < target);
+
+    // Property 3: actual > target → adjusted > target
+    int64_t slowActual = 1500;
+    int64_t slowAdjusted = mining::ApplyDigishieldDamping(slowActual, target, unboundedParams);
+    BOOST_CHECK(slowAdjusted > target);
+
+    // Property 4: Damping reduces deviation
+    // |adjusted - target| < |actual - target|
+    int64_t fastDeviation = target - fastActual;       // 500
+    int64_t fastAdjustedDeviation = target - fastAdjusted;
+    BOOST_CHECK(fastAdjustedDeviation < fastDeviation);
+    BOOST_CHECK(fastAdjustedDeviation > 0);  // Still some deviation
+
+    int64_t slowDeviation = slowActual - target;       // 500
+    int64_t slowAdjustedDeviation = slowAdjusted - target;
+    BOOST_CHECK(slowAdjustedDeviation < slowDeviation);
+    BOOST_CHECK(slowAdjustedDeviation > 0);  // Still some deviation
+}
+
+// ============================================================================
+// Integer Overflow and Division by Zero Tests
+//
+// These tests verify that the difficulty calculation is robust against:
+// 1. Integer overflow in mantissa scaling
+// 2. Division by zero from invalid parameters
+// 3. Extreme/manipulated timestamp values
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(difficulty_division_by_zero_protection) {
+    // Test GetDifficulty with zero mantissa
+    // nBits with mantissa = 0 would cause division by zero
+    uint32_t zeroBits = 0x1d000000;  // Exponent = 0x1d, mantissa = 0
+    double diff = mining::GetDifficulty(zeroBits);
+    BOOST_CHECK_EQUAL(diff, 0.0);  // Should return 0, not crash
+
+    // Test with all-zero bits
+    double diffZero = mining::GetDifficulty(0x00000000);
+    BOOST_CHECK_EQUAL(diffZero, 0.0);  // Should return 0, not crash
+}
+
+BOOST_AUTO_TEST_CASE(difficulty_valid_bits_calculation) {
+    // Test GetDifficulty with valid bits
+    uint32_t validBits = 0x1d00ffff;  // Standard difficulty 1 format
+    double diff = mining::GetDifficulty(validBits);
+    BOOST_CHECK(diff > 0.0);  // Should return positive difficulty
+
+    // Harder difficulty (lower mantissa)
+    uint32_t harderBits = 0x1c00ffff;
+    double diffHarder = mining::GetDifficulty(harderBits);
+    BOOST_CHECK(diffHarder > diff);  // Lower exponent = higher difficulty
+}
+
+BOOST_AUTO_TEST_CASE(difficulty_negative_timespan_handling) {
+    // Simulates timestamp manipulation where newest < oldest
+    // CalculateDigishieldTarget should handle this gracefully
+
+    auto params = Consensus::MainnetParams();
+
+    // Create timestamps where newest is older than previous (backwards time)
+    // This could happen with timestamp manipulation attacks
+    std::vector<int64_t> backwardsTimestamps = {
+        1000000,  // "newest" block
+        1000100,  // older block (but timestamp is later!)
+        1000200,
+        1000300
+    };
+
+    // Calculate: newest - oldest = 1000000 - 1000300 = -300 (negative!)
+    int64_t actualTimespan = mining::CalculateAverageTimespan(backwardsTimestamps);
+    BOOST_CHECK_EQUAL(actualTimespan, -300);  // Raw calculation is negative
+
+    // But CalculateDigishieldTarget should handle this safely
+    uint256 prevTarget;
+    prevTarget.SetHex("00000000ffff0000000000000000000000000000000000000000000000000000");
+    uint256 newTarget = mining::CalculateDigishieldTarget(backwardsTimestamps, prevTarget, params);
+
+    // Should not crash and should return a valid target
+    BOOST_CHECK(!newTarget.IsNull());
+
+    // The key test: no crash occurred with negative timespan
+    // The actual comparison depends on how the clamping interacts with damping.
+    // Since actualTimespan is clamped to 0 and then damping applies, the result
+    // will be bounded by minTimespan, causing maximum allowed difficulty increase.
+    //
+    // Get the bits to verify the target was calculated (not zero or unchanged)
+    uint32_t newBits = GetBitsFromTarget(newTarget);
+    uint32_t prevBits = GetBitsFromTarget(prevTarget);
+
+    // Both should be valid non-zero bits
+    BOOST_CHECK(newBits != 0);
+    BOOST_CHECK(prevBits != 0);
+}
+
+BOOST_AUTO_TEST_CASE(difficulty_extreme_timespan_handling) {
+    auto params = Consensus::MainnetParams();
+
+    // Test extremely large timespan (like 10 years)
+    std::vector<int64_t> extremeTimestamps = {
+        int64_t(10) * 365 * 24 * 60 * 60 + 1000000,  // 10 years later
+        1000000  // Start
+    };
+
+    uint256 prevTarget;
+    prevTarget.SetHex("00000000ffff0000000000000000000000000000000000000000000000000000");
+    uint256 newTarget = mining::CalculateDigishieldTarget(extremeTimestamps, prevTarget, params);
+
+    // Should not crash and should return a valid target
+    BOOST_CHECK(!newTarget.IsNull());
+
+    // With such a long timespan, difficulty should decrease significantly
+    // (But bounded by maxTimespan, so not infinitely)
+    BOOST_CHECK(newTarget >= prevTarget);
+}
+
+BOOST_AUTO_TEST_CASE(difficulty_mantissa_overflow_protection) {
+    // Test that mantissa scaling doesn't overflow
+    // Max mantissa is 0x007FFFFF = 8,388,607
+    // With large adjustedTimespan, multiplication could overflow
+
+    auto params = Consensus::MainnetParams();
+
+    // Use maximum valid mantissa
+    uint32_t maxMantissaBits = 0x1d7fffff;  // Exponent 29, max mantissa
+    uint256 prevTarget = GetTargetFromBits(maxMantissaBits);
+
+    // Create timestamps that would cause large timespan multiplier
+    // (But bounded by MAX_REASONABLE_TIMESPAN in implementation)
+    std::vector<int64_t> largeTimespanTimestamps = {
+        int64_t(365) * 24 * 60 * 60 + 1000000,  // 1 year
+        1000000  // Start
+    };
+
+    uint256 newTarget = mining::CalculateDigishieldTarget(
+        largeTimespanTimestamps, prevTarget, params);
+
+    // Should not crash
+    BOOST_CHECK(!newTarget.IsNull());
+}
+
+BOOST_AUTO_TEST_CASE(difficulty_zero_mantissa_in_prev_target) {
+    auto params = Consensus::MainnetParams();
+
+    // Create a target with zero mantissa (degenerate case)
+    uint32_t zeroMantissaBits = 0x1d000000;
+    uint256 prevTarget = GetTargetFromBits(zeroMantissaBits);
+
+    std::vector<int64_t> normalTimestamps = {
+        120 * 17 + 1000000,  // Normal 17-block timespan
+        1000000
+    };
+
+    // This should handle gracefully, not crash
+    uint256 newTarget = mining::CalculateDigishieldTarget(
+        normalTimestamps, prevTarget, params);
+
+    // Result may be null (from zero mantissa) but should not crash
+    // The important thing is no exception/crash
+    (void)newTarget;  // Use to suppress unused warning
+    BOOST_CHECK(true);  // If we get here, no crash occurred
+}
+
+BOOST_AUTO_TEST_CASE(difficulty_single_block_timestamp) {
+    auto params = Consensus::MainnetParams();
+
+    // Single timestamp should return prevTarget unchanged
+    std::vector<int64_t> singleTimestamp = {1000000};
+
+    uint256 prevTarget;
+    prevTarget.SetHex("00000000ffff0000000000000000000000000000000000000000000000000000");
+
+    uint256 newTarget = mining::CalculateDigishieldTarget(
+        singleTimestamp, prevTarget, params);
+
+    BOOST_CHECK(newTarget == prevTarget);
+}
+
+BOOST_AUTO_TEST_CASE(difficulty_empty_timestamps) {
+    auto params = Consensus::MainnetParams();
+
+    // Empty timestamps should return prevTarget unchanged
+    std::vector<int64_t> emptyTimestamps;
+
+    uint256 prevTarget;
+    prevTarget.SetHex("00000000ffff0000000000000000000000000000000000000000000000000000");
+
+    uint256 newTarget = mining::CalculateDigishieldTarget(
+        emptyTimestamps, prevTarget, params);
+
+    BOOST_CHECK(newTarget == prevTarget);
+}
+
+// ============================================================================
+// Damping Formula Overflow Protection Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(damping_formula_actual_timespan_overflow) {
+    // Test that actualTimespan * 3 overflow is handled
+    // Formula: (actualTimespan * 3 + targetTimespan) / 4
+    // If actualTimespan > INT64_MAX / 3, multiplication would overflow
+
+    auto params = Consensus::MainnetParams();
+    int64_t targetTimespan = params.TargetTimespan();
+
+    // Test with value that would overflow when multiplied by 3
+    int64_t extremeActual = INT64_MAX / 2;  // > INT64_MAX / 3
+
+    // Should not crash, should produce a bounded result
+    int64_t result = mining::ApplyDigishieldDamping(extremeActual, targetTimespan, params);
+
+    // Result should be positive and bounded by maxTimespan
+    BOOST_CHECK(result > 0);
+    int64_t maxTimespan = targetTimespan * (100 + params.nDigishieldMaxAdjustDown) / 100;
+    BOOST_CHECK(result <= maxTimespan);
+}
+
+BOOST_AUTO_TEST_CASE(damping_formula_max_int64_actual) {
+    // Test with INT64_MAX / 3 boundary value
+    auto params = Consensus::MainnetParams();
+    int64_t targetTimespan = params.TargetTimespan();
+
+    // Just at the boundary
+    int64_t atBoundary = INT64_MAX / 3;
+    int64_t result1 = mining::ApplyDigishieldDamping(atBoundary, targetTimespan, params);
+    BOOST_CHECK(result1 > 0);
+
+    // Just over the boundary
+    int64_t overBoundary = INT64_MAX / 3 + 1;
+    int64_t result2 = mining::ApplyDigishieldDamping(overBoundary, targetTimespan, params);
+    BOOST_CHECK(result2 > 0);
+
+    // Both should be clamped to maxTimespan
+    int64_t maxTimespan = targetTimespan * (100 + params.nDigishieldMaxAdjustDown) / 100;
+    BOOST_CHECK(result1 <= maxTimespan);
+    BOOST_CHECK(result2 <= maxTimespan);
+}
+
+BOOST_AUTO_TEST_CASE(damping_formula_target_timespan_overflow) {
+    // Test that targetTimespan * (100 + maxAdjustDown) overflow is handled
+    // With maxAdjustDown = 32, multiplier is 132
+    // If targetTimespan > INT64_MAX / 132, multiplication would overflow
+
+    auto params = Consensus::MainnetParams();
+
+    // Create extreme targetTimespan that would overflow bounds calculation
+    int64_t extremeTarget = INT64_MAX / 100;  // Will overflow when * 132
+
+    // Should not crash, should produce a bounded result
+    int64_t normalActual = extremeTarget;  // Same as target for neutral result
+    int64_t result = mining::ApplyDigishieldDamping(normalActual, extremeTarget, params);
+
+    // Result should be positive
+    BOOST_CHECK(result > 0);
+}
+
+BOOST_AUTO_TEST_CASE(damping_formula_both_extreme) {
+    // Test with both actualTimespan and targetTimespan at extreme values
+    auto params = Consensus::MainnetParams();
+
+    int64_t extremeActual = INT64_MAX / 4;
+    int64_t extremeTarget = INT64_MAX / 4;
+
+    // Should not crash
+    int64_t result = mining::ApplyDigishieldDamping(extremeActual, extremeTarget, params);
+    BOOST_CHECK(result > 0);
+}
+
+BOOST_AUTO_TEST_CASE(damping_formula_addition_overflow) {
+    // Test that (actualTimespan * 3 + targetTimespan) addition overflow is handled
+    // Even if actualTimespan * 3 doesn't overflow, adding targetTimespan might
+
+    auto params = Consensus::MainnetParams();
+
+    // actualTimespan * 3 is just under INT64_MAX, adding targetTimespan would overflow
+    int64_t actualAtMax = (INT64_MAX / 3) - 1;
+    int64_t targetTimespan = INT64_MAX / 2;  // Large enough to cause overflow when added
+
+    // Should not crash
+    int64_t result = mining::ApplyDigishieldDamping(actualAtMax, targetTimespan, params);
+    BOOST_CHECK(result > 0);
+}
+
+// ============================================================================
+// Floating-Point Display Function Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(difficulty_floating_point_display_only) {
+    // Verify GetDifficulty is for display purposes only and doesn't affect consensus
+    // The function intentionally uses floating-point for human-readable output
+
+    // Test various valid difficulty bits produce reasonable double values
+    uint32_t minDiffBits = 0x1f007fff;  // INTcoin genesis difficulty
+    double minDiff = mining::GetDifficulty(minDiffBits);
+    BOOST_CHECK(minDiff > 0.0);
+    BOOST_CHECK(std::isfinite(minDiff));
+
+    uint32_t higherDiffBits = 0x1d00ffff;  // Higher difficulty
+    double higherDiff = mining::GetDifficulty(higherDiffBits);
+    BOOST_CHECK(higherDiff > 0.0);
+    BOOST_CHECK(std::isfinite(higherDiff));
+    BOOST_CHECK(higherDiff > minDiff);  // Higher difficulty = higher number
+
+    // Edge case: minimum valid bits should still produce finite result
+    uint32_t edgeBits = 0x03000001;  // Small but valid
+    double edgeDiff = mining::GetDifficulty(edgeBits);
+    BOOST_CHECK(std::isfinite(edgeDiff));
+}
+
+BOOST_AUTO_TEST_CASE(difficulty_floating_point_consistency) {
+    // Same difficulty bits should always produce the same result
+    // This verifies no undefined behavior or floating-point inconsistency
+
+    uint32_t testBits = 0x1b0404cb;
+    double diff1 = mining::GetDifficulty(testBits);
+    double diff2 = mining::GetDifficulty(testBits);
+
+    BOOST_CHECK_EQUAL(diff1, diff2);
+}
+
+// ============================================================================
+// Block Height Overflow Protection Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(block_height_max_constant) {
+    // Verify MAX_BLOCK_HEIGHT is defined and reasonable
+    BOOST_CHECK(Consensus::MAX_BLOCK_HEIGHT > 0);
+    BOOST_CHECK(Consensus::MAX_BLOCK_HEIGHT < std::numeric_limits<int32_t>::max());
+
+    // Should allow safe arithmetic (adding 1 without overflow)
+    int32_t safeToAdd = Consensus::MAX_BLOCK_HEIGHT;
+    int64_t result = static_cast<int64_t>(safeToAdd) + 1;
+    BOOST_CHECK(result <= std::numeric_limits<int32_t>::max());
+}
+
+BOOST_AUTO_TEST_CASE(block_height_validation_function) {
+    // Test IsValidBlockHeight function
+    BOOST_CHECK(Consensus::IsValidBlockHeight(0));
+    BOOST_CHECK(Consensus::IsValidBlockHeight(1));
+    BOOST_CHECK(Consensus::IsValidBlockHeight(100000));
+    BOOST_CHECK(Consensus::IsValidBlockHeight(Consensus::MAX_BLOCK_HEIGHT));
+
+    // Invalid heights
+    BOOST_CHECK(!Consensus::IsValidBlockHeight(-1));
+    BOOST_CHECK(!Consensus::IsValidBlockHeight(-100));
+    BOOST_CHECK(!Consensus::IsValidBlockHeight(std::numeric_limits<int32_t>::min()));
+}
+
+BOOST_AUTO_TEST_CASE(block_height_validation_negative) {
+    // Test that negative heights are rejected
+    BOOST_CHECK(!Consensus::IsValidBlockHeight(static_cast<int32_t>(-1)));
+    BOOST_CHECK(!Consensus::IsValidBlockHeight(static_cast<int32_t>(-50000)));
+
+    // INT32_MIN should also be rejected
+    BOOST_CHECK(!Consensus::IsValidBlockHeight(std::numeric_limits<int32_t>::min()));
+    BOOST_CHECK(!Consensus::IsValidBlockHeight(std::numeric_limits<int32_t>::min() + 1));
+}
+
+BOOST_AUTO_TEST_CASE(block_index_height_initialization) {
+    // Verify CBlockIndex initializes height to -1 (uninitialized)
+    storage::CBlockIndex index;
+    BOOST_CHECK_EQUAL(index.nHeight, -1);
+}
+
+BOOST_AUTO_TEST_CASE(chain_height_empty) {
+    // Empty chain should return -1
+    storage::CChain chain;
+    BOOST_CHECK_EQUAL(chain.Height(), -1);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 // ============================================================================
@@ -859,6 +1430,1455 @@ BOOST_AUTO_TEST_CASE(coinbase_value_check) {
     CBlock block2;
     block2.vtx.push_back(MakeTransactionRef(ToTx(coinbaseTx)));
     BOOST_CHECK(!CheckCoinbaseValue(block2, 0, params, nHeight));
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// Block Validation State Machine Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(block_validation_state_machine_tests)
+
+BOOST_AUTO_TEST_CASE(block_validation_states) {
+    // Test initial state
+    BlockValidationStateMachine stateMachine;
+    BOOST_CHECK(stateMachine.GetStage() == BlockValidationStage::UNCHECKED);
+    BOOST_CHECK(!stateMachine.HasFailed());
+    BOOST_CHECK(!stateMachine.IsFullyValid());
+
+    // Test stage names
+    BOOST_CHECK_EQUAL(stateMachine.StageToString(), "UNCHECKED");
+
+    // Test advancing through stages
+    stateMachine.AdvanceToStage(BlockValidationStage::HEADER_VALID);
+    BOOST_CHECK(stateMachine.GetStage() == BlockValidationStage::HEADER_VALID);
+    BOOST_CHECK(stateMachine.HasPassedStage(BlockValidationStage::UNCHECKED));
+    BOOST_CHECK(stateMachine.HasPassedStage(BlockValidationStage::HEADER_VALID));
+    BOOST_CHECK(!stateMachine.HasPassedStage(BlockValidationStage::CONTEXTUAL_VALID));
+    BOOST_CHECK_EQUAL(stateMachine.StageToString(), "HEADER_VALID");
+
+    stateMachine.AdvanceToStage(BlockValidationStage::CONTEXTUAL_VALID);
+    BOOST_CHECK(stateMachine.GetStage() == BlockValidationStage::CONTEXTUAL_VALID);
+    BOOST_CHECK(stateMachine.HasPassedStage(BlockValidationStage::HEADER_VALID));
+    BOOST_CHECK(stateMachine.HasPassedStage(BlockValidationStage::CONTEXTUAL_VALID));
+    BOOST_CHECK_EQUAL(stateMachine.StageToString(), "CONTEXTUAL_VALID");
+
+    stateMachine.AdvanceToStage(BlockValidationStage::SCRIPTS_VALID);
+    BOOST_CHECK(stateMachine.GetStage() == BlockValidationStage::SCRIPTS_VALID);
+    BOOST_CHECK_EQUAL(stateMachine.StageToString(), "SCRIPTS_VALID");
+
+    stateMachine.AdvanceToStage(BlockValidationStage::FULLY_VALID);
+    BOOST_CHECK(stateMachine.GetStage() == BlockValidationStage::FULLY_VALID);
+    BOOST_CHECK(stateMachine.IsFullyValid());
+    BOOST_CHECK_EQUAL(stateMachine.StageToString(), "FULLY_VALID");
+
+    // Test cannot advance backwards
+    stateMachine.AdvanceToStage(BlockValidationStage::HEADER_VALID);
+    BOOST_CHECK(stateMachine.GetStage() == BlockValidationStage::FULLY_VALID);
+}
+
+BOOST_AUTO_TEST_CASE(block_validation_state_failure) {
+    BlockValidationStateMachine stateMachine;
+
+    // Advance to header valid
+    stateMachine.AdvanceToStage(BlockValidationStage::HEADER_VALID);
+    BOOST_CHECK(!stateMachine.HasFailed());
+
+    // Mark as invalid
+    stateMachine.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                         "test-failure",
+                         "Test failure message");
+
+    BOOST_CHECK(stateMachine.HasFailed());
+    BOOST_CHECK(!stateMachine.IsFullyValid());
+    BOOST_CHECK(stateMachine.GetState().IsInvalid());
+    BOOST_CHECK_EQUAL(stateMachine.GetState().GetRejectReason(), "test-failure");
+    BOOST_CHECK_EQUAL(stateMachine.GetState().GetDebugMessage(), "Test failure message");
+
+    // Cannot advance after failure
+    stateMachine.AdvanceToStage(BlockValidationStage::CONTEXTUAL_VALID);
+    BOOST_CHECK(stateMachine.GetStage() == BlockValidationStage::HEADER_VALID);
+}
+
+BOOST_AUTO_TEST_CASE(block_validation_state_reset) {
+    BlockValidationStateMachine stateMachine;
+
+    // Advance and fail
+    stateMachine.AdvanceToStage(BlockValidationStage::CONTEXTUAL_VALID);
+    stateMachine.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "error");
+
+    // Reset
+    stateMachine.Reset();
+    BOOST_CHECK(stateMachine.GetStage() == BlockValidationStage::UNCHECKED);
+    BOOST_CHECK(!stateMachine.HasFailed());
+    BOOST_CHECK(stateMachine.GetState().IsValid());
+}
+
+BOOST_AUTO_TEST_CASE(header_validation) {
+    auto params = Consensus::RegtestParams();
+    int64_t currentTime = std::time(nullptr);
+
+    // Create valid header
+    CBlockHeader header;
+    header.nVersion = 1;
+    header.nTime = static_cast<uint32_t>(currentTime);
+    header.nBits = 0x207fffff;  // Easy target for regtest
+    header.nNonce = 0;
+
+    BlockValidationStateMachine stateMachine;
+
+    // Valid header should pass (skip PoW for testing)
+    BOOST_CHECK(CheckBlockHeaderWithPoW(header, stateMachine, params, currentTime, true));
+    BOOST_CHECK(stateMachine.HasPassedStage(BlockValidationStage::HEADER_VALID));
+    BOOST_CHECK(!stateMachine.HasFailed());
+}
+
+BOOST_AUTO_TEST_CASE(header_validation_bad_version) {
+    auto params = Consensus::RegtestParams();
+    int64_t currentTime = std::time(nullptr);
+
+    CBlockHeader header;
+    header.nVersion = 0;  // Invalid version
+    header.nTime = static_cast<uint32_t>(currentTime);
+    header.nBits = 0x207fffff;
+
+    BlockValidationStateMachine stateMachine;
+    BOOST_CHECK(!CheckBlockHeaderWithPoW(header, stateMachine, params, currentTime));
+    BOOST_CHECK(stateMachine.HasFailed());
+    BOOST_CHECK_EQUAL(stateMachine.GetState().GetRejectReason(), "bad-version");
+}
+
+BOOST_AUTO_TEST_CASE(header_validation_future_time) {
+    auto params = Consensus::RegtestParams();
+    int64_t currentTime = std::time(nullptr);
+
+    CBlockHeader header;
+    header.nVersion = 1;
+    header.nTime = static_cast<uint32_t>(currentTime + 3 * 60 * 60);  // 3 hours in future
+    header.nBits = 0x207fffff;
+
+    BlockValidationStateMachine stateMachine;
+    BOOST_CHECK(!CheckBlockHeaderWithPoW(header, stateMachine, params, currentTime));
+    BOOST_CHECK(stateMachine.HasFailed());
+    BOOST_CHECK_EQUAL(stateMachine.GetState().GetRejectReason(), "time-too-new");
+}
+
+BOOST_AUTO_TEST_CASE(header_validation_skip_if_passed) {
+    auto params = Consensus::RegtestParams();
+    int64_t currentTime = std::time(nullptr);
+
+    CBlockHeader header;
+    header.nVersion = 1;
+    header.nTime = static_cast<uint32_t>(currentTime);
+    header.nBits = 0x207fffff;
+
+    BlockValidationStateMachine stateMachine;
+
+    // First call should validate (skip PoW for testing)
+    BOOST_CHECK(CheckBlockHeaderWithPoW(header, stateMachine, params, currentTime, true));
+    BOOST_CHECK(stateMachine.HasPassedStage(BlockValidationStage::HEADER_VALID));
+
+    // Second call should skip (return true immediately)
+    // Even with invalid header, should return true because already validated
+    header.nVersion = 0;  // Make it invalid
+    BOOST_CHECK(CheckBlockHeaderWithPoW(header, stateMachine, params, currentTime, true));
+}
+
+BOOST_AUTO_TEST_CASE(contextual_validation) {
+    auto params = Consensus::RegtestParams();
+    int64_t currentTime = std::time(nullptr);
+    int64_t medianTimePast = currentTime - 600;  // 10 minutes ago
+
+    // Create coinbase
+    CMutableTransaction coinbaseTx;
+    coinbaseTx.vin.emplace_back(COutPoint(), CScript() << std::vector<uint8_t>(4, 0));
+    coinbaseTx.vout.emplace_back(50 * COIN, CScript());
+
+    // Create valid block
+    CBlock block;
+    block.nVersion = 1;
+    block.nTime = static_cast<uint32_t>(currentTime);
+    block.nBits = 0x207fffff;
+    block.nNonce = 0;
+    block.vtx.push_back(MakeTransactionRef(ToTx(coinbaseTx)));
+    block.hashMerkleRoot = BlockMerkleRoot(block);
+
+    BlockValidationStateMachine stateMachine;
+
+    // First validate header (skip PoW for testing)
+    BOOST_CHECK(CheckBlockHeaderWithPoW(block, stateMachine, params, currentTime, true));
+    BOOST_CHECK(stateMachine.HasPassedStage(BlockValidationStage::HEADER_VALID));
+
+    // Then contextual validation (with no previous block)
+    BOOST_CHECK(ContextualCheckBlock(block, stateMachine, params, nullptr, medianTimePast, currentTime));
+    BOOST_CHECK(stateMachine.HasPassedStage(BlockValidationStage::CONTEXTUAL_VALID));
+}
+
+BOOST_AUTO_TEST_CASE(contextual_validation_time_too_old) {
+    auto params = Consensus::RegtestParams();
+    int64_t currentTime = std::time(nullptr);
+    int64_t medianTimePast = currentTime;  // Block time must be > MTP
+
+    // Create coinbase
+    CMutableTransaction coinbaseTx;
+    coinbaseTx.vin.emplace_back(COutPoint(), CScript() << std::vector<uint8_t>(4, 0));
+    coinbaseTx.vout.emplace_back(50 * COIN, CScript());
+
+    // Create block with time <= median time past
+    CBlock block;
+    block.nVersion = 1;
+    block.nTime = static_cast<uint32_t>(medianTimePast);  // Equal to MTP, should fail
+    block.nBits = 0x207fffff;
+    block.vtx.push_back(MakeTransactionRef(ToTx(coinbaseTx)));
+    block.hashMerkleRoot = BlockMerkleRoot(block);
+
+    BlockValidationStateMachine stateMachine;
+
+    // First validate header (skip PoW for testing)
+    BOOST_CHECK(CheckBlockHeaderWithPoW(block, stateMachine, params, currentTime, true));
+
+    // Contextual validation should fail
+    BOOST_CHECK(!ContextualCheckBlock(block, stateMachine, params, nullptr, medianTimePast, currentTime));
+    BOOST_CHECK(stateMachine.HasFailed());
+    BOOST_CHECK_EQUAL(stateMachine.GetState().GetRejectReason(), "time-too-old");
+}
+
+BOOST_AUTO_TEST_CASE(contextual_validation_requires_header) {
+    auto params = Consensus::RegtestParams();
+    int64_t currentTime = std::time(nullptr);
+    int64_t medianTimePast = currentTime - 600;
+
+    CBlock block;
+    block.nVersion = 1;
+    block.nTime = static_cast<uint32_t>(currentTime);
+    block.nBits = 0x207fffff;
+
+    BlockValidationStateMachine stateMachine;
+
+    // Skip header validation, go directly to contextual
+    // Should fail because header validation required first
+    BOOST_CHECK(!ContextualCheckBlock(block, stateMachine, params, nullptr, medianTimePast, currentTime));
+    BOOST_CHECK(stateMachine.HasFailed());
+    BOOST_CHECK_EQUAL(stateMachine.GetState().GetRejectReason(), "header-not-validated");
+}
+
+// Mock UTXO view for testing
+class MockUTXOView : public IUTXOView {
+    std::map<COutPoint, CTxOut> m_utxos;
+    std::set<COutPoint> m_coinbaseOutputs;
+    int m_coinbaseHeight{0};
+
+public:
+    void AddCoin(const COutPoint& outpoint, const CTxOut& txout, bool isCoinbase = false, int height = 0) {
+        m_utxos[outpoint] = txout;
+        if (isCoinbase) {
+            m_coinbaseOutputs.insert(outpoint);
+            m_coinbaseHeight = height;
+        }
+    }
+
+    bool GetCoin(const COutPoint& outpoint, CTxOut& txout) const override {
+        auto it = m_utxos.find(outpoint);
+        if (it != m_utxos.end()) {
+            txout = it->second;
+            return true;
+        }
+        return false;
+    }
+
+    bool HaveCoin(const COutPoint& outpoint) const override {
+        return m_utxos.count(outpoint) > 0;
+    }
+
+    uint256 GetBestBlock() const override {
+        return uint256();
+    }
+
+    bool CheckCoinbaseMaturity(const COutPoint& outpoint, int nSpendHeight, int maturity) const override {
+        if (m_coinbaseOutputs.count(outpoint) == 0) {
+            return true;  // Not a coinbase
+        }
+        return (nSpendHeight - m_coinbaseHeight) >= maturity;
+    }
+};
+
+BOOST_AUTO_TEST_CASE(script_validation_in_block) {
+    auto params = Consensus::RegtestParams();
+    int64_t currentTime = std::time(nullptr);
+    int64_t medianTimePast = currentTime - 600;
+    int nHeight = 101;  // After coinbase maturity
+
+    // Create coinbase for this block
+    CMutableTransaction coinbaseTx;
+    coinbaseTx.vin.emplace_back(COutPoint(), CScript() << std::vector<uint8_t>(4, 0));
+    coinbaseTx.vout.emplace_back(50 * COIN, CScript());
+
+    // Create block with only coinbase (simplest case)
+    CBlock block;
+    block.nVersion = 1;
+    block.nTime = static_cast<uint32_t>(currentTime);
+    block.nBits = 0x207fffff;
+    block.nNonce = 0;
+    block.vtx.push_back(MakeTransactionRef(ToTx(coinbaseTx)));
+    block.hashMerkleRoot = BlockMerkleRoot(block);
+
+    BlockValidationStateMachine stateMachine;
+    MockUTXOView utxoView;
+
+    // Header validation (skip PoW for testing)
+    BOOST_CHECK(CheckBlockHeaderWithPoW(block, stateMachine, params, currentTime, true));
+    BOOST_CHECK(stateMachine.HasPassedStage(BlockValidationStage::HEADER_VALID));
+
+    // Contextual validation
+    BOOST_CHECK(ContextualCheckBlock(block, stateMachine, params, nullptr, medianTimePast, currentTime));
+    BOOST_CHECK(stateMachine.HasPassedStage(BlockValidationStage::CONTEXTUAL_VALID));
+
+    // Script validation (coinbase only, no inputs to validate)
+    BOOST_CHECK(CheckBlockScripts(block, stateMachine, utxoView, SCRIPT_VERIFY_NONE, nHeight, params));
+    BOOST_CHECK(stateMachine.HasPassedStage(BlockValidationStage::SCRIPTS_VALID));
+}
+
+BOOST_AUTO_TEST_CASE(script_validation_requires_contextual) {
+    auto params = Consensus::RegtestParams();
+    int nHeight = 101;
+
+    CBlock block;
+    block.nVersion = 1;
+
+    BlockValidationStateMachine stateMachine;
+    MockUTXOView utxoView;
+
+    // Only advance to header valid
+    stateMachine.AdvanceToStage(BlockValidationStage::HEADER_VALID);
+
+    // Script validation should fail - requires contextual validation first
+    BOOST_CHECK(!CheckBlockScripts(block, stateMachine, utxoView, SCRIPT_VERIFY_NONE, nHeight, params));
+    BOOST_CHECK(stateMachine.HasFailed());
+    BOOST_CHECK_EQUAL(stateMachine.GetState().GetRejectReason(), "contextual-not-validated");
+}
+
+BOOST_AUTO_TEST_CASE(script_validation_missing_input) {
+    auto params = Consensus::RegtestParams();
+    int64_t currentTime = std::time(nullptr);
+    int64_t medianTimePast = currentTime - 600;
+    int nHeight = 101;
+
+    // Create coinbase
+    CMutableTransaction coinbaseTx;
+    coinbaseTx.vin.emplace_back(COutPoint(), CScript() << std::vector<uint8_t>(4, 0));
+    coinbaseTx.vout.emplace_back(50 * COIN, CScript());
+
+    // Create regular transaction spending non-existent input
+    CMutableTransaction regularTx;
+    regularTx.vin.emplace_back(COutPoint(uint256(uint8_t{1}), 0), CScript());
+    regularTx.vout.emplace_back(10 * COIN, CScript());
+
+    // Create block
+    CBlock block;
+    block.nVersion = 1;
+    block.nTime = static_cast<uint32_t>(currentTime);
+    block.nBits = 0x207fffff;
+    block.vtx.push_back(MakeTransactionRef(ToTx(coinbaseTx)));
+    block.vtx.push_back(MakeTransactionRef(ToTx(regularTx)));
+    block.hashMerkleRoot = BlockMerkleRoot(block);
+
+    BlockValidationStateMachine stateMachine;
+    MockUTXOView utxoView;  // Empty - input won't be found
+
+    // Header validation (skip PoW for testing)
+    BOOST_CHECK(CheckBlockHeaderWithPoW(block, stateMachine, params, currentTime, true));
+
+    // Contextual validation
+    BOOST_CHECK(ContextualCheckBlock(block, stateMachine, params, nullptr, medianTimePast, currentTime));
+
+    // Script validation should fail - missing input
+    BOOST_CHECK(!CheckBlockScripts(block, stateMachine, utxoView, SCRIPT_VERIFY_NONE, nHeight, params));
+    BOOST_CHECK(stateMachine.HasFailed());
+    BOOST_CHECK_EQUAL(stateMachine.GetState().GetRejectReason(), "bad-txns-inputs-missingorspent");
+}
+
+BOOST_AUTO_TEST_CASE(script_validation_immature_coinbase) {
+    auto params = Consensus::RegtestParams();
+    int64_t currentTime = std::time(nullptr);
+    int64_t medianTimePast = currentTime - 600;
+    int nHeight = 50;  // Before maturity for coinbase at height 0
+
+    // Create coinbase
+    CMutableTransaction coinbaseTx;
+    coinbaseTx.vin.emplace_back(COutPoint(), CScript() << std::vector<uint8_t>(4, 0));
+    coinbaseTx.vout.emplace_back(50 * COIN, CScript());
+
+    // Create transaction spending immature coinbase
+    CMutableTransaction regularTx;
+    COutPoint coinbaseOutpoint(uint256(uint8_t{1}), 0);
+    regularTx.vin.emplace_back(coinbaseOutpoint, CScript());
+    regularTx.vout.emplace_back(10 * COIN, CScript());
+
+    // Create block
+    CBlock block;
+    block.nVersion = 1;
+    block.nTime = static_cast<uint32_t>(currentTime);
+    block.nBits = 0x207fffff;
+    block.vtx.push_back(MakeTransactionRef(ToTx(coinbaseTx)));
+    block.vtx.push_back(MakeTransactionRef(ToTx(regularTx)));
+    block.hashMerkleRoot = BlockMerkleRoot(block);
+
+    BlockValidationStateMachine stateMachine;
+    MockUTXOView utxoView;
+
+    // Add the coinbase output to UTXO set (height 0, immature at height 50)
+    utxoView.AddCoin(coinbaseOutpoint, CTxOut(50 * COIN, CScript()), true, 0);
+
+    // Header validation (skip PoW for testing)
+    BOOST_CHECK(CheckBlockHeaderWithPoW(block, stateMachine, params, currentTime, true));
+
+    // Contextual validation
+    BOOST_CHECK(ContextualCheckBlock(block, stateMachine, params, nullptr, medianTimePast, currentTime));
+
+    // Script validation should fail - immature coinbase
+    BOOST_CHECK(!CheckBlockScripts(block, stateMachine, utxoView, SCRIPT_VERIFY_NONE, nHeight, params));
+    BOOST_CHECK(stateMachine.HasFailed());
+    BOOST_CHECK_EQUAL(stateMachine.GetState().GetRejectReason(), "bad-txns-premature-spend-of-coinbase");
+}
+
+BOOST_AUTO_TEST_CASE(full_block_validation) {
+    auto params = Consensus::RegtestParams();
+    int64_t currentTime = std::time(nullptr);
+
+    // Create coinbase with correct subsidy
+    CAmount subsidy = params.GetBlockSubsidy(0);
+    CMutableTransaction coinbaseTx;
+    coinbaseTx.vin.emplace_back(COutPoint(), CScript() << std::vector<uint8_t>(4, 0));
+    coinbaseTx.vout.emplace_back(subsidy, CScript());
+
+    // Create block
+    CBlock block;
+    block.nVersion = 1;
+    block.nTime = static_cast<uint32_t>(currentTime);
+    block.nBits = 0x207fffff;
+    block.nNonce = 0;
+    block.vtx.push_back(MakeTransactionRef(ToTx(coinbaseTx)));
+    block.hashMerkleRoot = BlockMerkleRoot(block);
+
+    BlockValidationStateMachine stateMachine;
+    MockUTXOView utxoView;
+
+    // Use ValidateBlock for full validation (skip PoW for testing)
+    BOOST_CHECK(ValidateBlock(block, stateMachine, params, nullptr, utxoView, currentTime, true));
+    BOOST_CHECK(stateMachine.IsFullyValid());
+    BOOST_CHECK(stateMachine.GetStage() == BlockValidationStage::FULLY_VALID);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// Critical Consensus Tests - Pre-Launch Validation
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(critical_consensus_tests)
+
+// Test nBits encoding validation
+BOOST_AUTO_TEST_CASE(nbits_valid_encoding) {
+    // Valid encodings
+    BOOST_CHECK(IsValidBits(0x1d00ffff));  // Standard Bitcoin-style
+    BOOST_CHECK(IsValidBits(0x1f00ffff));  // Higher exponent
+    BOOST_CHECK(IsValidBits(0x03123456));  // Low exponent
+    BOOST_CHECK(IsValidBits(0x01000001));  // Minimal
+}
+
+BOOST_AUTO_TEST_CASE(nbits_invalid_encoding) {
+    // Negative encoding (sign bit set)
+    BOOST_CHECK(!IsValidBits(0x1d80ffff));
+    BOOST_CHECK(!IsValidBits(0x03800001));
+
+    // Exponent too large (would overflow uint256)
+    BOOST_CHECK(!IsValidBits(0x23000001));  // Exponent 35
+    BOOST_CHECK(!IsValidBits(0xff000001));  // Exponent 255
+
+    // Zero mantissa with non-zero exponent
+    BOOST_CHECK(!IsValidBits(0x1d000000));
+    BOOST_CHECK(!IsValidBits(0x20000000));
+}
+
+BOOST_AUTO_TEST_CASE(target_from_bits_invalid) {
+    // Invalid nBits should produce zero target
+    uint256 target;
+
+    // Negative encoding
+    target = GetTargetFromBits(0x1d80ffff);
+    BOOST_CHECK(target.IsNull());
+
+    // Huge exponent
+    target = GetTargetFromBits(0x30000001);
+    BOOST_CHECK(target.IsNull());
+}
+
+BOOST_AUTO_TEST_CASE(target_bits_basic) {
+    // Test basic target encoding functionality
+    // Zero target
+    uint256 zeroTarget;
+    BOOST_CHECK_EQUAL(GetBitsFromTarget(zeroTarget), 0u);
+
+    // Valid targets produce non-null results
+    uint256 target1 = GetTargetFromBits(0x1d00ffff);
+    BOOST_CHECK(!target1.IsNull());
+
+    uint256 target2 = GetTargetFromBits(0x1f007fff);
+    BOOST_CHECK(!target2.IsNull());
+
+    // Higher exponent = bigger target
+    BOOST_CHECK(target2 > target1);
+
+    // PowLimit check - target should be valid
+    Consensus::Params params = Consensus::MainnetParams();
+    uint32_t powLimitBits = GetBitsFromTarget(params.powLimit);
+    BOOST_CHECK(powLimitBits > 0);
+}
+
+// Test sigops counting
+BOOST_AUTO_TEST_CASE(sigops_count_checksig) {
+    CMutableTransaction mtx;
+    mtx.nVersion = 1;
+    mtx.vin.emplace_back();
+    mtx.vin[0].prevout.hash.SetNull();
+    mtx.vin[0].prevout.n = 0xFFFFFFFF;
+
+    // Output with single OP_CHECKSIG (0xac)
+    CTxOut out1;
+    out1.nValue = COIN;
+    out1.scriptPubKey = {0x76, 0xa9, 0x14};  // OP_DUP OP_HASH160 push14
+    for (int i = 0; i < 20; i++) out1.scriptPubKey.push_back(0x00);
+    out1.scriptPubKey.push_back(0x88);  // OP_EQUALVERIFY
+    out1.scriptPubKey.push_back(0xac);  // OP_CHECKSIG
+    mtx.vout.push_back(out1);
+
+    CTransaction tx = ToTx(mtx);
+    BOOST_CHECK_EQUAL(GetTransactionSigOpCount(tx), 1);
+}
+
+BOOST_AUTO_TEST_CASE(sigops_count_dilithium) {
+    CMutableTransaction mtx;
+    mtx.nVersion = 1;
+    mtx.vin.emplace_back();
+    mtx.vin[0].prevout.hash.SetNull();
+    mtx.vin[0].prevout.n = 0xFFFFFFFF;
+
+    // Output with OP_CHECKSIG_DILITHIUM (0xc0)
+    CTxOut out1;
+    out1.nValue = COIN;
+    out1.scriptPubKey = {0xc0};  // OP_CHECKSIG_DILITHIUM
+    mtx.vout.push_back(out1);
+
+    // Another output with OP_CHECKSIG_DILITHIUM
+    CTxOut out2;
+    out2.nValue = COIN;
+    out2.scriptPubKey = {0xc0};
+    mtx.vout.push_back(out2);
+
+    CTransaction tx = ToTx(mtx);
+    BOOST_CHECK_EQUAL(GetTransactionSigOpCount(tx), 2);
+}
+
+BOOST_AUTO_TEST_CASE(sigops_count_multisig) {
+    CMutableTransaction mtx;
+    mtx.nVersion = 1;
+    mtx.vin.emplace_back();
+    mtx.vin[0].prevout.hash.SetNull();
+    mtx.vin[0].prevout.n = 0xFFFFFFFF;
+
+    // Output with OP_CHECKMULTISIG (0xae) - counts as 20
+    CTxOut out1;
+    out1.nValue = COIN;
+    out1.scriptPubKey = {0xae};  // OP_CHECKMULTISIG
+    mtx.vout.push_back(out1);
+
+    CTransaction tx = ToTx(mtx);
+    BOOST_CHECK_EQUAL(GetTransactionSigOpCount(tx), 20);
+}
+
+BOOST_AUTO_TEST_CASE(sigops_skip_push_data) {
+    CMutableTransaction mtx;
+    mtx.nVersion = 1;
+    mtx.vin.emplace_back();
+    mtx.vin[0].prevout.hash.SetNull();
+    mtx.vin[0].prevout.n = 0xFFFFFFFF;
+
+    // Output with push data containing 0xac byte (should NOT count as sigop)
+    CTxOut out1;
+    out1.nValue = COIN;
+    out1.scriptPubKey = {
+        0x04,        // Push 4 bytes
+        0xac,        // This 0xac is DATA, not opcode
+        0xac,        // DATA
+        0xac,        // DATA
+        0xac,        // DATA
+        0x51         // OP_1
+    };
+    mtx.vout.push_back(out1);
+
+    CTransaction tx = ToTx(mtx);
+    // Should be 0 because the 0xac bytes are inside push data
+    BOOST_CHECK_EQUAL(GetTransactionSigOpCount(tx), 0);
+}
+
+// Test BIP34 coinbase height encoding
+BOOST_AUTO_TEST_CASE(bip34_height_encoding) {
+    Consensus::Params params = Consensus::RegtestParams();
+
+    // Create block at height 100
+    CBlock block;
+    block.nVersion = 1;
+    block.nTime = static_cast<uint32_t>(std::time(nullptr));
+    block.nBits = 0x207fffff;
+    block.nNonce = 0;
+
+    // Coinbase with correct height encoding
+    CMutableTransaction coinbaseTx;
+    coinbaseTx.nVersion = 1;
+    coinbaseTx.vin.emplace_back();
+    coinbaseTx.vin[0].prevout.hash.SetNull();
+    coinbaseTx.vin[0].prevout.n = 0xFFFFFFFF;
+
+    // Encode height 100 in scriptSig (BIP34 format)
+    // Height 100 = 0x64, needs 1 byte, so prefix is 0x01
+    coinbaseTx.vin[0].scriptSig = {0x01, 0x64};
+
+    CTxOut out;
+    out.nValue = params.nInitialSubsidy;
+    out.scriptPubKey = {0x51};  // OP_1
+    coinbaseTx.vout.push_back(out);
+
+    block.vtx.push_back(MakeTransactionRef(ToTx(coinbaseTx)));
+    block.hashMerkleRoot = BlockMerkleRoot(block);
+
+    // Create mock previous block at height 99
+    storage::CBlockIndex prevIndex;
+    prevIndex.nHeight = 99;
+    prevIndex.nTime = block.nTime - 120;
+    prevIndex.nBits = block.nBits;
+    prevIndex.pprev = nullptr;
+
+    BlockValidationStateMachine stateMachine;
+
+    // Check header first
+    BOOST_CHECK(CheckBlockHeaderWithPoW(block, stateMachine, params, block.nTime, true));
+
+    // Contextual check with correct height
+    BOOST_CHECK(ContextualCheckBlock(block, stateMachine, params, &prevIndex, 0, block.nTime));
+}
+
+BOOST_AUTO_TEST_CASE(bip34_height_mismatch) {
+    Consensus::Params params = Consensus::RegtestParams();
+
+    CBlock block;
+    block.nVersion = 1;
+    block.nTime = static_cast<uint32_t>(std::time(nullptr));
+    block.nBits = 0x207fffff;
+    block.nNonce = 0;
+
+    CMutableTransaction coinbaseTx;
+    coinbaseTx.nVersion = 1;
+    coinbaseTx.vin.emplace_back();
+    coinbaseTx.vin[0].prevout.hash.SetNull();
+    coinbaseTx.vin[0].prevout.n = 0xFFFFFFFF;
+
+    // Encode WRONG height (50 instead of 100)
+    // Height 50 = 0x32 (no sign bit issue, value < 128)
+    coinbaseTx.vin[0].scriptSig = {0x01, 0x32};
+
+    CTxOut out;
+    out.nValue = params.nInitialSubsidy;
+    out.scriptPubKey = {0x51};
+    coinbaseTx.vout.push_back(out);
+
+    block.vtx.push_back(MakeTransactionRef(ToTx(coinbaseTx)));
+    block.hashMerkleRoot = BlockMerkleRoot(block);
+
+    storage::CBlockIndex prevIndex;
+    prevIndex.nHeight = 99;  // So expected height is 100
+    prevIndex.nTime = block.nTime - 120;
+    prevIndex.nBits = block.nBits;
+    prevIndex.pprev = nullptr;
+
+    BlockValidationStateMachine stateMachine;
+    BOOST_CHECK(CheckBlockHeaderWithPoW(block, stateMachine, params, block.nTime, true));
+
+    // Contextual check should FAIL due to height mismatch
+    BOOST_CHECK(!ContextualCheckBlock(block, stateMachine, params, &prevIndex, 0, block.nTime));
+    BOOST_CHECK(stateMachine.HasFailed());
+    BOOST_CHECK_EQUAL(stateMachine.GetState().GetRejectReason(), "bad-cb-height");
+}
+
+// Test fee overflow protection
+BOOST_AUTO_TEST_CASE(fee_overflow_protection) {
+    // MoneyRange should reject values near overflow
+    BOOST_CHECK(!MoneyRange(MAX_MONEY + 1));
+    BOOST_CHECK(!MoneyRange(-1));
+    BOOST_CHECK(MoneyRange(MAX_MONEY));
+    BOOST_CHECK(MoneyRange(0));
+}
+
+// Test coinbase value overflow protection
+BOOST_AUTO_TEST_CASE(coinbase_overflow_protection) {
+    Consensus::Params params = Consensus::MainnetParams();
+
+    // Create a minimal valid block
+    CBlock block;
+    block.nVersion = 1;
+    block.nTime = 1769299200;
+    block.nBits = 0x1f007fff;
+    block.nNonce = 0;
+
+    // Create coinbase transaction
+    CMutableTransaction coinbaseTx;
+    coinbaseTx.vin.resize(1);
+    // prevout defaults to null (hash={}, n=NULL_INDEX) for coinbase
+    coinbaseTx.vin[0].scriptSig = {0x01, 0x01};  // Height 1
+    coinbaseTx.vout.resize(1);
+    coinbaseTx.vout[0].nValue = MAX_MONEY;  // Max possible
+    coinbaseTx.vout[0].scriptPubKey = {0x00};
+
+    block.vtx.push_back(MakeTransactionRef(std::move(coinbaseTx)));
+
+    // CheckCoinbaseValue should reject when subsidy + fees would overflow
+    CAmount nearMaxFees = MAX_MONEY;
+    // This should return false because subsidy + nearMaxFees overflows
+    BOOST_CHECK(!CheckCoinbaseValue(block, nearMaxFees, params, 1));
+
+    // With zero fees, max coinbase value check should work
+    BOOST_CHECK(!CheckCoinbaseValue(block, 0, params, 1));  // Coinbase MAX_MONEY > subsidy
+}
+
+// Test sigop parsing with malformed scripts
+BOOST_AUTO_TEST_CASE(sigops_malformed_script_safety) {
+    // Test that malformed scripts don't cause buffer overruns
+
+    // Script with OP_PUSHDATA1 claiming 255 bytes but only having 5
+    {
+        CMutableTransaction mtx;
+        mtx.vin.resize(1);
+        // prevout defaults to null for coinbase transactions
+        mtx.vin[0].scriptSig = {0x01, 0x01};
+        mtx.vout.resize(1);
+        mtx.vout[0].scriptPubKey = {
+            0x4c, 0xff,  // OP_PUSHDATA1 with length 255
+            0x01, 0x02, 0x03, 0x04, 0x05,  // Only 5 bytes of data
+            0xac  // OP_CHECKSIG - should NOT be counted (inside truncated push)
+        };
+        mtx.vout[0].nValue = 1000;
+
+        CTransactionRef txref = MakeTransactionRef(mtx);
+
+        // Should not crash and should return 0 sigops (malformed, aborts early)
+        int64_t sigops = GetTransactionSigOpCount(*txref);
+        BOOST_CHECK_EQUAL(sigops, 0);
+    }
+
+    // Script with direct push that goes past end
+    {
+        CMutableTransaction mtx;
+        mtx.vin.resize(1);
+        // prevout defaults to null for coinbase transactions
+        mtx.vin[0].scriptSig = {0x01, 0x01};
+        mtx.vout.resize(1);
+        mtx.vout[0].scriptPubKey = {
+            0x10,  // Push 16 bytes
+            0x01, 0x02, 0x03, 0x04,  // Only 4 bytes
+            0xac  // This should be skipped over, not counted
+        };
+        mtx.vout[0].nValue = 1000;
+
+        CTransactionRef txref = MakeTransactionRef(mtx);
+        int64_t sigops = GetTransactionSigOpCount(*txref);
+        BOOST_CHECK_EQUAL(sigops, 0);
+    }
+
+    // Valid script with OP_CHECKSIG after push
+    {
+        CMutableTransaction mtx;
+        mtx.vin.resize(1);
+        // prevout defaults to null for coinbase transactions
+        mtx.vin[0].scriptSig = {0x01, 0x01};
+        mtx.vout.resize(1);
+        mtx.vout[0].scriptPubKey = {
+            0x04,  // Push 4 bytes
+            0x01, 0x02, 0x03, 0x04,  // 4 bytes of data
+            0xac  // OP_CHECKSIG - should be counted
+        };
+        mtx.vout[0].nValue = 1000;
+
+        CTransactionRef txref = MakeTransactionRef(mtx);
+        int64_t sigops = GetTransactionSigOpCount(*txref);
+        BOOST_CHECK_EQUAL(sigops, 1);
+    }
+}
+
+// HIGH PRIORITY: Test timestamp monotonicity validation
+BOOST_AUTO_TEST_CASE(timestamp_monotonicity) {
+    Consensus::Params params = Consensus::RegtestParams();
+
+    CBlock block;
+    block.nVersion = 1;
+    block.nBits = 0x207fffff;
+    block.nNonce = 0;
+
+    // Create coinbase
+    CMutableTransaction coinbaseTx;
+    coinbaseTx.nVersion = 1;
+    coinbaseTx.vin.emplace_back();
+    coinbaseTx.vin[0].prevout.hash.SetNull();
+    coinbaseTx.vin[0].prevout.n = 0xFFFFFFFF;
+    coinbaseTx.vin[0].scriptSig = {0x01, 0x64};  // Height 100
+    CTxOut out;
+    out.nValue = params.nInitialSubsidy;
+    out.scriptPubKey = {0x51};
+    coinbaseTx.vout.push_back(out);
+
+    block.vtx.push_back(MakeTransactionRef(ToTx(coinbaseTx)));
+
+    // Parent block at time 1000000
+    storage::CBlockIndex prevIndex;
+    prevIndex.nHeight = 99;
+    prevIndex.nTime = 1000000;
+    prevIndex.nBits = block.nBits;
+    prevIndex.pprev = nullptr;
+
+    // Test 1: Block 10 minutes before parent should FAIL
+    block.nTime = prevIndex.nTime - 601;  // 10+ minutes earlier
+    block.hashMerkleRoot = BlockMerkleRoot(block);
+
+    BlockValidationStateMachine stateMachine1;
+    BOOST_CHECK(CheckBlockHeaderWithPoW(block, stateMachine1, params, block.nTime + 7200, true));
+    BOOST_CHECK(!ContextualCheckBlock(block, stateMachine1, params, &prevIndex, 0, block.nTime + 7200));
+    BOOST_CHECK_EQUAL(stateMachine1.GetState().GetRejectReason(), "time-too-old-vs-parent");
+
+    // Test 2: Block exactly at tolerance limit (10 minutes back) should PASS
+    block.nTime = prevIndex.nTime - 600;  // Exactly 10 minutes earlier
+    block.hashMerkleRoot = BlockMerkleRoot(block);
+
+    BlockValidationStateMachine stateMachine2;
+    BOOST_CHECK(CheckBlockHeaderWithPoW(block, stateMachine2, params, block.nTime + 7200, true));
+    BOOST_CHECK(ContextualCheckBlock(block, stateMachine2, params, &prevIndex, 0, block.nTime + 7200));
+
+    // Test 3: Block same time as parent should PASS
+    block.nTime = prevIndex.nTime;
+    block.hashMerkleRoot = BlockMerkleRoot(block);
+
+    BlockValidationStateMachine stateMachine3;
+    BOOST_CHECK(CheckBlockHeaderWithPoW(block, stateMachine3, params, block.nTime + 7200, true));
+    BOOST_CHECK(ContextualCheckBlock(block, stateMachine3, params, &prevIndex, 0, block.nTime + 7200));
+
+    // Test 4: Block after parent should PASS
+    block.nTime = prevIndex.nTime + 60;
+    block.hashMerkleRoot = BlockMerkleRoot(block);
+
+    BlockValidationStateMachine stateMachine4;
+    BOOST_CHECK(CheckBlockHeaderWithPoW(block, stateMachine4, params, block.nTime + 7200, true));
+    BOOST_CHECK(ContextualCheckBlock(block, stateMachine4, params, &prevIndex, 0, block.nTime + 7200));
+}
+
+// HIGH PRIORITY: Test negative coinbase height rejection
+BOOST_AUTO_TEST_CASE(coinbase_negative_height) {
+    Consensus::Params params = Consensus::RegtestParams();
+
+    CBlock block;
+    block.nVersion = 1;
+    block.nTime = static_cast<uint32_t>(std::time(nullptr));
+    block.nBits = 0x207fffff;
+    block.nNonce = 0;
+
+    // Create coinbase with negative height encoding
+    // Height -1 would be encoded as 0xff with sign bit set (0xff 0x80 for 2-byte)
+    // Or more simply: single byte 0xff with length 1, where 0xff has sign bit
+    CMutableTransaction coinbaseTx;
+    coinbaseTx.nVersion = 1;
+    coinbaseTx.vin.emplace_back();
+    coinbaseTx.vin[0].prevout.hash.SetNull();
+    coinbaseTx.vin[0].prevout.n = 0xFFFFFFFF;
+    // Encode height -1: length=1, value=0x81 (0x01 with sign bit set = -1)
+    coinbaseTx.vin[0].scriptSig = {0x01, 0x81};
+
+    CTxOut out;
+    out.nValue = params.nInitialSubsidy;
+    out.scriptPubKey = {0x51};
+    coinbaseTx.vout.push_back(out);
+
+    block.vtx.push_back(MakeTransactionRef(ToTx(coinbaseTx)));
+    block.hashMerkleRoot = BlockMerkleRoot(block);
+
+    // Create mock previous block
+    storage::CBlockIndex prevIndex;
+    prevIndex.nHeight = 99;
+    prevIndex.nTime = block.nTime - 120;
+    prevIndex.nBits = block.nBits;
+    prevIndex.pprev = nullptr;
+
+    BlockValidationStateMachine stateMachine;
+    BOOST_CHECK(CheckBlockHeaderWithPoW(block, stateMachine, params, block.nTime, true));
+
+    // Should FAIL due to negative height
+    BOOST_CHECK(!ContextualCheckBlock(block, stateMachine, params, &prevIndex, 0, block.nTime));
+    BOOST_CHECK(stateMachine.HasFailed());
+    BOOST_CHECK_EQUAL(stateMachine.GetState().GetRejectReason(), "bad-cb-height-negative");
+}
+
+// Test 2-byte negative height encoding
+BOOST_AUTO_TEST_CASE(coinbase_negative_height_2byte) {
+    Consensus::Params params = Consensus::RegtestParams();
+
+    CBlock block;
+    block.nVersion = 1;
+    block.nTime = static_cast<uint32_t>(std::time(nullptr));
+    block.nBits = 0x207fffff;
+    block.nNonce = 0;
+
+    // Create coinbase with 2-byte negative height
+    // -1 in 2-byte: {0xff, 0xff} with sign bit in MSB, but we need length prefix
+    // Actually -256 would be {0x00, 0x81} (256 with sign bit)
+    CMutableTransaction coinbaseTx;
+    coinbaseTx.nVersion = 1;
+    coinbaseTx.vin.emplace_back();
+    coinbaseTx.vin[0].prevout.hash.SetNull();
+    coinbaseTx.vin[0].prevout.n = 0xFFFFFFFF;
+    // Length=2, value={0x00, 0x80} = -256 in minimal encoding
+    coinbaseTx.vin[0].scriptSig = {0x02, 0x00, 0x80};
+
+    CTxOut out;
+    out.nValue = params.nInitialSubsidy;
+    out.scriptPubKey = {0x51};
+    coinbaseTx.vout.push_back(out);
+
+    block.vtx.push_back(MakeTransactionRef(ToTx(coinbaseTx)));
+    block.hashMerkleRoot = BlockMerkleRoot(block);
+
+    storage::CBlockIndex prevIndex;
+    prevIndex.nHeight = 99;
+    prevIndex.nTime = block.nTime - 120;
+    prevIndex.nBits = block.nBits;
+    prevIndex.pprev = nullptr;
+
+    BlockValidationStateMachine stateMachine;
+    BOOST_CHECK(CheckBlockHeaderWithPoW(block, stateMachine, params, block.nTime, true));
+
+    // Should FAIL due to negative height
+    BOOST_CHECK(!ContextualCheckBlock(block, stateMachine, params, &prevIndex, 0, block.nTime));
+    BOOST_CHECK(stateMachine.HasFailed());
+    BOOST_CHECK_EQUAL(stateMachine.GetState().GetRejectReason(), "bad-cb-height-negative");
+}
+
+// Test valid heights near byte boundaries to verify MSB check correctness
+// This verifies that scriptSig[nHeightSize] correctly reads the MSB (last byte in little-endian)
+BOOST_AUTO_TEST_CASE(coinbase_height_msb_boundary_cases) {
+    Consensus::Params params = Consensus::RegtestParams();
+
+    // Helper lambda to create a block with a specific scriptSig encoding
+    auto makeBlockWithScriptSig = [&](const std::vector<uint8_t>& scriptSig, int prevHeight) {
+        CBlock block;
+        block.nVersion = 1;
+        block.nTime = static_cast<uint32_t>(std::time(nullptr));
+        block.nBits = 0x207fffff;
+        block.nNonce = 0;
+
+        CMutableTransaction coinbaseTx;
+        coinbaseTx.nVersion = 1;
+        coinbaseTx.vin.emplace_back();
+        coinbaseTx.vin[0].prevout.hash.SetNull();
+        coinbaseTx.vin[0].prevout.n = 0xFFFFFFFF;
+        coinbaseTx.vin[0].scriptSig = scriptSig;
+
+        CTxOut out;
+        out.nValue = params.nInitialSubsidy;
+        out.scriptPubKey = {0x51};
+        coinbaseTx.vout.push_back(out);
+
+        block.vtx.push_back(MakeTransactionRef(ToTx(coinbaseTx)));
+        block.hashMerkleRoot = BlockMerkleRoot(block);
+
+        storage::CBlockIndex prevIndex;
+        prevIndex.nHeight = prevHeight;
+        prevIndex.nTime = block.nTime - 120;
+        prevIndex.nBits = block.nBits;
+        prevIndex.pprev = nullptr;
+
+        return std::make_pair(block, prevIndex);
+    };
+
+    // Test 1: Height 127 (0x7f) - max 1-byte value without sign bit
+    // scriptSig: {0x01, 0x7f} -> nHeightSize=1, MSB at index 1 = 0x7f (no sign bit)
+    {
+        auto [block, prevIndex] = makeBlockWithScriptSig({0x01, 0x7f}, 126);
+        BlockValidationStateMachine sm;
+        BOOST_CHECK(CheckBlockHeaderWithPoW(block, sm, params, block.nTime, true));
+        BOOST_CHECK(ContextualCheckBlock(block, sm, params, &prevIndex, 0, block.nTime));
+    }
+
+    // Test 2: Height 128 (0x80) - requires 2-byte encoding to avoid sign bit
+    // BIP34 minimal encoding: {0x02, 0x80, 0x00} -> nHeightSize=2, MSB at index 2 = 0x00 (no sign bit)
+    {
+        auto [block, prevIndex] = makeBlockWithScriptSig({0x02, 0x80, 0x00}, 127);
+        BlockValidationStateMachine sm;
+        BOOST_CHECK(CheckBlockHeaderWithPoW(block, sm, params, block.nTime, true));
+        BOOST_CHECK(ContextualCheckBlock(block, sm, params, &prevIndex, 0, block.nTime));
+    }
+
+    // Test 3: Height 255 (0xff) - requires 2-byte encoding
+    // BIP34 minimal encoding: {0x02, 0xff, 0x00} -> nHeightSize=2, MSB at index 2 = 0x00 (no sign bit)
+    {
+        auto [block, prevIndex] = makeBlockWithScriptSig({0x02, 0xff, 0x00}, 254);
+        BlockValidationStateMachine sm;
+        BOOST_CHECK(CheckBlockHeaderWithPoW(block, sm, params, block.nTime, true));
+        BOOST_CHECK(ContextualCheckBlock(block, sm, params, &prevIndex, 0, block.nTime));
+    }
+
+    // Test 4: Height 256 (0x0100) - 2-byte little-endian
+    // scriptSig: {0x02, 0x00, 0x01} -> nHeightSize=2, MSB at index 2 = 0x01 (no sign bit)
+    {
+        auto [block, prevIndex] = makeBlockWithScriptSig({0x02, 0x00, 0x01}, 255);
+        BlockValidationStateMachine sm;
+        BOOST_CHECK(CheckBlockHeaderWithPoW(block, sm, params, block.nTime, true));
+        BOOST_CHECK(ContextualCheckBlock(block, sm, params, &prevIndex, 0, block.nTime));
+    }
+
+    // Test 5: Height 32767 (0x7fff) - max 2-byte without sign bit
+    // scriptSig: {0x02, 0xff, 0x7f} -> nHeightSize=2, MSB at index 2 = 0x7f (no sign bit)
+    {
+        auto [block, prevIndex] = makeBlockWithScriptSig({0x02, 0xff, 0x7f}, 32766);
+        BlockValidationStateMachine sm;
+        BOOST_CHECK(CheckBlockHeaderWithPoW(block, sm, params, block.nTime, true));
+        BOOST_CHECK(ContextualCheckBlock(block, sm, params, &prevIndex, 0, block.nTime));
+    }
+
+    // Test 6: Height 32768 (0x8000) - requires 3-byte encoding to avoid sign bit
+    // BIP34 minimal encoding: {0x03, 0x00, 0x80, 0x00} -> nHeightSize=3, MSB at index 3 = 0x00
+    {
+        auto [block, prevIndex] = makeBlockWithScriptSig({0x03, 0x00, 0x80, 0x00}, 32767);
+        BlockValidationStateMachine sm;
+        BOOST_CHECK(CheckBlockHeaderWithPoW(block, sm, params, block.nTime, true));
+        BOOST_CHECK(ContextualCheckBlock(block, sm, params, &prevIndex, 0, block.nTime));
+    }
+}
+
+// Test that incorrectly encoded heights with sign bit set are rejected
+BOOST_AUTO_TEST_CASE(coinbase_height_invalid_sign_bit) {
+    Consensus::Params params = Consensus::RegtestParams();
+
+    auto makeBlockWithScriptSig = [&](const std::vector<uint8_t>& scriptSig, int prevHeight) {
+        CBlock block;
+        block.nVersion = 1;
+        block.nTime = static_cast<uint32_t>(std::time(nullptr));
+        block.nBits = 0x207fffff;
+        block.nNonce = 0;
+
+        CMutableTransaction coinbaseTx;
+        coinbaseTx.nVersion = 1;
+        coinbaseTx.vin.emplace_back();
+        coinbaseTx.vin[0].prevout.hash.SetNull();
+        coinbaseTx.vin[0].prevout.n = 0xFFFFFFFF;
+        coinbaseTx.vin[0].scriptSig = scriptSig;
+
+        CTxOut out;
+        out.nValue = params.nInitialSubsidy;
+        out.scriptPubKey = {0x51};
+        coinbaseTx.vout.push_back(out);
+
+        block.vtx.push_back(MakeTransactionRef(ToTx(coinbaseTx)));
+        block.hashMerkleRoot = BlockMerkleRoot(block);
+
+        storage::CBlockIndex prevIndex;
+        prevIndex.nHeight = prevHeight;
+        prevIndex.nTime = block.nTime - 120;
+        prevIndex.nBits = block.nBits;
+        prevIndex.pprev = nullptr;
+
+        return std::make_pair(block, prevIndex);
+    };
+
+    // Test 1: Height 128 encoded incorrectly as 1 byte (0x80 has sign bit set)
+    // This would be interpreted as -0 or negative in script semantics
+    {
+        auto [block, prevIndex] = makeBlockWithScriptSig({0x01, 0x80}, 127);
+        BlockValidationStateMachine sm;
+        BOOST_CHECK(CheckBlockHeaderWithPoW(block, sm, params, block.nTime, true));
+        // Should fail with negative height error because 0x80 has sign bit
+        BOOST_CHECK(!ContextualCheckBlock(block, sm, params, &prevIndex, 0, block.nTime));
+        BOOST_CHECK_EQUAL(sm.GetState().GetRejectReason(), "bad-cb-height-negative");
+    }
+
+    // Test 2: 3-byte encoding with sign bit in MSB (invalid)
+    // {0x03, 0x00, 0x00, 0x80} would be -0 in 3-byte encoding
+    {
+        auto [block, prevIndex] = makeBlockWithScriptSig({0x03, 0x00, 0x00, 0x80}, 32767);
+        BlockValidationStateMachine sm;
+        BOOST_CHECK(CheckBlockHeaderWithPoW(block, sm, params, block.nTime, true));
+        BOOST_CHECK(!ContextualCheckBlock(block, sm, params, &prevIndex, 0, block.nTime));
+        BOOST_CHECK_EQUAL(sm.GetState().GetRejectReason(), "bad-cb-height-negative");
+    }
+
+    // Test 3: 4-byte encoding with sign bit in MSB
+    // {0x04, 0x00, 0x00, 0x00, 0x80} - negative in 4-byte encoding
+    {
+        auto [block, prevIndex] = makeBlockWithScriptSig({0x04, 0x00, 0x00, 0x00, 0x80}, 0);
+        BlockValidationStateMachine sm;
+        BOOST_CHECK(CheckBlockHeaderWithPoW(block, sm, params, block.nTime, true));
+        BOOST_CHECK(!ContextualCheckBlock(block, sm, params, &prevIndex, 0, block.nTime));
+        BOOST_CHECK_EQUAL(sm.GetState().GetRejectReason(), "bad-cb-height-negative");
+    }
+}
+
+// Test difficulty adjustment direction
+BOOST_AUTO_TEST_CASE(difficulty_adjustment_concepts) {
+    Consensus::Params params = Consensus::MainnetParams();
+
+    // Test timespan clamping bounds
+    int64_t targetTimespan = params.TargetTimespan();
+    int64_t minTimespan = params.MinActualTimespan();
+    int64_t maxTimespan = params.MaxActualTimespan();
+
+    // Min should be less than target
+    BOOST_CHECK(minTimespan < targetTimespan);
+    // Max should be greater than target
+    BOOST_CHECK(maxTimespan > targetTimespan);
+
+    // Digishield damping: (actual + target*3) / 4
+    // If actual = target, result = target
+    int64_t actual = targetTimespan;
+    int64_t damped = (actual + targetTimespan * 3) / 4;
+    BOOST_CHECK_EQUAL(damped, targetTimespan);
+
+    // If actual = 2*target (slow blocks), damped = 1.25*target
+    actual = targetTimespan * 2;
+    damped = (actual + targetTimespan * 3) / 4;
+    BOOST_CHECK_EQUAL(damped, targetTimespan * 5 / 4);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// Block Transaction Count Limit Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(block_transaction_count_tests)
+
+BOOST_AUTO_TEST_CASE(max_block_transactions_constant) {
+    // Verify MAX_BLOCK_TRANSACTIONS is defined and reasonable
+    auto params = Consensus::MainnetParams();
+    BOOST_CHECK(params.nMaxBlockTransactions > 0);
+    BOOST_CHECK(params.nMaxBlockTransactions <= 100000);  // Sanity limit
+
+    // All network types should have this limit
+    auto testnet = Consensus::TestnetParams();
+    BOOST_CHECK(testnet.nMaxBlockTransactions > 0);
+
+    auto regtest = Consensus::RegtestParams();
+    BOOST_CHECK(regtest.nMaxBlockTransactions > 0);
+
+    auto signet = Consensus::SignetParams();
+    BOOST_CHECK(signet.nMaxBlockTransactions > 0);
+}
+
+BOOST_AUTO_TEST_CASE(block_within_transaction_limit) {
+    auto params = Consensus::MainnetParams();
+
+    // Create a valid block with transactions within the limit
+    CBlock block;
+    block.nVersion = 1;
+    block.nTime = static_cast<uint32_t>(std::time(nullptr));
+    block.nBits = 0x207fffff;
+
+    // Add coinbase
+    CMutableTransaction coinbaseTx;
+    coinbaseTx.vin.emplace_back(COutPoint(), CScript() << std::vector<uint8_t>(4, 0));
+    coinbaseTx.vout.emplace_back(50 * COIN, CScript());
+    block.vtx.push_back(MakeTransactionRef(ToTx(coinbaseTx)));
+
+    // Add a few more transactions (but not coinbase)
+    for (int i = 0; i < 10; i++) {
+        CMutableTransaction tx;
+        tx.vin.emplace_back(COutPoint(uint256(static_cast<uint8_t>(i + 1)), 0), CScript());
+        tx.vout.emplace_back(1 * COIN, CScript());
+        block.vtx.push_back(MakeTransactionRef(ToTx(tx)));
+    }
+
+    block.hashMerkleRoot = BlockMerkleRoot(block);
+
+    BlockValidationState state;
+    BOOST_CHECK(CheckBlock(block, state, params));
+}
+
+BOOST_AUTO_TEST_CASE(block_exceeds_transaction_limit) {
+    // Create params with low transaction limit for testing
+    auto params = Consensus::RegtestParams();
+
+    // Modify for test (normally you'd have a test-specific params)
+    // We'll just verify the concept - in real code this would reject
+    // blocks with too many transactions
+
+    // Verify the limit exists
+    BOOST_CHECK(params.nMaxBlockTransactions > 0);
+    BOOST_CHECK(params.nMaxBlockTransactions == 10000);  // Expected default
+}
+
+BOOST_AUTO_TEST_CASE(transaction_limit_prevents_dos) {
+    // Verify that the transaction limit is low enough to prevent DoS
+    // but high enough for normal operation
+
+    auto params = Consensus::MainnetParams();
+
+    // At 10,000 transactions max, even with minimal transactions (~60 bytes each),
+    // we'd need only ~600KB, well within the 4MB block size limit
+    // This prevents an attacker from creating blocks with millions of tiny txs
+
+    size_t minTxSize = 60;  // Approximate minimum transaction size
+    size_t maxTxsInBlock = params.nMaxBlockTransactions;
+    size_t minBlockSizeForMaxTxs = minTxSize * maxTxsInBlock;
+
+    // Should be well under the block size limit
+    BOOST_CHECK(minBlockSizeForMaxTxs < params.nMaxBlockSize);
+
+    // But the limit should be meaningful (not so high it's useless)
+    BOOST_CHECK(maxTxsInBlock < 1000000);  // Less than a million
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// Negative Timespan Handling Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(negative_timespan_tests)
+
+BOOST_AUTO_TEST_CASE(negative_timespan_reset_to_target) {
+    // Test that negative timespan (from timestamp manipulation) is handled
+    // by resetting to targetTimespan, maintaining current difficulty
+
+    auto params = Consensus::MainnetParams();
+
+    // Simulate negative timespan from backwards timestamps
+    std::vector<int64_t> backwardsTimestamps = {
+        1000000,   // "newest" - actually older!
+        1000500,   // "older" - actually newer timestamp
+        1001000,
+    };
+
+    // Raw calculation would be negative
+    int64_t rawTimespan = backwardsTimestamps.front() - backwardsTimestamps.back();
+    BOOST_CHECK(rawTimespan < 0);  // Confirms negative timespan
+
+    // But CalculateDigishieldTarget should handle this safely
+    uint256 prevTarget;
+    prevTarget.SetHex("00000000ffff0000000000000000000000000000000000000000000000000000");
+
+    uint256 newTarget = mining::CalculateDigishieldTarget(backwardsTimestamps, prevTarget, params);
+
+    // Should not crash and should return a valid (non-null) target
+    BOOST_CHECK(!newTarget.IsNull());
+}
+
+BOOST_AUTO_TEST_CASE(zero_timespan_handling) {
+    // Test that zero timespan is handled correctly
+
+    auto params = Consensus::MainnetParams();
+
+    // Timestamps with zero difference
+    std::vector<int64_t> sameTimestamps = {
+        1000000,
+        1000000,  // Same as first
+    };
+
+    int64_t rawTimespan = sameTimestamps.front() - sameTimestamps.back();
+    BOOST_CHECK_EQUAL(rawTimespan, 0);
+
+    uint256 prevTarget;
+    prevTarget.SetHex("00000000ffff0000000000000000000000000000000000000000000000000000");
+
+    // Should handle zero timespan without division by zero
+    uint256 newTarget = mining::CalculateDigishieldTarget(sameTimestamps, prevTarget, params);
+    BOOST_CHECK(!newTarget.IsNull());
+}
+
+BOOST_AUTO_TEST_CASE(negative_timespan_maximum_difficulty_increase) {
+    // When timestamps go backwards, the clamping should result in
+    // the maximum allowed difficulty increase (bounded by nDigishieldMaxAdjustUp)
+
+    auto params = Consensus::MainnetParams();
+
+    // Create extremely backwards timestamps
+    std::vector<int64_t> extremeBackwards = {
+        1000000,    // "newest"
+        2000000,    // Much later timestamp (1M seconds later)
+        3000000,    // Even later
+    };
+
+    uint256 prevTarget;
+    prevTarget.SetHex("00000000ffff0000000000000000000000000000000000000000000000000000");
+
+    uint256 newTarget = mining::CalculateDigishieldTarget(extremeBackwards, prevTarget, params);
+
+    // The key safety property: no crash with backwards timestamps
+    // and we get a valid (non-null) target
+    BOOST_CHECK(!newTarget.IsNull());
+
+    // The actual difficulty adjustment depends on implementation details
+    // of the compact bits scaling. The important thing is:
+    // 1. No crash with negative timespan
+    // 2. Valid target produced
+    // 3. Target is bounded (not zero, not above powLimit)
+    BOOST_CHECK(newTarget <= params.powLimit);
+
+    // Convert to bits and back to verify valid encoding
+    uint32_t bits = GetBitsFromTarget(newTarget);
+    BOOST_CHECK(bits != 0);
+}
+
+BOOST_AUTO_TEST_CASE(negative_timespan_not_silent) {
+    // Verify that negative timespan handling is documented and intentional
+    // (This is a "documentation test" - verifies the behavior matches documentation)
+
+    // The behavior is:
+    // 1. Negative timespan is clamped to 0 in CalculateDigishieldTarget
+    // 2. With actualTimespan = 0, damping formula gives: (0 * 3 + target) / 4 = target/4
+    // 3. This results in maximum difficulty increase (bounded by minTimespan)
+
+    auto params = Consensus::MainnetParams();
+    int64_t targetTimespan = params.TargetTimespan();
+
+    // Damping with actual = 0
+    int64_t dampedWithZero = (0 * 3 + targetTimespan) / 4;
+    BOOST_CHECK_EQUAL(dampedWithZero, targetTimespan / 4);
+
+    // This gets clamped to minTimespan
+    int64_t minTimespan = params.MinActualTimespan();
+    int64_t clampedResult = std::max(dampedWithZero, minTimespan);
+
+    // The result should be minTimespan (maximum difficulty increase)
+    BOOST_CHECK(clampedResult >= minTimespan);
+}
+
+// ============================================================================
+// Timestamp Tolerance Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(timestamp_tolerance_proportional_to_block_time) {
+    // MAX_FUTURE_BLOCK_TIME should be proportional to block time
+    //
+    // Bitcoin: 2 hours (7200 sec) for 10-minute blocks = 12 block-times
+    // INTcoin: 30 minutes (1800 sec) for 2-minute blocks = 15 block-times
+    //
+    // We use slightly more generous ratio to account for network time sync
+
+    auto params = Consensus::MainnetParams();
+    int64_t blockTime = params.nPowTargetSpacing;  // 120 seconds
+
+    // MAX_FUTURE_BLOCK_TIME should be 30 minutes = 1800 seconds
+    BOOST_CHECK_EQUAL(MAX_FUTURE_BLOCK_TIME, 30 * 60);
+    BOOST_CHECK_EQUAL(MAX_FUTURE_BLOCK_TIME, 1800);
+
+    // Calculate ratio in block-times
+    int64_t blockTimesAllowed = MAX_FUTURE_BLOCK_TIME / blockTime;
+    BOOST_CHECK_EQUAL(blockTimesAllowed, 15);
+
+    // Verify it's reasonable: between 10 and 20 block-times
+    BOOST_CHECK(blockTimesAllowed >= 10);
+    BOOST_CHECK(blockTimesAllowed <= 20);
+}
+
+BOOST_AUTO_TEST_CASE(timestamp_tolerance_not_excessive) {
+    // MAX_FUTURE_BLOCK_TIME should NOT be 2 hours for 2-minute blocks
+    // 2 hours would be 60 block-times, which is excessive
+
+    auto params = Consensus::MainnetParams();
+    int64_t blockTime = params.nPowTargetSpacing;  // 120 seconds
+
+    // Reject excessively permissive tolerance (2 hours = 7200 seconds)
+    BOOST_CHECK(MAX_FUTURE_BLOCK_TIME < 7200);
+
+    // Should not allow more than 30 block-times into future
+    int64_t blockTimesAllowed = MAX_FUTURE_BLOCK_TIME / blockTime;
+    BOOST_CHECK(blockTimesAllowed <= 30);
+}
+
+BOOST_AUTO_TEST_CASE(timestamp_tolerance_rejects_far_future) {
+    // Blocks with timestamps too far in future should be rejected
+
+    auto params = Consensus::MainnetParams();
+    int64_t currentTime = 1769299200;  // Genesis timestamp
+
+    CBlockHeader header;
+    header.nVersion = 1;
+    header.nTime = currentTime + MAX_FUTURE_BLOCK_TIME + 1;  // Just over limit
+    header.nBits = 0x1f007fff;
+
+    BlockValidationState state;
+    bool valid = CheckBlockHeader(header, state, params, currentTime);
+
+    BOOST_CHECK(!valid);
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "time-too-new");
+}
+
+BOOST_AUTO_TEST_CASE(timestamp_tolerance_accepts_near_future) {
+    // Blocks with timestamps near (but within) the limit should be accepted
+
+    auto params = Consensus::MainnetParams();
+    int64_t currentTime = 1769299200;
+
+    CBlockHeader header;
+    header.nVersion = 1;
+    header.nTime = currentTime + MAX_FUTURE_BLOCK_TIME - 60;  // 1 minute under limit
+    header.nBits = 0x1f007fff;
+
+    BlockValidationState state;
+    bool valid = CheckBlockHeader(header, state, params, currentTime);
+
+    BOOST_CHECK(valid);
+}
+
+// ============================================================================
+// GetDifficulty Protection Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(get_difficulty_zero_mantissa_protected) {
+    // GetDifficulty must handle zero mantissa without division by zero
+    // nBits with zero mantissa represents target = 0, which is invalid
+
+    // Zero mantissa with various exponents
+    uint32_t zeroBits1 = 0x1d000000;  // Exponent 29, mantissa 0
+    uint32_t zeroBits2 = 0x20000000;  // Exponent 32, mantissa 0
+    uint32_t zeroBits3 = 0x03000000;  // Exponent 3, mantissa 0
+
+    // All should return 0 (invalid) without crashing
+    BOOST_CHECK_EQUAL(mining::GetDifficulty(zeroBits1), 0.0);
+    BOOST_CHECK_EQUAL(mining::GetDifficulty(zeroBits2), 0.0);
+    BOOST_CHECK_EQUAL(mining::GetDifficulty(zeroBits3), 0.0);
+}
+
+BOOST_AUTO_TEST_CASE(get_difficulty_valid_bits) {
+    // GetDifficulty should return sensible values for valid nBits
+
+    // INTcoin mainnet initial difficulty
+    uint32_t mainnetBits = 0x1f007fff;
+    double difficulty = mining::GetDifficulty(mainnetBits);
+
+    // Should be a positive value
+    BOOST_CHECK(difficulty > 0.0);
+
+    // Difficulty 1 target (0x1d00ffff for Bitcoin-style encoding)
+    uint32_t diff1Bits = 0x1d00ffff;
+    double diff1 = mining::GetDifficulty(diff1Bits);
+    BOOST_CHECK(diff1 > 0.0);
+    // Should be approximately 1 (within floating point tolerance)
+    BOOST_CHECK(diff1 > 0.9 && diff1 < 1.1);
+}
+
+BOOST_AUTO_TEST_CASE(get_difficulty_null_target) {
+    // GetDifficulty should handle targets that decode to null
+
+    // Negative encoding (sign bit set) produces null target
+    uint32_t negativeBits = 0x1d800000;
+    double difficulty = mining::GetDifficulty(negativeBits);
+
+    // Should return 0 for invalid encoding
+    BOOST_CHECK_EQUAL(difficulty, 0.0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

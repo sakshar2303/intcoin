@@ -89,6 +89,9 @@ enum class ScriptError {
     EQUALVERIFY,
     NUMEQUALVERIFY,
 
+    // Post-quantum specific
+    CHECKMULTISIG_UNSUPPORTED,      // CHECKMULTISIG not supported (PQ single-sig only)
+
     ERROR_COUNT
 };
 
@@ -164,6 +167,20 @@ public:
                                 const uint256& sighash) const = 0;
 
     /**
+     * Compute the signature hash for signature verification.
+     *
+     * @param scriptCode The script being verified (after code separator)
+     * @param nHashType Hash type flags from signature
+     * @return The computed signature hash
+     */
+    virtual uint256 ComputeSigHash(const CScript& scriptCode,
+                                   uint32_t nHashType) const {
+        // Default implementation returns a placeholder
+        // This is overridden by TransactionSignatureChecker
+        return uint256::ONE;
+    }
+
+    /**
      * Verify OP_CHECKLOCKTIMEVERIFY.
      */
     virtual bool CheckLockTime(int64_t nLockTime) const { return false; }
@@ -180,6 +197,7 @@ public:
  * Uses the actual Dilithium5 signature scheme from the crypto layer.
  */
 class TransactionSignatureChecker : public BaseSignatureChecker {
+protected:
     const CTransaction* m_tx;
     unsigned int m_nIn;
     int64_t m_amount;
@@ -191,6 +209,9 @@ public:
     bool CheckSignature(const std::vector<uint8_t>& signature,
                         const std::vector<uint8_t>& pubkey,
                         const uint256& sighash) const override;
+
+    uint256 ComputeSigHash(const CScript& scriptCode,
+                           uint32_t nHashType) const override;
 
     bool CheckLockTime(int64_t nLockTime) const override;
     bool CheckSequence(int64_t nSequence) const override;

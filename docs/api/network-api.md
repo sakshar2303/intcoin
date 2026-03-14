@@ -9,6 +9,8 @@ This document describes the network layer APIs for INTcoin, including protocol h
 3. [Message Types](#message-types)
 4. [Network Parameters](#network-parameters)
 5. [Ban Management](#ban-management)
+6. [Self-Connection Detection](#self-connection-detection)
+7. [V2 Transport](#v2-transport-post-quantum-encrypted)
 
 ---
 
@@ -498,6 +500,159 @@ public:
 
 ---
 
+## Self-Connection Detection
+
+**Header:** `<net/selfconn.h>`
+
+Prevents wasteful and potentially problematic connections to ourselves.
+
+### SelfConnectReason
+
+```cpp
+enum class SelfConnectReason {
+    NOT_SELF,       // Not a self-connection
+    LOOPBACK_IPV4,  // 127.0.0.0/8 loopback
+    LOOPBACK_IPV6,  // ::1 loopback
+    LOCAL_BIND,     // One of our bound listening addresses
+    SAME_NONCE,     // Same connection nonce (detected during handshake)
+};
+```
+
+### SelfConnectionDetector
+
+```cpp
+class SelfConnectionDetector {
+public:
+    SelfConnectionDetector();  // Generates random nonce
+
+    // Local nonce for VERSION messages
+    uint64_t GetLocalNonce() const;
+
+    // Local address management
+    void AddLocalAddress(const CService& addr);
+    void AddLocalAddresses(const std::vector<CService>& addrs);
+    void RemoveLocalAddress(const CService& addr);
+    void ClearLocalAddresses();
+    std::vector<CService> GetLocalAddresses() const;
+
+    // Detection
+    static bool IsLoopback(const CNetAddr& addr);
+    SelfConnectReason IsSelfConnection(const CService& addr) const;
+    bool ShouldReject(const CService& addr) const;
+    bool IsOurNonce(uint64_t nonce) const;
+
+    // Nonce tracking (for cycle detection through proxies)
+    void RecordSeenNonce(uint64_t nonce);
+    bool HaveSeenNonce(uint64_t nonce) const;
+    void ClearSeenNonces();
+
+    // Statistics
+    struct Stats {
+        uint64_t rejectedLoopback;
+        uint64_t rejectedLocal;
+        uint64_t rejectedNonce;
+        size_t localAddressCount;
+        size_t seenNonceCount;
+    };
+    Stats GetStats() const;
+    void ResetStats();
+};
+```
+
+### Global Instance
+
+```cpp
+SelfConnectionDetector& GetSelfConnectionDetector();
+```
+
+### Detection Methods
+
+| Method | Detection |
+|--------|-----------|
+| Loopback IPv4 | 127.0.0.0/8 addresses with our listening port |
+| Loopback IPv6 | ::1 address with our listening port |
+| Local Bind | Exact match of our bound IP:port combinations |
+| External IP | Our discovered public IP (NAT-PMP, UPnP, or peer-reported) |
+| Nonce Match | VERSION message contains our random nonce |
+
+### External IP Discovery
+
+External IPs can be detected through multiple sources:
+
+```cpp
+enum class ExternalIPSource {
+    UNKNOWN,
+    NAT_PMP,        // Via NAT-PMP/PCP (RFC 6886)
+    UPNP,           // Via UPnP
+    PEER_REPORTED,  // Peers tell us what IP they see
+    HTTP_SERVICE,   // External HTTP service query
+    MANUAL,         // User-configured
+};
+```
+
+**NAT-PMP Integration:**
+```cpp
+#include <net/natpmp.h>
+#include <net/selfconn.h>
+
+net::NatPmpClient natpmp(config);
+if (natpmp.Initialize() == net::NatPmpResult::SUCCESS) {
+    std::string externalIP;
+    if (natpmp.GetExternalAddress(externalIP) == net::NatPmpResult::SUCCESS) {
+        net::CNetAddr addr;
+        addr.SetFromString(externalIP);
+        net::GetSelfConnectionDetector().AddExternalAddress(addr, net::ExternalIPSource::NAT_PMP);
+    }
+}
+```
+
+**Peer-Reported Consensus:**
+```cpp
+// In VERSION message handler - peers report our IP in addrFrom
+void OnVersionMessage(const CVersionMessage& msg) {
+    // Peer tells us what address they see us as
+    CNetAddr ourAddr = msg.addrTo;  // The address they connected to
+
+    // Record the report - after MIN_PEER_CONSENSUS (3) matching reports,
+    // this becomes our confirmed external IP
+    auto& detector = net::GetSelfConnectionDetector();
+    if (detector.RecordPeerReportedAddress(ourAddr)) {
+        // Reached consensus - now self-connections to this IP will be blocked
+    }
+}
+```
+
+### Example Usage
+
+```cpp
+#include <net/selfconn.h>
+
+auto& detector = net::GetSelfConnectionDetector();
+
+// At startup, register our listening addresses
+detector.AddLocalAddress(CService("0.0.0.0", 2210));
+detector.AddLocalAddress(CService("::", 2210));
+
+// Before connecting to a peer
+CService target("127.0.0.1", 2210);
+if (detector.ShouldReject(target)) {
+    // Don't connect - it's ourselves
+    auto reason = detector.IsSelfConnection(target);
+    // reason == SelfConnectReason::LOOPBACK_IPV4
+}
+
+// During VERSION message processing
+uint64_t remoteNonce = versionMsg.nNonce;
+if (detector.IsOurNonce(remoteNonce)) {
+    // Disconnect - connected to ourselves
+}
+
+// Include our nonce in outgoing VERSION
+versionMsg.nNonce = detector.GetLocalNonce();
+```
+
+---
+
 ## Example Usage
 
 ### Creating a Version Message
@@ -790,7 +945,7 @@ assert(decrypted.GetCommand() == "ping");
 
 ## Test Coverage
 
-Layer 5/6 includes 7 test suites:
+Layer 5/6 includes 8 test suites:
 
 | Suite | Tests | Description |
 |-------|-------|-------------|
@@ -799,6 +954,7 @@ Layer 5/6 includes 7 test suites:
 | `netmessage_tests` | 8 | Message construction, serialization |
 | `netparams_tests` | 6 | Network parameters for all chains |
 | `banman_tests` | 8 | Ban/unban, misbehavior tracking |
+| `selfconn_tests` | 20 | Self-connection, loopback, nonces, external IP |
 | `transport_tests` | 8 | V1/V2 transport, Kyber handshake, encryption |
 | `peer_tests` | 10 | Peer state, queues, version negotiation |
 | `connman_tests` | 7 | Connection manager, whitelisting |

@@ -78,8 +78,11 @@ int64_t ApplyDigishieldDamping(
 /**
  * Convert difficulty bits to human-readable difficulty.
  *
+ * DISPLAY-ONLY: Uses floating-point arithmetic for human-readable output.
+ * NOT used in consensus - all consensus calculations use integer arithmetic.
+ *
  * @param nBits Compact target representation
- * @return Difficulty as double
+ * @return Difficulty as double (approximate, for display purposes)
  */
 double GetDifficulty(uint32_t nBits);
 

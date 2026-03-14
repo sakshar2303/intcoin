@@ -10,10 +10,38 @@
 #include <primitives/uint256.h>
 
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
 namespace Consensus {
+
+// ============================================================================
+// Block Height Constants
+// ============================================================================
+
+/**
+ * Maximum valid block height.
+ *
+ * Using INT32_MAX - 1 to allow safe arithmetic operations without overflow.
+ * At 2-minute block times, this allows ~4,085 years of blocks.
+ *
+ * This constant should be used to validate all height values to prevent:
+ * - Integer overflow in height arithmetic
+ * - Negative heights being treated as valid
+ * - Height comparisons producing incorrect results
+ */
+constexpr int32_t MAX_BLOCK_HEIGHT = std::numeric_limits<int32_t>::max() - 1;
+
+/**
+ * Check if a block height is valid.
+ *
+ * @param height  Block height to validate
+ * @return true if height is in valid range [0, MAX_BLOCK_HEIGHT]
+ */
+constexpr bool IsValidBlockHeight(int32_t height) {
+    return height >= 0 && height <= MAX_BLOCK_HEIGHT;
+}
 
 /**
  * Consensus parameters for a network.
@@ -76,6 +104,21 @@ struct Params {
 
     /** Maximum block sigops */
     int64_t nMaxBlockSigOps;
+
+    /**
+     * Maximum transactions per block.
+     *
+     * This limit prevents DoS attacks where an attacker creates a block with
+     * millions of tiny transactions, causing memory exhaustion during validation.
+     * Even with block size limits, a block of minimum-size transactions could
+     * contain ~50,000 transactions, each requiring individual processing.
+     *
+     * The limit is set conservatively:
+     * - 10,000 transactions allows ~600KB of minimal txs in a 1MB block
+     * - Provides headroom for normal transaction sizes
+     * - Limits validation memory and CPU requirements
+     */
+    uint32_t nMaxBlockTransactions;
 
     // =========================================================================
     // Activation Heights

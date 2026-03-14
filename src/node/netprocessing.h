@@ -13,18 +13,60 @@
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <storage/chainstate.h>
+#include <sync/compactblock.h>
+#include <sync/headerspresync.h>
+#include <sync/orphanpool.h>
+#include <sync/staletip.h>
 #include <sync/syncman.h>
 
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <set>
+#include <unordered_map>
 #include <vector>
 
 namespace node {
+
+/**
+ * Transaction relay rate limiter.
+ */
+struct TxRateLimiter {
+    static constexpr double MAX_TX_PER_SECOND = 7.0;
+    static constexpr size_t BUCKET_SIZE = 10;  // Max burst
+
+    std::chrono::steady_clock::time_point lastUpdate;
+    double tokens{BUCKET_SIZE};
+
+    /**
+     * Try to consume a token for sending a transaction.
+     * Returns true if allowed, false if rate limited.
+     */
+    bool TryConsume() {
+        auto now = std::chrono::steady_clock::now();
+        double elapsed = std::chrono::duration<double>(now - lastUpdate).count();
+        lastUpdate = now;
+
+        // Refill tokens based on elapsed time
+        tokens = std::min(static_cast<double>(BUCKET_SIZE),
+                          tokens + elapsed * MAX_TX_PER_SECOND);
+
+        if (tokens >= 1.0) {
+            tokens -= 1.0;
+            return true;
+        }
+        return false;
+    }
+
+    void Reset() {
+        lastUpdate = std::chrono::steady_clock::now();
+        tokens = BUCKET_SIZE;
+    }
+};
 
 /**
  * Peer state for net processing.
@@ -52,9 +94,44 @@ struct PeerState {
     bool fPreferHeaders{false};    // Prefers headers over inv
     bool fSyncHeaders{false};      // Currently syncing headers from this peer
 
+    // Compact blocks (BIP152)
+    bool fSupportsCompactBlocks{false};  // Peer announced sendcmpct
+    bool fHighBandwidthMode{false};      // High-bandwidth mode (send cmpctblock directly)
+    bool fWantsCmpctWitness{false};      // Wants witness data in compact blocks
+    uint64_t nCmpctBlockVersion{1};      // Compact block version
+
     // Performance
     int64_t nPingUsecTime{0};
     int nMisbehavior{0};
+
+    // Transaction relay rate limiter
+    TxRateLimiter txRateLimiter;
+};
+
+/**
+ * Orphan transaction entry.
+ */
+struct OrphanTxEntry {
+    CTransactionRef tx;
+    uint64_t fromPeer;
+    std::chrono::steady_clock::time_point timeReceived;
+    std::set<uint256> missingInputs;  // txids of missing parent transactions
+};
+
+/**
+ * Transaction standardness rejection reasons.
+ */
+enum class TxStandardnessResult {
+    STANDARD,
+    VERSION_INVALID,
+    TX_SIZE_TOO_LARGE,
+    SCRIPTSIG_SIZE,
+    SCRIPTSIG_NOT_PUSHONLY,
+    SCRIPTPUBKEY_SIZE,
+    OUTPUT_DUST,
+    MULTI_OP_RETURN,
+    BARE_MULTISIG,
+    TOO_MANY_SIGOPS,
 };
 
 /**
@@ -133,14 +210,96 @@ public:
     void FinalizeNode(uint64_t peerId);
 
     /**
-     * Relay a transaction to peers.
+     * Relay a transaction to peers who don't have it.
+     *
+     * @param txid Transaction ID to relay
+     * @param excludePeer Optional peer to exclude (e.g., the sender)
      */
-    void RelayTransaction(const uint256& txid);
+    void RelayTransaction(const uint256& txid, uint64_t excludePeer = 0);
 
     /**
      * Relay a block to peers.
      */
     void RelayBlock(const uint256& blockHash);
+
+    /**
+     * Check if a transaction is standard (meets relay policy).
+     *
+     * Standard transactions:
+     * - Version 1 or 2
+     * - Size <= MAX_STANDARD_TX_SIZE (400KB for Dilithium5)
+     * - scriptSig is push-only
+     * - scriptPubKey is recognized type or OP_RETURN
+     * - Outputs above dust threshold
+     * - At most one OP_RETURN output
+     *
+     * @param tx Transaction to check
+     * @param reason Output: rejection reason if not standard
+     * @return true if transaction is standard
+     */
+    static bool IsStandardTx(const CTransaction& tx, TxStandardnessResult& reason);
+    static bool IsStandardTx(const CTransaction& tx);
+
+    /**
+     * Process orphan transactions after receiving a new transaction.
+     *
+     * When a transaction arrives that might be a parent of orphans,
+     * this tries to validate and accept those orphans.
+     *
+     * @param parentTxid The txid of the newly received transaction
+     */
+    void ProcessOrphanTx(const uint256& parentTxid);
+
+    /**
+     * Add a transaction to the orphan pool.
+     *
+     * @param tx Orphan transaction
+     * @param fromPeer Peer that sent the transaction
+     * @param missingInputs Set of missing parent txids
+     * @return true if added, false if already exists or pool full
+     */
+    bool AddOrphanTx(const CTransactionRef& tx, uint64_t fromPeer,
+                     const std::set<uint256>& missingInputs);
+
+    /**
+     * Remove a transaction from the orphan pool.
+     */
+    void EraseOrphanTx(const uint256& txid);
+
+    /**
+     * Check if a transaction is in the orphan pool.
+     */
+    bool IsOrphan(const uint256& txid) const;
+
+    /**
+     * Get orphan pool size.
+     */
+    size_t OrphanPoolSize() const;
+
+    /**
+     * Expire old orphan transactions.
+     */
+    void ExpireOrphans();
+
+    /**
+     * Periodic maintenance.
+     *
+     * Call this periodically (e.g., every 5 seconds) to:
+     * - Expire old orphan transactions and blocks
+     * - Check for stale tip
+     * - Clean up compact block state
+     */
+    void PeriodicMaintenance();
+
+    /**
+     * Mark a transaction as known to a peer (for inventory tracking).
+     */
+    void MarkTxKnown(uint64_t peerId, const uint256& txid);
+
+    /**
+     * Check if a peer knows about a transaction.
+     */
+    bool PeerKnowsTx(uint64_t peerId, const uint256& txid) const;
 
     /**
      * Check if we should request more headers from a peer.
@@ -174,6 +333,12 @@ private:
     bool ProcessMemPoolMessage(uint64_t peerId);
     bool ProcessSendHeadersMessage(uint64_t peerId);
 
+    // Compact block message handlers (BIP152)
+    bool ProcessSendCmpctMessage(uint64_t peerId, const std::vector<uint8_t>& payload);
+    bool ProcessCmpctBlockMessage(uint64_t peerId, const std::vector<uint8_t>& payload);
+    bool ProcessGetBlockTxnMessage(uint64_t peerId, const std::vector<uint8_t>& payload);
+    bool ProcessBlockTxnMessage(uint64_t peerId, const std::vector<uint8_t>& payload);
+
     // Message sending
     void SendVersion(uint64_t peerId);
     void SendVerack(uint64_t peerId);
@@ -186,6 +351,12 @@ private:
     void SendPing(uint64_t peerId);
     void SendPong(uint64_t peerId, uint64_t nonce);
 
+    // Compact block message sending
+    void SendSendCmpct(uint64_t peerId, bool highBandwidth, uint64_t version);
+    void SendCmpctBlock(uint64_t peerId, const CBlock& block);
+    void SendGetBlockTxn(uint64_t peerId, const blocksync::BlockTransactionsRequest& req);
+    void SendBlockTxn(uint64_t peerId, const blocksync::BlockTransactions& txs);
+
     // Helper functions
     PeerState* GetPeerState(uint64_t peerId);
     const PeerState* GetPeerState(uint64_t peerId) const;
@@ -193,6 +364,15 @@ private:
     void MarkTxAsReceived(uint64_t peerId, const uint256& hash);
     bool AlreadyHaveBlock(const uint256& hash) const;
     bool AlreadyHaveTx(const uint256& hash) const;
+
+    // Block orphan handling
+    void ProcessOrphanBlocks(const uint256& parentHash);
+    void UpdateStaleTipDetector(int height, int64_t timestamp);
+    void CheckStaleTip();
+
+    // Compact block helpers
+    bool TryReconstructBlock(const blocksync::CompactBlock& cmpct, uint64_t peerId);
+    void CleanupCompactBlockState(const uint256& blockHash);
 
     // Dependencies
     storage::ChainStateManager* m_chainState;
@@ -214,6 +394,39 @@ private:
     static constexpr int MISBEHAVIOR_THRESHOLD = 100;
     static constexpr size_t MAX_INV_ITEMS = 50000;
     static constexpr size_t MAX_HEADERS_RESULTS = 2000;
+
+    // Transaction standardness limits
+    // 400KB for Dilithium5 (large signatures: 4627 bytes each)
+    static constexpr size_t MAX_STANDARD_TX_SIZE = 400000;
+    static constexpr size_t MAX_STANDARD_SCRIPTSIG_SIZE = 6000;  // For Dilithium5 signature
+    static constexpr size_t MAX_STANDARD_SCRIPTPUBKEY_SIZE = 3000;  // For Dilithium5 pubkey
+    static constexpr size_t MAX_STANDARD_TX_SIGOPS = 4000;
+    static constexpr size_t MAX_OP_RETURN_SIZE = 83;  // Standard OP_RETURN data size
+
+    // Orphan pool limits
+    static constexpr size_t MAX_ORPHAN_TXS = 100;
+    static constexpr std::chrono::seconds ORPHAN_TX_EXPIRE_TIME{600};  // 10 minutes
+
+    // Orphan transaction pool
+    mutable std::mutex m_orphanMutex;
+    std::unordered_map<uint256, OrphanTxEntry, mempool::Uint256Hasher> m_orphanTxs;
+    // Index: outpoint hash -> orphan txids waiting for that parent
+    std::unordered_map<uint256, std::set<uint256>, mempool::Uint256Hasher> m_orphansByParent;
+
+    // Block orphan pool (blocks received before their parent)
+    blocksync::OrphanPool m_blockOrphans;
+
+    // Compact block reconstruction state (block hash -> reconstructor)
+    mutable std::mutex m_cmpctMutex;
+    std::map<uint256, blocksync::CompactBlockReconstructor> m_cmpctReconstruction;
+
+    // Headers presync for DoS protection
+    blocksync::HeadersPresync m_headersPresync;
+    bool m_presyncComplete{false};
+
+    // Compact block configuration
+    static constexpr uint64_t CMPCTBLOCK_VERSION = 1;
+    static constexpr size_t MAX_CMPCT_RECONSTRUCTION = 10;
 
     bool m_initialized{false};
 };

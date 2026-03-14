@@ -4,31 +4,63 @@
 
 INTcoin is a post-quantum cryptocurrency using:
 
-- **Dilithium5** for digital signatures
-- **Kyber1024** for key exchange
+- **Dilithium5 (ML-DSA-87)** for digital signatures
+- **Kyber1024 (ML-KEM-1024)** for key exchange
 - **SHA3-256** for hashing
-- **RandomX** for proof-of-work
+- **RandomX** for ASIC-resistant proof-of-work
 
 ## Documentation Index
 
-### For Users
+### Getting Started
 
-- [Getting Started](users/README.md) - Installation, wallet setup, basic usage
-- [Mining Guide](users/mining.md) - CPU mining with RandomX
-- [CLI Reference](users/cli-reference.md) - intcoind, intcoin-cli, intcoin-miner options
-- [RPC Reference](users/rpc-reference.md) - Complete JSON-RPC command reference
+- [Quick Start](QUICK_START.md) - Get up and running in 5 minutes
+- [Getting Started](GETTING_STARTED.md) - Complete beginner's guide
+- [Building from Source](BUILDING.md) - Build instructions for all platforms
+- [Linux Installation](INSTALL_LINUX.md) - Ubuntu/Debian/Fedora setup
 
-### For Developers
+### User Guides
 
-- [Developer Guide](developers/README.md) - Architecture, building, contributing
-- [Crypto Layer](developers/crypto-layer.md) - Post-quantum cryptography implementation
+- [CLI Guide](CLI.md) - Command-line tools reference
+- [Mining Guide](MINING.md) - Mining overview and setup
+- [Miner Guide](MINER_GUIDE.md) - Standalone miner usage
+- [Wallet Guide](WALLET.md) - Wallet features and usage
+- [Qt Wallet](QT_WALLET.md) - Desktop GUI wallet
+
+### Technical Documentation
+
+- [Architecture](ARCHITECTURE.md) - Codebase structure and design
+- [Consensus](CONSENSUS.md) - Consensus rules and validation
+- [Cryptography](CRYPTOGRAPHY.md) - Post-quantum crypto implementation
+- [P2P Network](P2P_NETWORK.md) - Networking layer details
+- [Mempool](MEMPOOL.md) - Transaction mempool design
+- [IBD Optimization](IBD_OPTIMIZATION.md) - Initial block download performance
+- [Address Encoding](ADDRESS_ENCODING.md) - Address format specification
+
+### Developer Resources
+
+- [Developer Guide](DEVELOPER_GUIDE.md) - Contributing to INTcoin
+- [Code Style](CODE_STYLE.md) - Coding standards and conventions
+- [Testing](TESTING.md) - Test framework and writing tests
+- [Security & Sanitization](SECURITY_SANITIZATION.md) - Security testing
 
 ### API Reference
 
-- [Crypto API](api/crypto-api.md) - Complete crypto layer API documentation
-- [Script API](api/script-api.md) - Script engine and transaction signing
-- [Network API](api/network-api.md) - P2P networking and transport
-- [Consensus API](api/consensus-api.md) - Validation and consensus rules
+- [RPC Reference](RPC.md) - Complete JSON-RPC API documentation
+
+#### Detailed API Documentation
+
+- [Crypto API](api/crypto-api.md) - Post-quantum crypto layer
+- [Script API](api/script-api.md) - Script engine and signing
+- [Network API](api/network-api.md) - P2P networking
+- [Transport API](api/transport-api.md) - V2 encrypted transport
+- [Consensus API](api/consensus-api.md) - Validation rules
+
+### Legacy Documentation
+
+These are organized by audience:
+
+- [users/](users/) - User-focused guides
+- [developers/](developers/) - Developer documentation
 
 ## Quick Links
 
@@ -48,13 +80,34 @@ INTcoin is a post-quantum cryptocurrency using:
 | Halving Interval | 1,051,200 blocks (~4 years) |
 | Max Supply | 221 trillion INT |
 | Address Prefix | `int1q` (mainnet) |
-| P2P Port | 2210 |
-| RPC Port | 2211 |
+| P2P Port | 2210 (mainnet), 12210 (testnet) |
+| RPC Port | 2211 (mainnet), 12211 (testnet) |
 
 ## Cryptographic Parameters
 
 | Algorithm | Security | Key Size (Pub/Sec) | Signature/CT Size |
 |-----------|----------|-------------------|-------------------|
 | ML-DSA-87 (Dilithium5) | NIST L5 | 2592 / 4896 B | 4627 B |
-| Kyber1024 | NIST L5 | 1568 / 3168 B | 1568 B |
+| ML-KEM-1024 (Kyber1024) | NIST L5 | 1568 / 3168 B | 1568 B |
 | SHA3-256 | 128-bit | - | 32 B |
+| ChaCha20-Poly1305 | 256-bit | 32 B | +16 B tag |
+
+## Source Code Modules
+
+| Module | Description | Documentation |
+|--------|-------------|---------------|
+| `crypto/` | Post-quantum cryptography | [Cryptography](CRYPTOGRAPHY.md), [Crypto API](api/crypto-api.md) |
+| `consensus/` | Validation and consensus | [Consensus](CONSENSUS.md), [Consensus API](api/consensus-api.md) |
+| `net/` | P2P networking | [P2P Network](P2P_NETWORK.md), [Network API](api/network-api.md) |
+| `wallet/` | HD wallet, signing | [Wallet](WALLET.md) |
+| `mining/` | Block mining | [Mining](MINING.md), [Miner Guide](MINER_GUIDE.md) |
+| `mempool/` | Transaction pool | [Mempool](MEMPOOL.md) |
+| `storage/` | Block/UTXO storage | [Architecture](ARCHITECTURE.md) |
+| `sync/` | Block synchronization | [IBD Optimization](IBD_OPTIMIZATION.md) |
+| `script/` | Script interpreter | [Script API](api/script-api.md) |
+| `rpc/` | JSON-RPC server | [RPC Reference](RPC.md) |
+| `node/` | Full node integration | [Architecture](ARCHITECTURE.md) |
+| `pow/` | Proof of work | [Mining](MINING.md) |
+| `qt/` | Qt GUI wallet | [Qt Wallet](QT_WALLET.md) |
+| `primitives/` | Core data types | [Architecture](ARCHITECTURE.md) |
+| `explorer/` | Block explorer | [Architecture](ARCHITECTURE.md) |

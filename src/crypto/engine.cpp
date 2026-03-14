@@ -19,6 +19,7 @@ namespace crypto {
 namespace {
 
 std::atomic<bool> g_initialized{false};
+std::atomic<int> g_ref_count{0};  // Reference count for thread-safe Init/Shutdown
 std::mutex g_init_mutex;
 
 // Singleton instances
@@ -29,6 +30,9 @@ std::unique_ptr<IKeyEncapsulation> g_kem;
 
 CryptoError Initialize() {
     std::lock_guard<std::mutex> lock(g_init_mutex);
+
+    // Increment reference count
+    ++g_ref_count;
 
     if (g_initialized.load()) {
         return CryptoError::OK;  // Already initialized
@@ -50,6 +54,11 @@ void Shutdown() {
 
     if (!g_initialized.load()) {
         return;
+    }
+
+    // Decrement reference count - only shutdown when count reaches 0
+    if (--g_ref_count > 0) {
+        return;  // Other users still active
     }
 
     // Release singletons

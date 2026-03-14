@@ -8,7 +8,9 @@
 #include <script/interpreter.h>
 #include <script/sign.h>
 #include <primitives/transaction.h>
+#include <consensus/validation.h>
 #include <crypto/crypto.h>
+#include <crypto/impl/sha3/sha3.h>
 
 // ============================================================================
 // Test Fixture
@@ -162,11 +164,25 @@ BOOST_AUTO_TEST_CASE(getop_pushdata2) {
 class DummySignatureChecker : public BaseSignatureChecker {
 public:
     bool m_result = false;
+    mutable uint256 m_lastSigHash;  // Capture the last sighash used
 
     bool CheckSignature(const std::vector<uint8_t>& signature,
                         const std::vector<uint8_t>& pubkey,
                         const uint256& sighash) const override {
+        m_lastSigHash = sighash;
         return m_result;
+    }
+
+    uint256 ComputeSigHash(const CScript& scriptCode,
+                           uint32_t nHashType) const override {
+        // Return a deterministic hash based on the script and hash type
+        // This allows testing without a real transaction
+        crypto::SHA3_256 hasher;
+        hasher.Init();
+        std::vector<uint8_t> data(scriptCode.begin(), scriptCode.end());
+        data.push_back(static_cast<uint8_t>(nHashType));
+        hasher.Update(crypto::ByteSpan{data.data(), data.size()});
+        return uint256(hasher.Finalize());
     }
 
     bool CheckLockTime(int64_t nLockTime) const override { return true; }
@@ -799,6 +815,361 @@ BOOST_AUTO_TEST_CASE(script_error_strings) {
                       "Script evaluated without error but finished with a false/empty top stack element");
     BOOST_CHECK_EQUAL(std::string(ScriptErrorString(ScriptError::OP_RETURN)), "OP_RETURN was encountered");
     BOOST_CHECK_EQUAL(std::string(ScriptErrorString(ScriptError::SIG_VERIFY)), "Signature verification failed");
+}
+
+// ============================================================================
+// SigHash Computation Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(sighash_computation_deterministic) {
+    // Verify that sighash computation is deterministic
+    CMutableTransaction mtx;
+    mtx.vin.emplace_back(uint256("0000000000000000000000000000000000000000000000000000000000000001"), 0);
+    mtx.vout.emplace_back(1000, std::vector<uint8_t>{0x51});
+
+    CTransaction tx(std::vector<CTxIn>(mtx.vin),
+                    std::vector<CTxOut>(mtx.vout),
+                    mtx.nVersion, mtx.nLockTime);
+
+    TransactionSignatureChecker checker(&tx, 0, 2000);
+
+    CScript scriptCode;
+    scriptCode << OP_DUP << OP_HASH160;
+    std::vector<uint8_t> hash(20, 0xAB);
+    scriptCode << hash;
+    scriptCode << OP_EQUALVERIFY << OP_CHECKSIG;
+
+    // Compute sighash multiple times
+    uint256 hash1 = checker.ComputeSigHash(scriptCode, SIGHASH_ALL);
+    uint256 hash2 = checker.ComputeSigHash(scriptCode, SIGHASH_ALL);
+    uint256 hash3 = checker.ComputeSigHash(scriptCode, SIGHASH_ALL);
+
+    // All should be identical
+    BOOST_CHECK_EQUAL(hash1, hash2);
+    BOOST_CHECK_EQUAL(hash2, hash3);
+    BOOST_CHECK(!hash1.IsNull());
+}
+
+BOOST_AUTO_TEST_CASE(sighash_different_inputs_different_hash) {
+    // Different input indices should produce different hashes
+    CMutableTransaction mtx;
+    mtx.vin.emplace_back(uint256("0000000000000000000000000000000000000000000000000000000000000001"), 0);
+    mtx.vin.emplace_back(uint256("0000000000000000000000000000000000000000000000000000000000000002"), 0);
+    mtx.vout.emplace_back(1000, std::vector<uint8_t>{0x51});
+
+    CTransaction tx(std::vector<CTxIn>(mtx.vin),
+                    std::vector<CTxOut>(mtx.vout),
+                    mtx.nVersion, mtx.nLockTime);
+
+    TransactionSignatureChecker checker0(&tx, 0, 2000);
+    TransactionSignatureChecker checker1(&tx, 1, 2000);
+
+    CScript scriptCode;
+    scriptCode << OP_1;
+
+    uint256 hash0 = checker0.ComputeSigHash(scriptCode, SIGHASH_ALL);
+    uint256 hash1 = checker1.ComputeSigHash(scriptCode, SIGHASH_ALL);
+
+    // Different input indices should produce different hashes
+    BOOST_CHECK(hash0 != hash1);
+}
+
+BOOST_AUTO_TEST_CASE(sighash_used_in_checksig) {
+    // Verify that EvalScript calls ComputeSigHash and passes result to CheckSignature
+
+    // Create a transaction for testing
+    CMutableTransaction mtx;
+    mtx.vin.emplace_back(uint256("0000000000000000000000000000000000000000000000000000000000000001"), 0);
+    mtx.vout.emplace_back(1000, std::vector<uint8_t>{0x51});
+
+    CTransaction tx(std::vector<CTxIn>(mtx.vin),
+                    std::vector<CTxOut>(mtx.vout),
+                    mtx.nVersion, mtx.nLockTime);
+
+    // Create a signature checker that records the sighash it verifies
+    class RecordingSignatureChecker : public TransactionSignatureChecker {
+    public:
+        mutable uint256 m_recordedSigHash;
+        mutable bool m_checkSignatureCalled = false;
+
+        RecordingSignatureChecker(const CTransaction* txIn, unsigned int nIn, int64_t amount)
+            : TransactionSignatureChecker(txIn, nIn, amount) {}
+
+        bool CheckSignature(const std::vector<uint8_t>& signature,
+                            const std::vector<uint8_t>& pubkey,
+                            const uint256& sighash) const override {
+            m_recordedSigHash = sighash;
+            m_checkSignatureCalled = true;
+            // Return true for testing purposes
+            return true;
+        }
+    };
+
+    RecordingSignatureChecker checker(&tx, 0, 2000);
+
+    // Create P2PK scriptPubKey with a dummy pubkey
+    std::vector<uint8_t> dummyPubKey(crypto::DILITHIUM5_PUBKEY_SIZE, 0x42);
+
+    CScript scriptPubKey;
+    scriptPubKey << dummyPubKey << OP_CHECKSIG;
+
+    // Create scriptSig with dummy signature + hashtype
+    std::vector<uint8_t> dummySig(crypto::DILITHIUM5_SIGNATURE_SIZE, 0x00);
+    dummySig.push_back(SIGHASH_ALL);
+
+    CScript scriptSig;
+    scriptSig << dummySig;
+
+    // Build stack from scriptSig
+    std::vector<std::vector<uint8_t>> stack;
+    ScriptError err;
+    BOOST_REQUIRE(EvalScript(stack, scriptSig, SCRIPT_VERIFY_NONE, checker, &err));
+
+    // Execute scriptPubKey
+    BOOST_CHECK(EvalScript(stack, scriptPubKey, SCRIPT_VERIFY_NONE, checker, &err));
+
+    // Verify CheckSignature was called with a real sighash
+    BOOST_CHECK(checker.m_checkSignatureCalled);
+    BOOST_CHECK(!checker.m_recordedSigHash.IsNull());
+    BOOST_CHECK(checker.m_recordedSigHash != uint256::ONE);  // Not the old placeholder
+
+    // Verify the sighash matches what ComputeSigHash returns
+    uint256 expectedSigHash = checker.ComputeSigHash(scriptPubKey, SIGHASH_ALL);
+    BOOST_CHECK_EQUAL(checker.m_recordedSigHash, expectedSigHash);
+}
+
+BOOST_AUTO_TEST_CASE(full_sign_and_verify) {
+    // End-to-end test: sign a transaction and verify the signature
+
+    // Generate key pair
+    auto& sig_scheme = crypto::GetSignatureScheme();
+    crypto::SecretKeyBytes sk;
+    crypto::PublicKeyBytes pk;
+    sig_scheme.GenerateKeyPair(sk, pk);
+
+    // Create signing provider
+    BasicSigningProvider provider;
+    provider.AddKey(pk, sk);
+
+    // Create P2PK scriptPubKey
+    CScript scriptPubKey = GetP2PKScript(pk);
+
+    // Create transaction to sign
+    CMutableTransaction mtx;
+    mtx.vin.emplace_back(uint256("0000000000000000000000000000000000000000000000000000000000000001"), 0);
+    mtx.vout.emplace_back(1000, std::vector<uint8_t>{0x51});
+
+    // Create previous outputs
+    std::vector<CTxOut> prevOutputs;
+    prevOutputs.emplace_back(2000, std::vector<uint8_t>(scriptPubKey.begin(), scriptPubKey.end()));
+
+    // Sign the transaction
+    bool signSuccess = SignTransaction(provider, mtx, prevOutputs, SIGHASH_ALL);
+    BOOST_REQUIRE(signSuccess);
+
+    // Verify scriptSig was created
+    BOOST_REQUIRE(!mtx.vin[0].scriptSig.empty());
+
+    // Now verify the signature using script execution
+    CTransaction signedTx(std::vector<CTxIn>(mtx.vin),
+                          std::vector<CTxOut>(mtx.vout),
+                          mtx.nVersion, mtx.nLockTime);
+
+    TransactionSignatureChecker checker(&signedTx, 0, 2000);
+
+    CScript scriptSig(mtx.vin[0].scriptSig.begin(), mtx.vin[0].scriptSig.end());
+
+    ScriptError err;
+    bool verifySuccess = VerifyScript(scriptSig, scriptPubKey,
+                                       SCRIPT_VERIFY_STANDARD, checker, &err);
+    BOOST_CHECK_MESSAGE(verifySuccess, "Signature verification failed: " << ScriptErrorString(err));
+}
+
+BOOST_AUTO_TEST_CASE(full_sign_and_verify_p2pkh) {
+    // End-to-end test for P2PKH (pay to public key hash)
+
+    // Generate key pair
+    auto& sig_scheme = crypto::GetSignatureScheme();
+    crypto::SecretKeyBytes sk;
+    crypto::PublicKeyBytes pk;
+    sig_scheme.GenerateKeyPair(sk, pk);
+
+    // Create signing provider
+    BasicSigningProvider provider;
+    provider.AddKey(pk, sk);
+
+    // Create P2PKH scriptPubKey
+    auto pkHash = crypto::Hash160(crypto::ByteSpan{pk.data(), pk.size()});
+    std::vector<uint8_t> pkHashVec(pkHash.begin(), pkHash.end());
+    CScript scriptPubKey = GetP2PKHScript(pkHashVec);
+
+    // Create transaction to sign
+    CMutableTransaction mtx;
+    mtx.vin.emplace_back(uint256("0000000000000000000000000000000000000000000000000000000000000001"), 0);
+    mtx.vout.emplace_back(1000, std::vector<uint8_t>{0x51});
+
+    // Create previous outputs
+    std::vector<CTxOut> prevOutputs;
+    prevOutputs.emplace_back(2000, std::vector<uint8_t>(scriptPubKey.begin(), scriptPubKey.end()));
+
+    // Sign the transaction
+    bool signSuccess = SignTransaction(provider, mtx, prevOutputs, SIGHASH_ALL);
+    BOOST_REQUIRE(signSuccess);
+
+    // Verify scriptSig was created
+    BOOST_REQUIRE(!mtx.vin[0].scriptSig.empty());
+
+    // Now verify the signature using script execution
+    CTransaction signedTx(std::vector<CTxIn>(mtx.vin),
+                          std::vector<CTxOut>(mtx.vout),
+                          mtx.nVersion, mtx.nLockTime);
+
+    TransactionSignatureChecker checker(&signedTx, 0, 2000);
+
+    CScript scriptSig(mtx.vin[0].scriptSig.begin(), mtx.vin[0].scriptSig.end());
+
+    ScriptError err;
+    bool verifySuccess = VerifyScript(scriptSig, scriptPubKey,
+                                       SCRIPT_VERIFY_STANDARD, checker, &err);
+    BOOST_CHECK_MESSAGE(verifySuccess, "P2PKH signature verification failed: " << ScriptErrorString(err));
+}
+
+BOOST_AUTO_TEST_CASE(sighash_all_commits_to_outputs) {
+    // Verify that SIGHASH_ALL produces different hashes when outputs change
+
+    CMutableTransaction mtx;
+    mtx.vin.emplace_back(uint256("0000000000000000000000000000000000000000000000000000000000000001"), 0);
+    mtx.vout.emplace_back(1000, std::vector<uint8_t>{0x51});
+
+    CTransaction tx1(std::vector<CTxIn>(mtx.vin),
+                     std::vector<CTxOut>(mtx.vout),
+                     mtx.nVersion, mtx.nLockTime);
+
+    // Modify the output
+    mtx.vout[0].nValue = 2000;
+
+    CTransaction tx2(std::vector<CTxIn>(mtx.vin),
+                     std::vector<CTxOut>(mtx.vout),
+                     mtx.nVersion, mtx.nLockTime);
+
+    TransactionSignatureChecker checker1(&tx1, 0, 5000);
+    TransactionSignatureChecker checker2(&tx2, 0, 5000);
+
+    CScript scriptCode;
+    scriptCode << OP_1;
+
+    uint256 hash1 = checker1.ComputeSigHash(scriptCode, SIGHASH_ALL);
+    uint256 hash2 = checker2.ComputeSigHash(scriptCode, SIGHASH_ALL);
+
+    // Different outputs should produce different hashes with SIGHASH_ALL
+    BOOST_CHECK(hash1 != hash2);
+}
+
+BOOST_AUTO_TEST_CASE(sighash_none_ignores_outputs) {
+    // Verify that SIGHASH_NONE produces same hash when only outputs change
+
+    CMutableTransaction mtx;
+    mtx.vin.emplace_back(uint256("0000000000000000000000000000000000000000000000000000000000000001"), 0);
+    mtx.vout.emplace_back(1000, std::vector<uint8_t>{0x51});
+
+    CTransaction tx1(std::vector<CTxIn>(mtx.vin),
+                     std::vector<CTxOut>(mtx.vout),
+                     mtx.nVersion, mtx.nLockTime);
+
+    // Modify the output
+    mtx.vout[0].nValue = 2000;
+
+    CTransaction tx2(std::vector<CTxIn>(mtx.vin),
+                     std::vector<CTxOut>(mtx.vout),
+                     mtx.nVersion, mtx.nLockTime);
+
+    TransactionSignatureChecker checker1(&tx1, 0, 5000);
+    TransactionSignatureChecker checker2(&tx2, 0, 5000);
+
+    CScript scriptCode;
+    scriptCode << OP_1;
+
+    uint256 hash1 = checker1.ComputeSigHash(scriptCode, SIGHASH_NONE);
+    uint256 hash2 = checker2.ComputeSigHash(scriptCode, SIGHASH_NONE);
+
+    // SIGHASH_NONE should produce same hash when only outputs differ
+    BOOST_CHECK_EQUAL(hash1, hash2);
+}
+
+// ============================================================================
+// CHECKMULTISIG Unsupported Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(checkmultisig_unsupported) {
+    // Verify that OP_CHECKMULTISIG returns CHECKMULTISIG_UNSUPPORTED error
+    // INTcoin uses post-quantum single signatures only (Dilithium5)
+
+    DummySignatureChecker checker;
+    ScriptError err;
+
+    // Test OP_CHECKMULTISIG
+    {
+        std::vector<std::vector<uint8_t>> stack;
+        // Push some dummy data for multisig
+        stack.push_back({0x01});  // Number of sigs
+        stack.push_back(std::vector<uint8_t>(crypto::DILITHIUM5_SIGNATURE_SIZE, 0));  // Dummy sig
+        stack.push_back({0x01});  // Number of keys
+        stack.push_back(std::vector<uint8_t>(crypto::DILITHIUM5_PUBKEY_SIZE, 0));  // Dummy pubkey
+
+        CScript script;
+        script << OP_CHECKMULTISIG;
+
+        BOOST_CHECK(!EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &err));
+        BOOST_CHECK_EQUAL(static_cast<int>(err), static_cast<int>(ScriptError::CHECKMULTISIG_UNSUPPORTED));
+    }
+
+    // Test OP_CHECKMULTISIGVERIFY
+    {
+        std::vector<std::vector<uint8_t>> stack;
+        stack.push_back({0x01});
+        stack.push_back(std::vector<uint8_t>(crypto::DILITHIUM5_SIGNATURE_SIZE, 0));
+        stack.push_back({0x01});
+        stack.push_back(std::vector<uint8_t>(crypto::DILITHIUM5_PUBKEY_SIZE, 0));
+
+        CScript script;
+        script << OP_CHECKMULTISIGVERIFY;
+
+        BOOST_CHECK(!EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &err));
+        BOOST_CHECK_EQUAL(static_cast<int>(err), static_cast<int>(ScriptError::CHECKMULTISIG_UNSUPPORTED));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(checkmultisig_error_string) {
+    // Verify the error message is informative
+    const char* msg = ScriptErrorString(ScriptError::CHECKMULTISIG_UNSUPPORTED);
+    BOOST_CHECK(msg != nullptr);
+
+    std::string errStr(msg);
+    // Should mention "CHECKMULTISIG", "post-quantum", and "single"
+    BOOST_CHECK(errStr.find("CHECKMULTISIG") != std::string::npos);
+    BOOST_CHECK(errStr.find("post-quantum") != std::string::npos);
+    BOOST_CHECK(errStr.find("single") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(checkmultisig_sigop_counting) {
+    // Verify that CHECKMULTISIG is still counted as 20 sigops for DoS protection
+    // even though it's unsupported (prevents blocks with many CHECKMULTISIG opcodes)
+
+    CMutableTransaction mtx;
+    mtx.vin.emplace_back(uint256(), 0);
+
+    // Create output with CHECKMULTISIG
+    CScript scriptWithMultisig;
+    scriptWithMultisig << OP_CHECKMULTISIG;
+    mtx.vout.emplace_back(1000, std::vector<uint8_t>(scriptWithMultisig.begin(), scriptWithMultisig.end()));
+
+    CTransaction tx(std::vector<CTxIn>(mtx.vin),
+                    std::vector<CTxOut>(mtx.vout),
+                    mtx.nVersion, mtx.nLockTime);
+
+    int64_t sigops = GetTransactionSigOpCount(tx);
+    // CHECKMULTISIG should count as 20 sigops
+    BOOST_CHECK_EQUAL(sigops, 20);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

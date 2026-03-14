@@ -66,6 +66,23 @@ void CChain::SetTip(CBlockIndex* pindex)
         return;
     }
 
+    // SAFETY: Validate height to prevent OOM from unreasonable chain sizes
+    //
+    // If pindex->nHeight is negative or exceeds MAX_BLOCK_HEIGHT, this indicates
+    // a corrupted or malicious block index. Attempting to resize m_chain to such
+    // a size could cause:
+    // - OOM crash from allocating terabytes of memory
+    // - Integer overflow in resize calculation (height + 1)
+    //
+    // Note: AddToBlockIndex already validates heights for new blocks, but SetTip
+    // can be called with block indexes loaded from disk which may be corrupted.
+    if (pindex->nHeight < 0 || pindex->nHeight > Consensus::MAX_BLOCK_HEIGHT) {
+        // Log and refuse to set invalid tip
+        // Clear chain to safe state rather than crashing
+        m_chain.clear();
+        return;
+    }
+
     m_chain.resize(pindex->nHeight + 1);
     while (pindex && pindex->nHeight >= 0) {
         m_chain[pindex->nHeight] = pindex;
@@ -157,7 +174,8 @@ bool ChainStateManager::Init(const std::filesystem::path& datadir)
 
     DBOptions options;
     options.create_if_missing = true;
-    if (m_blockIndexDB->Open((datadir / "blocks" / "index").string(), options) != DBError::OK) {
+    // Use "chainstate/blockindex" to avoid conflict with BlockStore's "blocks/index"
+    if (m_blockIndexDB->Open((datadir / "chainstate" / "blockindex").string(), options) != DBError::OK) {
         return false;
     }
 
@@ -328,7 +346,17 @@ CBlockIndex* ChainStateManager::AddToBlockIndex(const CBlockHeader& header)
         auto parentIt = m_blockIndex.find(header.hashPrevBlock);
         if (parentIt != m_blockIndex.end()) {
             pindex->pprev = parentIt->second.get();
-            pindex->nHeight = pindex->pprev->nHeight + 1;
+
+            // Safety: prevent height overflow
+            // If parent height is at or near INT32_MAX, reject the block
+            int32_t parentHeight = pindex->pprev->nHeight;
+            if (parentHeight >= Consensus::MAX_BLOCK_HEIGHT) {
+                // Height would overflow - reject this block
+                // This is an extremely unlikely scenario (would require ~4085 years of blocks)
+                return nullptr;
+            }
+            pindex->nHeight = parentHeight + 1;
+
             // Calculate chain work (simplified)
             pindex->nChainWork = pindex->pprev->nChainWork + 1;
         }
@@ -366,7 +394,12 @@ bool ChainStateManager::AcceptBlockHeader(const CBlockHeader& header, CBlockInde
 
 bool ChainStateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock, CBlockIndex** ppindex)
 {
-    // Accept header first
+    // Thread-safety: This function uses double-checked locking pattern to ensure
+    // safe concurrent block acceptance. The block index state must be checked under
+    // lock to prevent race conditions where multiple threads attempt to store the
+    // same block simultaneously.
+
+    // Accept header first - this acquires/releases m_mutex internally
     CBlockIndex* pindex = nullptr;
     if (!AcceptBlockHeader(*pblock, &pindex)) {
         return false;
@@ -376,23 +409,34 @@ bool ChainStateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
         *ppindex = pindex;
     }
 
-    // Check if we already have the data
-    if (pindex->HasData()) {
-        return true;
+    // Capture block height under lock for use during WriteBlock
+    int32_t nHeight;
+    {
+        std::shared_lock lock(m_mutex);
+        // Double-check: another thread may have stored this block while we waited
+        if (pindex->HasData()) {
+            return true;
+        }
+        nHeight = pindex->nHeight;
     }
 
-    // Store the block
+    // Store the block - this is internally thread-safe in the block store
+    // Note: If another thread races here, they'll both write the same data,
+    // which is redundant but not incorrect. The index update below is atomic.
     BlockLocation location;
-    if (!m_blockStore->WriteBlock(*pblock, pindex->nHeight, location)) {
+    if (!m_blockStore->WriteBlock(*pblock, nHeight, location)) {
         return false;
     }
 
-    // Update index
+    // Update index under exclusive lock
     {
         std::unique_lock lock(m_mutex);
-        pindex->location = location;
-        pindex->nStatus |= BlockStatus::BLOCK_HAVE_DATA | BlockStatus::VALID_TRANSACTIONS;
-        WriteBlockIndexToDB(*pindex);
+        // Final check: only update if not already set (handles race)
+        if (!pindex->HasData()) {
+            pindex->location = location;
+            pindex->nStatus |= BlockStatus::BLOCK_HAVE_DATA | BlockStatus::VALID_TRANSACTIONS;
+            WriteBlockIndexToDB(*pindex);
+        }
     }
 
     return true;
@@ -534,6 +578,14 @@ bool ChainStateManager::VerifyAssumeUTXO(int32_t height, const Consensus::Params
 
 int64_t GetMedianTimePast(const CBlockIndex* pindex)
 {
+    // SAFETY: Null check to prevent undefined behavior
+    // If pindex is null, there's no timestamp to compute median from.
+    // Return 0 (Unix epoch) as the minimum possible time, which will
+    // cause any block timestamp to pass the MTP check (time > 0).
+    if (pindex == nullptr) {
+        return 0;
+    }
+
     constexpr int nMedianTimeSpan = 11;
 
     std::vector<int64_t> pmedian;
@@ -542,6 +594,13 @@ int64_t GetMedianTimePast(const CBlockIndex* pindex)
     const CBlockIndex* piter = pindex;
     for (int i = 0; i < nMedianTimeSpan && piter; ++i, piter = piter->pprev) {
         pmedian.push_back(piter->GetBlockTime());
+    }
+
+    // SAFETY: Empty check to prevent undefined behavior
+    // This should never happen since we check pindex != nullptr above,
+    // but defensive programming in consensus code is critical.
+    if (pmedian.empty()) {
+        return 0;
     }
 
     std::sort(pmedian.begin(), pmedian.end());

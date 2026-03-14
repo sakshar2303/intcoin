@@ -301,4 +301,151 @@ std::unique_ptr<IHKDF> CreateHKDF_SHA3_256() {
     return std::make_unique<HKDF_SHA3_256>();
 }
 
+// SHAKE256 Implementation (Extendable Output Function)
+
+SHAKE256::SHAKE256() {
+    Init();
+}
+
+SHAKE256::~SHAKE256() {
+    SecureZero(m_state.data(), m_state.size() * sizeof(uint64_t));
+    SecureZero(m_buffer.data(), m_buffer.size());
+}
+
+void SHAKE256::Init() {
+    m_state.fill(0);
+    m_buffer.fill(0);
+    m_buffer_pos = 0;
+    m_squeezing = false;
+}
+
+void SHAKE256::KeccakF1600() {
+    // Same Keccak permutation as SHA3-256
+    uint64_t* A = m_state.data();
+    uint64_t B[5], C[5], D[5];
+
+    for (int round = 0; round < 24; round++) {
+        // Theta
+        for (int x = 0; x < 5; x++) {
+            C[x] = A[x] ^ A[x + 5] ^ A[x + 10] ^ A[x + 15] ^ A[x + 20];
+        }
+        for (int x = 0; x < 5; x++) {
+            D[x] = C[(x + 4) % 5] ^ rotl64(C[(x + 1) % 5], 1);
+        }
+        for (int x = 0; x < 5; x++) {
+            for (int y = 0; y < 5; y++) {
+                A[x + 5 * y] ^= D[x];
+            }
+        }
+
+        // Rho and Pi
+        uint64_t t = A[1];
+        for (int i = 0; i < 24; i++) {
+            int j = KECCAK_PI[i];
+            B[0] = A[j];
+            A[j] = rotl64(t, KECCAK_RO[i]);
+            t = B[0];
+        }
+
+        // Chi
+        for (int y = 0; y < 5; y++) {
+            for (int x = 0; x < 5; x++) {
+                B[x] = A[x + 5 * y];
+            }
+            for (int x = 0; x < 5; x++) {
+                A[x + 5 * y] = B[x] ^ ((~B[(x + 1) % 5]) & B[(x + 2) % 5]);
+            }
+        }
+
+        // Iota
+        A[0] ^= KECCAK_RC[round];
+    }
+}
+
+void SHAKE256::AbsorbBlock() {
+    // XOR buffer into state
+    for (size_t i = 0; i < BLOCK_SIZE / 8; i++) {
+        uint64_t lane;
+        std::memcpy(&lane, m_buffer.data() + i * 8, 8);
+        m_state[i] ^= lane;
+    }
+    KeccakF1600();
+    m_buffer_pos = 0;
+}
+
+void SHAKE256::Pad() {
+    // SHAKE256 padding: domain separator 0x1F, then 10*1 padding
+    m_buffer[m_buffer_pos] = 0x1F;  // SHAKE domain separator
+    std::memset(m_buffer.data() + m_buffer_pos + 1, 0, BLOCK_SIZE - m_buffer_pos - 1);
+    m_buffer[BLOCK_SIZE - 1] |= 0x80;
+
+    // Final absorption
+    for (size_t i = 0; i < BLOCK_SIZE / 8; i++) {
+        uint64_t lane;
+        std::memcpy(&lane, m_buffer.data() + i * 8, 8);
+        m_state[i] ^= lane;
+    }
+    KeccakF1600();
+    m_buffer_pos = 0;
+}
+
+void SHAKE256::Update(ByteSpan data) {
+    if (m_squeezing) {
+        // Reset if trying to update after squeezing
+        Init();
+    }
+
+    const uint8_t* ptr = data.data();
+    size_t len = data.size();
+
+    while (len > 0) {
+        size_t to_copy = std::min(len, BLOCK_SIZE - m_buffer_pos);
+        std::memcpy(m_buffer.data() + m_buffer_pos, ptr, to_copy);
+        m_buffer_pos += to_copy;
+        ptr += to_copy;
+        len -= to_copy;
+
+        if (m_buffer_pos == BLOCK_SIZE) {
+            AbsorbBlock();
+        }
+    }
+}
+
+void SHAKE256::Squeeze(MutableByteSpan output) {
+    if (!m_squeezing) {
+        Pad();
+        m_squeezing = true;
+    }
+
+    size_t pos = 0;
+    while (pos < output.size()) {
+        // Extract from current state
+        size_t available = BLOCK_SIZE - m_buffer_pos;
+        size_t to_copy = std::min(output.size() - pos, available);
+
+        // Extract bytes from state
+        for (size_t i = 0; i < to_copy; i++) {
+            size_t state_byte = m_buffer_pos + i;
+            size_t lane = state_byte / 8;
+            size_t byte_in_lane = state_byte % 8;
+            output[pos + i] = static_cast<uint8_t>(m_state[lane] >> (8 * byte_in_lane));
+        }
+
+        pos += to_copy;
+        m_buffer_pos += to_copy;
+
+        // If we've exhausted the current block, permute and reset
+        if (m_buffer_pos == BLOCK_SIZE && pos < output.size()) {
+            KeccakF1600();
+            m_buffer_pos = 0;
+        }
+    }
+}
+
+void SHAKE256::Hash(ByteSpan data, MutableByteSpan output) {
+    SHAKE256 hasher;
+    hasher.Update(data);
+    hasher.Squeeze(output);
+}
+
 } // namespace crypto

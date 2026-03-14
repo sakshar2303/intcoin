@@ -1,0 +1,258 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+# Build with baseline x86-64 for maximum compatibility
+# Avoids SIGILL on older CPUs (e.g., Xeon E5 v4, pre-Skylake)
+env:
+  # x86-64-v2 requires: SSE4.2, POPCNT, CMPXCHG16B (available since ~2008)
+  # This is more compatible than x86-64-v3 which requires AVX2
+  LINUX_ARCH_FLAGS: "-march=x86-64-v2 -mtune=generic"
+
+jobs:
+  build:
+    name: Build Release Binaries
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            name: linux-x64
+            artifact: intcoin-ubuntu-24.04
+          - os: macos-latest
+            name: macos-arm64
+            artifact: intcoin-macos-latest
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    # ============================================================================
+    # Ubuntu Dependencies
+    # ============================================================================
+    - name: Install Ubuntu dependencies
+      if: matrix.os == 'ubuntu-24.04'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          build-essential cmake ninja-build \
+          libssl-dev libboost-all-dev librocksdb-dev \
+          libcurl4-openssl-dev libsodium-dev libjsoncpp-dev \
+          libzmq3-dev libevent-dev libqrencode-dev \
+          libhidapi-dev libsqlite3-dev libxkbcommon-dev \
+          qt6-base-dev qt6-tools-dev qt6-tools-dev-tools libqt6svg6-dev
+
+    # ============================================================================
+    # macOS Dependencies
+    # ============================================================================
+    - name: Install macOS dependencies
+      if: matrix.os == 'macos-latest'
+      run: |
+        brew update
+        brew install cmake ninja openssl boost rocksdb qt@6 curl \
+          libsodium jsoncpp zeromq libevent qrencode hidapi sqlite
+
+    # ============================================================================
+    # Build liboqs (with portable flags for Linux)
+    # ============================================================================
+    - name: Cache liboqs
+      id: cache-liboqs
+      uses: actions/cache@v4
+      with:
+        path: ~/liboqs
+        # Include arch flags in cache key to rebuild if flags change
+        key: ${{ runner.os }}-liboqs-0.15.0-portable-v2
+
+    - name: Build liboqs (Linux - portable)
+      if: steps.cache-liboqs.outputs.cache-hit != 'true' && matrix.os == 'ubuntu-24.04'
+      run: |
+        git clone --branch 0.15.0 https://github.com/open-quantum-safe/liboqs.git ~/liboqs-src
+        cd ~/liboqs-src
+        mkdir build && cd build
+        # Build with portable flags - disable native optimizations
+        cmake -GNinja \
+          -DCMAKE_INSTALL_PREFIX=$HOME/liboqs \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_C_FLAGS="${LINUX_ARCH_FLAGS}" \
+          -DCMAKE_CXX_FLAGS="${LINUX_ARCH_FLAGS}" \
+          -DOQS_DIST_BUILD=ON \
+          ..
+        ninja
+        ninja install
+
+    - name: Build liboqs (macOS)
+      if: steps.cache-liboqs.outputs.cache-hit != 'true' && matrix.os == 'macos-latest'
+      run: |
+        git clone --branch 0.15.0 https://github.com/open-quantum-safe/liboqs.git ~/liboqs-src
+        cd ~/liboqs-src
+        mkdir build && cd build
+        cmake -GNinja \
+          -DCMAKE_INSTALL_PREFIX=$HOME/liboqs \
+          -DCMAKE_BUILD_TYPE=Release \
+          ..
+        ninja
+        ninja install
+
+    # ============================================================================
+    # Build RandomX (with portable flags for Linux)
+    # ============================================================================
+    - name: Cache RandomX
+      id: cache-randomx
+      uses: actions/cache@v4
+      with:
+        path: ~/randomx
+        key: ${{ runner.os }}-randomx-1.2.1-portable-v2
+
+    - name: Build RandomX (Linux - portable)
+      if: steps.cache-randomx.outputs.cache-hit != 'true' && matrix.os == 'ubuntu-24.04'
+      run: |
+        git clone --branch v1.2.1 https://github.com/tevador/RandomX.git ~/randomx-src
+        cd ~/randomx-src
+        mkdir build && cd build
+        # Build with portable flags
+        cmake \
+          -DCMAKE_INSTALL_PREFIX=$HOME/randomx \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_C_FLAGS="${LINUX_ARCH_FLAGS}" \
+          -DCMAKE_CXX_FLAGS="${LINUX_ARCH_FLAGS}" \
+          ..
+        make -j$(nproc)
+        make install
+
+    - name: Build RandomX (macOS)
+      if: steps.cache-randomx.outputs.cache-hit != 'true' && matrix.os == 'macos-latest'
+      run: |
+        git clone --branch v1.2.1 https://github.com/tevador/RandomX.git ~/randomx-src
+        cd ~/randomx-src
+        mkdir build && cd build
+        cmake \
+          -DCMAKE_INSTALL_PREFIX=$HOME/randomx \
+          -DCMAKE_BUILD_TYPE=Release \
+          ..
+        make -j$(sysctl -n hw.ncpu)
+        make install
+
+    # ============================================================================
+    # Configure and Build INTcoin
+    # ============================================================================
+    - name: Configure CMake (Ubuntu - portable)
+      if: matrix.os == 'ubuntu-24.04'
+      run: |
+        cmake -B build \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_PREFIX_PATH="$HOME/liboqs;$HOME/randomx" \
+          -DCMAKE_C_FLAGS="${LINUX_ARCH_FLAGS}" \
+          -DCMAKE_CXX_FLAGS="${LINUX_ARCH_FLAGS}" \
+          -DBUILD_TESTS=OFF \
+          -DBUILD_WALLET_QT=ON \
+          -DUSE_MARCH_NATIVE=OFF \
+          -GNinja
+
+    - name: Configure CMake (macOS)
+      if: matrix.os == 'macos-latest'
+      run: |
+        export Qt6_DIR=$(brew --prefix qt@6)/lib/cmake/Qt6
+        cmake -B build \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_PREFIX_PATH="$HOME/liboqs;$HOME/randomx;$(brew --prefix qt@6)" \
+          -DBUILD_TESTS=OFF \
+          -DBUILD_WALLET_QT=ON \
+          -GNinja
+
+    - name: Build
+      run: cmake --build build --config Release -j$(nproc 2>/dev/null || sysctl -n hw.ncpu)
+
+    # ============================================================================
+    # Verify binary compatibility (Linux only)
+    # ============================================================================
+    - name: Verify binary compatibility
+      if: matrix.os == 'ubuntu-24.04'
+      run: |
+        echo "Checking binary for problematic instructions..."
+        # Check that we're not using AVX-512 or other very new instructions
+        if objdump -d build/bin/intcoind | grep -q "zmm"; then
+          echo "ERROR: Binary contains AVX-512 instructions (zmm registers)"
+          exit 1
+        fi
+        echo "Binary compatibility check passed"
+
+    # ============================================================================
+    # Package Release
+    # ============================================================================
+    - name: Get version
+      id: version
+      run: echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+
+    - name: Package binaries (Linux)
+      if: matrix.os == 'ubuntu-24.04'
+      run: |
+        mkdir -p release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}
+        cp build/bin/intcoind release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/
+        cp build/bin/intcoin-cli release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/
+        cp build/bin/intcoin-miner release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/
+        cp build/bin/intcoin-qt release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/ || true
+        cp build/bin/intcoin-faucet release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/ || true
+        cp build/bin/wallet-tool release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/ || true
+        cp README.md LICENSE release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/
+        cd release
+        tar -czvf intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}.tar.gz intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}
+
+    - name: Package binaries (macOS)
+      if: matrix.os == 'macos-latest'
+      run: |
+        mkdir -p release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}
+        cp build/bin/intcoind release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/
+        cp build/bin/intcoin-cli release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/
+        cp build/bin/intcoin-miner release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/
+        cp build/bin/intcoin-qt release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/ || true
+        cp build/bin/intcoin-faucet release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/ || true
+        cp build/bin/wallet-tool release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/ || true
+        cp README.md LICENSE release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/
+        cd release
+        zip -r intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}.zip intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}
+
+    - name: Upload release artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: release-${{ matrix.name }}
+        path: release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}.*
+
+  # ============================================================================
+  # Publish Release
+  # ============================================================================
+  publish:
+    name: Publish Release
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Download all artifacts
+      uses: actions/download-artifact@v4
+      with:
+        path: artifacts
+
+    - name: Get version
+      id: version
+      run: echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+
+    - name: List artifacts
+      run: find artifacts -type f
+
+    - name: Upload to Release
+      uses: softprops/action-gh-release@v2
+      with:
+        files: |
+          artifacts/release-linux-x64/*.tar.gz
+          artifacts/release-macos-arm64/*.zip
+        fail_on_unmatched_files: false
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

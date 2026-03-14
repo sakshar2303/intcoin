@@ -48,7 +48,24 @@ public:
     template<typename Stream>
     void Serialize(Stream& s) const
     {
-        uint32_t code = (static_cast<uint32_t>(nHeight) << 1) | (fCoinBase ? 1 : 0);
+        // Encode height and coinbase flag in a single uint32_t.
+        // Height uses bits 1-31, coinbase flag uses bit 0.
+        //
+        // Safety: Validate height is non-negative before serialization.
+        // Negative heights indicate uninitialized state and should not be
+        // serialized. If encountered, treat as height 0 to prevent
+        // undefined behavior from casting negative int32 to uint32.
+        int32_t safeHeight = (nHeight >= 0) ? nHeight : 0;
+
+        // Safety: Check for height overflow before shift.
+        // MAX_SAFE_HEIGHT ensures (height << 1) fits in uint32_t.
+        // This supports heights up to ~2.1 billion blocks (~4000+ years).
+        constexpr int32_t MAX_SAFE_HEIGHT = static_cast<int32_t>(0x7FFFFFFF);  // INT32_MAX
+        if (safeHeight > MAX_SAFE_HEIGHT) {
+            safeHeight = MAX_SAFE_HEIGHT;
+        }
+
+        uint32_t code = (static_cast<uint32_t>(safeHeight) << 1) | (fCoinBase ? 1 : 0);
         ::Serialize(s, code);
         ::Serialize(s, out);
     }
@@ -58,8 +75,18 @@ public:
     {
         uint32_t code;
         ::Unserialize(s, code);
+
+        // Extract height from bits 1-31 (right shift removes coinbase flag)
+        // The result fits in int32_t since we only use 31 bits for height
         nHeight = static_cast<int32_t>(code >> 1);
-        fCoinBase = code & 1;
+
+        // Safety: Validate deserialized height is non-negative
+        // Corrupted data could produce negative heights after cast
+        if (nHeight < 0) {
+            nHeight = 0;
+        }
+
+        fCoinBase = (code & 1) != 0;
         ::Unserialize(s, out);
     }
 };
@@ -194,6 +221,20 @@ public:
     virtual bool BatchWrite(
         const std::unordered_map<COutPoint, Coin, OutPointHasher>& coins,
         const uint256& hashBlock) = 0;
+
+    /**
+     * Iterate over all coins in the UTXO set.
+     *
+     * @param callback  Function called for each coin (outpoint, coin)
+     *                  Return false to stop iteration early
+     * @return Number of coins iterated
+     *
+     * Used by snapshot serialization. Implementations must call the callback
+     * for every unspent coin in the set. Order should be deterministic
+     * (sorted by outpoint) for reproducible snapshots.
+     */
+    virtual uint64_t ForEachCoin(
+        std::function<bool(const COutPoint&, const Coin&)> callback) const = 0;
 };
 
 /**
@@ -201,7 +242,13 @@ public:
  */
 class UTXOSet : public IUTXOSet {
 public:
-    UTXOSet();
+    /**
+     * Construct a UTXO set.
+     *
+     * @param useMemoryDb  If true, use in-memory database (for testing).
+     *                     If false, use LevelDB for persistent storage.
+     */
+    explicit UTXOSet(bool useMemoryDb = false);
     ~UTXOSet() override;
 
     bool Init(const std::filesystem::path& datadir) override;
@@ -225,6 +272,8 @@ public:
     bool BatchWrite(
         const std::unordered_map<COutPoint, Coin, OutPointHasher>& coins,
         const uint256& hashBlock) override;
+    uint64_t ForEachCoin(
+        std::function<bool(const COutPoint&, const Coin&)> callback) const override;
 
 private:
     std::vector<uint8_t> MakeKey(const COutPoint& outpoint) const;
@@ -233,6 +282,7 @@ private:
     mutable std::shared_mutex m_mutex;
     uint256 m_bestBlock;
     bool m_initialized{false};
+    bool m_useMemoryDb{false};
 };
 
 /**
@@ -264,6 +314,8 @@ public:
     bool BatchWrite(
         const std::unordered_map<COutPoint, Coin, OutPointHasher>& coins,
         const uint256& hashBlock) override;
+    uint64_t ForEachCoin(
+        std::function<bool(const COutPoint&, const Coin&)> callback) const override;
 
 private:
     mutable std::mutex m_mutex;
@@ -299,10 +351,37 @@ public:
     uint64_t GetCoinCount() const override;
     CAmount GetTotalValue() const override;
 
+    /**
+     * Flush pending changes to base storage.
+     *
+     * Thread-safe: acquires internal mutex.
+     *
+     * IMPORTANT: Only clears dirty state if the underlying BatchWrite succeeds.
+     * If BatchWrite fails, dirty data is retained so that:
+     * 1. Subsequent flush attempts can retry the failed write
+     * 2. GetBestBlock() continues returning the correct pending value
+     * 3. No data is silently lost
+     *
+     * Callers should check HasUnflushedData() after Flush() if they need
+     * to verify the write succeeded.
+     */
     void Flush() override;
+
     bool BatchWrite(
         const std::unordered_map<COutPoint, Coin, OutPointHasher>& coins,
         const uint256& hashBlock) override;
+    uint64_t ForEachCoin(
+        std::function<bool(const COutPoint&, const Coin&)> callback) const override;
+
+    /**
+     * Check if cache has unflushed data.
+     *
+     * Returns true if there are cached coin modifications or a pending
+     * best block update that hasn't been written to the base storage.
+     *
+     * Use this to verify Flush() succeeded or to check if shutdown is safe.
+     */
+    bool HasUnflushedData() const;
 
     /**
      * Get the size of the cache.

@@ -9,6 +9,7 @@
 #include <net/netmessage.h>
 #include <net/params.h>
 #include <net/banman.h>
+#include <net/selfconn.h>
 
 #include <chrono>
 #include <thread>
@@ -1482,6 +1483,757 @@ BOOST_AUTO_TEST_CASE(protocol_enum_values) {
     // Verify protocol enum matches NAT-PMP spec
     BOOST_CHECK_EQUAL(static_cast<int>(net::Protocol::UDP), 0);
     BOOST_CHECK_EQUAL(static_cast<int>(net::Protocol::TCP), 1);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// Peer Scoring Tests (Phase 3)
+// ============================================================================
+
+#include <net/peerscore.h>
+
+BOOST_AUTO_TEST_SUITE(peerscore_tests)
+
+BOOST_AUTO_TEST_CASE(score_category_strings) {
+    BOOST_CHECK_EQUAL(net::ScoreCategoryToString(net::ScoreCategory::BLOCK_VALID), "block-valid");
+    BOOST_CHECK_EQUAL(net::ScoreCategoryToString(net::ScoreCategory::INVALID_TX), "invalid-tx");
+    BOOST_CHECK_EQUAL(net::ScoreCategoryToString(net::ScoreCategory::DOS_ATTEMPT), "dos-attempt");
+}
+
+BOOST_AUTO_TEST_CASE(category_score_values) {
+    auto blockValid = net::GetCategoryScore(net::ScoreCategory::BLOCK_VALID);
+    BOOST_CHECK_EQUAL(blockValid.delta, 5);
+    BOOST_CHECK(!blockValid.autoBan);
+
+    auto dosAttempt = net::GetCategoryScore(net::ScoreCategory::DOS_ATTEMPT);
+    BOOST_CHECK_EQUAL(dosAttempt.delta, -50);
+    BOOST_CHECK(dosAttempt.autoBan);
+}
+
+BOOST_AUTO_TEST_CASE(peer_scoring_basic) {
+    net::PeerScoring scoring;
+    net::PeerId peer1 = 1;
+
+    // New peer starts with default score
+    int score = scoring.GetScore(peer1);
+    BOOST_CHECK_EQUAL(score, net::DEFAULT_PEER_SCORE);
+    BOOST_CHECK(!scoring.ShouldDisconnect(peer1));
+    BOOST_CHECK(!scoring.ShouldBan(peer1));
+}
+
+BOOST_AUTO_TEST_CASE(peer_scoring_success) {
+    net::PeerScoring scoring;
+    net::PeerId peer1 = 1;
+
+    // Record successes
+    scoring.RecordSuccess(peer1, net::ScoreCategory::BLOCK_VALID);
+    BOOST_CHECK_EQUAL(scoring.GetScore(peer1), 55);  // 50 + 5
+
+    scoring.RecordSuccess(peer1, net::ScoreCategory::TX_VALID);
+    BOOST_CHECK_EQUAL(scoring.GetScore(peer1), 56);  // 55 + 1
+
+    // Score capped at MAX
+    for (int i = 0; i < 100; i++) {
+        scoring.RecordSuccess(peer1, net::ScoreCategory::BLOCK_VALID);
+    }
+    BOOST_CHECK_EQUAL(scoring.GetScore(peer1), net::MAX_PEER_SCORE);
+}
+
+BOOST_AUTO_TEST_CASE(peer_scoring_failure) {
+    net::PeerScoring scoring;
+    net::PeerId peer1 = 1;
+
+    // Record failures
+    scoring.RecordFailure(peer1, net::ScoreCategory::INVALID_TX, 5);
+    BOOST_CHECK_EQUAL(scoring.GetScore(peer1), 45);  // 50 - 5
+
+    scoring.RecordFailure(peer1, net::ScoreCategory::INVALID_BLOCK, 20);
+    BOOST_CHECK_EQUAL(scoring.GetScore(peer1), 25);  // 45 - 20
+}
+
+BOOST_AUTO_TEST_CASE(peer_scoring_disconnect_threshold) {
+    net::PeerScoring scoring;
+    net::PeerId peer1 = 1;
+
+    // Bring score below disconnect threshold
+    for (int i = 0; i < 10; i++) {
+        scoring.RecordFailure(peer1, net::ScoreCategory::SLOW_RESPONSE, 5);
+    }
+    BOOST_CHECK(scoring.ShouldDisconnect(peer1));
+}
+
+BOOST_AUTO_TEST_CASE(peer_scoring_ban_threshold) {
+    net::PeerScoring scoring;
+    net::PeerId peer1 = 1;
+
+    // DoS attempt triggers auto-ban
+    scoring.RecordFailure(peer1, net::ScoreCategory::DOS_ATTEMPT, 50);
+    BOOST_CHECK(scoring.ShouldBan(peer1));
+}
+
+BOOST_AUTO_TEST_CASE(peer_scoring_best_peers) {
+    net::PeerScoring scoring;
+
+    // Create peers with different scores
+    scoring.RecordSuccess(1, net::ScoreCategory::BLOCK_VALID);
+    scoring.RecordSuccess(1, net::ScoreCategory::BLOCK_VALID);  // peer 1: 60
+    scoring.RecordSuccess(2, net::ScoreCategory::TX_VALID);      // peer 2: 51
+    // peer 3: default 50
+    scoring.GetScore(3);
+
+    auto bestPeers = scoring.GetBestPeers(2);
+    BOOST_CHECK_EQUAL(bestPeers.size(), 2u);
+    BOOST_CHECK_EQUAL(bestPeers[0], 1u);  // Highest score first
+    BOOST_CHECK_EQUAL(bestPeers[1], 2u);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// DNS Seeding Tests (Phase 3)
+// ============================================================================
+
+#include <net/dnsseeds.h>
+
+BOOST_AUTO_TEST_SUITE(dnsseeds_tests)
+
+BOOST_AUTO_TEST_CASE(dnsseeder_initialization) {
+    net::DNSSeeder seeder;
+
+    BOOST_CHECK(!seeder.IsInitialized());
+
+    // Initialize for mainnet
+    BOOST_CHECK(seeder.Initialize(net::ChainType::MAINNET));
+    BOOST_CHECK(seeder.IsInitialized());
+    BOOST_CHECK(seeder.GetChainType() == net::ChainType::MAINNET);
+    BOOST_CHECK_EQUAL(seeder.GetDefaultPort(), 2210);
+}
+
+BOOST_AUTO_TEST_CASE(dnsseeder_testnet) {
+    net::DNSSeeder seeder;
+
+    BOOST_CHECK(seeder.Initialize(net::ChainType::TESTNET));
+    BOOST_CHECK_EQUAL(seeder.GetDefaultPort(), 12210);
+}
+
+BOOST_AUTO_TEST_CASE(dnsseeder_seed_hostnames) {
+    net::DNSSeeder seeder;
+    seeder.Initialize(net::ChainType::MAINNET);
+
+    auto hostnames = seeder.GetSeedHostnames();
+    BOOST_CHECK(!hostnames.empty());
+    BOOST_CHECK(hostnames.size() >= 3);  // At least 3 seeds
+
+    // Check that hostnames contain expected domain
+    bool foundExpected = false;
+    for (const auto& h : hostnames) {
+        if (h.find("international-coin.org") != std::string::npos) {
+            foundExpected = true;
+            break;
+        }
+    }
+    BOOST_CHECK(foundExpected);
+}
+
+BOOST_AUTO_TEST_CASE(dnsseeder_regtest_no_seeds) {
+    net::DNSSeeder seeder;
+
+    BOOST_CHECK(seeder.Initialize(net::ChainType::REGTEST));
+
+    auto hostnames = seeder.GetSeedHostnames();
+    BOOST_CHECK(hostnames.empty());  // Regtest has no DNS seeds
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// Network Group Tests (Phase 3)
+// ============================================================================
+
+#include <net/netgroup.h>
+
+BOOST_AUTO_TEST_SUITE(netgroup_tests)
+
+BOOST_AUTO_TEST_CASE(netgroup_manager_construction) {
+    net::NetGroupManager manager;
+
+    BOOST_CHECK_EQUAL(manager.GetGroupCount(), 0u);
+}
+
+BOOST_AUTO_TEST_CASE(netgroup_ipv4_grouping) {
+    net::NetGroupManager manager;
+
+    // Two IPs in same /16 should be in same group
+    net::CNetAddr addr1, addr2, addr3;
+    addr1.SetFromString("192.168.1.1");
+    addr2.SetFromString("192.168.1.2");
+    addr3.SetFromString("192.169.1.1");  // Different /16
+
+    auto group1 = manager.GetGroup(addr1);
+    auto group2 = manager.GetGroup(addr2);
+    auto group3 = manager.GetGroup(addr3);
+
+    BOOST_CHECK_EQUAL(group1, group2);  // Same /16
+    BOOST_CHECK(group1 != group3);      // Different /16
+}
+
+BOOST_AUTO_TEST_CASE(netgroup_connection_limits) {
+    net::NetGroupManager manager;
+
+    net::CNetAddr addr1;
+    addr1.SetFromString("10.0.0.1");
+
+    // First 2 outbound connections should be allowed
+    BOOST_CHECK(manager.AllowConnection(addr1, false));
+    manager.RecordConnection(addr1, false);
+    BOOST_CHECK(manager.AllowConnection(addr1, false));
+    manager.RecordConnection(addr1, false);
+
+    // Third should be rejected (max 2 outbound per group)
+    BOOST_CHECK(!manager.AllowConnection(addr1, false));
+}
+
+BOOST_AUTO_TEST_CASE(netgroup_inbound_limits) {
+    net::NetGroupManager manager;
+
+    net::CNetAddr addr1;
+    addr1.SetFromString("172.16.0.1");
+
+    // First 4 inbound connections should be allowed
+    for (int i = 0; i < 4; i++) {
+        BOOST_CHECK(manager.AllowConnection(addr1, true));
+        manager.RecordConnection(addr1, true);
+    }
+
+    // Fifth should be rejected (max 4 inbound per group)
+    BOOST_CHECK(!manager.AllowConnection(addr1, true));
+}
+
+BOOST_AUTO_TEST_CASE(netgroup_remove_connection) {
+    net::NetGroupManager manager;
+
+    net::CNetAddr addr1;
+    addr1.SetFromString("10.1.0.1");
+
+    // Add 2 connections
+    manager.RecordConnection(addr1, false);
+    manager.RecordConnection(addr1, false);
+    BOOST_CHECK(!manager.AllowConnection(addr1, false));
+
+    // Remove one
+    manager.RemoveConnection(addr1, false);
+    BOOST_CHECK(manager.AllowConnection(addr1, false));
+}
+
+BOOST_AUTO_TEST_CASE(netgroup_group_stats) {
+    net::NetGroupManager manager;
+
+    // Use clearly different /16 prefixes
+    net::CNetAddr addr1, addr2;
+    addr1.SetFromString("8.8.0.1");      // 8.8.x.x
+    addr2.SetFromString("1.1.0.1");      // 1.1.x.x
+
+    manager.RecordConnection(addr1, false);
+    manager.RecordConnection(addr2, false);
+
+    BOOST_CHECK_EQUAL(manager.GetGroupCount(), 2u);
+
+    auto stats = manager.GetGroupStats();
+    BOOST_CHECK_EQUAL(stats.size(), 2u);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// Address Manager Tests (Phase 3)
+// ============================================================================
+
+#include <net/addrman.h>
+
+BOOST_AUTO_TEST_SUITE(addrman_tests)
+
+BOOST_AUTO_TEST_CASE(addrman_construction) {
+    net::AddrMan addrman;
+
+    BOOST_CHECK_EQUAL(addrman.Size(), 0u);
+}
+
+BOOST_AUTO_TEST_CASE(addrman_add_address) {
+    net::AddrMan addrman;
+
+    // Use routable public IP (8.8.8.x range - Google DNS)
+    net::CService service("8.8.8.1", 2210);
+    net::CAddress addr(service, net::NODE_NETWORK, std::time(nullptr));
+
+    net::CNetAddr source;
+    source.SetFromString("8.8.4.1");
+
+    BOOST_CHECK(addrman.AddAddress(addr, source));
+    BOOST_CHECK_EQUAL(addrman.Size(), 1u);
+}
+
+BOOST_AUTO_TEST_CASE(addrman_add_duplicate) {
+    net::AddrMan addrman;
+
+    net::CService service("8.8.8.1", 2210);
+    net::CAddress addr(service, net::NODE_NETWORK, std::time(nullptr));
+
+    net::CNetAddr source;
+    source.SetFromString("8.8.4.1");
+
+    BOOST_CHECK(addrman.AddAddress(addr, source));
+    BOOST_CHECK(!addrman.AddAddress(addr, source));  // Duplicate
+    BOOST_CHECK_EQUAL(addrman.Size(), 1u);
+}
+
+BOOST_AUTO_TEST_CASE(addrman_good_marks_tried) {
+    net::AddrMan addrman;
+
+    net::CService service("8.8.8.1", 2210);
+    net::CAddress addr(service, net::NODE_NETWORK, std::time(nullptr));
+
+    net::CNetAddr source;
+    source.SetFromString("8.8.4.1");
+
+    addrman.AddAddress(addr, source);
+    addrman.Good(service);
+
+    // After Good(), address should be in tried table
+    // We can verify by checking it's still selectable
+    auto selected = addrman.SelectAddress(100);  // 100% bias toward tried
+    BOOST_CHECK(selected.has_value());
+}
+
+BOOST_AUTO_TEST_CASE(addrman_attempt_tracking) {
+    net::AddrMan addrman;
+
+    net::CService service("8.8.8.1", 2210);
+    net::CAddress addr(service, net::NODE_NETWORK, std::time(nullptr));
+
+    net::CNetAddr source;
+    source.SetFromString("8.8.4.1");
+
+    addrman.AddAddress(addr, source);
+    addrman.Attempt(service);
+    addrman.Attempt(service);
+    addrman.Attempt(service);
+
+    // After 3 failed attempts, address may be deprioritized
+    // but should still be in the manager
+    BOOST_CHECK_EQUAL(addrman.Size(), 1u);
+}
+
+BOOST_AUTO_TEST_CASE(addrman_get_addresses) {
+    net::AddrMan addrman;
+
+    net::CNetAddr source;
+    source.SetFromString("8.8.4.1");
+
+    // Add multiple addresses using diverse routable IPs
+    // Use different /16 subnets to avoid deduplication
+    std::vector<std::string> ips = {
+        "1.2.3.4", "2.3.4.5", "3.4.5.6", "4.5.6.7", "5.6.7.8",
+        "6.7.8.9", "7.8.9.10", "8.9.10.11", "9.10.11.12", "11.12.13.14"
+    };
+
+    for (const auto& ip : ips) {
+        net::CService service(ip, 2210);
+        net::CAddress addr(service, net::NODE_NETWORK, std::time(nullptr));
+        addrman.AddAddress(addr, source);
+    }
+
+    BOOST_CHECK_EQUAL(addrman.Size(), 10u);
+
+    // GetAddresses with maxPct=100 to get all available
+    auto addrs = addrman.GetAddresses(5, 100);
+    BOOST_CHECK_EQUAL(addrs.size(), 5u);
+}
+
+BOOST_AUTO_TEST_CASE(addrman_clear) {
+    net::AddrMan addrman;
+
+    net::CService service("8.8.8.1", 2210);
+    net::CAddress addr(service, net::NODE_NETWORK, std::time(nullptr));
+
+    net::CNetAddr source;
+    source.SetFromString("8.8.4.1");
+
+    addrman.AddAddress(addr, source);
+    BOOST_CHECK_EQUAL(addrman.Size(), 1u);
+
+    addrman.Clear();
+    BOOST_CHECK_EQUAL(addrman.Size(), 0u);
+}
+
+BOOST_AUTO_TEST_CASE(addr_source_strings) {
+    BOOST_CHECK_EQUAL(net::AddrSourceToString(net::AddrSource::DNS), "dns");
+    BOOST_CHECK_EQUAL(net::AddrSourceToString(net::AddrSource::ADDR), "addr");
+    BOOST_CHECK_EQUAL(net::AddrSourceToString(net::AddrSource::MANUAL), "manual");
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// Self-Connection Detection Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(selfconn_tests)
+
+BOOST_AUTO_TEST_CASE(selfconn_nonce_generation) {
+    // Each detector should have a unique nonce
+    net::SelfConnectionDetector detector1;
+    net::SelfConnectionDetector detector2;
+
+    BOOST_CHECK(detector1.GetLocalNonce() != 0);
+    BOOST_CHECK(detector2.GetLocalNonce() != 0);
+    // Very unlikely to collide with 64-bit random
+    BOOST_CHECK(detector1.GetLocalNonce() != detector2.GetLocalNonce());
+}
+
+BOOST_AUTO_TEST_CASE(selfconn_is_our_nonce) {
+    net::SelfConnectionDetector detector;
+    uint64_t ourNonce = detector.GetLocalNonce();
+
+    BOOST_CHECK(detector.IsOurNonce(ourNonce));
+    BOOST_CHECK(!detector.IsOurNonce(12345));
+    BOOST_CHECK(!detector.IsOurNonce(0));
+}
+
+BOOST_AUTO_TEST_CASE(selfconn_loopback_ipv4_detection) {
+    // Static loopback check
+    net::CNetAddr loopback;
+    loopback.SetFromString("127.0.0.1");
+    BOOST_CHECK(net::SelfConnectionDetector::IsLoopback(loopback));
+
+    net::CNetAddr loopback2;
+    loopback2.SetFromString("127.255.255.255");
+    BOOST_CHECK(net::SelfConnectionDetector::IsLoopback(loopback2));
+
+    net::CNetAddr nonLoopback;
+    nonLoopback.SetFromString("8.8.8.8");
+    BOOST_CHECK(!net::SelfConnectionDetector::IsLoopback(nonLoopback));
+}
+
+BOOST_AUTO_TEST_CASE(selfconn_loopback_ipv6_detection) {
+    net::CNetAddr loopback;
+    loopback.SetFromString("::1");
+    BOOST_CHECK(net::SelfConnectionDetector::IsLoopback(loopback));
+
+    net::CNetAddr nonLoopback;
+    nonLoopback.SetFromString("2001:4860:4860::8888");
+    BOOST_CHECK(!net::SelfConnectionDetector::IsLoopback(nonLoopback));
+}
+
+BOOST_AUTO_TEST_CASE(selfconn_local_address_management) {
+    net::SelfConnectionDetector detector;
+
+    // Initially empty
+    BOOST_CHECK(detector.GetLocalAddresses().empty());
+
+    // Add addresses
+    net::CService addr1("192.168.1.1", 2210);
+    net::CService addr2("192.168.1.2", 2210);
+
+    detector.AddLocalAddress(addr1);
+    BOOST_CHECK_EQUAL(detector.GetLocalAddresses().size(), 1u);
+
+    detector.AddLocalAddress(addr2);
+    BOOST_CHECK_EQUAL(detector.GetLocalAddresses().size(), 2u);
+
+    // Remove one
+    detector.RemoveLocalAddress(addr1);
+    BOOST_CHECK_EQUAL(detector.GetLocalAddresses().size(), 1u);
+
+    // Clear all
+    detector.ClearLocalAddresses();
+    BOOST_CHECK(detector.GetLocalAddresses().empty());
+}
+
+BOOST_AUTO_TEST_CASE(selfconn_add_multiple_addresses) {
+    net::SelfConnectionDetector detector;
+
+    std::vector<net::CService> addrs = {
+        net::CService("192.168.1.1", 2210),
+        net::CService("192.168.1.2", 2210),
+        net::CService("192.168.1.3", 2211)
+    };
+
+    detector.AddLocalAddresses(addrs);
+    BOOST_CHECK_EQUAL(detector.GetLocalAddresses().size(), 3u);
+}
+
+BOOST_AUTO_TEST_CASE(selfconn_reject_ipv4_loopback) {
+    net::SelfConnectionDetector detector;
+    detector.AddLocalAddress(net::CService("0.0.0.0", 2210));
+
+    // 127.0.0.1:2210 should be rejected
+    net::CService loopbackAddr("127.0.0.1", 2210);
+    auto reason = detector.IsSelfConnection(loopbackAddr);
+    BOOST_CHECK(reason == net::SelfConnectReason::LOOPBACK_IPV4);
+    BOOST_CHECK(detector.ShouldReject(loopbackAddr));
+
+    // Different port should not be rejected
+    net::CService loopbackOtherPort("127.0.0.1", 8080);
+    BOOST_CHECK(detector.IsSelfConnection(loopbackOtherPort) == net::SelfConnectReason::NOT_SELF);
+}
+
+BOOST_AUTO_TEST_CASE(selfconn_reject_ipv6_loopback) {
+    net::SelfConnectionDetector detector;
+    detector.AddLocalAddress(net::CService("::", 2210));
+
+    // ::1:2210 should be rejected
+    net::CService loopbackAddr("::1", 2210);
+    auto reason = detector.IsSelfConnection(loopbackAddr);
+    BOOST_CHECK(reason == net::SelfConnectReason::LOOPBACK_IPV6);
+    BOOST_CHECK(detector.ShouldReject(loopbackAddr));
+}
+
+BOOST_AUTO_TEST_CASE(selfconn_reject_local_bind) {
+    net::SelfConnectionDetector detector;
+    net::CService boundAddr("192.168.1.100", 2210);
+    detector.AddLocalAddress(boundAddr);
+
+    // Connecting to our bound address should be rejected
+    auto reason = detector.IsSelfConnection(boundAddr);
+    BOOST_CHECK(reason == net::SelfConnectReason::LOCAL_BIND);
+    BOOST_CHECK(detector.ShouldReject(boundAddr));
+
+    // Different address should not be rejected
+    net::CService otherAddr("192.168.1.101", 2210);
+    BOOST_CHECK(detector.IsSelfConnection(otherAddr) == net::SelfConnectReason::NOT_SELF);
+    BOOST_CHECK(!detector.ShouldReject(otherAddr));
+}
+
+BOOST_AUTO_TEST_CASE(selfconn_nonce_tracking) {
+    net::SelfConnectionDetector detector;
+
+    // Haven't seen any nonces yet
+    BOOST_CHECK(!detector.HaveSeenNonce(12345));
+
+    // Record a nonce
+    detector.RecordSeenNonce(12345);
+    BOOST_CHECK(detector.HaveSeenNonce(12345));
+    BOOST_CHECK(!detector.HaveSeenNonce(99999));
+
+    // Record another
+    detector.RecordSeenNonce(99999);
+    BOOST_CHECK(detector.HaveSeenNonce(99999));
+
+    // Clear seen nonces
+    detector.ClearSeenNonces();
+    BOOST_CHECK(!detector.HaveSeenNonce(12345));
+    BOOST_CHECK(!detector.HaveSeenNonce(99999));
+}
+
+BOOST_AUTO_TEST_CASE(selfconn_statistics) {
+    net::SelfConnectionDetector detector;
+    detector.AddLocalAddress(net::CService("0.0.0.0", 2210));
+    detector.AddLocalAddress(net::CService("192.168.1.100", 2210));
+
+    // Trigger some rejections
+    detector.IsSelfConnection(net::CService("127.0.0.1", 2210));  // loopback
+    detector.IsSelfConnection(net::CService("192.168.1.100", 2210));  // local bind
+    detector.IsOurNonce(detector.GetLocalNonce());  // nonce match
+
+    auto stats = detector.GetStats();
+    BOOST_CHECK_EQUAL(stats.rejectedLoopback, 1u);
+    BOOST_CHECK_EQUAL(stats.rejectedLocal, 1u);
+    BOOST_CHECK_EQUAL(stats.rejectedNonce, 1u);
+    BOOST_CHECK_EQUAL(stats.localAddressCount, 2u);
+
+    // Record some nonces
+    detector.RecordSeenNonce(111);
+    detector.RecordSeenNonce(222);
+    stats = detector.GetStats();
+    BOOST_CHECK_EQUAL(stats.seenNonceCount, 2u);
+
+    // Reset stats
+    detector.ResetStats();
+    stats = detector.GetStats();
+    BOOST_CHECK_EQUAL(stats.rejectedLoopback, 0u);
+    BOOST_CHECK_EQUAL(stats.rejectedLocal, 0u);
+    BOOST_CHECK_EQUAL(stats.rejectedNonce, 0u);
+}
+
+BOOST_AUTO_TEST_CASE(selfconn_reason_strings) {
+    BOOST_CHECK_EQUAL(net::SelfConnectReasonToString(net::SelfConnectReason::NOT_SELF), "not_self");
+    BOOST_CHECK_EQUAL(net::SelfConnectReasonToString(net::SelfConnectReason::LOOPBACK_IPV4), "loopback_ipv4");
+    BOOST_CHECK_EQUAL(net::SelfConnectReasonToString(net::SelfConnectReason::LOOPBACK_IPV6), "loopback_ipv6");
+    BOOST_CHECK_EQUAL(net::SelfConnectReasonToString(net::SelfConnectReason::LOCAL_BIND), "local_bind");
+    BOOST_CHECK_EQUAL(net::SelfConnectReasonToString(net::SelfConnectReason::EXTERNAL_IP), "external_ip");
+    BOOST_CHECK_EQUAL(net::SelfConnectReasonToString(net::SelfConnectReason::SAME_NONCE), "same_nonce");
+}
+
+BOOST_AUTO_TEST_CASE(selfconn_global_instance) {
+    // Global instance should work
+    auto& detector = net::GetSelfConnectionDetector();
+
+    // Should have a valid nonce
+    BOOST_CHECK(detector.GetLocalNonce() != 0);
+
+    // Can add addresses
+    detector.AddLocalAddress(net::CService("10.0.0.1", 2210));
+
+    // Clean up
+    detector.ClearLocalAddresses();
+    detector.ClearSeenNonces();
+    detector.ResetStats();
+}
+
+BOOST_AUTO_TEST_CASE(selfconn_127_x_range) {
+    // Test entire 127.0.0.0/8 range
+    net::SelfConnectionDetector detector;
+    detector.AddLocalAddress(net::CService("0.0.0.0", 2210));
+
+    // All 127.x.x.x addresses should be detected as loopback
+    net::CService addr1("127.0.0.1", 2210);
+    net::CService addr2("127.1.2.3", 2210);
+    net::CService addr3("127.255.0.1", 2210);
+
+    BOOST_CHECK(detector.IsSelfConnection(addr1) == net::SelfConnectReason::LOOPBACK_IPV4);
+    BOOST_CHECK(detector.IsSelfConnection(addr2) == net::SelfConnectReason::LOOPBACK_IPV4);
+    BOOST_CHECK(detector.IsSelfConnection(addr3) == net::SelfConnectReason::LOOPBACK_IPV4);
+}
+
+BOOST_AUTO_TEST_CASE(selfconn_thread_safety) {
+    // Basic thread safety test - no crashes with concurrent access
+    net::SelfConnectionDetector detector;
+
+    std::vector<std::thread> threads;
+    for (int i = 0; i < 4; ++i) {
+        threads.emplace_back([&detector, i]() {
+            for (int j = 0; j < 100; ++j) {
+                net::CService addr("192.168.1." + std::to_string((i * 100 + j) % 256), 2210);
+                detector.AddLocalAddress(addr);
+                detector.IsSelfConnection(addr);
+                detector.ShouldReject(addr);
+                detector.RecordSeenNonce(i * 1000 + j);
+                detector.HaveSeenNonce(j);
+                detector.GetStats();
+            }
+        });
+    }
+
+    for (auto& t : threads) {
+        t.join();
+    }
+
+    // Should not crash, just verify some state
+    auto stats = detector.GetStats();
+    BOOST_CHECK(stats.localAddressCount > 0);
+    BOOST_CHECK(stats.seenNonceCount > 0);
+}
+
+BOOST_AUTO_TEST_CASE(selfconn_external_address_direct) {
+    net::SelfConnectionDetector detector;
+    detector.AddLocalAddress(net::CService("0.0.0.0", 2210));
+
+    // Add external IP (e.g., from NAT-PMP)
+    net::CNetAddr externalIP;
+    externalIP.SetFromString("203.0.113.50");
+    detector.AddExternalAddress(externalIP, net::ExternalIPSource::NAT_PMP);
+
+    // Check it's recorded
+    BOOST_CHECK(detector.IsExternalAddress(externalIP));
+    BOOST_CHECK_EQUAL(detector.GetExternalAddresses().size(), 1u);
+
+    // Connecting to our external IP with our port should be rejected
+    net::CService externalAddr("203.0.113.50", 2210);
+    auto reason = detector.IsSelfConnection(externalAddr);
+    BOOST_CHECK(reason == net::SelfConnectReason::EXTERNAL_IP);
+    BOOST_CHECK(detector.ShouldReject(externalAddr));
+
+    // Different port should not be rejected
+    net::CService externalOtherPort("203.0.113.50", 8080);
+    BOOST_CHECK(detector.IsSelfConnection(externalOtherPort) == net::SelfConnectReason::NOT_SELF);
+}
+
+BOOST_AUTO_TEST_CASE(selfconn_peer_reported_consensus) {
+    net::SelfConnectionDetector detector;
+    detector.AddLocalAddress(net::CService("0.0.0.0", 2210));
+
+    net::CNetAddr reportedIP;
+    reportedIP.SetFromString("198.51.100.25");
+
+    // First two reports - not enough for consensus
+    BOOST_CHECK(!detector.RecordPeerReportedAddress(reportedIP));
+    BOOST_CHECK(!detector.RecordPeerReportedAddress(reportedIP));
+    BOOST_CHECK(!detector.IsExternalAddress(reportedIP));
+
+    // Third report reaches consensus (MIN_PEER_CONSENSUS = 3)
+    BOOST_CHECK(detector.RecordPeerReportedAddress(reportedIP));
+    BOOST_CHECK(detector.IsExternalAddress(reportedIP));
+
+    // Now connecting to this IP should be rejected
+    net::CService reportedAddr("198.51.100.25", 2210);
+    auto reason = detector.IsSelfConnection(reportedAddr);
+    BOOST_CHECK(reason == net::SelfConnectReason::EXTERNAL_IP);
+}
+
+BOOST_AUTO_TEST_CASE(selfconn_multiple_external_ips) {
+    net::SelfConnectionDetector detector;
+    detector.AddLocalAddress(net::CService("0.0.0.0", 2210));
+
+    // Add multiple external IPs (e.g., dual WAN, IPv4 + IPv6)
+    net::CNetAddr ip1, ip2;
+    ip1.SetFromString("203.0.113.1");
+    ip2.SetFromString("203.0.113.2");
+
+    detector.AddExternalAddress(ip1, net::ExternalIPSource::NAT_PMP);
+    detector.AddExternalAddress(ip2, net::ExternalIPSource::UPNP);
+
+    BOOST_CHECK_EQUAL(detector.GetExternalAddresses().size(), 2u);
+    BOOST_CHECK(detector.IsExternalAddress(ip1));
+    BOOST_CHECK(detector.IsExternalAddress(ip2));
+
+    // Both should be rejected
+    BOOST_CHECK(detector.ShouldReject(net::CService("203.0.113.1", 2210)));
+    BOOST_CHECK(detector.ShouldReject(net::CService("203.0.113.2", 2210)));
+}
+
+BOOST_AUTO_TEST_CASE(selfconn_clear_external) {
+    net::SelfConnectionDetector detector;
+
+    net::CNetAddr ip;
+    ip.SetFromString("203.0.113.100");
+    detector.AddExternalAddress(ip);
+
+    // Record some peer reports
+    net::CNetAddr reported;
+    reported.SetFromString("198.51.100.50");
+    detector.RecordPeerReportedAddress(reported);
+    detector.RecordPeerReportedAddress(reported);
+
+    BOOST_CHECK_EQUAL(detector.GetExternalAddresses().size(), 1u);
+    BOOST_CHECK(!detector.GetPeerReportedAddresses().empty());
+
+    // Clear everything
+    detector.ClearExternalAddresses();
+
+    BOOST_CHECK(detector.GetExternalAddresses().empty());
+    BOOST_CHECK(detector.GetPeerReportedAddresses().empty());
+}
+
+BOOST_AUTO_TEST_CASE(selfconn_external_stats) {
+    net::SelfConnectionDetector detector;
+    detector.AddLocalAddress(net::CService("0.0.0.0", 2210));
+
+    net::CNetAddr externalIP;
+    externalIP.SetFromString("203.0.113.200");
+    detector.AddExternalAddress(externalIP);
+
+    // Trigger external IP rejection
+    detector.IsSelfConnection(net::CService("203.0.113.200", 2210));
+    detector.IsSelfConnection(net::CService("203.0.113.200", 2210));
+
+    auto stats = detector.GetStats();
+    BOOST_CHECK_EQUAL(stats.rejectedExternal, 2u);
+    BOOST_CHECK_EQUAL(stats.externalAddressCount, 1u);
+
+    detector.ResetStats();
+    stats = detector.GetStats();
+    BOOST_CHECK_EQUAL(stats.rejectedExternal, 0u);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

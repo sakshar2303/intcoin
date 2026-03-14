@@ -53,6 +53,19 @@ public:
     bool ValidatePublicKey(ByteSpan pk) const override;
     bool ValidateSignature(ByteSpan sig) const override;
 
+    /**
+     * Generate a key pair deterministically from a seed.
+     *
+     * Uses SHAKE256 to expand the seed into randomness for key generation,
+     * providing reproducible key derivation for HD wallets.
+     *
+     * @param seed  32-byte seed (deterministic input)
+     * @param sk    Output: secret key
+     * @param pk    Output: public key
+     * @return CryptoError::OK on success
+     */
+    CryptoError GenerateKeyPairFromSeed(ByteSpan seed, SecretKeyBytes& sk, PublicKeyBytes& pk) const override;
+
 private:
     // liboqs context (opaque pointer)
     void* m_oqs_sig;

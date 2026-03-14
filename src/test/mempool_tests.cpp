@@ -429,4 +429,264 @@ BOOST_AUTO_TEST_CASE(tx_removed_callback)
 
 BOOST_AUTO_TEST_SUITE_END() // callback_tests
 
+// ============================================================================
+// Fee estimation tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(fee_estimation_tests)
+
+// Helper to create transaction with specific fee rate
+static CTransactionRef MakeTxWithFeeTarget(uint32_t id, CAmount& out_fee, size_t& out_size)
+{
+    CMutableTransaction mtx;
+    mtx.nVersion = 1;
+
+    uint256 prevhash;
+    std::string hexstr = "000000000000000000000000000000000000000000000000000000000000";
+    hexstr += (id < 10 ? "000" : (id < 100 ? "00" : (id < 1000 ? "0" : "")));
+    hexstr += std::to_string(id);
+    prevhash.SetHex(hexstr);
+    mtx.vin.emplace_back(COutPoint(prevhash, 0), std::vector<uint8_t>{0x00});
+    mtx.vout.emplace_back(50 * COIN, std::vector<uint8_t>{0x76, 0xa9});
+
+    auto tx = MakeTransactionRef(mtx);
+    out_size = ::GetSerializeSize(*tx);
+    // Fee is set by caller based on desired rate
+    out_fee = 0;
+    return tx;
+}
+
+BOOST_AUTO_TEST_CASE(fee_estimation_basic)
+{
+    mempool::Mempool pool;
+
+    // Test with empty mempool
+    auto estimate = pool.EstimateSmartFee(6);
+    BOOST_CHECK(estimate.found);
+    BOOST_CHECK(estimate.fee_rate > 0);
+    BOOST_CHECK_EQUAL(estimate.conf_target, 6);
+    BOOST_CHECK(estimate.error.empty());
+
+    // Test invalid confirmation targets
+    auto invalid_low = pool.EstimateSmartFee(0);
+    BOOST_CHECK(!invalid_low.found);
+    BOOST_CHECK(!invalid_low.error.empty());
+
+    auto invalid_high = pool.EstimateSmartFee(2000);
+    BOOST_CHECK(!invalid_high.found);
+    BOOST_CHECK(!invalid_high.error.empty());
+
+    // Add some transactions with varying fee rates
+    for (uint32_t i = 0; i < 20; ++i) {
+        CAmount fee;
+        size_t size;
+        auto tx = MakeTxWithFeeTarget(i, fee, size);
+        // Vary fees from 100 to 2000 (simulating 1-20 sat/byte roughly)
+        fee = (i + 1) * 100;
+        pool.AddTx(tx, fee, 100);
+    }
+
+    // Now estimate should reflect mempool state
+    auto estimate_full = pool.EstimateSmartFee(6);
+    BOOST_CHECK(estimate_full.found);
+    BOOST_CHECK(estimate_full.fee_rate > 0);
+
+    // Conservative estimate should be >= non-conservative
+    auto conservative = pool.EstimateSmartFee(6, true);
+    auto economical = pool.EstimateSmartFee(6, false);
+    BOOST_CHECK(conservative.found);
+    BOOST_CHECK(economical.found);
+    BOOST_CHECK_GE(conservative.fee_rate, economical.fee_rate);
+
+    // Lower conf target should require higher fee
+    auto urgent = pool.EstimateSmartFee(1);
+    auto normal = pool.EstimateSmartFee(6);
+    auto relaxed = pool.EstimateSmartFee(144);
+    BOOST_CHECK(urgent.found);
+    BOOST_CHECK(normal.found);
+    BOOST_CHECK(relaxed.found);
+    BOOST_CHECK_GE(urgent.fee_rate, normal.fee_rate);
+    BOOST_CHECK_GE(normal.fee_rate, relaxed.fee_rate);
+}
+
+BOOST_AUTO_TEST_CASE(fee_estimation_histogram)
+{
+    mempool::Mempool pool;
+
+    // Empty mempool histogram
+    auto empty_hist = pool.GetFeeHistogram();
+    BOOST_CHECK_EQUAL(empty_hist.buckets.size(), mempool::FeeHistogram::NUM_BUCKETS);
+    for (const auto& bucket : empty_hist.buckets) {
+        BOOST_CHECK_EQUAL(bucket.tx_count, 0u);
+    }
+
+    // Add transactions with varying fee rates
+    for (uint32_t i = 0; i < 50; ++i) {
+        CAmount fee;
+        size_t size;
+        auto tx = MakeTxWithFeeTarget(i, fee, size);
+        // Create a spread of fee rates
+        fee = (i + 1) * 50;  // 50 to 2500
+        pool.AddTx(tx, fee, 100);
+    }
+
+    auto histogram = pool.GetFeeHistogram();
+
+    // Should have transactions distributed across buckets
+    BOOST_CHECK_EQUAL(histogram.buckets.size(), mempool::FeeHistogram::NUM_BUCKETS);
+
+    // Total transaction count should match
+    size_t total_in_buckets = 0;
+    for (const auto& bucket : histogram.buckets) {
+        total_in_buckets += bucket.tx_count;
+    }
+    BOOST_CHECK_EQUAL(total_in_buckets, 50u);
+
+    // Min should be less than max
+    BOOST_CHECK_LT(histogram.min_fee_rate, histogram.max_fee_rate);
+
+    // Median should be between min and max
+    BOOST_CHECK_GE(histogram.median_fee_rate, histogram.min_fee_rate);
+    BOOST_CHECK_LE(histogram.median_fee_rate, histogram.max_fee_rate);
+
+    // Average should be positive
+    BOOST_CHECK_GT(histogram.avg_fee_rate, 0);
+}
+
+BOOST_AUTO_TEST_CASE(fee_estimation_targets)
+{
+    mempool::Mempool pool;
+
+    // Add a variety of transactions
+    for (uint32_t i = 0; i < 100; ++i) {
+        CAmount fee;
+        size_t size;
+        auto tx = MakeTxWithFeeTarget(i, fee, size);
+        // Exponential fee distribution to simulate real-world
+        fee = 100 + i * i;  // 100 to ~10000
+        pool.AddTx(tx, fee, 100);
+    }
+
+    // Test a range of confirmation targets
+    std::vector<int> targets = {1, 2, 3, 6, 12, 25, 50, 100, 144, 288, 504, 1008};
+    double prev_rate = std::numeric_limits<double>::max();
+
+    for (int target : targets) {
+        auto estimate = pool.EstimateSmartFee(target, true);
+        BOOST_CHECK(estimate.found);
+        BOOST_CHECK_GT(estimate.fee_rate, 0);
+        BOOST_CHECK_EQUAL(estimate.conf_target, target);
+
+        // Fee rate should generally decrease as target increases
+        // (allowing some tolerance for estimation noise)
+        BOOST_CHECK_LE(estimate.fee_rate, prev_rate * 1.1);  // Allow 10% tolerance
+        prev_rate = estimate.fee_rate;
+    }
+
+    // Boundary confirmation targets
+    auto min_target = pool.EstimateSmartFee(1);
+    auto max_target = pool.EstimateSmartFee(1008);
+    BOOST_CHECK(min_target.found);
+    BOOST_CHECK(max_target.found);
+    BOOST_CHECK_GE(min_target.fee_rate, max_target.fee_rate);
+}
+
+BOOST_AUTO_TEST_CASE(fee_estimation_empty_mempool)
+{
+    mempool::Mempool pool;
+
+    // Estimation on empty mempool should return minimum relay fee
+    auto estimate = pool.EstimateSmartFee(6);
+    BOOST_CHECK(estimate.found);
+    BOOST_CHECK(estimate.error.empty());
+    BOOST_CHECK_GT(estimate.fee_rate, 0);
+
+    // Should return minimum fee for all targets
+    auto urgent = pool.EstimateSmartFee(1);
+    auto relaxed = pool.EstimateSmartFee(144);
+    BOOST_CHECK(urgent.found);
+    BOOST_CHECK(relaxed.found);
+    BOOST_CHECK_EQUAL(urgent.fee_rate, relaxed.fee_rate);
+
+    // Histogram should be empty
+    auto histogram = pool.GetFeeHistogram();
+    size_t total = 0;
+    for (const auto& bucket : histogram.buckets) {
+        total += bucket.tx_count;
+    }
+    BOOST_CHECK_EQUAL(total, 0u);
+
+    // Min mempool fee rate
+    double min_rate = pool.GetMinMempoolFeeRate();
+    BOOST_CHECK_GT(min_rate, 0);
+
+    // Next block fee rate
+    double next_block_rate = pool.GetEstimatedNextBlockFeeRate();
+    BOOST_CHECK_GT(next_block_rate, 0);
+}
+
+BOOST_AUTO_TEST_CASE(fee_estimation_stats)
+{
+    mempool::Mempool pool;
+
+    // Add transactions
+    for (uint32_t i = 0; i < 30; ++i) {
+        CAmount fee;
+        size_t size;
+        auto tx = MakeTxWithFeeTarget(i, fee, size);
+        fee = (i + 1) * 100;  // 100 to 3000
+        pool.AddTx(tx, fee, 100);
+    }
+
+    auto stats = pool.GetStats();
+
+    // Fee statistics should be populated
+    BOOST_CHECK_GT(stats.avg_fee_rate, 0);
+    BOOST_CHECK_GT(stats.median_fee_rate, 0);
+    BOOST_CHECK_GT(stats.percentile_10_fee_rate, 0);
+    BOOST_CHECK_GT(stats.percentile_90_fee_rate, 0);
+
+    // Percentile ordering should be correct
+    BOOST_CHECK_LE(stats.percentile_10_fee_rate, stats.median_fee_rate);
+    BOOST_CHECK_LE(stats.median_fee_rate, stats.percentile_90_fee_rate);
+}
+
+BOOST_AUTO_TEST_CASE(fee_estimation_confirmation_tracking)
+{
+    mempool::Mempool pool;
+
+    // Add a transaction
+    CAmount fee;
+    size_t size;
+    auto tx = MakeTxWithFeeTarget(1, fee, size);
+    fee = 1000;
+    pool.AddTx(tx, fee, 100);
+
+    uint256 txid = tx->GetHash();
+
+    // Record confirmation
+    pool.RecordConfirmation(txid, 102);  // Confirmed 2 blocks later
+
+    // Transaction should be removed from mempool after confirmation is recorded
+    // (in real usage, RemoveForBlock is called first, then RecordConfirmation)
+    pool.RemoveTx(txid, mempool::MempoolRemovalReason::BLOCK);
+    BOOST_CHECK(!pool.Exists(txid));
+
+    // Add more transactions and record confirmations to build history
+    for (uint32_t i = 2; i <= 20; ++i) {
+        auto tx2 = MakeTxWithFeeTarget(i, fee, size);
+        fee = i * 100;
+        pool.AddTx(tx2, fee, 100 + i);
+        pool.RecordConfirmation(tx2->GetHash(), 100 + i + (i % 5) + 1);
+        pool.RemoveTx(tx2->GetHash(), mempool::MempoolRemovalReason::BLOCK);
+    }
+
+    // Fee estimation should still work after building history
+    auto estimate = pool.EstimateSmartFee(6);
+    // Mempool is now empty, but estimation should still succeed
+    BOOST_CHECK(estimate.found);
+}
+
+BOOST_AUTO_TEST_SUITE_END() // fee_estimation_tests
+
 BOOST_AUTO_TEST_SUITE_END() // mempool_tests

@@ -7,6 +7,10 @@ set(NET_SOURCES
     netmessage.cpp
     params.cpp
     banman.cpp
+    peerscore.cpp
+    netgroup.cpp
+    addrman.cpp
+    selfconn.cpp
 )
 
 # Layer 6: Connection & Transport
@@ -15,6 +19,7 @@ list(APPEND NET_SOURCES
     peer.cpp
     connman.cpp
     natpmp.cpp
+    dnsseeds.cpp
 )
 
 # Header files
@@ -24,10 +29,15 @@ set(NET_HEADERS
     netmessage.h
     params.h
     banman.h
+    peerscore.h
+    netgroup.h
+    addrman.h
+    selfconn.h
     transport.h
     peer.h
     connman.h
     natpmp.h
+    dnsseeds.h
 )
 
 # Create static library

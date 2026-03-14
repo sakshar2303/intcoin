@@ -24,22 +24,33 @@
 #include <QCoreApplication>
 #include <QString>
 
+#include <mutex>
+
 // Helper to convert QString to std::string for Boost.Test output
 inline std::string qstr(const QString& s) { return s.toStdString(); }
+
+// Thread-safe Qt application initialization
+namespace {
+    std::once_flag g_qtInitFlag;
+    int g_argc = 1;
+    char* g_argv[] = {const_cast<char*>("test"), nullptr};
+    QCoreApplication* g_app = nullptr;
+
+    void InitQtApp() {
+        if (!QCoreApplication::instance()) {
+            g_app = new QCoreApplication(g_argc, g_argv);
+        }
+    }
+}
 
 // Initialize Qt application for tests (without display)
 struct QtTestFixture {
     QtTestFixture() {
-        static int argc = 1;
-        static char* argv[] = {const_cast<char*>("test")};
-        if (!QCoreApplication::instance()) {
-            app = new QCoreApplication(argc, argv);
-        }
+        std::call_once(g_qtInitFlag, InitQtApp);
     }
     ~QtTestFixture() {
-        // Don't delete - Qt manages lifetime
+        // Don't delete - Qt manages lifetime (single app per process)
     }
-    QCoreApplication* app{nullptr};
 };
 
 BOOST_FIXTURE_TEST_SUITE(qt_tests, QtTestFixture)

@@ -9,7 +9,9 @@
 #include <primitives/transaction.h>
 #include <primitives/uint256.h>
 
+#include <array>
 #include <chrono>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -138,6 +140,63 @@ struct MempoolLimits {
 };
 
 /**
+ * Fee rate histogram bucket.
+ *
+ * Tracks transactions in a fee rate range for fee estimation.
+ */
+struct FeeHistogramBucket {
+    double min_fee_rate{0};   // Lower bound (sat/vB)
+    double max_fee_rate{0};   // Upper bound (sat/vB)
+    size_t tx_count{0};       // Number of transactions
+    size_t total_bytes{0};    // Total size in bytes
+    CAmount total_fees{0};    // Total fees
+};
+
+/**
+ * Fee rate histogram for mempool analysis.
+ *
+ * Provides a snapshot of the fee rate distribution in the mempool,
+ * useful for fee estimation and analysis.
+ */
+struct FeeHistogram {
+    static constexpr size_t NUM_BUCKETS = 20;
+
+    std::vector<FeeHistogramBucket> buckets;
+
+    // Summary statistics
+    double min_fee_rate{0};
+    double max_fee_rate{0};
+    double median_fee_rate{0};
+    double avg_fee_rate{0};
+};
+
+/**
+ * Fee estimate result.
+ */
+struct FeeEstimate {
+    double fee_rate{0};       // Estimated fee rate (sat/vB)
+    int conf_target{0};       // Confirmation target in blocks
+    bool found{false};        // Whether estimation succeeded
+    std::string error;        // Error message if failed
+};
+
+/**
+ * Confirmed transaction record for fee estimation.
+ *
+ * Tracks how long transactions took to confirm to improve
+ * future fee estimates.
+ */
+struct ConfirmedTxRecord {
+    uint256 txid;
+    double fee_rate;           // Fee rate when entered mempool
+    int64_t entry_time;        // Time when entered mempool
+    int64_t confirm_time;      // Time when confirmed
+    uint32_t entry_height;     // Height when entered mempool
+    uint32_t confirm_height;   // Height when confirmed
+    int blocks_to_confirm;     // Blocks waited
+};
+
+/**
  * Mempool statistics.
  */
 struct MempoolStats {
@@ -147,6 +206,12 @@ struct MempoolStats {
     CAmount total_fee{0};
     double min_fee_rate{0};
     int64_t oldest_time{0};
+
+    // Fee statistics
+    double avg_fee_rate{0};
+    double median_fee_rate{0};
+    double percentile_10_fee_rate{0};
+    double percentile_90_fee_rate{0};
 };
 
 /**
@@ -255,6 +320,56 @@ public:
     bool IsRBFOptIn(const CTransaction& tx) const;
     std::vector<uint256> GetConflictingTxs(const CTransaction& tx) const;
 
+    // =========================================================================
+    // Fee Estimation
+    // =========================================================================
+
+    /**
+     * Estimate smart fee for a given confirmation target.
+     *
+     * Uses mempool state and historical confirmation data to estimate
+     * the fee rate needed to confirm within the specified number of blocks.
+     *
+     * @param conf_target Number of blocks to confirm within (1-1008)
+     * @param conservative If true, use conservative (higher) estimate
+     * @return Fee estimate result
+     */
+    FeeEstimate EstimateSmartFee(int conf_target, bool conservative = true) const;
+
+    /**
+     * Get fee rate histogram of current mempool state.
+     *
+     * Returns the distribution of transactions by fee rate, useful for
+     * visualization and analysis.
+     *
+     * @return Fee histogram with configured buckets
+     */
+    FeeHistogram GetFeeHistogram() const;
+
+    /**
+     * Record a transaction confirmation for fee estimation.
+     *
+     * Called when a mempool transaction is confirmed in a block to
+     * update historical data for better fee estimates.
+     *
+     * @param txid Transaction ID
+     * @param confirm_height Block height where confirmed
+     */
+    void RecordConfirmation(const uint256& txid, uint32_t confirm_height);
+
+    /**
+     * Get the minimum fee rate to enter the mempool.
+     *
+     * When mempool is full, this returns the fee rate of the lowest-fee
+     * transaction that would be evicted.
+     */
+    double GetMinMempoolFeeRate() const;
+
+    /**
+     * Get estimated fee rate for immediate inclusion in next block.
+     */
+    double GetEstimatedNextBlockFeeRate() const;
+
 private:
     // Add entry to tracking structures
     void AddToMaps(std::unique_ptr<MempoolEntry> entry);
@@ -298,6 +413,30 @@ private:
     // Statistics cache
     size_t m_total_bytes{0};
     CAmount m_total_fee{0};
+
+    // Fee estimation data
+
+    // Historical confirmation records (ring buffer, newest at front)
+    static constexpr size_t MAX_CONFIRMATION_RECORDS = 1000;
+    mutable std::deque<ConfirmedTxRecord> m_confirmation_history;
+
+    // Current block height (updated when blocks are connected)
+    uint32_t m_current_height{0};
+
+    // Pending confirmations: txid -> (fee_rate, entry_time, entry_height)
+    // Tracks mempool entries that may be confirmed
+    struct PendingTxInfo {
+        double fee_rate;
+        int64_t entry_time;
+        uint32_t entry_height;
+    };
+    std::unordered_map<uint256, PendingTxInfo, Uint256Hasher> m_pending_confirmations;
+
+    // Fee estimation helpers
+    void UpdatePendingConfirmation(const MempoolEntry* entry);
+    void RemovePendingConfirmation(const uint256& txid);
+    double CalculatePercentileFeeRate(double percentile) const;
+    std::vector<double> GetSortedFeeRates() const;
 };
 
 /**

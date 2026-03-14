@@ -3,12 +3,32 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <crypto/impl/dilithium5/dilithium5.h>
+#include <crypto/impl/sha3/sha3.h>
 #include <crypto/interface/random.h>
 
 #include <oqs/oqs.h>
 
 #include <cassert>
 #include <cstring>
+#include <mutex>
+
+namespace {
+
+// Thread-local storage for deterministic RNG during seeded key generation
+thread_local crypto::SHAKE256* tl_seeded_rng = nullptr;
+thread_local bool tl_use_deterministic_rng = false;
+
+// Custom random bytes callback for liboqs that uses SHAKE256 when in seeded mode
+void DeterministicRandomBytes(uint8_t* random_array, size_t bytes_to_read) {
+    if (tl_use_deterministic_rng && tl_seeded_rng) {
+        tl_seeded_rng->Squeeze(crypto::MutableByteSpan{random_array, bytes_to_read});
+    } else {
+        // Fall back to system RNG
+        crypto::GetStrongRandomBytes(crypto::MutableByteSpan{random_array, bytes_to_read});
+    }
+}
+
+} // anonymous namespace
 
 namespace crypto {
 
@@ -18,10 +38,11 @@ Dilithium5Signature::Dilithium5Signature() {
     assert(m_oqs_sig != nullptr && "Failed to initialize ML-DSA-87 (Dilithium5)");
 
     // Verify sizes match our constants
-    OQS_SIG* sig = static_cast<OQS_SIG*>(m_oqs_sig);
-    assert(sig->length_public_key == DILITHIUM5_PUBKEY_SIZE);
-    assert(sig->length_secret_key == DILITHIUM5_SECRETKEY_SIZE);
-    assert(sig->length_signature == DILITHIUM5_SIGNATURE_SIZE);
+    OQS_SIG* oqs_sig = static_cast<OQS_SIG*>(m_oqs_sig);
+    assert(oqs_sig->length_public_key == DILITHIUM5_PUBKEY_SIZE);
+    assert(oqs_sig->length_secret_key == DILITHIUM5_SECRETKEY_SIZE);
+    assert(oqs_sig->length_signature == DILITHIUM5_SIGNATURE_SIZE);
+    (void)oqs_sig;  // Silence warning in release builds
 }
 
 Dilithium5Signature::~Dilithium5Signature() {
@@ -171,6 +192,51 @@ bool Dilithium5Signature::ValidateSignature(ByteSpan sig) const {
     // Could add format checks here, but signature validity is ultimately
     // determined during verification.
     return true;
+}
+
+CryptoError Dilithium5Signature::GenerateKeyPairFromSeed(ByteSpan seed, SecretKeyBytes& sk, PublicKeyBytes& pk) const {
+    if (seed.size() < 32) {
+        return CryptoError::INVALID_KEY_SIZE;
+    }
+
+    OQS_SIG* oqs_sig = static_cast<OQS_SIG*>(m_oqs_sig);
+
+    pk.resize(oqs_sig->length_public_key);
+    sk.resize(oqs_sig->length_secret_key);
+
+    // Set up the SHAKE256-based deterministic RNG
+    // We use SHAKE256 to expand the seed into all randomness needed by key generation
+    SHAKE256 rng;
+    rng.Init();
+
+    // Domain separator for HD wallet key derivation
+    static const uint8_t domain[] = "INTcoin-Dilithium5-HD-Keygen-v1";
+    rng.Update(ByteSpan{domain, sizeof(domain) - 1});
+    rng.Update(seed);
+
+    // Install the deterministic RNG callback
+    tl_seeded_rng = &rng;
+    tl_use_deterministic_rng = true;
+
+    // Set up custom RNG (liboqs 0.8+ API)
+    OQS_randombytes_custom_algorithm(DeterministicRandomBytes);
+
+    // Generate the key pair using our deterministic RNG
+    OQS_STATUS status = OQS_SIG_keypair(oqs_sig, pk.data(), sk.data());
+
+    // Restore system RNG
+    tl_use_deterministic_rng = false;
+    tl_seeded_rng = nullptr;
+    OQS_randombytes_switch_algorithm(OQS_RAND_alg_system);
+
+    if (status != OQS_SUCCESS) {
+        SecureZero(sk.data(), sk.size());
+        sk.clear();
+        pk.clear();
+        return CryptoError::INTERNAL_ERROR;
+    }
+
+    return CryptoError::OK;
 }
 
 // Factory function implementation

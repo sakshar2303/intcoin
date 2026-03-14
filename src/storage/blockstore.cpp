@@ -20,7 +20,7 @@ static constexpr uint8_t DB_LAST_FILE = 'l';       // -> last file number
 // BlockStore implementation
 // ============================================================================
 
-BlockStore::BlockStore() = default;
+BlockStore::BlockStore(bool useMemoryDb) : m_useMemoryDb{useMemoryDb} {}
 
 BlockStore::~BlockStore()
 {
@@ -45,7 +45,15 @@ bool BlockStore::Init(const std::filesystem::path& datadir)
     }
 
     // Open index database
-    m_db = CreateDatabase("memory");  // TODO: Use LevelDB in production
+    if (m_useMemoryDb) {
+        m_db = CreateDatabase("memory");
+    } else {
+#ifdef USE_LEVELDB
+        m_db = CreateDatabase("leveldb");
+#else
+        m_db = CreateDatabase("memory");
+#endif
+    }
     if (!m_db) {
         return false;
     }
@@ -584,8 +592,14 @@ uint64_t MemoryBlockStore::GetTotalSize() const
 std::unique_ptr<IBlockStore> CreateBlockStore(const std::string& type)
 {
     if (type == "memory") {
+        // Use pure in-memory block store (no database at all)
         return std::make_unique<MemoryBlockStore>();
     }
+    if (type == "leveldb") {
+        // Use LevelDB-backed block store (persists to disk)
+        return std::make_unique<BlockStore>(false);
+    }
+    // Default: use LevelDB if available, otherwise memory database
     return std::make_unique<BlockStore>();
 }
 

@@ -94,14 +94,42 @@ CAmount GetTransactionOutputValue(const CTransaction& tx) {
 // Block Validation
 // ============================================================================
 
+bool IsValidBits(uint32_t nBits) {
+    // Check for invalid nBits encoding
+    int nShift = (nBits >> 24) & 0xFF;
+
+    // Negative encoding (sign bit set)
+    if (nBits & 0x00800000) {
+        return false;
+    }
+
+    // Exponent out of range (would overflow uint256)
+    if (nShift > 34) {
+        return false;
+    }
+
+    // Zero mantissa with non-zero exponent
+    uint32_t nWord = nBits & 0x007FFFFF;
+    if (nWord == 0 && nShift > 0) {
+        return false;
+    }
+
+    return true;
+}
+
 uint256 GetTargetFromBits(uint32_t nBits) {
     // Extract exponent and mantissa
     int nShift = (nBits >> 24) & 0xFF;
     uint32_t nWord = nBits & 0x007FFFFF;
 
-    // Handle negative encoding
+    // Handle negative encoding - return zero target (will fail PoW check)
     if (nBits & 0x00800000) {
-        nWord = 0;  // Negative values are invalid
+        return uint256();
+    }
+
+    // Handle overflow - return zero target
+    if (nShift > 34) {
+        return uint256();
     }
 
     uint256 target;
@@ -242,6 +270,15 @@ bool CheckBlock(const CBlock& block,
                              "Block has no transactions");
     }
 
+    // Check transaction count limit
+    // This prevents DoS via blocks with excessive transaction counts which
+    // could exhaust memory during validation even within block size limits
+    if (block.vtx.size() > params.nMaxBlockTransactions) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                             "bad-blk-txns-count",
+                             "Block has too many transactions");
+    }
+
     // First transaction must be coinbase
     if (!block.vtx[0]->IsCoinBase()) {
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
@@ -283,10 +320,18 @@ bool CheckBlock(const CBlock& block,
                                  "bad-txns",
                                  txState.GetRejectReason());
         }
-        nSigOps += GetTransactionSigOpCount(*tx);
+        int64_t nTxSigOps = GetTransactionSigOpCount(*tx);
+
+        // CRITICAL: Check for overflow before accumulating sigops
+        if (nTxSigOps > params.nMaxBlockSigOps - nSigOps) {
+            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                 "bad-blk-sigops",
+                                 "Too many signature operations");
+        }
+        nSigOps += nTxSigOps;
     }
 
-    // Check sigops limit
+    // Check sigops limit (already checked incrementally above, but verify final)
     if (nSigOps > params.nMaxBlockSigOps) {
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
                              "bad-blk-sigops",
@@ -310,6 +355,12 @@ bool CheckCoinbaseValue(const CBlock& block,
                         int nHeight) {
     CAmount nBlockSubsidy = GetBlockSubsidy(nHeight, params);
     CAmount nCoinbaseValue = GetTransactionOutputValue(*block.vtx[0]);
+
+    // CRITICAL: Check for overflow before addition
+    // If nBlockSubsidy + nFees would overflow, reject the block
+    if (nBlockSubsidy > MAX_MONEY - nFees) {
+        return false;  // Would overflow
+    }
 
     return nCoinbaseValue <= nBlockSubsidy + nFees;
 }
@@ -339,26 +390,57 @@ bool CheckBlockTime(int64_t nTime, int64_t nMedianTimePast, int64_t nTimeNow) {
 int64_t GetTransactionSigOpCount(const CTransaction& tx) {
     // Count signature operations in outputs
     // For post-quantum, each CHECKSIG is 1 sigop
+    // We must properly parse the script to count only actual opcodes,
+    // not raw bytes that happen to match opcode values
+
     int64_t nSigOps = 0;
 
-    // Simple counting: each output with CHECKSIG counts as 1
+    // Count sigops in outputs (scriptPubKey)
     for (const auto& txout : tx.vout) {
-        // Check for OP_CHECKSIG (0xac) or OP_CHECKSIG_DILITHIUM (0xc0)
-        for (uint8_t byte : txout.scriptPubKey) {
-            if (byte == 0xac || byte == 0xc0) {
+        const auto& script = txout.scriptPubKey;
+        size_t i = 0;
+        while (i < script.size()) {
+            uint8_t opcode = script[i++];
+
+            // Check for CHECKSIG opcodes
+            if (opcode == 0xac || opcode == 0xc0) {  // OP_CHECKSIG or OP_CHECKSIG_DILITHIUM
                 nSigOps++;
+            } else if (opcode == 0xae) {  // OP_CHECKMULTISIG
+                // Count as 20 sigops (conservative estimate)
+                nSigOps += 20;
+            } else if (opcode == 0xad || opcode == 0xaf) {  // OP_CHECKSIGVERIFY, OP_CHECKMULTISIGVERIFY
+                nSigOps += (opcode == 0xad) ? 1 : 20;
+            }
+
+            // Skip push data with bounds checking
+            // CRITICAL: Ensure we don't read past end of script
+            if (opcode <= 0x4b) {
+                // Direct push of N bytes
+                i += opcode;
+                if (i > script.size()) break;  // Bounds check
+            } else if (opcode == 0x4c) {  // OP_PUSHDATA1
+                if (i >= script.size()) break;  // Bounds check
+                size_t len = script[i];
+                i += 1 + len;
+                if (i > script.size()) break;  // Bounds check
+            } else if (opcode == 0x4d) {  // OP_PUSHDATA2
+                if (i + 1 >= script.size()) break;  // Bounds check
+                uint16_t len = script[i] | (static_cast<uint16_t>(script[i + 1]) << 8);
+                i += 2 + len;
+                if (i > script.size()) break;  // Bounds check
+            } else if (opcode == 0x4e) {  // OP_PUSHDATA4
+                if (i + 3 >= script.size()) break;  // Bounds check
+                uint32_t len = script[i] | (static_cast<uint32_t>(script[i + 1]) << 8) |
+                               (static_cast<uint32_t>(script[i + 2]) << 16) |
+                               (static_cast<uint32_t>(script[i + 3]) << 24);
+                i += 4 + len;
+                if (i > script.size()) break;  // Bounds check
             }
         }
     }
 
-    // Also count in inputs (scriptSig doesn't contain CHECKSIG, but count anyway)
-    for (const auto& txin : tx.vin) {
-        for (uint8_t byte : txin.scriptSig) {
-            if (byte == 0xac || byte == 0xc0) {
-                nSigOps++;
-            }
-        }
-    }
+    // scriptSig should only contain push operations (signatures/pubkeys)
+    // so we don't count sigops in inputs - that would be malformed
 
     return nSigOps;
 }
@@ -368,4 +450,531 @@ size_t GetBlockSerializedSize(const CBlock& block) {
     VectorWriter writer(data);
     block.Serialize(writer);
     return data.size();
+}
+
+// ============================================================================
+// Block Validation State Machine Functions
+// ============================================================================
+
+#include <storage/chainstate.h>
+#include <script/interpreter.h>
+
+bool CheckBlockHeaderWithPoW(const CBlockHeader& header,
+                              BlockValidationStateMachine& stateMachine,
+                              const Consensus::Params& params,
+                              int64_t nTimeNow,
+                              bool skipPoW) {
+    // Skip if already past this stage
+    if (stateMachine.HasPassedStage(BlockValidationStage::HEADER_VALID)) {
+        return true;
+    }
+
+    // Get current time if not provided
+    if (nTimeNow == 0) {
+        nTimeNow = std::time(nullptr);
+    }
+
+    // Check block timestamp not too far in future
+    if (static_cast<int64_t>(header.nTime) > nTimeNow + MAX_FUTURE_BLOCK_TIME) {
+        return stateMachine.Invalid(BlockValidationResult::BLOCK_TIME_FUTURE,
+                                     "time-too-new",
+                                     "Block timestamp too far in future");
+    }
+
+    // Check version (must be positive)
+    if (header.nVersion < 1) {
+        return stateMachine.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER,
+                                     "bad-version",
+                                     "Block version must be positive");
+    }
+
+    // Skip PoW checks if requested (for testing)
+    if (!skipPoW) {
+        // Check nBits encoding is valid
+        if (!IsValidBits(header.nBits)) {
+            return stateMachine.Invalid(BlockValidationResult::BLOCK_INVALID_POW,
+                                         "bad-diffbits-encoding",
+                                         "Invalid nBits encoding");
+        }
+
+        // Check proof-of-work
+        uint256 target = GetTargetFromBits(header.nBits);
+
+        // Check that target is not above powLimit
+        if (target > params.powLimit) {
+            return stateMachine.Invalid(BlockValidationResult::BLOCK_INVALID_POW,
+                                         "high-target",
+                                         "Target above powLimit");
+        }
+
+        // Check that target is not zero
+        if (target.IsNull()) {
+            return stateMachine.Invalid(BlockValidationResult::BLOCK_INVALID_POW,
+                                         "zero-target",
+                                         "Target is zero");
+        }
+
+        // Check that hash meets target
+        uint256 hash = header.GetHash();
+        if (hash > target) {
+            return stateMachine.Invalid(BlockValidationResult::BLOCK_INVALID_POW,
+                                         "high-hash",
+                                         "Hash does not meet target");
+        }
+    }
+
+    // Header is valid
+    stateMachine.AdvanceToStage(BlockValidationStage::HEADER_VALID);
+    return true;
+}
+
+bool ContextualCheckBlock(const CBlock& block,
+                          BlockValidationStateMachine& stateMachine,
+                          const Consensus::Params& params,
+                          const storage::CBlockIndex* pindexPrev,
+                          int64_t nMedianTimePast,
+                          int64_t nTimeNow) {
+    // Skip if already past this stage
+    if (stateMachine.HasPassedStage(BlockValidationStage::CONTEXTUAL_VALID)) {
+        return true;
+    }
+
+    // Must have passed header validation first
+    if (!stateMachine.HasPassedStage(BlockValidationStage::HEADER_VALID)) {
+        return stateMachine.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER,
+                                     "header-not-validated",
+                                     "Header validation required before contextual check");
+    }
+
+    // Get current time if not provided
+    if (nTimeNow == 0) {
+        nTimeNow = std::time(nullptr);
+    }
+
+    // Block time must be greater than median time past
+    if (static_cast<int64_t>(block.nTime) <= nMedianTimePast) {
+        return stateMachine.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                     "time-too-old",
+                                     "Block timestamp before median time past");
+    }
+
+    // Check expected difficulty (if we have previous block)
+    if (pindexPrev != nullptr) {
+        // Check that nBits matches expected difficulty
+        uint32_t nExpectedBits = GetNextWorkRequired(pindexPrev, params);
+        if (block.nBits != nExpectedBits) {
+            // Allow min difficulty blocks on testnet
+            if (!params.fPowAllowMinDifficultyBlocks) {
+                return stateMachine.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER,
+                                             "bad-diffbits",
+                                             "Incorrect difficulty target");
+            }
+        }
+
+        // HIGH PRIORITY: Timestamp monotonicity validation
+        // Block timestamp should not be significantly earlier than parent
+        // This prevents timestamp manipulation attacks on difficulty
+        // Allow up to 10 minutes backwards for clock drift tolerance
+        static constexpr int64_t MAX_TIMESTAMP_BACKWARDS = 600;  // 10 minutes
+        int64_t nParentTime = pindexPrev->GetBlockTime();
+        if (static_cast<int64_t>(block.nTime) < nParentTime - MAX_TIMESTAMP_BACKWARDS) {
+            return stateMachine.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER,
+                                         "time-too-old-vs-parent",
+                                         "Block timestamp too early relative to parent");
+        }
+
+        // Check that block builds on previous block
+        if (block.hashPrevBlock != pindexPrev->GetBlockHash()) {
+            return stateMachine.Invalid(BlockValidationResult::BLOCK_INVALID_PREV,
+                                         "bad-prevblk",
+                                         "Block does not build on expected previous block");
+        }
+    }
+
+    // Check block structure (transactions, merkle root, etc.)
+    BlockValidationState blockState;
+    if (!CheckBlock(block, blockState, params, nTimeNow)) {
+        stateMachine.Invalid(blockState.GetResult(),
+                              blockState.GetRejectReason(),
+                              blockState.GetDebugMessage());
+        return false;
+    }
+
+    // Calculate block height
+    int nHeight = pindexPrev ? (pindexPrev->nHeight + 1) : 0;
+
+    // Check coinbase includes correct block height (BIP34 style)
+    // Height must be serialized as the first item in coinbase scriptSig
+    if (nHeight > 0 && block.vtx.size() > 0 && block.vtx[0]->IsCoinBase()) {
+        const std::vector<uint8_t>& scriptSig = block.vtx[0]->vin[0].scriptSig;
+
+        if (scriptSig.empty()) {
+            return stateMachine.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                         "bad-cb-height",
+                                         "Coinbase scriptSig empty, expected height");
+        }
+
+        // Decode the height from scriptSig
+        // First byte indicates length of height encoding (OP_PUSHDATA style)
+        int nHeightSize = scriptSig[0];
+        int64_t nCoinbaseHeight = 0;
+
+        if (nHeightSize >= 1 && nHeightSize <= 4 && scriptSig.size() >= static_cast<size_t>(nHeightSize + 1)) {
+            // Little-endian height encoding
+            for (int i = 0; i < nHeightSize; i++) {
+                nCoinbaseHeight |= static_cast<int64_t>(scriptSig[1 + i]) << (8 * i);
+            }
+        } else if (nHeightSize == 0) {
+            // Height 0 is encoded as OP_0
+            nCoinbaseHeight = 0;
+        } else {
+            return stateMachine.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                         "bad-cb-height",
+                                         "Invalid coinbase height encoding");
+        }
+
+        // HIGH PRIORITY: Check for negative height encoding
+        // BIP34 uses minimally-encoded script numbers which have a sign bit in the MSB.
+        // A malicious block could encode a negative height if the high bit is set.
+        //
+        // BIP34 scriptSig layout for height:
+        //   scriptSig[0]            = nHeightSize (number of bytes for height)
+        //   scriptSig[1..nHeightSize] = height in little-endian
+        //
+        // Examples:
+        //   Height 100:  {0x01, 0x64}           -> nHeightSize=1, MSB at index 1
+        //   Height 500:  {0x02, 0xf4, 0x01}     -> nHeightSize=2, MSB at index 2
+        //   Height 65535:{0x02, 0xff, 0xff}     -> nHeightSize=2, MSB at index 2 (0xff has sign bit!)
+        //   Height -1:   {0x01, 0x81}           -> nHeightSize=1, MSB at index 1 (0x81 = -1)
+        //
+        // For little-endian encoding, the MSB (most significant byte) is at the LAST position,
+        // which is scriptSig[nHeightSize]. This is correct because:
+        //   - Height bytes start at index 1 (after length prefix)
+        //   - Height bytes end at index nHeightSize (inclusive)
+        //   - Index nHeightSize is the last byte = MSB in little-endian
+        //
+        if (nHeightSize >= 1 && scriptSig.size() >= static_cast<size_t>(nHeightSize + 1)) {
+            // MSB is at scriptSig[nHeightSize] - the last byte of the little-endian encoded height
+            uint8_t msb = scriptSig[nHeightSize];
+            if (msb & 0x80) {
+                // Sign bit is set - this encodes a negative number in Bitcoin script semantics
+                return stateMachine.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                             "bad-cb-height-negative",
+                                             "Coinbase height is negative");
+            }
+        }
+
+        // Verify height matches expected
+        if (nCoinbaseHeight != static_cast<int64_t>(nHeight)) {
+            return stateMachine.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                         "bad-cb-height",
+                                         "Coinbase height mismatch: expected " +
+                                         std::to_string(nHeight) + ", got " +
+                                         std::to_string(nCoinbaseHeight));
+        }
+    }
+
+    // Contextual validation passed
+    stateMachine.AdvanceToStage(BlockValidationStage::CONTEXTUAL_VALID);
+    return true;
+}
+
+bool CheckBlockScripts(const CBlock& block,
+                       BlockValidationStateMachine& stateMachine,
+                       const IUTXOView& utxoView,
+                       uint32_t flags,
+                       int nHeight,
+                       const Consensus::Params& params) {
+    // Skip if already past this stage
+    if (stateMachine.HasPassedStage(BlockValidationStage::SCRIPTS_VALID)) {
+        return true;
+    }
+
+    // Must have passed contextual validation first
+    if (!stateMachine.HasPassedStage(BlockValidationStage::CONTEXTUAL_VALID)) {
+        return stateMachine.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                     "contextual-not-validated",
+                                     "Contextual validation required before script check");
+    }
+
+    // Calculate total fees for coinbase check
+    CAmount nFees = 0;
+    CAmount nTotalInputValue = 0;
+    CAmount nTotalOutputValue = 0;
+
+    // Verify scripts for all transactions (except coinbase)
+    for (size_t txIndex = 0; txIndex < block.vtx.size(); txIndex++) {
+        const CTransaction& tx = *block.vtx[txIndex];
+
+        // Coinbase doesn't have input scripts to verify
+        if (tx.IsCoinBase()) {
+            nTotalOutputValue += GetTransactionOutputValue(tx);
+            continue;
+        }
+
+        CAmount nInputValue = 0;
+
+        // Verify each input
+        for (size_t inputIndex = 0; inputIndex < tx.vin.size(); inputIndex++) {
+            const CTxIn& txin = tx.vin[inputIndex];
+
+            // Look up previous output
+            CTxOut prevOut;
+            if (!utxoView.GetCoin(txin.prevout, prevOut)) {
+                return stateMachine.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                             "bad-txns-inputs-missingorspent",
+                                             "Input refers to missing or spent coin");
+            }
+
+            // Check coinbase maturity
+            if (!utxoView.CheckCoinbaseMaturity(txin.prevout, nHeight, params.nCoinbaseMaturity)) {
+                return stateMachine.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                             "bad-txns-premature-spend-of-coinbase",
+                                             "Tried to spend coinbase before maturity");
+            }
+
+            nInputValue += prevOut.nValue;
+
+            // Create signature checker
+            TransactionSignatureChecker checker(&tx, inputIndex, prevOut.nValue);
+
+            // Convert scriptSig and scriptPubKey to CScript
+            CScript scriptSig(txin.scriptSig);
+            CScript scriptPubKey(prevOut.scriptPubKey);
+
+            // Verify script
+            ScriptError serror = ScriptError::OK;
+            if (!VerifyScript(scriptSig, scriptPubKey, flags, checker, &serror)) {
+                return stateMachine.Invalid(BlockValidationResult::BLOCK_SCRIPT_FAILED,
+                                             "bad-txns-script-failed",
+                                             std::string("Script verification failed: ") +
+                                             ScriptErrorString(serror));
+            }
+        }
+
+        CAmount nOutputValue = GetTransactionOutputValue(tx);
+
+        // CRITICAL: Check for overflow before accumulating input/output totals
+        if (!MoneyRange(nTotalInputValue + nInputValue)) {
+            return stateMachine.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                         "bad-txns-inputvalues-overflow",
+                                         "Total input values overflow");
+        }
+        if (!MoneyRange(nTotalOutputValue + nOutputValue)) {
+            return stateMachine.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                         "bad-txns-outputvalues-overflow",
+                                         "Total output values overflow");
+        }
+
+        nTotalInputValue += nInputValue;
+        nTotalOutputValue += nOutputValue;
+
+        // Check that inputs >= outputs
+        if (nInputValue < nOutputValue) {
+            return stateMachine.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                         "bad-txns-in-belowout",
+                                         "Transaction inputs less than outputs");
+        }
+
+        CAmount nTxFee = nInputValue - nOutputValue;
+
+        // Check for fee overflow before accumulating
+        if (!MoneyRange(nFees + nTxFee)) {
+            return stateMachine.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                         "bad-txns-fee-overflow",
+                                         "Total fees overflow");
+        }
+
+        nFees += nTxFee;
+    }
+
+    // Verify coinbase value doesn't exceed allowed
+    if (!CheckCoinbaseValue(block, nFees, params, nHeight)) {
+        return stateMachine.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                     "bad-cb-amount",
+                                     "Coinbase value exceeds allowed");
+    }
+
+    // Scripts validated
+    stateMachine.AdvanceToStage(BlockValidationStage::SCRIPTS_VALID);
+    return true;
+}
+
+bool ValidateBlock(const CBlock& block,
+                   BlockValidationStateMachine& stateMachine,
+                   const Consensus::Params& params,
+                   const storage::CBlockIndex* pindexPrev,
+                   const IUTXOView& utxoView,
+                   int64_t nTimeNow,
+                   bool skipPoW) {
+    // Get current time if not provided
+    if (nTimeNow == 0) {
+        nTimeNow = std::time(nullptr);
+    }
+
+    // Stage 1: Header validation with PoW
+    if (!CheckBlockHeaderWithPoW(block, stateMachine, params, nTimeNow, skipPoW)) {
+        return false;
+    }
+
+    // Calculate median time past from previous block
+    int64_t nMedianTimePast = 0;
+    if (pindexPrev != nullptr) {
+        nMedianTimePast = pindexPrev->GetMedianTimePast();
+    }
+
+    // Stage 2: Contextual validation
+    if (!ContextualCheckBlock(block, stateMachine, params, pindexPrev, nMedianTimePast, nTimeNow)) {
+        return false;
+    }
+
+    // Calculate height
+    int nHeight = pindexPrev ? (pindexPrev->nHeight + 1) : 0;
+
+    // Stage 3: Script validation
+    if (!CheckBlockScripts(block, stateMachine, utxoView, SCRIPT_VERIFY_STANDARD, nHeight, params)) {
+        return false;
+    }
+
+    // Mark as fully valid
+    stateMachine.AdvanceToStage(BlockValidationStage::FULLY_VALID);
+    return true;
+}
+
+// ============================================================================
+// Difficulty Calculation
+// ============================================================================
+
+uint32_t GetNextWorkRequired(const storage::CBlockIndex* pindexPrev,
+                             const Consensus::Params& params) {
+    // Genesis block
+    if (pindexPrev == nullptr) {
+        return GetBitsFromTarget(params.powLimit);
+    }
+
+    // No retargeting on regtest
+    if (params.fPowNoRetargeting) {
+        return pindexPrev->nBits;
+    }
+
+    // Calculate the average timespan over the Digishield window
+    int64_t nTargetTimespan = params.TargetTimespan();
+    int64_t nActualTimespan = 0;
+
+    // Get timestamps for averaging window
+    const storage::CBlockIndex* pindex = pindexPrev;
+    std::vector<int64_t> timestamps;
+    timestamps.reserve(params.nDigishieldAveragingWindow + 1);
+
+    for (int i = 0; i <= params.nDigishieldAveragingWindow && pindex != nullptr; i++) {
+        timestamps.push_back(pindex->GetBlockTime());
+        pindex = pindex->pprev;
+    }
+
+    if (timestamps.size() < 2) {
+        // Not enough blocks, use min difficulty
+        return GetBitsFromTarget(params.powLimit);
+    }
+
+    // Calculate actual timespan (newest - oldest)
+    nActualTimespan = timestamps.front() - timestamps.back();
+
+    // NEGATIVE TIMESPAN HANDLING:
+    //
+    // A non-positive timespan indicates timestamp manipulation or severe clock drift.
+    // This can happen when:
+    // 1. Miners backdate timestamps to game difficulty (timestamp attack)
+    // 2. Network clock drift causes out-of-order blocks
+    // 3. Malicious blocks have decreasing timestamps
+    //
+    // Treatment: Reset to target timespan (neutral adjustment)
+    //
+    // Rationale:
+    // - Using 0 or negative would cause division issues or extreme difficulty spikes
+    // - Using target maintains current difficulty (conservative, no change)
+    // - This is combined with Digishield damping for stability
+    // - The median time past rule already limits timestamp manipulation
+    //
+    // This is NOT silent - it's intentional consensus behavior documented here.
+    // The result is that difficulty remains unchanged when timestamps are invalid.
+    if (nActualTimespan <= 0) {
+        nActualTimespan = nTargetTimespan;
+    }
+
+    // Apply Digishield damping
+    // Formula: (actual_timespan + target_timespan * 3) / 4
+    nActualTimespan = (nActualTimespan + nTargetTimespan * 3) / 4;
+
+    // Clamp to bounds
+    int64_t nMinTimespan = params.MinActualTimespan();
+    int64_t nMaxTimespan = params.MaxActualTimespan();
+
+    if (nActualTimespan < nMinTimespan) {
+        nActualTimespan = nMinTimespan;
+    } else if (nActualTimespan > nMaxTimespan) {
+        nActualTimespan = nMaxTimespan;
+    }
+
+    // Calculate new target: target = prev_target * actualTimespan / targetTimespan
+    uint256 bnTarget = GetTargetFromBits(pindexPrev->nBits);
+
+    // Multiply target by actualTimespan/targetTimespan using 64-bit arithmetic
+    // We need to be careful about overflow, so we process byte by byte
+    // For simplicity, use a double approximation for scaling factor
+    // This is accurate enough for difficulty adjustment
+    double scaleFactor = static_cast<double>(nActualTimespan) / static_cast<double>(nTargetTimespan);
+
+    // Apply scaling to target
+    // Process the target as a big-endian number, find leading non-zero bytes
+    std::array<uint8_t, 32> targetData{};
+    for (size_t i = 0; i < 32; i++) {
+        targetData[i] = bnTarget[i];
+    }
+
+    // Convert to double, scale, convert back (this works for reasonable difficulty ranges)
+    // Find the most significant bytes
+    int msb = 31;
+    while (msb >= 0 && targetData[msb] == 0) {
+        msb--;
+    }
+
+    if (msb >= 0) {
+        // Extract top 8 bytes as uint64_t for scaling
+        uint64_t top = 0;
+        int topStart = std::max(0, msb - 7);
+        for (int i = msb; i >= topStart; i--) {
+            top = (top << 8) | targetData[i];
+        }
+
+        // Scale
+        double scaledTop = static_cast<double>(top) * scaleFactor;
+        if (scaledTop > static_cast<double>(UINT64_MAX)) {
+            // Overflow - clamp to powLimit
+            bnTarget = params.powLimit;
+        } else {
+            uint64_t newTop = static_cast<uint64_t>(scaledTop);
+
+            // Reconstruct target
+            std::array<uint8_t, 32> newData{};
+            int pos = topStart;
+            for (int i = 0; i < 8 && pos <= 31; i++, pos++) {
+                newData[pos] = static_cast<uint8_t>(newTop & 0xFF);
+                newTop >>= 8;
+            }
+
+            bnTarget = uint256(std::span<const uint8_t>(newData));
+        }
+    }
+
+    // Ensure we don't exceed powLimit
+    if (bnTarget > params.powLimit) {
+        bnTarget = params.powLimit;
+    }
+
+    // Ensure target is not zero
+    if (bnTarget.IsNull()) {
+        bnTarget = GetTargetFromBits(pindexPrev->nBits);
+    }
+
+    return GetBitsFromTarget(bnTarget);
 }

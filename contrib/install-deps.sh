@@ -47,6 +47,7 @@ case $PKG_MANAGER in
             libssl-dev \
             libevent-dev \
             libsqlite3-dev \
+            libleveldb-dev \
             qt6-base-dev \
             qt6-tools-dev \
             astyle \
@@ -62,6 +63,7 @@ case $PKG_MANAGER in
             openssl-devel \
             libevent-devel \
             sqlite-devel \
+            leveldb-devel \
             qt6-qtbase-devel \
             qt6-qttools-devel \
             git
@@ -76,6 +78,7 @@ case $PKG_MANAGER in
             openssl \
             libevent \
             sqlite \
+            leveldb \
             qt6-base \
             qt6-tools \
             git
@@ -89,6 +92,7 @@ case $PKG_MANAGER in
             openssl@3 \
             libevent \
             sqlite \
+            leveldb \
             qt@6
         ;;
 esac
@@ -100,8 +104,8 @@ echo "Installing liboqs (post-quantum crypto)..."
 if pkg-config --exists liboqs 2>/dev/null; then
     echo "liboqs already installed: $(pkg-config --modversion liboqs)"
 else
-    # Build liboqs from source
-    LIBOQS_VERSION="0.10.1"
+    # Build liboqs from source (0.15.0+ required for ML-DSA-87/Dilithium5)
+    LIBOQS_VERSION="0.15.0"
     LIBOQS_DIR="/tmp/liboqs-build"
 
     mkdir -p "$LIBOQS_DIR"

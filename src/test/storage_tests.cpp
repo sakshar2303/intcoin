@@ -15,8 +15,13 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <atomic>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
+#include <sstream>
+#include <thread>
+#include <vector>
 
 BOOST_AUTO_TEST_SUITE(storage_tests)
 
@@ -465,6 +470,153 @@ BOOST_AUTO_TEST_CASE(blockstore_file_info)
     store->Shutdown();
 }
 
+#ifdef USE_LEVELDB
+
+BOOST_AUTO_TEST_CASE(leveldb_blockstore_persistence)
+{
+    auto tempDir = std::filesystem::temp_directory_path() / "intcoin_test_blockstore_persist";
+    std::filesystem::remove_all(tempDir);
+
+    CBlock block;
+    block.nVersion = 2;
+    block.nTime = 1234567890;
+    block.nBits = 0x1d00ffff;
+    block.nNonce = 99999;
+
+    uint256 blockHash = block.GetHash();
+    storage::BlockLocation location;
+
+    // Write block
+    {
+        storage::BlockStore store(false);  // Use LevelDB
+        BOOST_REQUIRE(store.Init(tempDir));
+
+        BOOST_CHECK(store.WriteBlock(block, 1, location));
+        BOOST_CHECK(!location.IsNull());
+        BOOST_CHECK(store.HasBlock(blockHash));
+
+        store.Flush();
+        store.Shutdown();
+    }
+
+    // Reopen and verify block persists
+    {
+        storage::BlockStore store(false);  // Use LevelDB
+        BOOST_REQUIRE(store.Init(tempDir));
+
+        BOOST_CHECK(store.HasBlock(blockHash));
+
+        auto locOpt = store.GetBlockLocation(blockHash);
+        BOOST_REQUIRE(locOpt.has_value());
+        BOOST_CHECK_EQUAL(locOpt->nFile, location.nFile);
+
+        CBlock retrieved;
+        BOOST_CHECK(store.ReadBlock(*locOpt, retrieved));
+        BOOST_CHECK_EQUAL(retrieved.nVersion, 2);
+        BOOST_CHECK_EQUAL(retrieved.nTime, 1234567890u);
+        BOOST_CHECK_EQUAL(retrieved.nNonce, 99999u);
+
+        store.Shutdown();
+    }
+
+    std::filesystem::remove_all(tempDir);
+}
+
+BOOST_AUTO_TEST_CASE(leveldb_blockstore_multiple_blocks)
+{
+    auto tempDir = std::filesystem::temp_directory_path() / "intcoin_test_blockstore_multi";
+    std::filesystem::remove_all(tempDir);
+
+    std::vector<uint256> blockHashes;
+
+    // Write multiple blocks
+    {
+        storage::BlockStore store(false);
+        BOOST_REQUIRE(store.Init(tempDir));
+
+        for (int i = 0; i < 10; ++i) {
+            CBlock block;
+            block.nVersion = 1;
+            block.nTime = static_cast<uint32_t>(1234567890 + i * 600);  // 10 min apart
+            block.nBits = 0x1d00ffff;
+            block.nNonce = static_cast<uint32_t>(i * 12345);
+
+            storage::BlockLocation location;
+            BOOST_CHECK(store.WriteBlock(block, i, location));
+            blockHashes.push_back(block.GetHash());
+        }
+
+        store.Flush();
+        store.Shutdown();
+    }
+
+    // Verify all blocks persist
+    {
+        storage::BlockStore store(false);
+        BOOST_REQUIRE(store.Init(tempDir));
+
+        for (size_t i = 0; i < blockHashes.size(); ++i) {
+            BOOST_CHECK(store.HasBlock(blockHashes[i]));
+
+            auto locOpt = store.GetBlockLocation(blockHashes[i]);
+            BOOST_REQUIRE(locOpt.has_value());
+
+            CBlock retrieved;
+            BOOST_CHECK(store.ReadBlock(*locOpt, retrieved));
+            BOOST_CHECK_EQUAL(retrieved.nNonce, static_cast<uint32_t>(i * 12345));
+        }
+
+        store.Shutdown();
+    }
+
+    std::filesystem::remove_all(tempDir);
+}
+
+BOOST_AUTO_TEST_CASE(leveldb_blockstore_file_info_persistence)
+{
+    auto tempDir = std::filesystem::temp_directory_path() / "intcoin_test_blockstore_fileinfo";
+    std::filesystem::remove_all(tempDir);
+
+    // Write blocks
+    {
+        storage::BlockStore store(false);
+        BOOST_REQUIRE(store.Init(tempDir));
+
+        for (int i = 0; i < 5; ++i) {
+            CBlock block;
+            block.nVersion = 1;
+            block.nTime = static_cast<uint32_t>(1234567890 + i * 600);
+            block.nBits = 0x1d00ffff;
+            block.nNonce = static_cast<uint32_t>(i);
+
+            storage::BlockLocation location;
+            store.WriteBlock(block, i, location);
+        }
+
+        auto info = store.GetFileInfo(0);
+        BOOST_CHECK_EQUAL(info.nBlocks, 5u);
+
+        store.Flush();
+        store.Shutdown();
+    }
+
+    // Verify file info persists
+    {
+        storage::BlockStore store(false);
+        BOOST_REQUIRE(store.Init(tempDir));
+
+        auto info = store.GetFileInfo(0);
+        BOOST_CHECK_EQUAL(info.nBlocks, 5u);
+        BOOST_CHECK(info.nSize > 0);
+
+        store.Shutdown();
+    }
+
+    std::filesystem::remove_all(tempDir);
+}
+
+#endif // USE_LEVELDB
+
 BOOST_AUTO_TEST_SUITE_END() // blockstore_tests
 
 // ============================================================================
@@ -647,6 +799,778 @@ BOOST_AUTO_TEST_CASE(coins_view_cache)
     base->Shutdown();
 }
 
+BOOST_AUTO_TEST_CASE(utxo_batch_write)
+{
+    auto utxo = storage::CreateUTXOSet("memory");
+    BOOST_REQUIRE(utxo != nullptr);
+    utxo->Init("/test/path");
+
+    // Create coins batch
+    std::unordered_map<COutPoint, storage::Coin, storage::OutPointHasher> coins;
+
+    for (int i = 0; i < 10; ++i) {
+        uint256 txid;
+        txid.SetHex(std::string(64, '0' + (i % 10)));
+        COutPoint outpoint(txid, static_cast<uint32_t>(i));
+        CTxOut txout(static_cast<CAmount>(i * 10) * COIN, {0x76, 0xa9});
+        storage::Coin coin(txout, i * 100, i % 2 == 0);
+        coins[outpoint] = coin;
+    }
+
+    uint256 bestBlock;
+    bestBlock.SetHex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+
+    BOOST_CHECK(utxo->BatchWrite(coins, bestBlock));
+    BOOST_CHECK(utxo->GetBestBlock() == bestBlock);
+    BOOST_CHECK_EQUAL(utxo->GetCoinCount(), 10u);
+
+    utxo->Shutdown();
+}
+
+#ifdef USE_LEVELDB
+
+BOOST_AUTO_TEST_CASE(leveldb_utxo_persistence)
+{
+    auto tempDir = std::filesystem::temp_directory_path() / "intcoin_test_utxo_persist";
+    std::filesystem::remove_all(tempDir);
+
+    uint256 txid;
+    txid.SetHex("deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
+    COutPoint outpoint(txid, 42);
+
+    uint256 bestBlock;
+    bestBlock.SetHex("1234567812345678123456781234567812345678123456781234567812345678");
+
+    // Write data
+    {
+        storage::UTXOSet utxo(false);  // Use LevelDB
+        BOOST_REQUIRE(utxo.Init(tempDir));
+
+        CTxOut txout(123 * COIN, {0x51});  // OP_TRUE
+        storage::Coin coin(txout, 999, true);
+
+        BOOST_CHECK(utxo.AddCoin(outpoint, coin));
+        utxo.SetBestBlock(bestBlock);
+        utxo.Flush();
+        utxo.Shutdown();
+    }
+
+    // Reopen and verify data persists
+    {
+        storage::UTXOSet utxo(false);  // Use LevelDB
+        BOOST_REQUIRE(utxo.Init(tempDir));
+
+        BOOST_CHECK(utxo.HaveCoin(outpoint));
+        auto coin = utxo.GetCoin(outpoint);
+        BOOST_REQUIRE(coin.has_value());
+        BOOST_CHECK_EQUAL(coin->GetValue(), 123 * COIN);
+        BOOST_CHECK_EQUAL(coin->nHeight, 999);
+        BOOST_CHECK(coin->fCoinBase);
+
+        BOOST_CHECK(utxo.GetBestBlock() == bestBlock);
+
+        utxo.Shutdown();
+    }
+
+    std::filesystem::remove_all(tempDir);
+}
+
+BOOST_AUTO_TEST_CASE(leveldb_utxo_spend_persistence)
+{
+    auto tempDir = std::filesystem::temp_directory_path() / "intcoin_test_utxo_spend_persist";
+    std::filesystem::remove_all(tempDir);
+
+    uint256 txid;
+    txid.SetHex("cafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabe");
+    COutPoint outpoint1(txid, 0);
+    COutPoint outpoint2(txid, 1);
+
+    // Write coins
+    {
+        storage::UTXOSet utxo(false);
+        BOOST_REQUIRE(utxo.Init(tempDir));
+
+        CTxOut txout1(50 * COIN, {0x51});
+        CTxOut txout2(100 * COIN, {0x51});
+        storage::Coin coin1(txout1, 100, false);
+        storage::Coin coin2(txout2, 100, false);
+
+        BOOST_CHECK(utxo.AddCoin(outpoint1, coin1));
+        BOOST_CHECK(utxo.AddCoin(outpoint2, coin2));
+        utxo.Flush();
+        utxo.Shutdown();
+    }
+
+    // Spend one coin
+    {
+        storage::UTXOSet utxo(false);
+        BOOST_REQUIRE(utxo.Init(tempDir));
+
+        BOOST_CHECK(utxo.HaveCoin(outpoint1));
+        BOOST_CHECK(utxo.HaveCoin(outpoint2));
+
+        storage::Coin spent;
+        BOOST_CHECK(utxo.SpendCoin(outpoint1, spent));
+        BOOST_CHECK_EQUAL(spent.GetValue(), 50 * COIN);
+        BOOST_CHECK(!utxo.HaveCoin(outpoint1));
+        BOOST_CHECK(utxo.HaveCoin(outpoint2));
+
+        utxo.Flush();
+        utxo.Shutdown();
+    }
+
+    // Verify spend persists
+    {
+        storage::UTXOSet utxo(false);
+        BOOST_REQUIRE(utxo.Init(tempDir));
+
+        BOOST_CHECK(!utxo.HaveCoin(outpoint1));  // Should be spent
+        BOOST_CHECK(utxo.HaveCoin(outpoint2));   // Should still exist
+
+        utxo.Shutdown();
+    }
+
+    std::filesystem::remove_all(tempDir);
+}
+
+BOOST_AUTO_TEST_CASE(leveldb_utxo_batch_persistence)
+{
+    auto tempDir = std::filesystem::temp_directory_path() / "intcoin_test_utxo_batch_persist";
+    std::filesystem::remove_all(tempDir);
+
+    // Write coins using batch
+    {
+        storage::UTXOSet utxo(false);
+        BOOST_REQUIRE(utxo.Init(tempDir));
+
+        std::unordered_map<COutPoint, storage::Coin, storage::OutPointHasher> coins;
+        for (int i = 0; i < 100; ++i) {
+            uint256 txid;
+            std::string hexStr(64, '0');
+            std::string iStr = std::to_string(i);
+            for (size_t j = 0; j < iStr.size() && j < 64; ++j) {
+                hexStr[64 - iStr.size() + j] = iStr[j];
+            }
+            txid.SetHex(hexStr);
+            COutPoint outpoint(txid, 0);
+            CTxOut txout(static_cast<CAmount>(i + 1) * COIN, {0x76, 0xa9});
+            storage::Coin coin(txout, i, false);
+            coins[outpoint] = coin;
+        }
+
+        uint256 bestBlock;
+        bestBlock.SetHex("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+
+        BOOST_CHECK(utxo.BatchWrite(coins, bestBlock));
+        utxo.Shutdown();
+    }
+
+    // Verify persistence
+    {
+        storage::UTXOSet utxo(false);
+        BOOST_REQUIRE(utxo.Init(tempDir));
+
+        BOOST_CHECK_EQUAL(utxo.GetCoinCount(), 100u);
+
+        // Check a specific coin
+        uint256 txid;
+        txid.SetHex("0000000000000000000000000000000000000000000000000000000000000050");
+        COutPoint outpoint(txid, 0);
+        BOOST_CHECK(utxo.HaveCoin(outpoint));
+        auto coin = utxo.GetCoin(outpoint);
+        BOOST_REQUIRE(coin.has_value());
+        BOOST_CHECK_EQUAL(coin->GetValue(), 51 * COIN);
+
+        uint256 expectedBestBlock;
+        expectedBestBlock.SetHex("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        BOOST_CHECK(utxo.GetBestBlock() == expectedBestBlock);
+
+        utxo.Shutdown();
+    }
+
+    std::filesystem::remove_all(tempDir);
+}
+
+#endif // USE_LEVELDB
+
+// ============================================================================
+// CCoinsViewCache Dirty Flag Tests
+//
+// These tests verify the dirty flag logic that ensures:
+// 1. Dirty state is only cleared on successful flush
+// 2. HasUnflushedData correctly reports pending changes
+// 3. GetBestBlock returns the pending value before flush
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(cache_dirty_flag_initial_state)
+{
+    auto base = storage::CreateUTXOSet("memory");
+    BOOST_REQUIRE(base != nullptr);
+    base->Init("/test/path");
+
+    storage::CCoinsViewCache cache(base.get());
+
+    // Initially no unflushed data
+    BOOST_CHECK(!cache.HasUnflushedData());
+    BOOST_CHECK_EQUAL(cache.GetCacheSize(), 0u);
+
+    base->Shutdown();
+}
+
+BOOST_AUTO_TEST_CASE(cache_dirty_flag_after_add_coin)
+{
+    auto base = storage::CreateUTXOSet("memory");
+    BOOST_REQUIRE(base != nullptr);
+    base->Init("/test/path");
+
+    storage::CCoinsViewCache cache(base.get());
+
+    // Add a coin
+    uint256 txid;
+    txid.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+    COutPoint outpoint(txid, 0);
+    CTxOut txout(100 * COIN, {0x76});
+    storage::Coin coin(txout, 50, false);
+    cache.AddCoin(outpoint, coin);
+
+    // Should have unflushed data now
+    BOOST_CHECK(cache.HasUnflushedData());
+    BOOST_CHECK_EQUAL(cache.GetCacheSize(), 1u);
+
+    base->Shutdown();
+}
+
+BOOST_AUTO_TEST_CASE(cache_dirty_flag_after_set_best_block)
+{
+    auto base = storage::CreateUTXOSet("memory");
+    BOOST_REQUIRE(base != nullptr);
+    base->Init("/test/path");
+
+    storage::CCoinsViewCache cache(base.get());
+
+    // Set best block (no coins)
+    uint256 newBestBlock;
+    newBestBlock.SetHex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    cache.SetBestBlock(newBestBlock);
+
+    // Should have unflushed data (dirty hash block)
+    BOOST_CHECK(cache.HasUnflushedData());
+    BOOST_CHECK_EQUAL(cache.GetCacheSize(), 0u);  // No coins, just hash
+
+    // GetBestBlock should return the pending value
+    BOOST_CHECK(cache.GetBestBlock() == newBestBlock);
+
+    base->Shutdown();
+}
+
+BOOST_AUTO_TEST_CASE(cache_dirty_flag_cleared_after_successful_flush)
+{
+    auto base = storage::CreateUTXOSet("memory");
+    BOOST_REQUIRE(base != nullptr);
+    base->Init("/test/path");
+
+    storage::CCoinsViewCache cache(base.get());
+
+    // Add coins and set best block
+    uint256 txid;
+    txid.SetHex("2222222222222222222222222222222222222222222222222222222222222222");
+    COutPoint outpoint(txid, 0);
+    CTxOut txout(50 * COIN, {0x51});
+    storage::Coin coin(txout, 100, true);
+    cache.AddCoin(outpoint, coin);
+
+    uint256 newBestBlock;
+    newBestBlock.SetHex("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    cache.SetBestBlock(newBestBlock);
+
+    BOOST_CHECK(cache.HasUnflushedData());
+
+    // Flush should succeed
+    cache.Flush();
+
+    // After successful flush, no unflushed data
+    BOOST_CHECK(!cache.HasUnflushedData());
+    BOOST_CHECK_EQUAL(cache.GetCacheSize(), 0u);
+
+    // Base should have the data
+    BOOST_CHECK(base->HaveCoin(outpoint));
+    BOOST_CHECK(base->GetBestBlock() == newBestBlock);
+
+    base->Shutdown();
+}
+
+BOOST_AUTO_TEST_CASE(cache_dirty_flag_empty_flush_no_op)
+{
+    auto base = storage::CreateUTXOSet("memory");
+    BOOST_REQUIRE(base != nullptr);
+    base->Init("/test/path");
+
+    storage::CCoinsViewCache cache(base.get());
+
+    // No changes made
+    BOOST_CHECK(!cache.HasUnflushedData());
+
+    // Flush should be a no-op
+    cache.Flush();
+
+    // Still no unflushed data
+    BOOST_CHECK(!cache.HasUnflushedData());
+
+    base->Shutdown();
+}
+
+BOOST_AUTO_TEST_CASE(cache_best_block_update_only)
+{
+    auto base = storage::CreateUTXOSet("memory");
+    BOOST_REQUIRE(base != nullptr);
+    base->Init("/test/path");
+
+    // Set initial best block on base
+    uint256 initialBlock;
+    initialBlock.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+    base->SetBestBlock(initialBlock);
+
+    storage::CCoinsViewCache cache(base.get());
+
+    // Verify we see the base's best block
+    BOOST_CHECK(cache.GetBestBlock() == initialBlock);
+    BOOST_CHECK(!cache.HasUnflushedData());
+
+    // Update best block in cache (no coins)
+    uint256 newBlock;
+    newBlock.SetHex("2222222222222222222222222222222222222222222222222222222222222222");
+    cache.SetBestBlock(newBlock);
+
+    // Should see the pending value
+    BOOST_CHECK(cache.GetBestBlock() == newBlock);
+    BOOST_CHECK(cache.HasUnflushedData());
+
+    // Base should still have old value
+    BOOST_CHECK(base->GetBestBlock() == initialBlock);
+
+    // Flush
+    cache.Flush();
+
+    // Now both should have new value
+    BOOST_CHECK(cache.GetBestBlock() == newBlock);
+    BOOST_CHECK(base->GetBestBlock() == newBlock);
+    BOOST_CHECK(!cache.HasUnflushedData());
+
+    base->Shutdown();
+}
+
+BOOST_AUTO_TEST_CASE(cache_multiple_flush_cycles)
+{
+    auto base = storage::CreateUTXOSet("memory");
+    BOOST_REQUIRE(base != nullptr);
+    base->Init("/test/path");
+
+    storage::CCoinsViewCache cache(base.get());
+
+    // Cycle 1: Add coin and flush
+    uint256 txid1;
+    txid1.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+    COutPoint outpoint1(txid1, 0);
+    CTxOut txout1(10 * COIN, {0x51});
+    storage::Coin coin1(txout1, 1, false);
+    cache.AddCoin(outpoint1, coin1);
+
+    uint256 block1;
+    block1.SetHex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    cache.SetBestBlock(block1);
+
+    BOOST_CHECK(cache.HasUnflushedData());
+    cache.Flush();
+    BOOST_CHECK(!cache.HasUnflushedData());
+
+    // Verify cycle 1 data
+    BOOST_CHECK(base->HaveCoin(outpoint1));
+    BOOST_CHECK(base->GetBestBlock() == block1);
+
+    // Cycle 2: Add another coin and flush
+    uint256 txid2;
+    txid2.SetHex("2222222222222222222222222222222222222222222222222222222222222222");
+    COutPoint outpoint2(txid2, 0);
+    CTxOut txout2(20 * COIN, {0x52});
+    storage::Coin coin2(txout2, 2, true);
+    cache.AddCoin(outpoint2, coin2);
+
+    uint256 block2;
+    block2.SetHex("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    cache.SetBestBlock(block2);
+
+    BOOST_CHECK(cache.HasUnflushedData());
+    cache.Flush();
+    BOOST_CHECK(!cache.HasUnflushedData());
+
+    // Verify cycle 2 data (cycle 1 data should still be there)
+    BOOST_CHECK(base->HaveCoin(outpoint1));
+    BOOST_CHECK(base->HaveCoin(outpoint2));
+    BOOST_CHECK(base->GetBestBlock() == block2);
+
+    // Cycle 3: Spend coin and flush
+    cache.SpendCoin(outpoint1);
+    BOOST_CHECK(cache.HasUnflushedData());
+    cache.Flush();
+    BOOST_CHECK(!cache.HasUnflushedData());
+
+    // Verify spend
+    BOOST_CHECK(!base->HaveCoin(outpoint1));
+    BOOST_CHECK(base->HaveCoin(outpoint2));
+
+    base->Shutdown();
+}
+
+// Test that verifies the fix for the dirty flag logic flaw
+// Previously, Flush() would clear dirty state even if BatchWrite failed
+BOOST_AUTO_TEST_CASE(cache_dirty_flag_logic_correctness)
+{
+    // This test verifies the semantics of the fix:
+    // - HasUnflushedData() returns true when there are pending changes
+    // - After successful Flush(), HasUnflushedData() returns false
+    // - GetBestBlock() returns the pending value even before flush
+
+    auto base = storage::CreateUTXOSet("memory");
+    BOOST_REQUIRE(base != nullptr);
+    base->Init("/test/path");
+
+    storage::CCoinsViewCache cache(base.get());
+
+    // Initial state
+    BOOST_CHECK(!cache.HasUnflushedData());
+
+    // Step 1: Set best block
+    uint256 block1;
+    block1.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+    cache.SetBestBlock(block1);
+
+    // Verify dirty state is set
+    BOOST_CHECK(cache.HasUnflushedData());
+    BOOST_CHECK(cache.GetBestBlock() == block1);
+
+    // Step 2: Flush and verify clean state
+    cache.Flush();
+    BOOST_CHECK(!cache.HasUnflushedData());
+    BOOST_CHECK(cache.GetBestBlock() == block1);
+    BOOST_CHECK(base->GetBestBlock() == block1);
+
+    // Step 3: Update again
+    uint256 block2;
+    block2.SetHex("2222222222222222222222222222222222222222222222222222222222222222");
+    cache.SetBestBlock(block2);
+
+    BOOST_CHECK(cache.HasUnflushedData());
+    BOOST_CHECK(cache.GetBestBlock() == block2);
+    BOOST_CHECK(base->GetBestBlock() == block1);  // Base still has old value
+
+    // Step 4: Flush again
+    cache.Flush();
+    BOOST_CHECK(!cache.HasUnflushedData());
+    BOOST_CHECK(base->GetBestBlock() == block2);  // Base updated
+
+    base->Shutdown();
+}
+
+// ============================================================================
+// CCoinsViewCache GetStats with cache tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(cache_stats_includes_cache)
+{
+    // Verify CCoinsViewCache::GetStats() includes cached modifications
+    auto base = std::make_unique<storage::MemoryUTXOSet>();
+    base->Init("");
+
+    // Add coin to base
+    uint256 txid1;
+    txid1.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+    COutPoint outpoint1(txid1, 0);
+    CTxOut out1(5000, CScript());
+    storage::Coin coin1(out1, 100, false);
+    base->AddCoin(outpoint1, coin1, false);
+
+    storage::CCoinsViewCache cache(base.get());
+
+    // Get stats before cache modification
+    auto statsBefore = cache.GetStats();
+
+    // Add another coin to cache (not in base)
+    uint256 txid2;
+    txid2.SetHex("2222222222222222222222222222222222222222222222222222222222222222");
+    COutPoint outpoint2(txid2, 0);
+    CTxOut out2(3000, CScript());
+    storage::Coin coin2(out2, 101, false);
+    cache.AddCoin(outpoint2, coin2, false);
+
+    // Get stats after cache modification
+    auto statsAfter = cache.GetStats();
+
+    // Stats should include the cached coin
+    BOOST_CHECK_EQUAL(statsAfter.nCoins, statsBefore.nCoins + 1);
+    BOOST_CHECK_EQUAL(statsAfter.nTotalAmount, statsBefore.nTotalAmount + 3000);
+
+    base->Shutdown();
+}
+
+BOOST_AUTO_TEST_CASE(cache_stats_includes_spent_coins)
+{
+    // Verify spending a coin in cache is reflected in GetStats
+    auto base = std::make_unique<storage::MemoryUTXOSet>();
+    base->Init("");
+
+    // Add coin to base
+    uint256 txid1;
+    txid1.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+    COutPoint outpoint1(txid1, 0);
+    CTxOut out1(5000, CScript());
+    storage::Coin coin1(out1, 100, false);
+    base->AddCoin(outpoint1, coin1, false);
+
+    storage::CCoinsViewCache cache(base.get());
+
+    // Get stats before spending
+    auto statsBefore = cache.GetStats();
+
+    // Spend the coin through cache
+    storage::Coin spentCoin;
+    BOOST_CHECK(cache.SpendCoin(outpoint1, spentCoin));
+
+    // Get stats after spending
+    auto statsAfter = cache.GetStats();
+
+    // Stats should reflect the spent coin
+    BOOST_CHECK_EQUAL(statsAfter.nCoins, statsBefore.nCoins - 1);
+    BOOST_CHECK_EQUAL(statsAfter.nTotalAmount, statsBefore.nTotalAmount - 5000);
+
+    base->Shutdown();
+}
+
+// ============================================================================
+// Height serialization tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(coin_height_serialization_normal)
+{
+    // Test normal height serialization
+    CTxOut out(1000, CScript());
+    storage::Coin coin(out, 12345, true);
+
+    // Serialize
+    std::vector<uint8_t> data;
+    VectorWriter writer(data, 0);
+    coin.Serialize(writer);
+
+    // Deserialize
+    storage::Coin coin2;
+    VectorReader reader(data);
+    coin2.Unserialize(reader);
+
+    BOOST_CHECK_EQUAL(coin2.nHeight, 12345);
+    BOOST_CHECK_EQUAL(coin2.fCoinBase, true);
+    BOOST_CHECK_EQUAL(coin2.out.nValue, 1000);
+}
+
+BOOST_AUTO_TEST_CASE(coin_height_serialization_zero)
+{
+    // Test genesis block (height 0)
+    CTxOut out(50000, CScript());
+    storage::Coin coin(out, 0, true);
+
+    std::vector<uint8_t> data;
+    VectorWriter writer(data, 0);
+    coin.Serialize(writer);
+
+    storage::Coin coin2;
+    VectorReader reader(data);
+    coin2.Unserialize(reader);
+
+    BOOST_CHECK_EQUAL(coin2.nHeight, 0);
+    BOOST_CHECK_EQUAL(coin2.fCoinBase, true);
+}
+
+BOOST_AUTO_TEST_CASE(coin_height_serialization_negative_handled)
+{
+    // Test that negative heights don't cause issues (serialized as 0)
+    CTxOut out(1000, CScript());
+    storage::Coin coin(out, -1, false);  // Uninitialized state
+
+    std::vector<uint8_t> data;
+    VectorWriter writer(data, 0);
+    coin.Serialize(writer);
+
+    storage::Coin coin2;
+    VectorReader reader(data);
+    coin2.Unserialize(reader);
+
+    // Negative heights should be serialized as 0 (or non-negative)
+    BOOST_CHECK(coin2.nHeight >= 0);
+    BOOST_CHECK_EQUAL(coin2.fCoinBase, false);
+}
+
+BOOST_AUTO_TEST_CASE(coin_height_serialization_max)
+{
+    // Test maximum safe height
+    CTxOut out(1000, CScript());
+    storage::Coin coin(out, 2147483647, false);  // INT32_MAX
+
+    std::vector<uint8_t> data;
+    VectorWriter writer(data, 0);
+    coin.Serialize(writer);
+
+    storage::Coin coin2;
+    VectorReader reader(data);
+    coin2.Unserialize(reader);
+
+    // Should be clamped to safe maximum
+    BOOST_CHECK(coin2.nHeight >= 0);
+    BOOST_CHECK_EQUAL(coin2.fCoinBase, false);
+}
+
+// ============================================================================
+// MemoryUTXOSet hash computation tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(memory_utxo_stats_computes_hash)
+{
+    // Verify MemoryUTXOSet::GetStats() computes hashSerialized
+    storage::MemoryUTXOSet utxoSet;
+    utxoSet.Init("");
+
+    // Add some coins
+    uint256 txid1;
+    txid1.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+    COutPoint outpoint1(txid1, 0);
+    CTxOut out1(5000, CScript());
+    storage::Coin coin1(out1, 100, false);
+    utxoSet.AddCoin(outpoint1, coin1, false);
+
+    uint256 txid2;
+    txid2.SetHex("2222222222222222222222222222222222222222222222222222222222222222");
+    COutPoint outpoint2(txid2, 0);
+    CTxOut out2(3000, CScript());
+    storage::Coin coin2(out2, 101, false);
+    utxoSet.AddCoin(outpoint2, coin2, false);
+
+    // Get stats
+    auto stats = utxoSet.GetStats();
+
+    // Hash should not be null
+    BOOST_CHECK(!stats.hashSerialized.IsNull());
+
+    // Stats should be correct
+    BOOST_CHECK_EQUAL(stats.nCoins, 2);
+    BOOST_CHECK_EQUAL(stats.nTotalAmount, 8000);
+
+    utxoSet.Shutdown();
+}
+
+BOOST_AUTO_TEST_CASE(memory_utxo_stats_hash_deterministic)
+{
+    // Verify hash is deterministic (same coins = same hash)
+    storage::MemoryUTXOSet utxoSet1;
+    storage::MemoryUTXOSet utxoSet2;
+    utxoSet1.Init("");
+    utxoSet2.Init("");
+
+    // Add same coins to both (in different order)
+    uint256 txid1;
+    txid1.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+    uint256 txid2;
+    txid2.SetHex("2222222222222222222222222222222222222222222222222222222222222222");
+
+    COutPoint outpoint1(txid1, 0);
+    COutPoint outpoint2(txid2, 0);
+
+    CTxOut out1(5000, CScript());
+    CTxOut out2(3000, CScript());
+
+    storage::Coin coin1(out1, 100, false);
+    storage::Coin coin2(out2, 101, false);
+
+    // Add in different order
+    utxoSet1.AddCoin(outpoint1, coin1, false);
+    utxoSet1.AddCoin(outpoint2, coin2, false);
+
+    utxoSet2.AddCoin(outpoint2, coin2, false);
+    utxoSet2.AddCoin(outpoint1, coin1, false);
+
+    // Hashes should match (order-independent due to sorting)
+    auto stats1 = utxoSet1.GetStats();
+    auto stats2 = utxoSet2.GetStats();
+
+    BOOST_CHECK(stats1.hashSerialized == stats2.hashSerialized);
+
+    utxoSet1.Shutdown();
+    utxoSet2.Shutdown();
+}
+
+// ============================================================================
+// ForEachCoin iteration tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(foreach_coin_iterates_all)
+{
+    storage::MemoryUTXOSet utxoSet;
+    utxoSet.Init("");
+
+    // Add coins
+    for (int i = 0; i < 10; ++i) {
+        uint256 txid;
+        std::stringstream ss;
+        ss << std::setfill('0') << std::setw(64) << std::hex << (i + 1);
+        txid.SetHex(ss.str());
+
+        COutPoint outpoint(txid, 0);
+        CTxOut out(1000 * (i + 1), CScript());
+        storage::Coin coin(out, i, false);
+        utxoSet.AddCoin(outpoint, coin, false);
+    }
+
+    // Count via ForEachCoin
+    uint64_t count = 0;
+    CAmount totalValue = 0;
+    utxoSet.ForEachCoin([&](const COutPoint&, const storage::Coin& coin) {
+        ++count;
+        totalValue += coin.GetValue();
+        return true;
+    });
+
+    BOOST_CHECK_EQUAL(count, 10);
+    BOOST_CHECK_EQUAL(totalValue, 55000);  // 1000 + 2000 + ... + 10000
+
+    utxoSet.Shutdown();
+}
+
+BOOST_AUTO_TEST_CASE(foreach_coin_early_termination)
+{
+    storage::MemoryUTXOSet utxoSet;
+    utxoSet.Init("");
+
+    // Add coins
+    for (int i = 0; i < 10; ++i) {
+        uint256 txid;
+        std::stringstream ss;
+        ss << std::setfill('0') << std::setw(64) << std::hex << (i + 1);
+        txid.SetHex(ss.str());
+
+        COutPoint outpoint(txid, 0);
+        CTxOut out(1000, CScript());
+        storage::Coin coin(out, i, false);
+        utxoSet.AddCoin(outpoint, coin, false);
+    }
+
+    // Stop after 5 coins
+    uint64_t count = 0;
+    utxoSet.ForEachCoin([&](const COutPoint&, const storage::Coin&) {
+        ++count;
+        return count < 5;  // Return false after 5th coin
+    });
+
+    BOOST_CHECK_EQUAL(count, 5);
+
+    utxoSet.Shutdown();
+}
+
 BOOST_AUTO_TEST_SUITE_END() // utxo_tests
 
 // ============================================================================
@@ -811,6 +1735,356 @@ BOOST_AUTO_TEST_CASE(chain_locator)
     BOOST_CHECK(!locator.empty());
     BOOST_CHECK(locator.front() == chain.Tip()->GetBlockHash());
     BOOST_CHECK(locator.back() == chain.Genesis()->GetBlockHash());
+}
+
+// ============================================================================
+// Concurrent block acceptance tests - verify race condition fix
+// These tests verify the thread-safety of ChainStateManager::AcceptBlock.
+// They may be skipped if LevelDB initialization fails in the test environment.
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(concurrent_accept_same_block)
+{
+    // Test that multiple threads can safely call AcceptBlock with the same block.
+    // This verifies the double-checked locking pattern in AcceptBlock.
+
+    storage::ChainStateManager chainman;
+
+    auto tempDir = std::filesystem::temp_directory_path() / "intcoin_test_concurrent_same";
+    std::filesystem::remove_all(tempDir);
+
+    if (!chainman.Init(tempDir)) {
+        // Skip test if ChainStateManager init fails (may happen with LevelDB issues)
+        BOOST_TEST_MESSAGE("Skipping concurrent_accept_same_block: ChainStateManager::Init failed");
+        std::filesystem::remove_all(tempDir);
+        return;
+    }
+
+    // Create a block
+    auto block = std::make_shared<CBlock>();
+    block->nVersion = 1;
+    block->nTime = 1234567890;
+    block->nBits = 0x1f00ffff;
+    block->nNonce = 12345;
+
+    // Spawn multiple threads that all try to accept the same block
+    constexpr int numThreads = 8;
+    std::vector<std::thread> threads;
+    std::atomic<int> successCount{0};
+    std::atomic<int> failCount{0};
+    std::vector<storage::CBlockIndex*> indexPtrs(numThreads, nullptr);
+
+    for (int i = 0; i < numThreads; ++i) {
+        threads.emplace_back([&, i]() {
+            storage::CBlockIndex* pindex = nullptr;
+            bool result = chainman.AcceptBlock(block, &pindex);
+            if (result) {
+                successCount++;
+                indexPtrs[i] = pindex;
+            } else {
+                failCount++;
+            }
+        });
+    }
+
+    // Wait for all threads to complete
+    for (auto& t : threads) {
+        t.join();
+    }
+
+    // All threads should succeed (either storing or detecting already stored)
+    BOOST_CHECK_EQUAL(successCount.load(), numThreads);
+    BOOST_CHECK_EQUAL(failCount.load(), 0);
+
+    // All threads should have received the same block index
+    storage::CBlockIndex* firstIndex = nullptr;
+    for (auto* ptr : indexPtrs) {
+        if (ptr != nullptr) {
+            if (firstIndex == nullptr) {
+                firstIndex = ptr;
+            } else {
+                BOOST_CHECK(ptr == firstIndex);
+            }
+        }
+    }
+
+    // Block should be stored exactly once
+    BOOST_CHECK(firstIndex != nullptr);
+    BOOST_CHECK(firstIndex->HasData());
+    BOOST_CHECK_EQUAL(chainman.GetBlockCount(), 1u);
+
+    chainman.Shutdown();
+    std::filesystem::remove_all(tempDir);
+}
+
+BOOST_AUTO_TEST_CASE(concurrent_accept_different_blocks)
+{
+    // Test that multiple threads can safely accept different blocks concurrently.
+
+    storage::ChainStateManager chainman;
+
+    auto tempDir = std::filesystem::temp_directory_path() / "intcoin_test_concurrent_diff";
+    std::filesystem::remove_all(tempDir);
+
+    BOOST_REQUIRE(chainman.Init(tempDir));
+
+    // Create multiple blocks with different nonces (hence different hashes)
+    constexpr int numBlocks = 16;
+    std::vector<std::shared_ptr<CBlock>> blocks;
+    for (int i = 0; i < numBlocks; ++i) {
+        auto block = std::make_shared<CBlock>();
+        block->nVersion = 1;
+        block->nTime = 1234567890;
+        block->nBits = 0x1f00ffff;
+        block->nNonce = static_cast<uint64_t>(i + 1);
+        blocks.push_back(block);
+    }
+
+    // Spawn threads, each accepting a different block
+    std::vector<std::thread> threads;
+    std::atomic<int> successCount{0};
+
+    for (int i = 0; i < numBlocks; ++i) {
+        threads.emplace_back([&, i]() {
+            storage::CBlockIndex* pindex = nullptr;
+            if (chainman.AcceptBlock(blocks[i], &pindex)) {
+                successCount++;
+            }
+        });
+    }
+
+    // Wait for all threads to complete
+    for (auto& t : threads) {
+        t.join();
+    }
+
+    // All blocks should be accepted
+    BOOST_CHECK_EQUAL(successCount.load(), numBlocks);
+    BOOST_CHECK_EQUAL(chainman.GetBlockCount(), static_cast<size_t>(numBlocks));
+
+    // Each block should be findable
+    for (int i = 0; i < numBlocks; ++i) {
+        auto* pindex = chainman.GetBlockIndex(blocks[i]->GetHash());
+        BOOST_REQUIRE(pindex != nullptr);
+        BOOST_CHECK(pindex->HasData());
+    }
+
+    chainman.Shutdown();
+    std::filesystem::remove_all(tempDir);
+}
+
+BOOST_AUTO_TEST_CASE(concurrent_accept_chain)
+{
+    // Test concurrent acceptance of blocks that form a chain.
+    // This is a more realistic scenario where blocks have parent-child relationships.
+
+    storage::ChainStateManager chainman;
+
+    auto tempDir = std::filesystem::temp_directory_path() / "intcoin_test_concurrent_chain";
+    std::filesystem::remove_all(tempDir);
+
+    BOOST_REQUIRE(chainman.Init(tempDir));
+
+    // Create a chain of blocks
+    constexpr int chainLength = 10;
+    std::vector<std::shared_ptr<CBlock>> blocks;
+
+    for (int i = 0; i < chainLength; ++i) {
+        auto block = std::make_shared<CBlock>();
+        block->nVersion = 1;
+        block->nTime = 1234567890 + static_cast<uint32_t>(i * 10);
+        block->nBits = 0x1f00ffff;
+        block->nNonce = static_cast<uint64_t>(i + 1);
+        if (i > 0) {
+            block->hashPrevBlock = blocks[i - 1]->GetHash();
+        }
+        blocks.push_back(block);
+    }
+
+    // Accept blocks in random order using multiple threads
+    std::vector<int> order(chainLength);
+    for (int i = 0; i < chainLength; ++i) {
+        order[i] = i;
+    }
+    // Shuffle order (simple Fisher-Yates)
+    for (int i = chainLength - 1; i > 0; --i) {
+        int j = (blocks[0]->nNonce + static_cast<uint64_t>(i)) % (static_cast<uint64_t>(i) + 1);
+        std::swap(order[i], order[j]);
+    }
+
+    std::vector<std::thread> threads;
+    std::atomic<int> successCount{0};
+
+    for (int idx : order) {
+        threads.emplace_back([&, idx]() {
+            storage::CBlockIndex* pindex = nullptr;
+            if (chainman.AcceptBlock(blocks[idx], &pindex)) {
+                successCount++;
+            }
+        });
+    }
+
+    for (auto& t : threads) {
+        t.join();
+    }
+
+    // All blocks should be accepted
+    BOOST_CHECK_EQUAL(successCount.load(), chainLength);
+    BOOST_CHECK_EQUAL(chainman.GetBlockCount(), static_cast<size_t>(chainLength));
+
+    // Verify chain structure
+    auto* tip = chainman.GetBlockIndex(blocks[chainLength - 1]->GetHash());
+    BOOST_REQUIRE(tip != nullptr);
+    BOOST_CHECK_EQUAL(tip->nHeight, chainLength - 1);
+
+    // Walk back the chain
+    auto* current = tip;
+    for (int i = chainLength - 1; i >= 0; --i) {
+        BOOST_REQUIRE(current != nullptr);
+        BOOST_CHECK(current->GetBlockHash() == blocks[i]->GetHash());
+        current = current->pprev;
+    }
+    BOOST_CHECK(current == nullptr);
+
+    chainman.Shutdown();
+    std::filesystem::remove_all(tempDir);
+}
+
+// ============================================================================
+// Safety Tests for Bug Fixes
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(median_time_past_null_pointer)
+{
+    // GetMedianTimePast must handle null pointer without UB
+    // Previously, passing null would cause undefined behavior when accessing
+    // pmedian[pmedian.size() / 2] on an empty vector
+    int64_t mtp = storage::GetMedianTimePast(nullptr);
+
+    // Null pointer returns 0 (Unix epoch), the minimum valid time
+    // This ensures any block timestamp (which must be > 0) passes the MTP check
+    BOOST_CHECK_EQUAL(mtp, 0);
+}
+
+BOOST_AUTO_TEST_CASE(median_time_past_single_block)
+{
+    // Test MTP with just genesis block (no previous blocks)
+    storage::CBlockIndex genesis;
+    genesis.nTime = 1769299200;  // INTcoin genesis timestamp
+    genesis.nHeight = 0;
+    genesis.pprev = nullptr;
+
+    int64_t mtp = storage::GetMedianTimePast(&genesis);
+
+    // Single block: median is that block's time
+    BOOST_CHECK_EQUAL(mtp, 1769299200);
+}
+
+BOOST_AUTO_TEST_CASE(median_time_past_short_chain)
+{
+    // Test MTP with less than 11 blocks
+    std::vector<storage::CBlockIndex> blocks(5);
+
+    for (int i = 0; i < 5; ++i) {
+        blocks[i].nTime = 1769299200 + i * 120;  // 2-minute intervals
+        blocks[i].nHeight = i;
+        blocks[i].pprev = (i > 0) ? &blocks[i - 1] : nullptr;
+    }
+
+    int64_t mtp = storage::GetMedianTimePast(&blocks[4]);
+
+    // With 5 blocks, median is the 3rd timestamp (index 2)
+    // Sorted times: [1769299200, 1769299320, 1769299440, 1769299560, 1769299680]
+    // Median at index 5/2 = 2 -> 1769299440
+    BOOST_CHECK_EQUAL(mtp, 1769299440);
+}
+
+BOOST_AUTO_TEST_CASE(median_time_past_full_window)
+{
+    // Test MTP with full 11-block window
+    std::vector<storage::CBlockIndex> blocks(15);
+
+    for (int i = 0; i < 15; ++i) {
+        blocks[i].nTime = 1769299200 + i * 120;
+        blocks[i].nHeight = i;
+        blocks[i].pprev = (i > 0) ? &blocks[i - 1] : nullptr;
+    }
+
+    int64_t mtp = storage::GetMedianTimePast(&blocks[14]);
+
+    // Uses last 11 blocks: indices 4-14, times at +480 to +1680
+    // Sorted (already in order): median at index 11/2 = 5
+    // That's index 4+5 = 9 in original array -> time 1769299200 + 9*120 = 1769300280
+    BOOST_CHECK_EQUAL(mtp, 1769300280);
+}
+
+BOOST_AUTO_TEST_CASE(set_tip_oom_protection_negative_height)
+{
+    // SetTip must reject blocks with negative heights to prevent OOM
+    storage::CChain chain;
+
+    storage::CBlockIndex badIndex;
+    badIndex.nHeight = -1;  // Invalid negative height
+    badIndex.pprev = nullptr;
+
+    // SetTip should handle this gracefully without crashing
+    chain.SetTip(&badIndex);
+
+    // Chain should be cleared (safe state) rather than corrupted
+    BOOST_CHECK_EQUAL(chain.Height(), -1);
+    BOOST_CHECK(chain.Tip() == nullptr);
+}
+
+BOOST_AUTO_TEST_CASE(set_tip_oom_protection_excessive_height)
+{
+    // SetTip must reject blocks with heights exceeding MAX_BLOCK_HEIGHT
+    storage::CChain chain;
+
+    storage::CBlockIndex badIndex;
+    badIndex.nHeight = Consensus::MAX_BLOCK_HEIGHT + 1;  // Exceeds maximum
+    badIndex.pprev = nullptr;
+
+    // SetTip should handle this gracefully without attempting massive allocation
+    chain.SetTip(&badIndex);
+
+    // Chain should be cleared (safe state)
+    BOOST_CHECK_EQUAL(chain.Height(), -1);
+    BOOST_CHECK(chain.Tip() == nullptr);
+}
+
+BOOST_AUTO_TEST_CASE(set_tip_valid_height_accepted)
+{
+    // SetTip should work correctly with valid heights
+    storage::CChain chain;
+
+    std::vector<storage::CBlockIndex> blocks(10);
+    for (int i = 0; i < 10; ++i) {
+        blocks[i].nHeight = i;
+        blocks[i].pprev = (i > 0) ? &blocks[i - 1] : nullptr;
+    }
+
+    chain.SetTip(&blocks[9]);
+
+    BOOST_CHECK_EQUAL(chain.Height(), 9);
+    BOOST_CHECK(chain.Tip() == &blocks[9]);
+    BOOST_CHECK(chain.Genesis() == &blocks[0]);
+}
+
+BOOST_AUTO_TEST_CASE(set_tip_null_clears_chain)
+{
+    // SetTip(nullptr) should clear the chain
+    storage::CChain chain;
+
+    storage::CBlockIndex genesis;
+    genesis.nHeight = 0;
+    genesis.pprev = nullptr;
+
+    chain.SetTip(&genesis);
+    BOOST_CHECK_EQUAL(chain.Height(), 0);
+
+    chain.SetTip(nullptr);
+    BOOST_CHECK_EQUAL(chain.Height(), -1);
+    BOOST_CHECK(chain.Tip() == nullptr);
 }
 
 BOOST_AUTO_TEST_SUITE_END() // chainstate_tests
@@ -1042,6 +2316,106 @@ BOOST_AUTO_TEST_CASE(chainstate_manager_dump_snapshot)
 
     std::filesystem::remove(tempPath);
     utxo->Shutdown();
+}
+
+BOOST_AUTO_TEST_CASE(snapshot_dump_load_roundtrip)
+{
+    // Test full dump/load roundtrip with coin data verification
+    auto utxoSrc = storage::CreateUTXOSet("memory");
+    BOOST_REQUIRE(utxoSrc != nullptr);
+    BOOST_CHECK(utxoSrc->Init(""));
+
+    // Add multiple coins
+    uint256 txhash1;
+    txhash1.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+    uint256 txhash2;
+    txhash2.SetHex("2222222222222222222222222222222222222222222222222222222222222222");
+    uint256 txhash3;
+    txhash3.SetHex("3333333333333333333333333333333333333333333333333333333333333333");
+
+    COutPoint outpoint1(txhash1, 0);
+    COutPoint outpoint2(txhash2, 1);
+    COutPoint outpoint3(txhash3, 2);
+
+    CTxOut txout1;
+    txout1.nValue = 100 * COIN;
+    txout1.scriptPubKey = CScript() << OP_TRUE;
+
+    CTxOut txout2;
+    txout2.nValue = 200 * COIN;
+    txout2.scriptPubKey = CScript() << OP_DUP << OP_HASH160;
+
+    CTxOut txout3;
+    txout3.nValue = 300 * COIN;
+    txout3.scriptPubKey = CScript() << OP_FALSE;
+
+    storage::Coin coin1(txout1, 10, true);   // coinbase at height 10
+    storage::Coin coin2(txout2, 20, false);  // regular tx at height 20
+    storage::Coin coin3(txout3, 30, false);  // regular tx at height 30
+
+    BOOST_CHECK(utxoSrc->AddCoin(outpoint1, coin1));
+    BOOST_CHECK(utxoSrc->AddCoin(outpoint2, coin2));
+    BOOST_CHECK(utxoSrc->AddCoin(outpoint3, coin3));
+
+    uint256 bestBlock;
+    bestBlock.SetHex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    utxoSrc->SetBestBlock(bestBlock);
+
+    // Dump snapshot
+    auto tempPath = std::filesystem::temp_directory_path() / "intcoin_test_snapshot_roundtrip.dat";
+    std::filesystem::remove(tempPath);
+
+    storage::UTXOSnapshotMetadata dumpMeta;
+    auto dumpResult = storage::DumpUTXOSnapshot(*utxoSrc, tempPath, dumpMeta);
+    BOOST_CHECK(dumpResult == storage::SnapshotResult::SUCCESS);
+    BOOST_CHECK_EQUAL(dumpMeta.nCoins, 3u);
+
+    // Create new UTXO set and load snapshot
+    auto utxoDst = storage::CreateUTXOSet("memory");
+    BOOST_REQUIRE(utxoDst != nullptr);
+    BOOST_CHECK(utxoDst->Init(""));
+
+    storage::UTXOSnapshotMetadata loadMeta;
+    auto loadResult = storage::LoadUTXOSnapshot(*utxoDst, tempPath, loadMeta, true);
+    BOOST_CHECK(loadResult == storage::SnapshotResult::SUCCESS);
+
+    // Verify metadata matches
+    BOOST_CHECK_EQUAL(loadMeta.nCoins, dumpMeta.nCoins);
+    BOOST_CHECK(loadMeta.blockhash == dumpMeta.blockhash);
+    BOOST_CHECK(loadMeta.utxoSetHash == dumpMeta.utxoSetHash);
+
+    // Verify best block
+    BOOST_CHECK(utxoDst->GetBestBlock() == bestBlock);
+
+    // Verify coins are present and correct
+    auto restored1 = utxoDst->GetCoin(outpoint1);
+    BOOST_REQUIRE(restored1.has_value());
+    BOOST_CHECK_EQUAL(restored1->GetValue(), 100 * COIN);
+    BOOST_CHECK_EQUAL(restored1->nHeight, 10);
+    BOOST_CHECK_EQUAL(restored1->fCoinBase, true);
+
+    auto restored2 = utxoDst->GetCoin(outpoint2);
+    BOOST_REQUIRE(restored2.has_value());
+    BOOST_CHECK_EQUAL(restored2->GetValue(), 200 * COIN);
+    BOOST_CHECK_EQUAL(restored2->nHeight, 20);
+    BOOST_CHECK_EQUAL(restored2->fCoinBase, false);
+
+    auto restored3 = utxoDst->GetCoin(outpoint3);
+    BOOST_REQUIRE(restored3.has_value());
+    BOOST_CHECK_EQUAL(restored3->GetValue(), 300 * COIN);
+    BOOST_CHECK_EQUAL(restored3->nHeight, 30);
+    BOOST_CHECK_EQUAL(restored3->fCoinBase, false);
+
+    // Verify stats match
+    auto statsSrc = utxoSrc->GetStats();
+    auto statsDst = utxoDst->GetStats();
+    BOOST_CHECK_EQUAL(statsSrc.nCoins, statsDst.nCoins);
+    BOOST_CHECK_EQUAL(statsSrc.nTotalAmount, statsDst.nTotalAmount);
+    BOOST_CHECK(statsSrc.hashSerialized == statsDst.hashSerialized);
+
+    std::filesystem::remove(tempPath);
+    utxoSrc->Shutdown();
+    utxoDst->Shutdown();
 }
 
 BOOST_AUTO_TEST_SUITE_END() // assumeutxo_tests

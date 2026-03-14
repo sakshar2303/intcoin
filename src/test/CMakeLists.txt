@@ -20,6 +20,9 @@ set(TEST_SOURCES
     # Layer 5 & 6: Network & Transport tests
     net_tests.cpp
 
+    # Sync & IBD tests
+    sync_tests.cpp
+
     # Layer 7: Storage tests
     storage_tests.cpp
 
@@ -128,6 +131,15 @@ add_test(NAME transport_tests COMMAND test_intcoin --run_test=transport_tests)
 add_test(NAME peer_tests COMMAND test_intcoin --run_test=peer_tests)
 add_test(NAME connman_tests COMMAND test_intcoin --run_test=connman_tests)
 
+# Sync & IBD tests
+add_test(NAME ibd_tests COMMAND test_intcoin --run_test=ibd_tests)
+add_test(NAME headerchain_tests COMMAND test_intcoin --run_test=headerchain_tests)
+add_test(NAME syncman_tests COMMAND test_intcoin --run_test=syncman_tests)
+add_test(NAME orphanpool_tests COMMAND test_intcoin --run_test=orphanpool_tests)
+add_test(NAME staletip_tests COMMAND test_intcoin --run_test=staletip_tests)
+add_test(NAME headerspresync_tests COMMAND test_intcoin --run_test=headerspresync_tests)
+add_test(NAME compactblock_tests COMMAND test_intcoin --run_test=compactblock_tests)
+
 # Set test properties
 set_tests_properties(intcoin_tests PROPERTIES
     TIMEOUT 300
@@ -156,6 +168,10 @@ set_tests_properties(protocol_tests netaddress_tests netmessage_tests netparams_
 
 set_tests_properties(transport_tests peer_tests connman_tests PROPERTIES
     LABELS "transport"
+)
+
+set_tests_properties(ibd_tests headerchain_tests syncman_tests orphanpool_tests staletip_tests headerspresync_tests compactblock_tests PROPERTIES
+    LABELS "sync"
 )
 
 # Individual test suites - Layer 7: Storage

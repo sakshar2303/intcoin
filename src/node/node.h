@@ -5,6 +5,7 @@
 #ifndef INTCOIN_NODE_NODE_H
 #define INTCOIN_NODE_NODE_H
 
+#include <consensus/fork.h>
 #include <consensus/params.h>
 #include <mempool/mempool.h>
 #include <net/connman.h>
@@ -16,6 +17,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -210,6 +212,73 @@ public:
      */
     bool SubmitBlock(const std::shared_ptr<const CBlock>& block, std::string& error);
 
+    // =========================================================================
+    // Reorg Handling
+    // =========================================================================
+
+    /**
+     * Disconnect a block from the tip of the active chain.
+     *
+     * This undoes a block's effects on the UTXO set and returns its
+     * transactions (except coinbase) to the mempool.
+     *
+     * @param block The block to disconnect (must be current tip)
+     * @param error Error message if failed
+     * @return true if disconnected successfully
+     */
+    bool DisconnectBlock(const CBlock& block, std::string& error);
+
+    /**
+     * Reconnect a block during a reorg.
+     *
+     * This reapplies a block's effects to the UTXO set and removes
+     * its transactions from the mempool.
+     *
+     * @param block The block to reconnect
+     * @param pindex The block index
+     * @param error Error message if failed
+     * @return true if reconnected successfully
+     */
+    bool ReconnectBlock(const CBlock& block, storage::CBlockIndex* pindex, std::string& error);
+
+    /**
+     * Activate the best valid chain.
+     *
+     * If a better chain is available, this will:
+     * 1. Disconnect blocks from current chain back to fork point
+     * 2. Connect blocks from fork point to new tip
+     * 3. Update mempool accordingly
+     * 4. Notify callbacks
+     *
+     * @param pindexNewTip Optional: the new tip to activate (if nullptr, finds best)
+     * @return true if chain was activated (may be no-op if already best)
+     */
+    bool ActivateBestChain(storage::CBlockIndex* pindexNewTip = nullptr);
+
+    /**
+     * Mark a block and all its descendants as invalid.
+     *
+     * @param hash Hash of block to invalidate
+     * @param error Error message if failed
+     * @return true if invalidated
+     */
+    bool InvalidateBlock(const uint256& hash, std::string& error);
+
+    /**
+     * Reconsider a previously invalidated block.
+     *
+     * @param hash Hash of block to reconsider
+     * @param error Error message if failed
+     * @return true if reconsidered
+     */
+    bool ReconsiderBlock(const uint256& hash, std::string& error);
+
+    /**
+     * Get fork protection manager.
+     */
+    consensus::ForkProtection& GetForkProtection() { return m_forkProtection; }
+    const consensus::ForkProtection& GetForkProtection() const { return m_forkProtection; }
+
     /**
      * Register block connected callback.
      */
@@ -237,6 +306,7 @@ private:
     bool InitMempool();
     bool InitNetwork();
     bool InitSync();
+    bool InitForkProtection();
 
     // Message processing
     void ProcessMessages();
@@ -246,6 +316,13 @@ private:
     void OnBlockConnected(const CBlock& block, int height);
     void OnBlockDisconnected(const CBlock& block, int height);
     void OnTransactionAdded(const CTransactionRef& tx);
+
+    // Reorg helpers
+    bool DisconnectTip(std::string& error);
+    bool ConnectTip(storage::CBlockIndex* pindexNew, std::string& error);
+    storage::CBlockIndex* FindBestTip() const;
+    void ReturnTransactionsToMempool(const CBlock& block);
+    void RemoveTransactionsFromMempool(const CBlock& block);
 
     // State
     std::atomic<NodeState> m_state{NodeState::UNINITIALIZED};
@@ -258,6 +335,11 @@ private:
     std::unique_ptr<mempool::Mempool> m_mempool;
     std::unique_ptr<net::ConnectionManager> m_connman;
     std::unique_ptr<blocksync::SyncManager> m_syncManager;
+    consensus::ForkProtection m_forkProtection;
+
+    // Invalidated blocks
+    std::set<uint256> m_invalidatedBlocks;
+    mutable std::mutex m_invalidatedMutex;
 
     // Threads
     std::thread m_messageThread;

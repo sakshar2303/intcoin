@@ -96,6 +96,62 @@ public:
     void Expand(ByteSpan prk, ByteSpan info, MutableByteSpan okm) const override;
 };
 
+/**
+ * SHAKE256 Extendable Output Function (XOF)
+ *
+ * SHAKE256 is a member of the SHA-3 family, defined in FIPS 202.
+ * It can produce variable-length output, making it ideal for:
+ * - Key derivation
+ * - Deterministic RNG seeding
+ * - Expanding entropy into larger buffers
+ *
+ * Security: 256-bit security level
+ * Rate: 1088 bits (136 bytes)
+ *
+ * Thread Safety: Each instance maintains internal state and is NOT thread-safe.
+ */
+class SHAKE256 {
+public:
+    static constexpr size_t BLOCK_SIZE = 136;  // (1600 - 2*256) / 8
+
+    SHAKE256();
+    ~SHAKE256();
+
+    /**
+     * Initialize the state for a new hash operation.
+     */
+    void Init();
+
+    /**
+     * Absorb data into the sponge.
+     */
+    void Update(ByteSpan data);
+
+    /**
+     * Squeeze output from the sponge (extendable output).
+     * Can be called multiple times to generate arbitrary length output.
+     *
+     * @param output Buffer to fill with output bytes
+     */
+    void Squeeze(MutableByteSpan output);
+
+    /**
+     * One-shot: absorb data and squeeze output in one call.
+     */
+    static void Hash(ByteSpan data, MutableByteSpan output);
+
+private:
+    // Keccak state: 5x5 array of 64-bit lanes = 1600 bits
+    std::array<uint64_t, 25> m_state;
+    std::array<uint8_t, BLOCK_SIZE> m_buffer;
+    size_t m_buffer_pos;
+    bool m_squeezing;
+
+    void AbsorbBlock();
+    void Pad();
+    void KeccakF1600();
+};
+
 } // namespace crypto
 
 #endif // INTCOIN_CRYPTO_IMPL_SHA3_H

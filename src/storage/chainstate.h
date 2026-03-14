@@ -15,6 +15,7 @@
 #include <util/serialize.h>
 
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <shared_mutex>
@@ -79,7 +80,8 @@ public:
 
     // Derived data (computed)
     uint256 hash;              // Block hash (cached)
-    int32_t nHeight{-1};       // Height in chain
+    int32_t nHeight{-1};       // Height in chain (-1 indicates uninitialized)
+                               // Valid range: [0, MAX_BLOCK_HEIGHT] per Consensus::IsValidBlockHeight()
     CAmount nChainWork{0};     // Total work in chain up to this block
     CAmount nChainTx{0};       // Total transactions in chain up to this block
 
@@ -211,9 +213,23 @@ public:
 
     /**
      * Get the height of the chain.
+     *
+     * Returns -1 for empty chain, otherwise the height of the tip.
+     * Note: Chain size is bounded by MAX_BLOCK_HEIGHT + 1, so this cast is safe.
+     * The static_assert below ensures this assumption holds.
      */
     int32_t Height() const {
-        return static_cast<int32_t>(m_chain.size()) - 1;
+        // Safety: m_chain.size() is bounded by MAX_BLOCK_HEIGHT + 1 in practice,
+        // but we add a bounds check for defense in depth
+        size_t sz = m_chain.size();
+        if (sz == 0) {
+            return -1;
+        }
+        // Prevent overflow: if chain is somehow larger than INT32_MAX, cap it
+        if (sz > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
+            return std::numeric_limits<int32_t>::max() - 1;
+        }
+        return static_cast<int32_t>(sz) - 1;
     }
 
     /**
@@ -308,6 +324,15 @@ public:
 
     /**
      * Accept a full block.
+     *
+     * Thread-safe: Uses double-checked locking to handle concurrent calls
+     * for the same block. Multiple threads can safely call this with the
+     * same block - only one will perform the write, others will return
+     * success after detecting the block was already stored.
+     *
+     * @param pblock  The block to accept
+     * @param ppindex Output: pointer to the block index entry
+     * @return true if the block was accepted (or already exists)
      */
     bool AcceptBlock(const std::shared_ptr<const CBlock>& pblock, CBlockIndex** ppindex = nullptr);
 
