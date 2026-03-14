@@ -3,6 +3,7 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <wallet/hdchain.h>
+#include <wallet/bip39.h>
 #include <crypto/crypto.h>
 #include <crypto/impl/sha3/sha3.h>
 #include <crypto/interface/random.h>
@@ -243,100 +244,20 @@ uint32_t GetKeyFingerprint(const CPubKey& pubkey) {
     return fingerprint;
 }
 
-// BIP39 word list (English)
-// This is a simplified version - full implementation would include all 2048 words
-[[maybe_unused]] static const char* BIP39_WORDLIST[] = {
-    "abandon", "ability", "able", "about", "above", "absent", "absorb", "abstract",
-    "absurd", "abuse", "access", "accident", "account", "accuse", "achieve", "acid",
-    // ... (truncated for brevity - full list has 2048 words)
-    // In production, this would be the complete BIP39 English word list
-    nullptr
-};
+// BIP39 helper functions - delegate to bip39 namespace implementation
 
 bool MnemonicToSeed(const std::string& words, const std::string& passphrase,
                     std::array<uint8_t, 64>& seed) {
-    // PBKDF2-HMAC-SHA512 with:
-    // - Password: mnemonic words (UTF-8 NFKD normalized)
-    // - Salt: "mnemonic" + passphrase (UTF-8 NFKD normalized)
-    // - Iterations: 2048
-    // - Output: 64 bytes
-
-    // For now, use a simplified approach with SHA3
-    // TODO: Implement proper PBKDF2-HMAC-SHA512 for BIP39 compatibility
-
-    std::string salt = "mnemonic" + passphrase;
-
-    // Simplified key derivation (not BIP39 compliant, for testing only)
-    crypto::SHA3_256 hasher;
-    hasher.Init();
-    hasher.Update(crypto::ByteSpan{reinterpret_cast<const uint8_t*>(words.data()), words.size()});
-    hasher.Update(crypto::ByteSpan{reinterpret_cast<const uint8_t*>(salt.data()), salt.size()});
-    auto hash1 = hasher.Finalize();
-
-    hasher.Init();
-    hasher.Update(crypto::ByteSpan{hash1.data(), hash1.size()});
-    hasher.Update(crypto::ByteSpan{reinterpret_cast<const uint8_t*>(words.data()), words.size()});
-    auto hash2 = hasher.Finalize();
-
-    std::memcpy(seed.data(), hash1.data(), 32);
-    std::memcpy(seed.data() + 32, hash2.data(), 32);
-
+    seed = bip39::MnemonicToSeed(words, passphrase);
     return true;
 }
 
 std::string EntropyToMnemonic(std::span<const uint8_t> entropy) {
-    // BIP39 mnemonic generation
-    // 1. Add checksum bits (first bits of SHA256(entropy))
-    // 2. Split into 11-bit groups
-    // 3. Map each group to a word
-
-    // Simplified implementation (not full BIP39)
-    // TODO: Implement proper BIP39 mnemonic generation
-
-    std::ostringstream ss;
-
-    // For now, just generate placeholder words based on entropy
-    // In production, this would use the full BIP39 algorithm
-    size_t wordCount = (entropy.size() * 8 + 7) / 11;  // Approximate
-
-    crypto::SHA3_256 hasher;
-    hasher.Init();
-    hasher.Update(entropy);
-    auto hash = hasher.Finalize();
-
-    for (size_t i = 0; i < wordCount && i < 24; i++) {
-        if (i > 0) ss << " ";
-        // Simplified: use hash bytes to select words (placeholder)
-        uint16_t index = (hash[i % 32] << 3) | (hash[(i + 1) % 32] >> 5);
-        index %= 2048;
-        // In production: ss << BIP39_WORDLIST[index];
-        ss << "word" << index;
-    }
-
-    return ss.str();
+    return bip39::EntropyToMnemonic(entropy);
 }
 
 bool ValidateMnemonic(const std::string& words) {
-    // Validate BIP39 mnemonic:
-    // 1. Check word count (12, 15, 18, 21, or 24)
-    // 2. Check each word is in wordlist
-    // 3. Verify checksum
-
-    // Count words
-    std::istringstream ss(words);
-    std::string word;
-    size_t count = 0;
-    while (ss >> word) {
-        count++;
-    }
-
-    // Valid word counts for BIP39
-    if (count != 12 && count != 15 && count != 18 && count != 21 && count != 24) {
-        return false;
-    }
-
-    // TODO: Implement full validation with wordlist and checksum
-    return true;
+    return bip39::ValidateMnemonic(words);
 }
 
 // ============================================================================
