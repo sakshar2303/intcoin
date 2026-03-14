@@ -4,6 +4,7 @@ add_library(intcoin_script STATIC
     script.cpp
     interpreter.cpp
     sign.cpp
+    signature_cache.cpp
 )
 
 target_include_directories(intcoin_script PUBLIC

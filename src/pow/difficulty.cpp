@@ -305,4 +305,100 @@ uint32_t GetMinDifficultyBits(const Consensus::Params& params) {
     return GetBitsFromTarget(params.powLimit);
 }
 
+int64_t GetBlockProof(uint32_t nBits) {
+    // Calculate approximate work from compact bits representation
+    //
+    // True work = 2^256 / (target + 1)
+    //
+    // Since we store nChainWork as int64_t (CAmount), we compute a scaled
+    // approximation that preserves relative ordering for fork selection.
+    //
+    // Method: Extract the top 64 bits of target and compute inverse
+    //   work ≈ UINT64_MAX / (target_top64 + 1)
+    //
+    // This gives correct fork selection because:
+    // - Smaller target (harder) = larger work
+    // - Relative work ratios are preserved
+
+    // Extract exponent and mantissa
+    int nShift = (nBits >> 24) & 0xFF;
+    uint64_t nMantissa = nBits & 0x007FFFFF;
+
+    // Handle sign bit or zero mantissa
+    if ((nMantissa & 0x00800000) || nMantissa == 0) {
+        return 1;  // Minimum work for invalid/extreme difficulty
+    }
+
+    // Calculate effective target in terms of leading 64 bits
+    // Target = mantissa * 2^(8 * (nShift - 3))
+    //
+    // For work calculation, we want the inverse scaled to fit in int64_t
+    // Higher nShift = larger target = easier = less work
+    // Lower nShift = smaller target = harder = more work
+
+    // Compute work approximation
+    // For nShift = 3, target = mantissa (24 bits), work is very high
+    // For nShift = 32, target is huge, work is minimal
+
+    // Scale factor: how many 64-bit units the target spans
+    // nShift = 3 means 3 bytes for target, so work = 2^256 / (small)
+    // nShift = 32 means 256 bits filled, work = 2^256 / (2^256) ≈ 1
+
+    if (nShift >= 32) {
+        // Target >= 2^248, work is minimal
+        return 1;
+    }
+
+    // For reasonable difficulty ranges (nShift 3-30), calculate inverse
+    // Target top bits position: starts at bit (nShift * 8)
+    // We approximate: work = 2^64 / (mantissa << shift_adjustment)
+
+    int bitsFromTop = 256 - (nShift * 8);  // How far mantissa is from top
+
+    if (bitsFromTop <= 0) {
+        return 1;  // Target at or above max
+    }
+
+    // Work is inversely proportional to target
+    // Approximate: work = 2^(256 - (nShift*8 - 24)) / mantissa
+    //            = 2^(280 - nShift*8) / mantissa
+
+    // To fit in int64_t, we scale down
+    // workBits = 280 - nShift*8
+    int workBits = 280 - nShift * 8;
+
+    if (workBits > 63) {
+        // Very high difficulty - cap to prevent overflow
+        // Return max work scaled by remaining bits
+        uint64_t scaledWork = (UINT64_MAX / nMantissa);
+        // Further scale down if needed
+        int excess = workBits - 63;
+        if (excess > 0 && excess < 64) {
+            scaledWork >>= excess;
+        }
+        return static_cast<int64_t>(scaledWork > INT64_MAX ? INT64_MAX : scaledWork);
+    }
+
+    if (workBits < 0) {
+        // Very low difficulty
+        return 1;
+    }
+
+    // Normal case: compute 2^workBits / mantissa
+    if (workBits >= 64) {
+        return INT64_MAX;  // Overflow protection
+    }
+
+    uint64_t numerator = 1ULL << workBits;
+    uint64_t work = numerator / nMantissa;
+
+    // Ensure minimum work of 1
+    if (work == 0) {
+        return 1;
+    }
+
+    // Cap at INT64_MAX for CAmount storage
+    return static_cast<int64_t>(work > INT64_MAX ? INT64_MAX : work);
+}
+
 } // namespace mining

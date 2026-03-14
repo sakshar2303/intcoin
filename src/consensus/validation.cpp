@@ -901,9 +901,11 @@ uint32_t GetNextWorkRequired(const storage::CBlockIndex* pindexPrev,
         nActualTimespan = nTargetTimespan;
     }
 
-    // Apply Digishield damping
-    // Formula: (actual_timespan + target_timespan * 3) / 4
-    nActualTimespan = (nActualTimespan + nTargetTimespan * 3) / 4;
+    // Apply Digishield v3 damping
+    // Formula: (actual_timespan * 3 + target_timespan) / 4
+    // This weights actual at 75%, target at 25% for responsive adjustment
+    // CRITICAL: Do NOT swap operands - actual must be weighted more heavily
+    nActualTimespan = (nActualTimespan * 3 + nTargetTimespan) / 4;
 
     // Clamp to bounds
     int64_t nMinTimespan = params.MinActualTimespan();
@@ -915,66 +917,70 @@ uint32_t GetNextWorkRequired(const storage::CBlockIndex* pindexPrev,
         nActualTimespan = nMaxTimespan;
     }
 
-    // Calculate new target: target = prev_target * actualTimespan / targetTimespan
-    uint256 bnTarget = GetTargetFromBits(pindexPrev->nBits);
+    // Calculate new target using INTEGER-ONLY arithmetic via compact bits
+    // This avoids floating-point rounding differences across platforms
+    //
+    // newTarget = prevTarget * nActualTimespan / nTargetTimespan
+    //
+    // We scale the mantissa of compact bits representation directly
 
-    // Multiply target by actualTimespan/targetTimespan using 64-bit arithmetic
-    // We need to be careful about overflow, so we process byte by byte
-    // For simplicity, use a double approximation for scaling factor
-    // This is accurate enough for difficulty adjustment
-    double scaleFactor = static_cast<double>(nActualTimespan) / static_cast<double>(nTargetTimespan);
+    uint32_t prevBits = pindexPrev->nBits;
 
-    // Apply scaling to target
-    // Process the target as a big-endian number, find leading non-zero bytes
-    std::array<uint8_t, 32> targetData{};
-    for (size_t i = 0; i < 32; i++) {
-        targetData[i] = bnTarget[i];
+    // Extract exponent and mantissa from compact bits
+    int nShift = (prevBits >> 24) & 0xFF;
+    int64_t nMantissa = prevBits & 0x007FFFFF;
+
+    // Handle sign bit (shouldn't be set for valid targets)
+    if (nMantissa & 0x00800000) {
+        nMantissa = 0;
     }
 
-    // Convert to double, scale, convert back (this works for reasonable difficulty ranges)
-    // Find the most significant bytes
-    int msb = 31;
-    while (msb >= 0 && targetData[msb] == 0) {
-        msb--;
+    // Safety: prevent overflow in mantissa scaling
+    // nMantissa max is 0x007FFFFF = 8,388,607
+    // nActualTimespan is bounded by maxTimespan (~2700 for default params)
+    if (nMantissa > 0 && nActualTimespan > 0 && nMantissa > INT64_MAX / nActualTimespan) {
+        // Would overflow - cap the multiplication
+        nMantissa = INT64_MAX / nActualTimespan;
     }
 
-    if (msb >= 0) {
-        // Extract top 8 bytes as uint64_t for scaling
-        uint64_t top = 0;
-        int topStart = std::max(0, msb - 7);
-        for (int i = msb; i >= topStart; i--) {
-            top = (top << 8) | targetData[i];
-        }
+    // Scale the mantissa: newMantissa = oldMantissa * actualTimespan / targetTimespan
+    nMantissa = nMantissa * nActualTimespan / nTargetTimespan;
 
-        // Scale
-        double scaledTop = static_cast<double>(top) * scaleFactor;
-        if (scaledTop > static_cast<double>(UINT64_MAX)) {
-            // Overflow - clamp to powLimit
-            bnTarget = params.powLimit;
-        } else {
-            uint64_t newTop = static_cast<uint64_t>(scaledTop);
-
-            // Reconstruct target
-            std::array<uint8_t, 32> newData{};
-            int pos = topStart;
-            for (int i = 0; i < 8 && pos <= 31; i++, pos++) {
-                newData[pos] = static_cast<uint8_t>(newTop & 0xFF);
-                newTop >>= 8;
-            }
-
-            bnTarget = uint256(std::span<const uint8_t>(newData));
-        }
+    // Normalize: mantissa should be 3 bytes without leading zeros
+    while (nMantissa > 0x007FFFFF && nShift < 32) {
+        nMantissa >>= 8;
+        nShift++;
     }
+
+    while (nMantissa > 0 && (nMantissa & 0x00FF0000) == 0 && nShift > 3) {
+        nMantissa <<= 8;
+        nShift--;
+    }
+
+    // Handle sign bit (clear if set)
+    if (nMantissa & 0x00800000) {
+        nMantissa >>= 8;
+        nShift++;
+    }
+
+    // Clamp shift to valid range
+    if (nShift > 32) nShift = 32;
+    if (nShift < 3) nShift = 3;
+
+    uint32_t newBits = (static_cast<uint32_t>(nShift) << 24) | static_cast<uint32_t>(nMantissa & 0x007FFFFF);
+
+    // Convert to target and check against powLimit
+    uint256 bnTarget = GetTargetFromBits(newBits);
 
     // Ensure we don't exceed powLimit
     if (bnTarget > params.powLimit) {
-        bnTarget = params.powLimit;
+        return GetBitsFromTarget(params.powLimit);
     }
 
     // Ensure target is not zero
     if (bnTarget.IsNull()) {
-        bnTarget = GetTargetFromBits(pindexPrev->nBits);
+        return pindexPrev->nBits;
     }
 
-    return GetBitsFromTarget(bnTarget);
+    return newBits;
 }

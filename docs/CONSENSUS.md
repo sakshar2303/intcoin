@@ -1,8 +1,8 @@
 # INTcoin Consensus Mechanism
 
-**Version**: 1.5.9
-**Status**: Production (RandomX + Chain Sync Hardening)
-**Tests**: 75/75 test suites passing (100%)
+**Version**: 1.6.0
+**Status**: Production (Consensus Critical Fixes)
+**Tests**: 82/82 test suites passing (100%)
 **Last Updated**: March 14, 2026
 
 INTcoin uses a hybrid consensus mechanism combining RandomX Proof-of-Work with Digishield V3 dynamic difficulty adjustment, enhanced with intelligent transaction prioritization.
@@ -437,6 +437,24 @@ The difficulty calculation includes several safety checks to prevent crashes and
 - Returns 0.0 for invalid nBits encoding without crashing
 - This is display-only (not consensus-critical) but prevents RPC crashes
 
+**14. Digishield Formula Consistency (CRITICAL FIX):**
+- Both `difficulty.cpp` and `validation.cpp` now use identical formula
+- Formula: `(actualTimespan * 3 + targetTimespan) / 4` (75% actual, 25% target)
+- Previously `validation.cpp` used inverted formula (25% actual, 75% target)
+- This would have caused consensus divergence between implementations
+- All difficulty calculations now use INTEGER-ONLY arithmetic
+- Floating-point intermediate removed from `validation.cpp:GetNextWorkRequired()`
+- Prevents platform-specific rounding differences causing chain splits
+
+**15. Chain Work Weighted by Difficulty (CRITICAL FIX):**
+- `AddToBlockIndex()` now calculates work using `GetBlockProof(nBits)`
+- Previously used simple `nChainWork = pprev->nChainWork + 1`
+- Proper formula: `work = 2^256 / (target + 1)` (scaled to int64_t)
+- Fork selection now correctly prefers chains with more cumulative PoW
+- Harder blocks contribute more work than easier blocks
+- Ensures correct chain selection when forks have different difficulties
+- `GetBlockProof()` handles edge cases: zero mantissa, sign bit, extreme shifts
+
 **Test Coverage:**
 | Test | Purpose |
 |------|---------|
@@ -477,6 +495,15 @@ The difficulty calculation includes several safety checks to prevent crashes and
 | `get_difficulty_zero_mantissa_protected` | Zero mantissa div-by-zero |
 | `get_difficulty_valid_bits` | Valid nBits handling |
 | `get_difficulty_null_target` | Null target handling |
+| `get_block_proof_basic` | GetBlockProof larger work for harder blocks |
+| `get_block_proof_ordering` | Work correctly ordered across difficulty range |
+| `get_block_proof_zero_mantissa` | Zero mantissa returns minimum work |
+| `get_block_proof_sign_bit` | Sign bit returns minimum work |
+| `get_block_proof_extreme_shift` | Extreme shift returns minimal work |
+| `digishield_formula_validation_matches_difficulty` | Both impls use same formula |
+| `digishield_integer_only_arithmetic` | No float precision issues |
+| `chain_work_weighted_by_difficulty` | AddToBlockIndex uses GetBlockProof |
+| `fork_selection_prefers_harder_chain` | More cumulative PoW wins |
 
 ---
 

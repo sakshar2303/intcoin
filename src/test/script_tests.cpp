@@ -1173,3 +1173,142 @@ BOOST_AUTO_TEST_CASE(checkmultisig_sigop_counting) {
 }
 
 BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// Signature Cache Tests
+// ============================================================================
+
+#include <script/signature_cache.h>
+
+BOOST_FIXTURE_TEST_SUITE(signature_cache_tests, ScriptTestSetup)
+
+BOOST_AUTO_TEST_CASE(cache_basic_operations) {
+    // Test basic insert and contains operations
+    script::SignatureCache cache(100);
+
+    // Create test entry
+    uint256 sighash;
+    sighash.SetHex("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+    std::vector<uint8_t> pubkey(2592, 0x42);  // Dilithium5 pubkey size
+    std::vector<uint8_t> signature(4627, 0x99);  // Dilithium5 sig size
+
+    auto entry = script::SignatureCache::ComputeEntry(sighash, pubkey, signature);
+
+    // Initially not in cache
+    BOOST_CHECK(!cache.Contains(entry));
+
+    // Insert and verify
+    cache.Insert(entry);
+    BOOST_CHECK(cache.Contains(entry));
+
+    // Check stats
+    auto stats = cache.GetStats();
+    BOOST_CHECK_EQUAL(stats.size, 1u);
+    BOOST_CHECK_EQUAL(stats.hits, 1u);
+    BOOST_CHECK_EQUAL(stats.misses, 1u);
+}
+
+BOOST_AUTO_TEST_CASE(cache_different_entries) {
+    // Different inputs should produce different cache entries
+    script::SignatureCache cache(100);
+
+    uint256 sighash1, sighash2;
+    sighash1.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+    sighash2.SetHex("2222222222222222222222222222222222222222222222222222222222222222");
+
+    std::vector<uint8_t> pubkey(2592, 0x42);
+    std::vector<uint8_t> signature(4627, 0x99);
+
+    auto entry1 = script::SignatureCache::ComputeEntry(sighash1, pubkey, signature);
+    auto entry2 = script::SignatureCache::ComputeEntry(sighash2, pubkey, signature);
+
+    // Entries should be different
+    BOOST_CHECK(!(entry1 == entry2));
+
+    cache.Insert(entry1);
+    BOOST_CHECK(cache.Contains(entry1));
+    BOOST_CHECK(!cache.Contains(entry2));
+
+    cache.Insert(entry2);
+    BOOST_CHECK(cache.Contains(entry1));
+    BOOST_CHECK(cache.Contains(entry2));
+}
+
+BOOST_AUTO_TEST_CASE(cache_eviction) {
+    // Test that cache evicts entries when full
+    script::SignatureCache cache(10);
+
+    std::vector<script::SignatureCacheEntry> entries;
+    for (int i = 0; i < 20; ++i) {
+        uint256 sighash;
+        std::array<uint8_t, 32> data{};
+        data[0] = static_cast<uint8_t>(i);
+        std::memcpy(sighash.begin(), data.data(), 32);
+
+        std::vector<uint8_t> pubkey(2592, static_cast<uint8_t>(i));
+        std::vector<uint8_t> signature(4627, static_cast<uint8_t>(i + 100));
+
+        entries.push_back(script::SignatureCache::ComputeEntry(sighash, pubkey, signature));
+        cache.Insert(entries.back());
+    }
+
+    // Cache should not exceed max size
+    auto stats = cache.GetStats();
+    BOOST_CHECK_LE(stats.size, 10u);
+}
+
+BOOST_AUTO_TEST_CASE(cache_clear) {
+    script::SignatureCache cache(100);
+
+    uint256 sighash;
+    sighash.SetHex("abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890");
+    std::vector<uint8_t> pubkey(100, 0x11);
+    std::vector<uint8_t> signature(200, 0x22);
+
+    auto entry = script::SignatureCache::ComputeEntry(sighash, pubkey, signature);
+    cache.Insert(entry);
+    BOOST_CHECK(cache.Contains(entry));
+
+    cache.Clear();
+
+    auto stats = cache.GetStats();
+    BOOST_CHECK_EQUAL(stats.size, 0u);
+    BOOST_CHECK_EQUAL(stats.hits, 0u);
+    BOOST_CHECK_EQUAL(stats.misses, 0u);
+
+    // Entry should no longer be found
+    BOOST_CHECK(!cache.Contains(entry));
+}
+
+BOOST_AUTO_TEST_CASE(cache_entry_uniqueness) {
+    // Same sighash but different pubkey or signature should be different entries
+    uint256 sighash;
+    sighash.SetHex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+
+    std::vector<uint8_t> pubkey1(100, 0x11);
+    std::vector<uint8_t> pubkey2(100, 0x22);
+    std::vector<uint8_t> signature(200, 0x33);
+
+    auto entry1 = script::SignatureCache::ComputeEntry(sighash, pubkey1, signature);
+    auto entry2 = script::SignatureCache::ComputeEntry(sighash, pubkey2, signature);
+
+    BOOST_CHECK(!(entry1 == entry2));
+
+    std::vector<uint8_t> signature2(200, 0x44);
+    auto entry3 = script::SignatureCache::ComputeEntry(sighash, pubkey1, signature2);
+
+    BOOST_CHECK(!(entry1 == entry3));
+}
+
+BOOST_AUTO_TEST_CASE(global_cache_initialization) {
+    // Test global cache functions
+    script::InitSignatureCache(500);
+
+    auto& cache = script::GetSignatureCache();
+    auto stats = cache.GetStats();
+    BOOST_CHECK_EQUAL(stats.maxSize, 500u);
+
+    script::ShutdownSignatureCache();
+}
+
+BOOST_AUTO_TEST_SUITE_END()

@@ -4,6 +4,7 @@
 
 #include <storage/chainstate.h>
 
+#include <pow/difficulty.h>
 #include <util/serialize.h>
 
 #include <algorithm>
@@ -357,12 +358,15 @@ CBlockIndex* ChainStateManager::AddToBlockIndex(const CBlockHeader& header)
             }
             pindex->nHeight = parentHeight + 1;
 
-            // Calculate chain work (simplified)
-            pindex->nChainWork = pindex->pprev->nChainWork + 1;
+            // Calculate chain work weighted by actual difficulty
+            // Work = previous_chain_work + GetBlockProof(this_block)
+            // This ensures fork selection prefers chains with more cumulative PoW
+            pindex->nChainWork = pindex->pprev->nChainWork + mining::GetBlockProof(header.nBits);
         }
     } else {
+        // Genesis block
         pindex->nHeight = 0;
-        pindex->nChainWork = 1;
+        pindex->nChainWork = mining::GetBlockProof(header.nBits);
     }
 
     pindex->nStatus |= BlockStatus::VALID_HEADER;

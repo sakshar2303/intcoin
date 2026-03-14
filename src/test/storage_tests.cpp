@@ -8,6 +8,7 @@
 #include <storage/utxo.h>
 
 #include <consensus/params.h>
+#include <pow/difficulty.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <script/script.h>
@@ -2085,6 +2086,139 @@ BOOST_AUTO_TEST_CASE(set_tip_null_clears_chain)
     chain.SetTip(nullptr);
     BOOST_CHECK_EQUAL(chain.Height(), -1);
     BOOST_CHECK(chain.Tip() == nullptr);
+}
+
+// ============================================================================
+// Chain Work Weighted by Difficulty Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(chain_work_weighted_by_difficulty)
+{
+    // Verify that AddToBlockIndex calculates chain work using GetBlockProof
+    // which weights by actual difficulty, not simple increment
+
+    storage::ChainStateManager chainman;
+
+    auto tempDir = std::filesystem::temp_directory_path() / "intcoin_test_chainwork";
+    std::filesystem::remove_all(tempDir);
+
+    if (!chainman.Init(tempDir)) {
+        BOOST_TEST_MESSAGE("Skipping chain_work_weighted_by_difficulty: Init failed");
+        std::filesystem::remove_all(tempDir);
+        return;
+    }
+
+    // Create genesis with easy difficulty
+    CBlockHeader genesis;
+    genesis.nVersion = 1;
+    genesis.nTime = 1234567890;
+    genesis.nBits = 0x1f00ffff;  // Easy difficulty
+    genesis.nNonce = 12345;
+
+    auto* pindexGenesis = chainman.AddToBlockIndex(genesis);
+    BOOST_REQUIRE(pindexGenesis != nullptr);
+    BOOST_CHECK_EQUAL(pindexGenesis->nHeight, 0);
+
+    // Genesis chain work should equal GetBlockProof of its difficulty
+    int64_t expectedGenesisWork = mining::GetBlockProof(genesis.nBits);
+    BOOST_CHECK_EQUAL(pindexGenesis->nChainWork, expectedGenesisWork);
+    BOOST_CHECK_GT(pindexGenesis->nChainWork, 0);
+
+    // Create child with HARDER difficulty
+    CBlockHeader child;
+    child.nVersion = 1;
+    child.hashPrevBlock = genesis.GetHash();
+    child.nTime = 1234568000;
+    child.nBits = 0x1d00ffff;  // Much harder than genesis
+    child.nNonce = 67890;
+
+    auto* pindexChild = chainman.AddToBlockIndex(child);
+    BOOST_REQUIRE(pindexChild != nullptr);
+    BOOST_CHECK_EQUAL(pindexChild->nHeight, 1);
+
+    // Child chain work = genesis work + child's block proof
+    int64_t childBlockWork = mining::GetBlockProof(child.nBits);
+    int64_t expectedChildChainWork = expectedGenesisWork + childBlockWork;
+    BOOST_CHECK_EQUAL(pindexChild->nChainWork, expectedChildChainWork);
+
+    // Child's individual block work should be MUCH larger than genesis
+    // (because nBits = 0x1d00ffff is harder than 0x1f00ffff)
+    BOOST_CHECK_GT(childBlockWork, expectedGenesisWork);
+
+    chainman.Shutdown();
+    std::filesystem::remove_all(tempDir);
+}
+
+BOOST_AUTO_TEST_CASE(fork_selection_prefers_harder_chain)
+{
+    // Verify that fork selection prefers the chain with more cumulative work
+    // even if it has fewer blocks
+
+    storage::ChainStateManager chainman;
+
+    auto tempDir = std::filesystem::temp_directory_path() / "intcoin_test_fork_work";
+    std::filesystem::remove_all(tempDir);
+
+    if (!chainman.Init(tempDir)) {
+        BOOST_TEST_MESSAGE("Skipping fork_selection_prefers_harder_chain: Init failed");
+        std::filesystem::remove_all(tempDir);
+        return;
+    }
+
+    // Create genesis
+    CBlockHeader genesis;
+    genesis.nVersion = 1;
+    genesis.nTime = 1234567890;
+    genesis.nBits = 0x1f00ffff;  // Easy
+    genesis.nNonce = 12345;
+
+    auto* pindexGenesis = chainman.AddToBlockIndex(genesis);
+    BOOST_REQUIRE(pindexGenesis != nullptr);
+
+    // Fork A: 2 easy blocks
+    CBlockHeader forkA1;
+    forkA1.nVersion = 1;
+    forkA1.hashPrevBlock = genesis.GetHash();
+    forkA1.nTime = 1234568000;
+    forkA1.nBits = 0x1f00ffff;  // Easy
+    forkA1.nNonce = 11111;
+
+    auto* pindexA1 = chainman.AddToBlockIndex(forkA1);
+    BOOST_REQUIRE(pindexA1 != nullptr);
+
+    CBlockHeader forkA2;
+    forkA2.nVersion = 1;
+    forkA2.hashPrevBlock = forkA1.GetHash();
+    forkA2.nTime = 1234569000;
+    forkA2.nBits = 0x1f00ffff;  // Easy
+    forkA2.nNonce = 22222;
+
+    auto* pindexA2 = chainman.AddToBlockIndex(forkA2);
+    BOOST_REQUIRE(pindexA2 != nullptr);
+
+    // Fork B: 1 hard block (should have more work than 2 easy blocks)
+    CBlockHeader forkB1;
+    forkB1.nVersion = 1;
+    forkB1.hashPrevBlock = genesis.GetHash();
+    forkB1.nTime = 1234568100;
+    forkB1.nBits = 0x1c00ffff;  // Very hard
+    forkB1.nNonce = 99999;
+
+    auto* pindexB1 = chainman.AddToBlockIndex(forkB1);
+    BOOST_REQUIRE(pindexB1 != nullptr);
+
+    // Fork A has 2 blocks (heights 0, 1, 2)
+    BOOST_CHECK_EQUAL(pindexA2->nHeight, 2);
+
+    // Fork B has 1 block (heights 0, 1)
+    BOOST_CHECK_EQUAL(pindexB1->nHeight, 1);
+
+    // Fork B should have MORE chain work despite fewer blocks
+    // because 0x1c00ffff is much harder than 0x1f00ffff
+    BOOST_CHECK_GT(pindexB1->nChainWork, pindexA2->nChainWork);
+
+    chainman.Shutdown();
+    std::filesystem::remove_all(tempDir);
 }
 
 BOOST_AUTO_TEST_SUITE_END() // chainstate_tests

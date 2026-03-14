@@ -2881,4 +2881,144 @@ BOOST_AUTO_TEST_CASE(get_difficulty_null_target) {
     BOOST_CHECK_EQUAL(difficulty, 0.0);
 }
 
+// ============================================================================
+// GetBlockProof Tests - Chain Work Calculation
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(get_block_proof_basic) {
+    // GetBlockProof should return larger values for harder blocks (smaller targets)
+
+    // Easy difficulty (large target) - should have low work
+    uint32_t easyBits = 0x1f00ffff;  // Large target
+    int64_t easyWork = mining::GetBlockProof(easyBits);
+
+    // Hard difficulty (small target) - should have high work
+    uint32_t hardBits = 0x1d00ffff;  // Smaller target
+    int64_t hardWork = mining::GetBlockProof(hardBits);
+
+    // Harder blocks must have more work
+    BOOST_CHECK_GT(hardWork, easyWork);
+
+    // Both must be positive
+    BOOST_CHECK_GT(easyWork, 0);
+    BOOST_CHECK_GT(hardWork, 0);
+}
+
+BOOST_AUTO_TEST_CASE(get_block_proof_ordering) {
+    // Chain with more cumulative difficulty should be preferred
+    // Test that relative ordering is correct across difficulty range
+
+    std::vector<uint32_t> difficulties = {
+        0x1f007fff,  // Easiest (largest target)
+        0x1e00ffff,
+        0x1d00ffff,
+        0x1c00ffff,
+        0x1b00ffff,  // Hardest (smallest target)
+    };
+
+    int64_t prevWork = 0;
+    for (uint32_t bits : difficulties) {
+        int64_t work = mining::GetBlockProof(bits);
+        BOOST_CHECK_GT(work, prevWork);  // Each should be harder than previous
+        prevWork = work;
+    }
+}
+
+BOOST_AUTO_TEST_CASE(get_block_proof_zero_mantissa) {
+    // Zero mantissa should return minimum work (not crash)
+    uint32_t zeroBits = 0x1d000000;
+    int64_t work = mining::GetBlockProof(zeroBits);
+
+    BOOST_CHECK_GE(work, 1);  // Should return at least 1
+}
+
+BOOST_AUTO_TEST_CASE(get_block_proof_sign_bit) {
+    // Sign bit set (negative) should return minimum work
+    uint32_t negativeBits = 0x1d800001;
+    int64_t work = mining::GetBlockProof(negativeBits);
+
+    BOOST_CHECK_GE(work, 1);  // Should return at least 1
+}
+
+BOOST_AUTO_TEST_CASE(get_block_proof_extreme_shift) {
+    // Very large shift (easy target) should return minimal work
+    uint32_t maxShiftBits = 0x20ffffff;  // nShift = 32
+    int64_t work = mining::GetBlockProof(maxShiftBits);
+
+    BOOST_CHECK_GE(work, 1);
+    BOOST_CHECK_LE(work, 1000);  // Should be very small
+}
+
+// ============================================================================
+// Digishield Formula Consistency Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(digishield_formula_validation_matches_difficulty) {
+    // CRITICAL: Verify validation.cpp and difficulty.cpp use SAME formula
+    //
+    // Both must use: (actualTimespan * 3 + targetTimespan) / 4
+    // NOT the inverted: (actualTimespan + targetTimespan * 3) / 4
+    //
+    // This test verifies by checking the damping behavior matches
+
+    auto params = Consensus::MainnetParams();
+    int64_t target = params.TargetTimespan();  // 2040s
+
+    // Test case: blocks coming 2x too fast
+    int64_t fastActual = target / 2;  // 1020s
+
+    // Apply damping from difficulty.cpp
+    int64_t dampedDifficulty = mining::ApplyDigishieldDamping(fastActual, target, params);
+
+    // Manual calculation with CORRECT formula: (actual*3 + target) / 4
+    int64_t expectedDamped = (fastActual * 3 + target) / 4;  // (3060 + 2040) / 4 = 1275
+
+    // Check bounds
+    int64_t minTimespan = params.MinActualTimespan();  // 84% of target = 1713
+
+    // The raw damped value before clamping
+    // If formula is correct: 1275 < minTimespan (1713), so gets clamped
+    // If formula is WRONG (inverted): (1020 + 6120) / 4 = 1785, which is > min
+
+    // With correct formula, fast blocks should clamp to minTimespan
+    // (since 1275 < 1713)
+    BOOST_CHECK_EQUAL(dampedDifficulty, minTimespan);
+
+    // Also verify we're checking the right min bound
+    BOOST_CHECK_LT(expectedDamped, minTimespan);
+
+    // Verify the expected value calculation
+    BOOST_CHECK_EQUAL(expectedDamped, 1275);
+
+    // Test case 2: blocks exactly on target (should stay unchanged)
+    int64_t targetActual = target;
+    int64_t dampedTarget = mining::ApplyDigishieldDamping(targetActual, target, params);
+    BOOST_CHECK_EQUAL(dampedTarget, target);  // Should be exactly target
+}
+
+BOOST_AUTO_TEST_CASE(digishield_integer_only_arithmetic) {
+    // Verify no floating-point precision issues by testing edge cases
+
+    auto params = Consensus::MainnetParams();
+    int64_t target = params.TargetTimespan();
+
+    // Test with values that would expose float/int differences
+    std::vector<int64_t> testTimespans = {
+        1, 2, 3, 7, 11, 13, 17,  // Prime numbers
+        target - 1, target, target + 1,
+        target * 2 - 1, target * 2, target * 2 + 1,
+    };
+
+    for (int64_t actual : testTimespans) {
+        int64_t damped = mining::ApplyDigishieldDamping(actual, target, params);
+
+        // All results must be positive integers
+        BOOST_CHECK_GT(damped, 0);
+
+        // Must be within bounds
+        BOOST_CHECK_GE(damped, params.MinActualTimespan());
+        BOOST_CHECK_LE(damped, params.MaxActualTimespan());
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

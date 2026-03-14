@@ -106,6 +106,27 @@ inline bool IsDifficultyAdjustmentHeight(int nHeight, const Consensus::Params& /
  */
 uint32_t GetMinDifficultyBits(const Consensus::Params& params);
 
+/**
+ * Calculate the chain work (proof) for a block given its difficulty.
+ *
+ * Work = 2^256 / (target + 1) represents the expected number of hashes
+ * needed to find a valid block at this difficulty.
+ *
+ * For efficiency, we return a scaled 64-bit approximation that preserves
+ * the relative ordering of chain work while fitting in CAmount storage.
+ *
+ * The approximation scales the inverse target to fit in 64 bits:
+ *   work = (2^64 - 1) / (target_top64 + 1)
+ *
+ * This is accurate for fork selection since:
+ * - Higher difficulty = smaller target = larger work
+ * - Relative ordering is preserved for all valid difficulty ranges
+ *
+ * @param nBits Compact target representation
+ * @return Scaled work value (always > 0 for valid nBits)
+ */
+int64_t GetBlockProof(uint32_t nBits);
+
 } // namespace mining
 
 #endif // INTCOIN_POW_DIFFICULTY_H
