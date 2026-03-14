@@ -445,4 +445,17 @@ std::vector<CService> ResolveHostname(const std::string& hostname, uint16_t defa
 
 } // namespace net
 
+// Ensure Windows macros don't pollute code that includes this header
+#ifdef _WIN32
+#ifdef SetPort
+#undef SetPort
+#endif
+#ifdef SetPortA
+#undef SetPortA
+#endif
+#ifdef SetPortW
+#undef SetPortW
+#endif
+#endif
+
 #endif // INTCOIN_NET_SOCKET_H
