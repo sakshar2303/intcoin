@@ -362,6 +362,27 @@ static std::vector<uint8_t> SerializeDestination(const CTxDestination& dest) {
     return std::vector<uint8_t>(ss.begin(), ss.end());
 }
 
+// Helper to deserialize CTxDestination from bytes
+static bool DeserializeDestination(const uint8_t* data, size_t len, CTxDestination& dest) {
+    if (len < 1) return false;
+
+    uint8_t type = data[0];
+    if (type == 1 && len >= 21) {
+        // CKeyID
+        CKeyID keyID;
+        std::memcpy(keyID.begin(), data + 1, 20);
+        dest = keyID;
+        return true;
+    } else if (type == 2 && len >= 21) {
+        // CScriptID
+        CScriptID scriptID;
+        std::memcpy(scriptID.begin(), data + 1, 20);
+        dest = scriptID;
+        return true;
+    }
+    return false;
+}
+
 WalletError WalletDB::WriteAddressLabel(const CTxDestination& dest, const std::string& label) {
     if (!IsOpen()) return WalletError::DATABASE_ERROR;
 
@@ -420,8 +441,57 @@ std::vector<AddressBookEntry> WalletDB::GetAddressBook() const {
     std::vector<AddressBookEntry> result;
     if (!IsOpen()) return result;
 
-    // This is a simplified implementation
-    // A full implementation would scan and deserialize all entries
+    // Scan all entries with NAME prefix
+    auto iter = m_db->NewIterator();
+    size_t namePrefixLen = std::strlen(DBKeys::NAME);
+    std::vector<uint8_t> namePrefix(DBKeys::NAME, DBKeys::NAME + namePrefixLen);
+
+    iter->Seek(namePrefix);
+    while (iter->Valid()) {
+        auto key = iter->Key();
+
+        // Check if key still has NAME prefix
+        if (key.size() < namePrefixLen ||
+            std::memcmp(key.data(), DBKeys::NAME, namePrefixLen) != 0) {
+            break;
+        }
+
+        // Extract destination bytes from key (after prefix)
+        const uint8_t* destData = key.data() + namePrefixLen;
+        size_t destLen = key.size() - namePrefixLen;
+
+        CTxDestination dest;
+        if (!DeserializeDestination(destData, destLen, dest)) {
+            iter->Next();
+            continue;
+        }
+
+        // Get label from value
+        auto value = iter->Value();
+        std::string label(value.begin(), value.end());
+
+        // Look up purpose
+        std::string purpose;
+        size_t purposePrefixLen = std::strlen(DBKeys::PURPOSE);
+        std::vector<uint8_t> purposeKey;
+        purposeKey.reserve(purposePrefixLen + destLen);
+        purposeKey.insert(purposeKey.end(), DBKeys::PURPOSE, DBKeys::PURPOSE + purposePrefixLen);
+        purposeKey.insert(purposeKey.end(), destData, destData + destLen);
+
+        std::vector<uint8_t> purposeValue;
+        if (m_db->Get(purposeKey, purposeValue) == storage::DBError::OK) {
+            purpose = std::string(purposeValue.begin(), purposeValue.end());
+        }
+
+        // Add entry
+        AddressBookEntry entry;
+        entry.dest = dest;
+        entry.label = label;
+        entry.purpose = purpose;
+        result.push_back(entry);
+
+        iter->Next();
+    }
 
     return result;
 }
