@@ -8,6 +8,7 @@
 #include <consensus/params.h>
 #include <storage/chainstate.h>
 
+#include <cstring>
 #include <memory>
 #include <vector>
 
@@ -20,23 +21,24 @@ using namespace Consensus;
 namespace {
 
 // Simple mock block index for testing
+// Note: Uses inherited CBlockIndex::hash directly to avoid shadowing issues
 struct MockBlockIndex : public storage::CBlockIndex {
-    int32_t height;
-    int32_t version;
-    int64_t time;
-    uint256 hash;
-    MockBlockIndex* prev;
+    MockBlockIndex* prev{nullptr};
 
-    MockBlockIndex(int32_t h, int32_t v, int64_t t)
-        : height(h), version(v), time(t), prev(nullptr) {
+    MockBlockIndex(int32_t h, int32_t v, int64_t t) {
         nHeight = h;
         nVersion = v;
         nTime = static_cast<uint32_t>(t);
         pprev = nullptr;
+        // hash is inherited from CBlockIndex
     }
 
-    int32_t GetHeight() const { return height; }
-    uint256 GetBlockHash() const { return hash; }
+    void SetHash(int32_t height, int64_t time) {
+        // Create a unique hash using height and time
+        std::memset(hash.begin(), 0, 32);
+        std::memcpy(hash.begin(), &height, sizeof(height));
+        std::memcpy(hash.begin() + 4, &time, sizeof(time));
+    }
 };
 
 // Mock chain state implementation
@@ -46,7 +48,7 @@ public:
 
     void AddBlock(int32_t height, int32_t version, int64_t time) {
         auto block = std::make_unique<MockBlockIndex>(height, version, time);
-        block->hash.SetHex(std::to_string(height));
+        block->SetHash(height, time);
 
         if (!blocks.empty()) {
             block->prev = blocks.back().get();
