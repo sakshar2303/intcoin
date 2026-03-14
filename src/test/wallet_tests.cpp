@@ -6,6 +6,7 @@
 #include <wallet/hdchain.h>
 #include <wallet/walletdb.h>
 #include <wallet/txbuilder.h>
+#include <wallet/bip39.h>
 #include <crypto/crypto.h>
 
 #include <boost/test/unit_test.hpp>
@@ -189,14 +190,26 @@ BOOST_AUTO_TEST_CASE(hdmaster_derive_key) {
 }
 
 BOOST_AUTO_TEST_CASE(mnemonic_validation) {
-    // Valid 12-word mnemonic (actual BIP39 words)
-    BOOST_CHECK(wallet::ValidateMnemonic("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"));
+    // Generate a valid mnemonic using INTcoin's BIP39 implementation
+    // (INTcoin uses SHA3-256 for checksum, so standard BIP39 test vectors won't work)
+    std::vector<uint8_t> entropy(16, 0);  // 128 bits = 12 words
+    std::string validMnemonic = wallet::bip39::EntropyToMnemonic(entropy);
+    BOOST_CHECK(wallet::ValidateMnemonic(validMnemonic));
+
+    // Generate another valid mnemonic with different entropy
+    std::vector<uint8_t> entropy2(16);
+    for (size_t i = 0; i < 16; ++i) entropy2[i] = static_cast<uint8_t>(i);
+    std::string validMnemonic2 = wallet::bip39::EntropyToMnemonic(entropy2);
+    BOOST_CHECK(wallet::ValidateMnemonic(validMnemonic2));
 
     // Invalid word count
     BOOST_CHECK(!wallet::ValidateMnemonic("abandon abandon abandon"));
 
     // Invalid words (not in BIP39 wordlist)
     BOOST_CHECK(!wallet::ValidateMnemonic("word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12"));
+
+    // Standard BIP39 mnemonic won't validate (SHA3 vs SHA256 checksum)
+    BOOST_CHECK(!wallet::ValidateMnemonic("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"));
 }
 
 BOOST_AUTO_TEST_SUITE_END() // hdwallet_tests
