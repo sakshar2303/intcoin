@@ -77,6 +77,19 @@ public:
 Params CreateTestParams() {
     Params params;
 
+    // Required consensus parameters
+    params.nPowTargetSpacing = 120;
+    params.nDigishieldAveragingWindow = 17;
+    params.nDigishieldMaxAdjustDown = 32;
+    params.nDigishieldMaxAdjustUp = 16;
+    params.nSubsidyHalvingInterval = 100;
+    params.nInitialSubsidy = 50 * COIN;
+    params.nMaxBlockSize = 1000000;
+    params.nMaxBlockWeight = 4000000;
+    params.nCoinbaseMaturity = 100;
+    params.nVersionBitsPeriod = 10;      // Match deployment period
+    params.nVersionBitsThreshold = 8;    // Match deployment threshold
+
     // Configure a test deployment
     DeploymentParams deploy;
     deploy.name = "testdeploy";
