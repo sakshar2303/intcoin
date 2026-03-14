@@ -1,9 +1,85 @@
 # INTcoin RPC API Documentation
 
-**Version**: 1.5.14
-**Last Updated**: March 3, 2026
+**Version**: 1.5.16
+**Last Updated**: March 14, 2026
 
 This document describes the JSON-RPC API for interacting with the INTcoin daemon (`intcoind`).
+
+## What's New in v1.5.16
+
+### Ban Management RPCs
+
+The ban management RPCs (`setban`, `listbanned`, `clearbanned`) are now fully implemented:
+
+**`setban`** - Add or remove IP/subnet bans
+- Supports single IPs and CIDR subnets (e.g., "192.168.0.0/24")
+- Configurable ban duration (default 1 year for manual bans)
+- Absolute timestamp support for scheduled unbans
+- Automatically disconnects peers in banned subnets
+
+**`listbanned`** - List all active bans
+- Returns ban entries with address, timestamps, duration, and reason
+- Automatically sweeps expired bans before returning
+- Ban reasons: manual, misbehaving, invalid-block, invalid-tx, dos-attack
+
+**`clearbanned`** - Remove all bans
+- Clears the entire ban list immediately
+
+```bash
+# Ban an IP for 24 hours
+./intcoin-cli setban "192.168.1.100" "add" 86400
+
+# Ban a subnet permanently
+./intcoin-cli setban "10.0.0.0/16" "add" 0
+
+# List all bans
+./intcoin-cli listbanned
+
+# Clear all bans
+./intcoin-cli clearbanned
+```
+
+### Digishield V5 Activation
+
+Block template generation and consensus validation now use Digishield V5 from genesis:
+- **Weighted averaging**: Recent blocks weighted more heavily (0.85^i decay factor)
+- **Asymmetric limits**: +16% max increase, -8% max decrease per block
+- **Better stability**: Reduced oscillation during hashrate volatility
+
+---
+
+## What's New in v1.5.15
+
+### Blockchain RPC Improvements
+
+**`getblock` Response Enhancements**:
+- `confirmations` - Now properly calculated as `(tip_height - block_height + 1)` instead of hardcoded 1
+- `size` - Now returns actual serialized block size in bytes
+- `bits` - Now formatted as 8-character hex string (e.g., "1f00ffff")
+- `difficulty` - Now calculated from nBits using proper difficulty formula
+
+**`verifychain` Implementation**:
+The `verifychain` RPC now performs actual chain verification:
+- Level 0: Block connectivity verification
+- Level 1: Header validity (timestamp checks)
+- Level 2: PoW verification (nBits validity)
+- Level 3+: Height continuity verification
+
+```bash
+# Verify last 6 blocks at level 3
+./intcoin-cli verifychain 3 6
+```
+
+### Transaction Fee Calculation
+
+Transaction fees are now properly calculated from UTXO inputs:
+- Sum all input values by looking up UTXOs
+- Subtract total output value
+- Fee = inputs - outputs
+
+This affects mempool transaction handling and fee estimation.
+
+---
 
 ## What's New in v1.5.14
 

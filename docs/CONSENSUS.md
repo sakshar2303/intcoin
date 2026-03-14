@@ -5,7 +5,7 @@
 **Tests**: 86/86 test suites passing (100%)
 **Last Updated**: March 14, 2026
 
-INTcoin uses a hybrid consensus mechanism combining RandomX Proof-of-Work with Digishield V3 dynamic difficulty adjustment, enhanced with intelligent transaction prioritization.
+INTcoin uses a hybrid consensus mechanism combining RandomX Proof-of-Work with Digishield V5 dynamic difficulty adjustment (weighted averaging, asymmetric limits), enhanced with intelligent transaction prioritization.
 
 ---
 
@@ -13,7 +13,7 @@ INTcoin uses a hybrid consensus mechanism combining RandomX Proof-of-Work with D
 
 1. [Overview](#overview)
 2. [RandomX Proof-of-Work](#randomx-proof-of-work)
-3. [Digishield V3 Difficulty Adjustment](#digishield-v3-difficulty-adjustment)
+3. [Digishield V5 Difficulty Adjustment](#digishield-v3-difficulty-adjustment)
 4. [Block Rewards](#block-rewards)
 5. [Implementation](#implementation)
 6. [Security Considerations](#security-considerations)
@@ -33,7 +33,7 @@ INTcoin uses a hybrid consensus mechanism combining RandomX Proof-of-Work with D
 |-----------|-------|---------|
 | **Algorithm** | RandomX | ASIC-resistant PoW |
 | **Block Time** | 2 minutes (120 seconds) | Target block interval |
-| **Difficulty Adjustment** | Digishield V3 (every block) | Responsive difficulty |
+| **Difficulty Adjustment** | Digishield V5 (every block) | Responsive difficulty |
 | **Initial Reward** | 105,113,636 INT | Block subsidy |
 | **Halving Interval** | 1,051,200 blocks (~4 years) | Reward reduction |
 | **Max Halvings** | 64 | After which rewards = 0 |
@@ -44,8 +44,9 @@ INTcoin uses a hybrid consensus mechanism combining RandomX Proof-of-Work with D
 
 ```
 Block Reward = 105,113,636 >> (height / 1,051,200)
-Difficulty Adjustment = Digishield V3 (per-block)
-Damping Formula = (actualTimespan × 3 + targetTimespan) / 4
+Difficulty Adjustment = Digishield V5 (per-block, weighted, asymmetric)
+Weighted Average = Σ(0.85^i × interval[i]) / Σ(0.85^i)
+Asymmetric Bounds = +16% max increase, -8% max decrease
 Target Hash < (2^256 / difficulty)
 ```
 
@@ -200,13 +201,13 @@ bool g_randomx_initialized;      // Initialization flag
 
 ---
 
-## Digishield V3 Difficulty Adjustment
+## Digishield V5 Difficulty Adjustment
 
 ### Overview
 
-Digishield V3 is INTcoin's per-block difficulty adjustment algorithm, providing rapid response to hashrate changes while preventing oscillation through damping.
+Digishield V5 is INTcoin's per-block difficulty adjustment algorithm, an enhancement over V3 with weighted averaging, asymmetric limits, and improved stability.
 
-**Status**: ✅ Implemented and verified
+**Status**: ✅ Active from genesis
 
 ### Parameters
 
@@ -217,66 +218,78 @@ Digishield V3 is INTcoin's per-block difficulty adjustment algorithm, providing 
 | `nDigishieldMaxAdjustDown` | 32% | Maximum difficulty decrease per block |
 | `nPowTargetSpacing` | 120 seconds | Target block time (2 minutes) |
 
-### Why Digishield V3?
+### Why Digishield V5?
 
-1. **Fast Response**: Adjusts every block (vs. Bitcoin's 2016 blocks)
-2. **Damping**: 75/25 weighted average prevents oscillation
-3. **Asymmetric Bounds**: Allows faster decreases (32%) than increases (16%)
-4. **Attack Resistant**: Per-block adjustment prevents time-warp exploitation
-5. **Proven**: Used by Dogecoin, Zcash, and other cryptocurrencies
+1. **Weighted Averaging**: Recent blocks have ~3x more influence (decay factor 0.85)
+2. **Asymmetric Damping**: Difficulty up 16% max, down 8% max per block
+3. **Better Stability**: Reduced oscillation through improved weighting
+4. **Attack Resistant**: Asymmetric limits protect against hashrate dumps
+5. **Fast Response**: Adjusts every block (vs. Bitcoin's 2016 blocks)
+
+### V5 Improvements Over V3
+
+| Feature | V3 | V5 |
+|---------|----|----|
+| Averaging | Simple average | Weighted (0.85^i decay) |
+| Max increase | 16% | 16% |
+| Max decrease | 32% | 8% (asymmetric) |
+| Time manipulation | Basic MTP | Weighted + MTP |
 
 ### Core Formula
 
-The Digishield V3 damping formula weights actual timespan at 75% and target at 25%:
+**Weighted Average Timespan** (V5):
+```
+weight(i) = 0.85^i  // i=0 is most recent block
+weightedAvg = Σ(weight[i] × interval[i]) / Σ(weight[i])
+```
 
+**Asymmetric Damping** (V5):
 ```
-adjustedTimespan = (actualTimespan × 3 + targetTimespan) / 4
+// Difficulty increases faster than decreases
+maxIncrease = 16%  // difficulty up = blocks too fast
+maxDecrease = 8%   // difficulty down = blocks too slow
+
+minTimespan = targetTimespan × 84%   // max +16% difficulty
+maxTimespan = targetTimespan × 108%  // max -8% difficulty
 ```
 
-**Why this formula?**
-- Weights actual performance heavily (75%) for responsiveness
-- Anchors to target (25%) to prevent oscillation
-- Result: difficulty adjusts toward actual conditions while maintaining stability
-
-**Example**: If blocks are coming 2x too fast:
-```
-actualTimespan = targetTimespan / 2
-adjustedTimespan = (target/2 × 3 + target) / 4
-                 = (1.5 × target + target) / 4
-                 = 2.5 × target / 4
-                 = 0.625 × target
-```
-This increases difficulty by ~60% (not 100%), providing damped response.
+**Why asymmetric?**
+- Hashrate dumps (mining farm leaving) cause slow blocks
+- Slow response to dumps is safer than fast response
+- Prevents yo-yo oscillation during hashrate volatility
 
 ### Algorithm
 
 ```cpp
 // Consensus parameters (src/consensus/params.h)
 nDigishieldAveragingWindow = 17;   // blocks
-nDigishieldMaxAdjustUp = 16;       // percent
-nDigishieldMaxAdjustDown = 32;     // percent
+nDigishieldMaxAdjustUp = 16;       // percent (max difficulty increase)
+nDigishieldMaxAdjustDown = 32;     // percent (divided by 4 = 8% actual max decrease)
 nPowTargetSpacing = 120;           // seconds
+DECAY_FACTOR = 0.85;               // weight decay per block
 
-function GetNextWorkRequired(pindexLast, nHeight, params, getBlockHeader):
+function GetNextWorkRequiredV5(pindexLast, nHeight, params, getBlockHeader):
     // Collect timestamps from averaging window (newest to oldest)
     blockTimes = []
     for h in range(nHeight-1, max(0, nHeight-18), -1):
         blockTimes.append(getBlockHeader(h).nTime)
 
-    // Calculate actual timespan
-    actualTimespan = blockTimes[0] - blockTimes[-1]  // newest - oldest
+    // V5: Calculate WEIGHTED average timespan
+    totalWeight = 0
+    weightedSum = 0
+    for i in range(len(blockTimes) - 1):
+        weight = DECAY_FACTOR^i
+        interval = blockTimes[i] - blockTimes[i+1]
+        weightedSum += weight × interval
+        totalWeight += weight
 
-    // Calculate target timespan
+    actualTimespan = (weightedSum / totalWeight) × (len(blockTimes) - 1)
     targetTimespan = nPowTargetSpacing × (len(blockTimes) - 1)
 
-    // Apply Digishield V3 damping formula
-    // CRITICAL: Must be (actual × 3 + target) / 4, NOT (actual + target × 3) / 4
-    adjustedTimespan = (actualTimespan × 3 + targetTimespan) / 4
-
-    // Apply bounds
-    minTimespan = targetTimespan × (100 - nDigishieldMaxAdjustUp) / 100   // 84%
-    maxTimespan = targetTimespan × (100 + nDigishieldMaxAdjustDown) / 100 // 132%
-    adjustedTimespan = clamp(adjustedTimespan, minTimespan, maxTimespan)
+    // V5: Apply ASYMMETRIC bounds
+    minTimespan = targetTimespan × (100 - nDigishieldMaxAdjustUp) / 100    // 84%
+    maxTimespan = targetTimespan × (100 + nDigishieldMaxAdjustDown/4) / 100 // 108%
+    adjustedTimespan = clamp(actualTimespan, minTimespan, maxTimespan)
 
     // Scale target: newTarget = prevTarget × adjustedTimespan / targetTimespan
     newTarget = prevTarget × adjustedTimespan / targetTimespan

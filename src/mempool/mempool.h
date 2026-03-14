@@ -295,6 +295,17 @@ public:
      */
     std::vector<CTransactionRef> GetBlockTemplate(size_t max_size) const;
 
+    /**
+     * Get all transaction IDs in the mempool.
+     *
+     * Used for MEMPOOL message response to send INV of all known transactions.
+     * Sorted by entry time (oldest first).
+     *
+     * @param max_count Maximum number of txids to return (0 = all)
+     * @return Vector of transaction IDs
+     */
+    std::vector<uint256> GetAllTxIds(size_t max_count = 0) const;
+
     // Statistics
     size_t Size() const;
     size_t Bytes() const;

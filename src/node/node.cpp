@@ -261,9 +261,36 @@ bool Node::AcceptTransaction(const CTransactionRef& tx, std::string& error) {
         return false;
     }
 
-    // Calculate fee (simplified - in production would use UTXO set)
-    CAmount fee = 0;  // TODO: Calculate actual fee
+    // Calculate fee from UTXO set: fee = sum(inputs) - sum(outputs)
+    CAmount inputValue = 0;
+    CAmount outputValue = 0;
     uint32_t height = m_chainState ? m_chainState->ActiveHeight() : 0;
+
+    // Skip fee calculation for coinbase (no inputs to look up)
+    if (!tx->IsCoinBase() && m_chainState) {
+        const auto& utxoSet = m_chainState->GetUTXOSet();
+
+        // Sum input values from UTXO set
+        for (const auto& txin : tx->vin) {
+            auto coin = utxoSet.GetCoin(txin.prevout);
+            if (coin) {
+                inputValue += coin->out.nValue;
+            } else {
+                // Input not found - might be in mempool, use 0 fee for now
+                // In production, would check mempool for parent tx
+                inputValue = 0;
+                break;
+            }
+        }
+    }
+
+    // Sum output values
+    for (const auto& txout : tx->vout) {
+        outputValue += txout.nValue;
+    }
+
+    // Fee = inputs - outputs (if inputs are known)
+    CAmount fee = (inputValue > outputValue) ? (inputValue - outputValue) : 0;
 
     // Add to mempool
     if (!m_mempool->AddTx(tx, fee, height)) {

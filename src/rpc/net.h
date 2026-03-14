@@ -8,6 +8,10 @@
 #include <net/connman.h>
 #include <rpc/server.h>
 
+namespace net {
+class BanMan;
+}
+
 namespace rpc {
 
 /**
@@ -19,6 +23,11 @@ void RegisterNetworkRPCCommands(RPCServer& server);
  * Set the connection manager for network RPC.
  */
 void SetConnectionManager(net::ConnectionManager* connman);
+
+/**
+ * Set the ban manager for network RPC.
+ */
+void SetBanManager(net::BanMan* banman);
 
 // Individual RPC handlers
 JSONValue getnetworkinfo(const JSONRPCRequest& request);

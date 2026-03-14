@@ -3,15 +3,32 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <rpc/net.h>
+#include <net/banman.h>
+
+#include <ctime>
 
 namespace rpc {
 
 // Global connection manager pointer (set during init)
 static net::ConnectionManager* g_connman = nullptr;
+static net::BanMan* g_banman = nullptr;
 
 void SetConnectionManager(net::ConnectionManager* connman)
 {
     g_connman = connman;
+}
+
+void SetBanManager(net::BanMan* banman)
+{
+    g_banman = banman;
+}
+
+static net::BanMan& GetBanman()
+{
+    if (!g_banman) {
+        throw JSONRPCError(RPCErrorCode::CLIENT_P2P_DISABLED, "Ban management is disabled");
+    }
+    return *g_banman;
 }
 
 static net::ConnectionManager& GetConnman()
@@ -255,22 +272,135 @@ JSONValue getnettotals(const JSONRPCRequest& request)
 JSONValue setban(const JSONRPCRequest& request)
 {
     if (request.paramCount() < 2) {
-        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "setban \"subnet\" \"add|remove\"");
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+            "setban \"subnet\" \"add|remove\" (bantime) (absolute)\n"
+            "Arguments:\n"
+            "1. subnet    (string, required) IP/subnet to ban\n"
+            "2. command   (string, required) 'add' to ban, 'remove' to unban\n"
+            "3. bantime   (numeric, optional) seconds (default: 86400 for add)\n"
+            "4. absolute  (bool, optional) if true, bantime is absolute time");
     }
 
-    // Not implemented - would require access to BanMan
-    throw JSONRPCError(RPCErrorCode::MISC_ERROR, "setban not implemented");
+    if (!request.getParam(0).isString() || !request.getParam(1).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid parameters");
+    }
+
+    auto& banman = GetBanman();
+
+    std::string subnetStr = request.getParam(0).getString();
+    std::string command = request.getParam(1).getString();
+
+    // Parse subnet or address
+    net::CSubNet subnet;
+    net::CNetAddr addr;
+    bool isSubnet = false;
+
+    // Check if it contains a slash (subnet notation)
+    if (subnetStr.find('/') != std::string::npos) {
+        if (!subnet.SetFromString(subnetStr)) {
+            throw JSONRPCError(RPCErrorCode::CLIENT_INVALID_IP_OR_SUBNET, "Invalid subnet");
+        }
+        isSubnet = true;
+    } else {
+        if (!addr.SetFromString(subnetStr)) {
+            throw JSONRPCError(RPCErrorCode::CLIENT_INVALID_IP_OR_SUBNET, "Invalid IP address");
+        }
+        // Convert single address to /32 (IPv4) or /128 (IPv6) subnet
+        uint8_t prefix = addr.IsIPv4() ? 32 : 128;
+        subnet = net::CSubNet(addr, prefix);
+    }
+
+    if (command == "add") {
+        // Get optional ban duration
+        int64_t banTime = net::DEFAULT_MANUAL_BANTIME;  // 1 year default
+        bool absolute = false;
+
+        if (request.paramCount() > 2 && request.getParam(2).isInt()) {
+            banTime = request.getParam(2).getInt();
+        }
+        if (request.paramCount() > 3 && request.getParam(3).isBool()) {
+            absolute = request.getParam(3).getBool();
+        }
+
+        // Calculate duration
+        int64_t duration;
+        if (absolute) {
+            // banTime is absolute unix timestamp
+            int64_t now = std::time(nullptr);
+            duration = banTime - now;
+            if (duration <= 0) {
+                throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Ban time is in the past");
+            }
+        } else {
+            duration = banTime;
+        }
+
+        if (isSubnet) {
+            banman.Ban(subnet, net::BanReason::MANUAL, duration);
+        } else {
+            banman.Ban(addr, net::BanReason::MANUAL, duration);
+        }
+
+        // Disconnect any peers in the banned subnet
+        if (g_connman) {
+            auto peerIds = g_connman->GetPeerIds();
+            for (net::PeerId id : peerIds) {
+                auto* peer = g_connman->GetPeer(id);
+                if (peer && banman.IsBanned(peer->GetAddress())) {
+                    g_connman->Disconnect(id);
+                }
+            }
+        }
+    } else if (command == "remove") {
+        bool success;
+        if (isSubnet) {
+            success = banman.Unban(subnet);
+        } else {
+            success = banman.Unban(addr);
+        }
+        if (!success) {
+            throw JSONRPCError(RPCErrorCode::CLIENT_INVALID_IP_OR_SUBNET,
+                "Error: Unban failed. IP/subnet was not banned.");
+        }
+    } else {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid command (use 'add' or 'remove')");
+    }
+
+    return JSONValue{nullptr};
 }
 
 JSONValue listbanned(const JSONRPCRequest& request)
 {
-    // Not implemented - would require access to BanMan
-    return JSONValue{JSONArray{}};
+    auto& banman = GetBanman();
+
+    // Sweep expired bans first
+    banman.SweepBanned();
+
+    JSONArray result;
+    auto banned = banman.GetBanned();
+
+    for (const auto& [subnet, entry] : banned) {
+        JSONObject banObj;
+        banObj.emplace_back("address", JSONValue{subnet.ToString()});
+        banObj.emplace_back("ban_created", JSONValue{entry.nCreateTime});
+        banObj.emplace_back("banned_until", JSONValue{entry.nBanUntil});
+        banObj.emplace_back("ban_reason", JSONValue{net::BanReasonToString(entry.banReason)});
+
+        // Calculate time remaining
+        int64_t now = std::time(nullptr);
+        int64_t remaining = (entry.nBanUntil > 0) ? (entry.nBanUntil - now) : -1;
+        banObj.emplace_back("ban_duration", JSONValue{remaining});
+
+        result.push_back(JSONValue{std::move(banObj)});
+    }
+
+    return JSONValue{std::move(result)};
 }
 
 JSONValue clearbanned(const JSONRPCRequest& request)
 {
-    // Not implemented - would require access to BanMan
+    auto& banman = GetBanman();
+    banman.ClearBanned();
     return JSONValue{nullptr};
 }
 

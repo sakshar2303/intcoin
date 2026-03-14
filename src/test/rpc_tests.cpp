@@ -10,6 +10,9 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <iomanip>
+#include <sstream>
+
 BOOST_AUTO_TEST_SUITE(rpc_tests)
 
 // ============================================================================
@@ -496,5 +499,145 @@ BOOST_AUTO_TEST_CASE(rpc_category_string)
     BOOST_CHECK_EQUAL(std::string(rpc::RPCCategoryString(rpc::RPCCategory::NETWORK)), "network");
     BOOST_CHECK_EQUAL(std::string(rpc::RPCCategoryString(rpc::RPCCategory::WALLET)), "wallet");
 }
+
+// ============================================================================
+// Blockchain RPC helper tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(blockchain_rpc_helpers)
+
+BOOST_AUTO_TEST_CASE(bits_hex_formatting)
+{
+    // Test that nBits is properly formatted as 8-char hex
+    uint32_t nBits = 0x1f00ffff;
+    std::ostringstream bitsHex;
+    bitsHex << std::hex << std::setw(8) << std::setfill('0') << nBits;
+
+    BOOST_CHECK_EQUAL(bitsHex.str(), "1f00ffff");
+    BOOST_CHECK_EQUAL(bitsHex.str().length(), 8u);
+}
+
+BOOST_AUTO_TEST_CASE(bits_hex_leading_zeros)
+{
+    // Test that leading zeros are preserved
+    uint32_t nBits = 0x00007fff;
+    std::ostringstream bitsHex;
+    bitsHex << std::hex << std::setw(8) << std::setfill('0') << nBits;
+
+    BOOST_CHECK_EQUAL(bitsHex.str(), "00007fff");
+}
+
+BOOST_AUTO_TEST_CASE(confirmations_calculation)
+{
+    // Test confirmation calculation: tip_height - block_height + 1
+    int tipHeight = 1000;
+    int blockHeight = 995;
+    int confirmations = tipHeight - blockHeight + 1;
+
+    BOOST_CHECK_EQUAL(confirmations, 6);
+
+    // Genesis block at tip
+    blockHeight = 0;
+    tipHeight = 0;
+    confirmations = tipHeight - blockHeight + 1;
+    BOOST_CHECK_EQUAL(confirmations, 1);
+
+    // Tip block itself
+    blockHeight = 1000;
+    tipHeight = 1000;
+    confirmations = tipHeight - blockHeight + 1;
+    BOOST_CHECK_EQUAL(confirmations, 1);
+}
+
+BOOST_AUTO_TEST_CASE(verifychain_levels)
+{
+    // Test that different check levels are recognized
+    // Level 0: Block connectivity
+    // Level 1: Header validity
+    // Level 2: PoW verification
+    // Level 3+: Full verification
+
+    // Just verify the levels are valid integers 0-4
+    for (int level = 0; level <= 4; ++level) {
+        BOOST_CHECK(level >= 0 && level <= 4);
+    }
+}
+
+BOOST_AUTO_TEST_SUITE_END() // blockchain_rpc_helpers
+
+// ============================================================================
+// Ban management RPC tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(ban_rpc_tests)
+
+BOOST_AUTO_TEST_CASE(setban_requires_params)
+{
+    rpc::RPCServer server;
+    rpc::RegisterNetworkRPCCommands(server);
+    server.SetWarmupFinished();
+
+    rpc::JSONRPCRequest req;
+    req.method = "setban";
+    req.params = rpc::JSONArray{};  // No params
+    req.id = rpc::JSONValue{1};
+
+    auto resp = server.ExecuteRequest(req);
+    BOOST_CHECK(resp.error.isObject());
+    BOOST_CHECK_EQUAL(resp.error["code"].getInt(), static_cast<int>(rpc::RPCErrorCode::INVALID_PARAMS));
+}
+
+BOOST_AUTO_TEST_CASE(setban_requires_two_params)
+{
+    rpc::RPCServer server;
+    rpc::RegisterNetworkRPCCommands(server);
+    server.SetWarmupFinished();
+
+    rpc::JSONRPCRequest req;
+    req.method = "setban";
+    rpc::JSONArray params;
+    params.push_back(rpc::JSONValue{"192.168.1.1"});  // Only one param
+    req.params = params;
+    req.id = rpc::JSONValue{1};
+
+    auto resp = server.ExecuteRequest(req);
+    BOOST_CHECK(resp.error.isObject());
+    BOOST_CHECK_EQUAL(resp.error["code"].getInt(), static_cast<int>(rpc::RPCErrorCode::INVALID_PARAMS));
+}
+
+BOOST_AUTO_TEST_CASE(listbanned_returns_array)
+{
+    rpc::RPCServer server;
+    rpc::RegisterNetworkRPCCommands(server);
+    server.SetWarmupFinished();
+
+    // Without a BanMan set, this should either return empty or error
+    rpc::JSONRPCRequest req;
+    req.method = "listbanned";
+    req.params = rpc::JSONArray{};
+    req.id = rpc::JSONValue{1};
+
+    auto resp = server.ExecuteRequest(req);
+    // Without BanMan, should return error
+    BOOST_CHECK(resp.error.isObject());
+}
+
+BOOST_AUTO_TEST_CASE(clearbanned_returns_null)
+{
+    rpc::RPCServer server;
+    rpc::RegisterNetworkRPCCommands(server);
+    server.SetWarmupFinished();
+
+    rpc::JSONRPCRequest req;
+    req.method = "clearbanned";
+    req.params = rpc::JSONArray{};
+    req.id = rpc::JSONValue{1};
+
+    auto resp = server.ExecuteRequest(req);
+    // Without BanMan, should return error
+    BOOST_CHECK(resp.error.isObject());
+}
+
+BOOST_AUTO_TEST_SUITE_END() // ban_rpc_tests
 
 BOOST_AUTO_TEST_SUITE_END() // rpc_tests

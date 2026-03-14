@@ -774,6 +774,64 @@ Uptime: 3600 seconds
 
 ---
 
+## P2P Mining Mode
+
+The standalone miner supports direct P2P connection to network nodes without requiring a local `intcoind` instance.
+
+### Starting P2P Mode
+
+```bash
+# Connect to mainnet node
+./intcoin-miner -p2p -connect=51.155.97.192:2210 -address=<addr> -threads=4
+
+# Connect to testnet node
+./intcoin-miner -p2p -connect=51.155.97.192:12210 -address=<addr> -threads=4 -testnet
+```
+
+### P2P Client Configuration
+
+```cpp
+mining::P2PClientConfig config;
+config.host = "51.155.97.192";
+config.port = 2210;
+config.testnet = false;  // Set to true for testnet
+config.useV2Transport = true;  // Encrypted Kyber1024 transport
+```
+
+### Block Subsidy Calculation
+
+The P2P client automatically calculates the correct block subsidy using consensus parameters:
+
+```cpp
+// CreateP2PBlockTemplate uses proper consensus params
+std::optional<P2PBlockTemplate> tmpl = CreateP2PBlockTemplate(client, coinbaseScript);
+
+// Internally:
+// - Mainnet: uses Consensus::MainnetParams().GetBlockSubsidy(height)
+// - Testnet: uses Consensus::TestnetParams().GetBlockSubsidy(height)
+```
+
+The subsidy follows the halving schedule defined in consensus parameters. The `IsTestnet()` method determines which parameters to use:
+
+```cpp
+if (client.IsTestnet()) {
+    params = Consensus::TestnetParams();
+} else {
+    params = Consensus::MainnetParams();
+}
+CAmount subsidy = params.GetBlockSubsidy(height);
+```
+
+### P2P Mode Features
+
+- **No local daemon required** - Connect directly to any full node
+- **V2 encrypted transport** - Kyber1024 post-quantum handshake
+- **Automatic header sync** - Tracks chain tip for new work
+- **Direct block submission** - Submit solved blocks immediately
+- **Proper consensus validation** - Uses correct subsidy for network
+
+---
+
 ## Implementation Status
 
 **Current Status**: ✅ 100% Complete - Production Ready

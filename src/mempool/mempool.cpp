@@ -513,6 +513,36 @@ std::vector<CTransactionRef> Mempool::GetBlockTemplate(size_t max_size) const
     return result;
 }
 
+std::vector<uint256> Mempool::GetAllTxIds(size_t max_count) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    std::vector<uint256> result;
+
+    // Collect all txids with their entry times for sorting
+    std::vector<std::pair<int64_t, uint256>> timed_txids;
+    timed_txids.reserve(m_entries.size());
+
+    for (const auto& [txid, entry] : m_entries) {
+        timed_txids.emplace_back(entry->GetTime(), txid);
+    }
+
+    // Sort by entry time (oldest first)
+    std::sort(timed_txids.begin(), timed_txids.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+
+    // Apply limit and extract txids
+    size_t count = (max_count > 0 && max_count < timed_txids.size())
+                   ? max_count : timed_txids.size();
+
+    result.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+        result.push_back(timed_txids[i].second);
+    }
+
+    return result;
+}
+
 size_t Mempool::Size() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);

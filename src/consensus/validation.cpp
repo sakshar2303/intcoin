@@ -7,6 +7,7 @@
 #include <util/serialize.h>
 
 #include <algorithm>
+#include <cmath>
 #include <ctime>
 #include <set>
 
@@ -917,11 +918,16 @@ uint32_t GetNextWorkRequired(const storage::CBlockIndex* pindexPrev,
         return pindexPrev->nBits;
     }
 
-    // Calculate the average timespan over the Digishield window
-    int64_t nTargetTimespan = params.TargetTimespan();
-    int64_t nActualTimespan = 0;
+    // =========================================================================
+    // Digishield V5 Algorithm
+    // =========================================================================
+    // V5 improvements over V3:
+    // - Weighted averaging: Recent blocks have more influence (decay factor 0.85)
+    // - Asymmetric limits: Difficulty up 16% max, down 8% max per adjustment
+    // - Better stability through improved damping
+    // =========================================================================
 
-    // Get timestamps for averaging window
+    // Get timestamps for averaging window (newest to oldest)
     const storage::CBlockIndex* pindex = pindexPrev;
     std::vector<int64_t> timestamps;
     timestamps.reserve(params.nDigishieldAveragingWindow + 1);
@@ -936,40 +942,44 @@ uint32_t GetNextWorkRequired(const storage::CBlockIndex* pindexPrev,
         return GetBitsFromTarget(params.powLimit);
     }
 
-    // Calculate actual timespan (newest - oldest)
-    nActualTimespan = timestamps.front() - timestamps.back();
+    // V5: Calculate weighted average timespan
+    // Uses exponential decay: Weight(i) = 0.85^i where i=0 is most recent
+    // This gives recent blocks ~3x more influence than oldest blocks
+    constexpr double DECAY_FACTOR = 0.85;
+    double totalWeight = 0.0;
+    double weightedSum = 0.0;
 
-    // NEGATIVE TIMESPAN HANDLING:
-    //
-    // A non-positive timespan indicates timestamp manipulation or severe clock drift.
-    // This can happen when:
-    // 1. Miners backdate timestamps to game difficulty (timestamp attack)
-    // 2. Network clock drift causes out-of-order blocks
-    // 3. Malicious blocks have decreasing timestamps
-    //
-    // Treatment: Reset to target timespan (neutral adjustment)
-    //
-    // Rationale:
-    // - Using 0 or negative would cause division issues or extreme difficulty spikes
-    // - Using target maintains current difficulty (conservative, no change)
-    // - This is combined with Digishield damping for stability
-    // - The median time past rule already limits timestamp manipulation
-    //
-    // This is NOT silent - it's intentional consensus behavior documented here.
-    // The result is that difficulty remains unchanged when timestamps are invalid.
-    if (nActualTimespan <= 0) {
-        nActualTimespan = nTargetTimespan;
+    for (size_t i = 0; i + 1 < timestamps.size(); i++) {
+        double weight = std::pow(DECAY_FACTOR, static_cast<double>(i));
+        int64_t interval = timestamps[i] - timestamps[i + 1];
+        weightedSum += weight * static_cast<double>(interval);
+        totalWeight += weight;
     }
 
-    // Apply Digishield v3 damping
-    // Formula: (actual_timespan * 3 + target_timespan) / 4
-    // This weights actual at 75%, target at 25% for responsive adjustment
-    // CRITICAL: Do NOT swap operands - actual must be weighted more heavily
-    nActualTimespan = (nActualTimespan * 3 + nTargetTimespan) / 4;
+    int64_t nActualTimespan = (totalWeight > 0.0)
+        ? static_cast<int64_t>(weightedSum / totalWeight * static_cast<double>(timestamps.size() - 1))
+        : params.TargetTimespan();
 
-    // Clamp to bounds
-    int64_t nMinTimespan = params.MinActualTimespan();
-    int64_t nMaxTimespan = params.MaxActualTimespan();
+    // Safety: clamp unreasonable values
+    constexpr int64_t MAX_REASONABLE_TIMESPAN = 365 * 24 * 60 * 60;
+    if (nActualTimespan <= 0) {
+        nActualTimespan = params.TargetTimespan();
+    }
+    if (nActualTimespan > MAX_REASONABLE_TIMESPAN) {
+        nActualTimespan = MAX_REASONABLE_TIMESPAN;
+    }
+
+    int64_t nTargetTimespan = params.TargetTimespan();
+
+    // V5: Apply asymmetric damping
+    // Difficulty increases faster than decreases - protects against hashrate dumps
+    // Max increase: 16%, Max decrease: 8% per adjustment
+    int64_t maxUpPercent = params.nDigishieldMaxAdjustUp;      // typically 16
+    int64_t maxDownPercent = params.nDigishieldMaxAdjustDown / 4;  // typically 8
+
+    // Asymmetric bounds
+    int64_t nMinTimespan = nTargetTimespan * (100 - maxUpPercent) / 100;
+    int64_t nMaxTimespan = nTargetTimespan * (100 + maxDownPercent) / 100;
 
     if (nActualTimespan < nMinTimespan) {
         nActualTimespan = nMinTimespan;

@@ -4,6 +4,7 @@
 
 #include <mining/p2p_client.h>
 
+#include <consensus/params.h>
 #include <crypto/crypto.h>
 #include <mining/coinbase.h>
 #include <net/params.h>
@@ -717,10 +718,12 @@ std::optional<P2PBlockTemplate> CreateP2PBlockTemplate(
     coinbaseIn.scriptSig = scriptSig;
     coinbase.vin.push_back(coinbaseIn);
 
-    // Coinbase output
-    // Note: We don't know exact subsidy without consensus params, use placeholder
+    // Coinbase output with proper subsidy from consensus params
+    const Consensus::Params& params = client.IsTestnet()
+        ? Consensus::TestnetParams()
+        : Consensus::MainnetParams();
     CTxOut coinbaseOut;
-    coinbaseOut.nValue = 5000 * 10000;  // 5000 INT placeholder
+    coinbaseOut.nValue = params.GetBlockSubsidy(tmpl.height);
     coinbaseOut.scriptPubKey = coinbaseScript;
     coinbase.vout.push_back(coinbaseOut);
 

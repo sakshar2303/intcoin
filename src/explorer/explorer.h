@@ -218,6 +218,13 @@ private:
     void HttpServerLoop();
     std::string RenderHomePage() const;
 
+    // API request handlers
+    std::string HandleStatusRequest() const;
+    std::string HandleStatsRequest() const;
+    std::string HandleBlockRequest(const std::string& blockId) const;
+    std::string HandleTxRequest(const std::string& txid) const;
+    std::string HandleAddressRequest(const std::string& address) const;
+
     // Configuration
     ExplorerConfig m_config;
 

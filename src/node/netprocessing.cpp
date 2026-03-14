@@ -840,15 +840,26 @@ bool NetProcessing::ProcessAddrMessage(uint64_t peerId, const std::vector<uint8_
 }
 
 bool NetProcessing::ProcessMemPoolMessage(uint64_t peerId) {
-    std::vector<net::CInv> inv;
+    if (!m_mempool) return false;
 
-    // Note: MempoolStats doesn't provide tx list, so we'd need to
-    // iterate - for now, leave empty
-    // TODO: Add method to get transaction IDs from mempool
+    // Get all transaction IDs from mempool (limited to prevent DoS)
+    constexpr size_t MAX_MEMPOOL_INV = 50000;
+    std::vector<uint256> txids = m_mempool->GetAllTxIds(MAX_MEMPOOL_INV);
 
-    if (!inv.empty()) {
-        SendInv(peerId, inv);
+    if (txids.empty()) {
+        return true;
     }
+
+    // Build INV message
+    std::vector<net::CInv> inv;
+    inv.reserve(txids.size());
+
+    for (const uint256& txid : txids) {
+        inv.emplace_back(net::InvType::MSG_TX, txid);
+    }
+
+    // Send INV to peer (SendInv handles batching)
+    SendInv(peerId, inv);
 
     return true;
 }

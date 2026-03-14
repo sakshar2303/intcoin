@@ -173,6 +173,11 @@ public:
     std::string GetLastError() const;
 
     /**
+     * Check if client is configured for testnet.
+     */
+    bool IsTestnet() const { return m_config.testnet; }
+
+    /**
      * Process pending I/O (call regularly).
      */
     void ProcessIO();

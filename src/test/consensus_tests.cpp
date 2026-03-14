@@ -3334,8 +3334,8 @@ BOOST_AUTO_TEST_CASE(get_difficulty_edge_cases) {
     BOOST_CHECK(diff < 2.0);  // Should be approximately 1
 }
 
-BOOST_AUTO_TEST_CASE(digishield_invalid_params_protection) {
-    // Test that Digishield handles invalid params gracefully
+BOOST_AUTO_TEST_CASE(digishield_v5_invalid_params_protection) {
+    // Test that Digishield V5 handles invalid params gracefully
 
     CBlockHeader header;
     header.nBits = 0x1f007fff;
@@ -3345,9 +3345,9 @@ BOOST_AUTO_TEST_CASE(digishield_invalid_params_protection) {
     auto params = Consensus::MainnetParams();
     params.nPowTargetSpacing = 0;  // Invalid!
 
-    // GetNextWorkRequired should return unchanged difficulty
+    // GetNextWorkRequiredV5 should return unchanged difficulty
     auto getHeader = [&](int h) -> CBlockHeader { return header; };
-    uint32_t result = mining::GetNextWorkRequired(&header, 100, params, getHeader);
+    uint32_t result = mining::GetNextWorkRequiredV5(&header, 100, params, getHeader);
 
     // With invalid params, should return previous bits unchanged
     BOOST_CHECK_EQUAL(result, header.nBits);

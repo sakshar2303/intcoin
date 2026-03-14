@@ -19,6 +19,7 @@ set(TEST_SOURCES
 
     # Layer 5 & 6: Network & Transport tests
     net_tests.cpp
+    banman_tests.cpp
 
     # Sync & IBD tests
     sync_tests.cpp

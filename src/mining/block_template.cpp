@@ -7,10 +7,12 @@
 
 #include <consensus/params.h>
 #include <crypto/interface/hash.h>
+#include <pow/difficulty.h>
 #include <storage/chainstate.h>
 
 #include <algorithm>
 #include <chrono>
+#include <functional>
 
 namespace mining {
 
@@ -115,8 +117,23 @@ void BlockTemplateGenerator::InitializeHeader(
         tmpl.nMedianTimePast = pindexPrev->GetMedianTimePast();
         tmpl.block.hashPrevBlock = tmpl.hashPrevBlock;
 
-        // TODO: Calculate nBits from difficulty adjustment
-        tmpl.nBits = pindexPrev->nBits;
+        // Calculate nBits from difficulty adjustment using Digishield V5
+        // V5 features: weighted averaging, asymmetric limits, median timestamps
+        auto getBlockHeader = [this](int height) -> CBlockHeader {
+            // Walk back from the tip to find the block at the given height
+            const storage::CBlockIndex* pindex = m_chainman.ActiveTip();
+            while (pindex && pindex->nHeight > height) {
+                pindex = pindex->pprev;
+            }
+            if (pindex && pindex->nHeight == height) {
+                return pindex->GetBlockHeader();
+            }
+            // Fallback: return empty header (shouldn't happen with valid chain)
+            return CBlockHeader{};
+        };
+
+        CBlockHeader lastHeader = pindexPrev->GetBlockHeader();
+        tmpl.nBits = GetNextWorkRequiredV5(&lastHeader, tmpl.nHeight, m_params, getBlockHeader);
         tmpl.block.nBits = tmpl.nBits;
     } else {
         // Genesis block

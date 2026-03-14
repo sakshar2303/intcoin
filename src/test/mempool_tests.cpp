@@ -8,6 +8,8 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <set>
+
 BOOST_AUTO_TEST_SUITE(mempool_tests)
 
 // ============================================================================
@@ -688,5 +690,140 @@ BOOST_AUTO_TEST_CASE(fee_estimation_confirmation_tracking)
 }
 
 BOOST_AUTO_TEST_SUITE_END() // fee_estimation_tests
+
+// ============================================================================
+// GetAllTxIds tests (for MEMPOOL message handling)
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(txid_retrieval_tests)
+
+BOOST_AUTO_TEST_CASE(get_all_txids_empty)
+{
+    mempool::Mempool pool;
+
+    auto txids = pool.GetAllTxIds();
+    BOOST_CHECK(txids.empty());
+
+    // With max_count specified
+    auto txids_limited = pool.GetAllTxIds(100);
+    BOOST_CHECK(txids_limited.empty());
+}
+
+BOOST_AUTO_TEST_CASE(get_all_txids_single)
+{
+    mempool::Mempool pool;
+
+    auto tx = MakeSimpleTx(0);
+    pool.AddTx(tx, 1000, 100);
+
+    auto txids = pool.GetAllTxIds();
+    BOOST_REQUIRE_EQUAL(txids.size(), 1u);
+    BOOST_CHECK(txids[0] == tx->GetHash());
+}
+
+BOOST_AUTO_TEST_CASE(get_all_txids_multiple)
+{
+    mempool::Mempool pool;
+
+    std::vector<CTransactionRef> txs;
+    for (uint32_t i = 0; i < 10; ++i) {
+        auto tx = MakeSimpleTx(i);
+        pool.AddTx(tx, 1000 + i * 100, 100);
+        txs.push_back(tx);
+    }
+
+    auto txids = pool.GetAllTxIds();
+    BOOST_REQUIRE_EQUAL(txids.size(), 10u);
+
+    // All transactions should be present
+    for (const auto& tx : txs) {
+        bool found = false;
+        for (const auto& txid : txids) {
+            if (txid == tx->GetHash()) {
+                found = true;
+                break;
+            }
+        }
+        BOOST_CHECK(found);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(get_all_txids_with_limit)
+{
+    mempool::Mempool pool;
+
+    for (uint32_t i = 0; i < 100; ++i) {
+        auto tx = MakeSimpleTx(i);
+        pool.AddTx(tx, 1000 + i, 100);
+    }
+
+    // Get all
+    auto all_txids = pool.GetAllTxIds();
+    BOOST_CHECK_EQUAL(all_txids.size(), 100u);
+
+    // Get limited subset
+    auto limited = pool.GetAllTxIds(25);
+    BOOST_CHECK_EQUAL(limited.size(), 25u);
+
+    // Zero means unlimited
+    auto unlimited = pool.GetAllTxIds(0);
+    BOOST_CHECK_EQUAL(unlimited.size(), 100u);
+
+    // Limit larger than count returns all
+    auto over_limit = pool.GetAllTxIds(500);
+    BOOST_CHECK_EQUAL(over_limit.size(), 100u);
+}
+
+BOOST_AUTO_TEST_CASE(get_all_txids_returns_all)
+{
+    mempool::Mempool pool;
+
+    // Add transactions
+    auto tx1 = MakeSimpleTx(0);
+    pool.AddTx(tx1, 1000, 100);
+
+    auto tx2 = MakeSimpleTx(1);
+    pool.AddTx(tx2, 2000, 101);
+
+    auto tx3 = MakeSimpleTx(2);
+    pool.AddTx(tx3, 3000, 102);
+
+    auto txids = pool.GetAllTxIds();
+    BOOST_REQUIRE_EQUAL(txids.size(), 3u);
+
+    // All transactions should be in the result (order depends on timestamps which may be same)
+    std::set<uint256> txid_set(txids.begin(), txids.end());
+    BOOST_CHECK(txid_set.count(tx1->GetHash()) == 1);
+    BOOST_CHECK(txid_set.count(tx2->GetHash()) == 1);
+    BOOST_CHECK(txid_set.count(tx3->GetHash()) == 1);
+}
+
+BOOST_AUTO_TEST_CASE(get_all_txids_after_removal)
+{
+    mempool::Mempool pool;
+
+    auto tx1 = MakeSimpleTx(0);
+    auto tx2 = MakeSimpleTx(1);
+    auto tx3 = MakeSimpleTx(2);
+
+    pool.AddTx(tx1, 1000, 100);
+    pool.AddTx(tx2, 2000, 100);
+    pool.AddTx(tx3, 3000, 100);
+
+    BOOST_CHECK_EQUAL(pool.GetAllTxIds().size(), 3u);
+
+    // Remove middle transaction
+    pool.RemoveTx(tx2->GetHash(), mempool::MempoolRemovalReason::UNKNOWN);
+
+    auto txids = pool.GetAllTxIds();
+    BOOST_REQUIRE_EQUAL(txids.size(), 2u);
+
+    // tx2 should not be in results
+    for (const auto& txid : txids) {
+        BOOST_CHECK(txid != tx2->GetHash());
+    }
+}
+
+BOOST_AUTO_TEST_SUITE_END() // txid_retrieval_tests
 
 BOOST_AUTO_TEST_SUITE_END() // mempool_tests

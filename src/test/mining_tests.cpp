@@ -553,6 +553,22 @@ BOOST_AUTO_TEST_CASE(p2p_client_testnet_config)
     std::string peerInfo = client.GetPeerInfo();
     BOOST_CHECK(peerInfo.find("127.0.0.1") != std::string::npos);
     BOOST_CHECK(peerInfo.find("12210") != std::string::npos);
+
+    // IsTestnet should return true
+    BOOST_CHECK(client.IsTestnet());
+}
+
+BOOST_AUTO_TEST_CASE(p2p_client_mainnet_config)
+{
+    mining::P2PClientConfig config;
+    config.host = "127.0.0.1";
+    config.port = 2210;
+    config.testnet = false;
+
+    mining::P2PClient client(config);
+
+    // IsTestnet should return false for mainnet
+    BOOST_CHECK(!client.IsTestnet());
 }
 
 BOOST_AUTO_TEST_CASE(p2p_client_no_v2_transport)
@@ -709,5 +725,122 @@ BOOST_AUTO_TEST_CASE(create_p2p_template_not_ready)
 }
 
 BOOST_AUTO_TEST_SUITE_END() // p2p_template_tests
+
+// ============================================================================
+// Consensus Subsidy Tests (validates proper subsidy calculation)
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(consensus_subsidy_tests)
+
+BOOST_AUTO_TEST_CASE(mainnet_initial_subsidy)
+{
+    const Consensus::Params params = Consensus::MainnetParams();
+
+    // Initial subsidy at height 0
+    CAmount subsidy0 = params.GetBlockSubsidy(0);
+    BOOST_CHECK(subsidy0 > 0);
+    BOOST_CHECK_EQUAL(subsidy0, params.nInitialSubsidy);
+
+    // Height 1 should have same subsidy as height 0
+    CAmount subsidy1 = params.GetBlockSubsidy(1);
+    BOOST_CHECK_EQUAL(subsidy0, subsidy1);
+}
+
+BOOST_AUTO_TEST_CASE(testnet_initial_subsidy)
+{
+    const Consensus::Params params = Consensus::TestnetParams();
+
+    // Testnet should also have initial subsidy
+    CAmount subsidy = params.GetBlockSubsidy(0);
+    BOOST_CHECK(subsidy > 0);
+    BOOST_CHECK_EQUAL(subsidy, params.nInitialSubsidy);
+}
+
+BOOST_AUTO_TEST_CASE(subsidy_halving)
+{
+    const Consensus::Params params = Consensus::MainnetParams();
+
+    // Get initial subsidy
+    CAmount initialSubsidy = params.GetBlockSubsidy(0);
+
+    // First halving
+    int32_t halvingHeight = params.nSubsidyHalvingInterval;
+    CAmount subsidyAfterHalving = params.GetBlockSubsidy(halvingHeight);
+    BOOST_CHECK_EQUAL(subsidyAfterHalving, initialSubsidy / 2);
+
+    // Second halving
+    CAmount subsidyAfterSecondHalving = params.GetBlockSubsidy(halvingHeight * 2);
+    BOOST_CHECK_EQUAL(subsidyAfterSecondHalving, initialSubsidy / 4);
+
+    // Just before halving should still have old subsidy
+    CAmount subsidyBeforeHalving = params.GetBlockSubsidy(halvingHeight - 1);
+    BOOST_CHECK_EQUAL(subsidyBeforeHalving, initialSubsidy);
+}
+
+BOOST_AUTO_TEST_CASE(subsidy_eventual_zero)
+{
+    const Consensus::Params params = Consensus::MainnetParams();
+
+    // After 64 halvings, subsidy should be 0
+    int32_t manyHalvings = params.nSubsidyHalvingInterval * 64;
+    CAmount subsidyAfterMany = params.GetBlockSubsidy(manyHalvings);
+    BOOST_CHECK_EQUAL(subsidyAfterMany, 0);
+
+    // Check that we handle very large heights gracefully
+    CAmount subsidyHuge = params.GetBlockSubsidy(INT32_MAX);
+    BOOST_CHECK_EQUAL(subsidyHuge, 0);
+}
+
+BOOST_AUTO_TEST_CASE(subsidy_never_negative)
+{
+    const Consensus::Params params = Consensus::MainnetParams();
+
+    // Check various heights - subsidy should never be negative
+    std::vector<int32_t> heights = {
+        0, 1, 100, 1000, 10000,
+        params.nSubsidyHalvingInterval - 1,
+        params.nSubsidyHalvingInterval,
+        params.nSubsidyHalvingInterval + 1,
+        params.nSubsidyHalvingInterval * 10,
+        params.nSubsidyHalvingInterval * 64,
+        INT32_MAX
+    };
+
+    for (int32_t h : heights) {
+        CAmount subsidy = params.GetBlockSubsidy(h);
+        BOOST_CHECK_GE(subsidy, 0);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(subsidy_within_money_range)
+{
+    const Consensus::Params params = Consensus::MainnetParams();
+
+    // Initial subsidy should be within MAX_MONEY
+    CAmount subsidy = params.GetBlockSubsidy(0);
+    BOOST_CHECK(MoneyRange(subsidy));
+
+    // Check at various halvings
+    for (int i = 0; i < 64; ++i) {
+        CAmount s = params.GetBlockSubsidy(params.nSubsidyHalvingInterval * i);
+        BOOST_CHECK(MoneyRange(s));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(mainnet_vs_testnet_subsidy)
+{
+    const Consensus::Params mainnet = Consensus::MainnetParams();
+    const Consensus::Params testnet = Consensus::TestnetParams();
+
+    // Both should have defined initial subsidies
+    BOOST_CHECK(mainnet.nInitialSubsidy > 0);
+    BOOST_CHECK(testnet.nInitialSubsidy > 0);
+
+    // Halving intervals should be defined
+    BOOST_CHECK(mainnet.nSubsidyHalvingInterval > 0);
+    BOOST_CHECK(testnet.nSubsidyHalvingInterval > 0);
+}
+
+BOOST_AUTO_TEST_SUITE_END() // consensus_subsidy_tests
 
 BOOST_AUTO_TEST_SUITE_END() // mining_tests

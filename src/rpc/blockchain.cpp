@@ -5,7 +5,10 @@
 #include <rpc/blockchain.h>
 
 #include <consensus/amount.h>
+#include <consensus/params.h>
+#include <consensus/validation.h>
 #include <pow/difficulty.h>
+#include <util/serialize.h>
 
 #include <iomanip>
 #include <set>
@@ -135,8 +138,21 @@ static JSONValue BlockToJSON(const CBlock& block, const storage::CBlockIndex* pi
 
     JSONObject result;
     result.emplace_back("hash", JSONValue{block.GetHash().ToString()});
-    result.emplace_back("confirmations", JSONValue{1});  // TODO: Calculate actual confirmations
-    result.emplace_back("size", JSONValue{0});  // TODO: Calculate size
+
+    // Calculate confirmations: tip_height - block_height + 1
+    int confirmations = 1;
+    if (pindex) {
+        auto& chainman = GetChainman();
+        int tipHeight = chainman.ActiveHeight();
+        confirmations = tipHeight - pindex->nHeight + 1;
+        if (confirmations < 1) confirmations = 1;
+    }
+    result.emplace_back("confirmations", JSONValue{confirmations});
+
+    // Calculate serialized block size
+    size_t blockSize = GetSerializeSize(block);
+    result.emplace_back("size", JSONValue{static_cast<int64_t>(blockSize)});
+
     result.emplace_back("height", JSONValue{pindex ? pindex->nHeight : 0});
     result.emplace_back("version", JSONValue{block.nVersion});
     result.emplace_back("versionHex", JSONValue{""});
@@ -188,8 +204,15 @@ static JSONValue BlockToJSON(const CBlock& block, const storage::CBlockIndex* pi
     result.emplace_back("time", JSONValue{static_cast<int64_t>(block.nTime)});
     result.emplace_back("mediantime", JSONValue{pindex ? pindex->GetMedianTimePast() : 0});
     result.emplace_back("nonce", JSONValue{static_cast<int64_t>(block.nNonce)});
-    result.emplace_back("bits", JSONValue{""});  // TODO: Format bits
-    result.emplace_back("difficulty", JSONValue{1.0});
+
+    // Format nBits as 8-character hex string
+    std::ostringstream bitsHex;
+    bitsHex << std::hex << std::setw(8) << std::setfill('0') << block.nBits;
+    result.emplace_back("bits", JSONValue{bitsHex.str()});
+
+    // Calculate difficulty from nBits
+    result.emplace_back("difficulty", JSONValue{mining::GetDifficulty(block.nBits)});
+
     result.emplace_back("chainwork", JSONValue{pindex ? pindex->nChainWork : 0});
     result.emplace_back("nTx", JSONValue{static_cast<int64_t>(block.vtx.size())});
 
@@ -428,8 +451,7 @@ JSONValue gettxoutsetinfo(const JSONRPCRequest& request)
 
 JSONValue verifychain(const JSONRPCRequest& request)
 {
-    // Simple verification - just check that the chain is valid
-    [[maybe_unused]] auto& chainman = GetChainman();
+    auto& chainman = GetChainman();
 
     int checkLevel = 3;
     int checkDepth = 6;
@@ -441,11 +463,57 @@ JSONValue verifychain(const JSONRPCRequest& request)
         checkDepth = static_cast<int>(request.getParam(1).getInt());
     }
 
-    // TODO: Implement actual chain verification
-    (void)checkLevel;
-    (void)checkDepth;
+    // Get current tip
+    const auto* pindex = chainman.ActiveTip();
+    if (!pindex) {
+        return JSONValue{true};  // Empty chain is valid
+    }
 
-    return JSONValue{true};
+    // Verify blocks from tip going back checkDepth blocks
+    int nGoodBlocks = 0;
+    int nBlocks = 0;
+
+    while (pindex && nBlocks < checkDepth) {
+        // Level 0: Just check block exists and is connected
+        if (checkLevel >= 0) {
+            if (pindex->pprev && pindex->nHeight > 0) {
+                // Verify the chain is connected (previous pointer valid)
+                if (pindex->pprev->nHeight != pindex->nHeight - 1) {
+                    return JSONValue{false};
+                }
+            }
+        }
+
+        // Level 1: Check header validity
+        if (checkLevel >= 1) {
+            // Verify timestamp is reasonable
+            if (pindex->GetBlockTime() > std::time(nullptr) + 2 * 60 * 60) {
+                return JSONValue{false};  // Block from future
+            }
+        }
+
+        // Level 2: Verify PoW (check nBits)
+        if (checkLevel >= 2) {
+            if (pindex->nBits == 0) {
+                return JSONValue{false};
+            }
+        }
+
+        // Level 3+: Full block verification would require reading blocks from disk
+        // For now, levels 3+ just verify header chain integrity
+        if (checkLevel >= 3) {
+            // Verify height continuity
+            if (pindex->pprev && pindex->nHeight != pindex->pprev->nHeight + 1) {
+                return JSONValue{false};
+            }
+        }
+
+        ++nGoodBlocks;
+        ++nBlocks;
+        pindex = pindex->pprev;
+    }
+
+    return JSONValue{nGoodBlocks == nBlocks};
 }
 
 // ============================================================================

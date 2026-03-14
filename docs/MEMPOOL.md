@@ -377,6 +377,63 @@ This visualization helps users understand:
 
 ---
 
+## P2P Mempool Message Handling
+
+When a peer sends a `MEMPOOL` P2P message, the node responds with `INV` messages for all transactions in the mempool. This is implemented via the `GetAllTxIds()` method.
+
+### GetAllTxIds Method
+
+```cpp
+/**
+ * Get all transaction IDs in the mempool.
+ *
+ * Used for MEMPOOL message response to send INV of all known transactions.
+ * Sorted by entry time (oldest first) to prioritize propagation of
+ * transactions that have been waiting longest.
+ *
+ * @param max_count Maximum number of txids to return (0 = all)
+ * @return Vector of transaction IDs
+ */
+std::vector<uint256> GetAllTxIds(size_t max_count = 0) const;
+```
+
+### Usage Example
+
+```cpp
+// Process incoming MEMPOOL message
+bool NetProcessing::ProcessMemPoolMessage(uint64_t peerId) {
+    if (!m_mempool) return false;
+
+    // Get up to 50,000 transaction IDs (protocol limit)
+    constexpr size_t MAX_MEMPOOL_INV = 50000;
+    std::vector<uint256> txids = m_mempool->GetAllTxIds(MAX_MEMPOOL_INV);
+
+    if (txids.empty()) {
+        return true;  // Nothing to send
+    }
+
+    // Build INV message
+    std::vector<net::CInv> inv;
+    inv.reserve(txids.size());
+    for (const uint256& txid : txids) {
+        inv.emplace_back(net::InvType::MSG_TX, txid);
+    }
+
+    // Send INV to requesting peer
+    SendInv(peerId, inv);
+    return true;
+}
+```
+
+### Protocol Notes
+
+- Maximum 50,000 transaction IDs per response (protocol limit)
+- Transactions sorted by entry time (oldest first) when limit applies
+- Response is sent as one or more `INV` messages
+- Bloom filter peers receive filtered subset
+
+---
+
 ## Related Files
 
 | File | Description |

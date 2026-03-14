@@ -406,6 +406,66 @@ Report vulnerabilities to: security@international-coin.org
 
 PGP key available at: https://international-coin.org/security.asc
 
+## HTTP Security (Block Explorer)
+
+### Input Sanitization
+
+The block explorer HTTP server implements comprehensive input sanitization:
+
+```cpp
+// URL decoding with validation
+std::string decoded = UrlDecode(rawPath);
+
+// Path sanitization prevents directory traversal
+std::string safePath = SanitizePath(decoded);  // ".." and "//" removed
+
+// HTML escaping prevents XSS
+std::string safeOutput = HtmlEscape(userInput);  // <, >, &, ", ' escaped
+```
+
+### Security Headers
+
+All HTTP responses include security headers:
+
+```
+X-Content-Type-Options: nosniff
+X-Frame-Options: DENY
+Content-Security-Policy: default-src 'self'
+```
+
+### Request Validation
+
+```cpp
+// Requests are validated before processing:
+// - Method must be GET (other methods rejected)
+// - Path is normalized and sanitized
+// - Maximum request size enforced
+// - Invalid characters rejected
+```
+
+### Address Validation
+
+Address inputs are validated using proper bech32 decoding:
+
+```cpp
+bool Explorer::IsValidAddress(const std::string& address) const {
+    uint160 hash;
+    bool isPubkeyHash;
+    // Uses proper bech32 decoder - rejects malformed, wrong prefix,
+    // wrong checksum, XSS attempts, etc.
+    if (!DecodeHash160(address, hash, isPubkeyHash)) {
+        return false;
+    }
+    return !hash.IsNull();
+}
+```
+
+This prevents:
+- XSS injection via address parameters
+- SQL injection attempts
+- Path traversal in address lookups
+- Invalid bech32 prefix/checksum
+
 ## Changelog
 
 | Version | Changes |
@@ -415,3 +475,4 @@ PGP key available at: https://international-coin.org/security.asc
 | 1.2.0 | Added memory safety utilities |
 | 1.3.0 | Added DoS protection framework |
 | 1.4.0 | Added fuzz testing infrastructure |
+| 1.5.0 | Added HTTP sanitization, proper address validation |

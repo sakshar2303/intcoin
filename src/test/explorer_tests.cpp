@@ -112,4 +112,205 @@ BOOST_AUTO_TEST_CASE(ws_message_struct) {
     BOOST_CHECK_EQUAL(msg.payload, R"({"height": 100})");
 }
 
+// ============================================================================
+// Address validation tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(address_validation_valid_p2pkh) {
+    explorer::Explorer exp;
+
+    // Valid INTcoin bech32 P2PKH address (int1q prefix)
+    // These are examples - the actual validation uses DecodeHash160
+    // A valid bech32 address has: prefix + separator + data + checksum
+    BOOST_CHECK(exp.IsValidAddress("int1qr7vy6sqrl8y22zl6rzw59v07e6r3k9unuwe3r9v2snz30swzaqw7wwd24y"));
+}
+
+BOOST_AUTO_TEST_CASE(address_validation_empty) {
+    explorer::Explorer exp;
+
+    BOOST_CHECK(!exp.IsValidAddress(""));
+}
+
+BOOST_AUTO_TEST_CASE(address_validation_invalid_prefix) {
+    explorer::Explorer exp;
+
+    // Bitcoin addresses should be rejected
+    BOOST_CHECK(!exp.IsValidAddress("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"));
+    BOOST_CHECK(!exp.IsValidAddress("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"));
+    BOOST_CHECK(!exp.IsValidAddress("3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy"));
+}
+
+BOOST_AUTO_TEST_CASE(address_validation_corrupted_data) {
+    explorer::Explorer exp;
+
+    // Truncated address - missing significant portion
+    BOOST_CHECK(!exp.IsValidAddress("int1qr7vy6sqrl8y22"));
+
+    // Address with wrong length witness program
+    BOOST_CHECK(!exp.IsValidAddress("int1qabcdef"));
+}
+
+BOOST_AUTO_TEST_CASE(address_validation_invalid_characters) {
+    explorer::Explorer exp;
+
+    // Contains invalid bech32 characters
+    BOOST_CHECK(!exp.IsValidAddress("int1q0b1o"));  // 'b', '1', 'o' invalid in bech32
+    BOOST_CHECK(!exp.IsValidAddress("int1QUPPERCASE"));  // Mixed case
+}
+
+BOOST_AUTO_TEST_CASE(address_validation_too_short) {
+    explorer::Explorer exp;
+
+    BOOST_CHECK(!exp.IsValidAddress("int1q"));
+    BOOST_CHECK(!exp.IsValidAddress("int"));
+}
+
+BOOST_AUTO_TEST_CASE(address_validation_script_injection) {
+    explorer::Explorer exp;
+
+    // XSS attempts should fail validation
+    BOOST_CHECK(!exp.IsValidAddress("<script>alert(1)</script>"));
+    BOOST_CHECK(!exp.IsValidAddress("int1q<script>evil"));
+    BOOST_CHECK(!exp.IsValidAddress("int1q'--DROP TABLE"));
+}
+
+BOOST_AUTO_TEST_CASE(address_validation_whitespace) {
+    explorer::Explorer exp;
+
+    // Addresses with whitespace should fail
+    BOOST_CHECK(!exp.IsValidAddress(" int1qvalid"));
+    BOOST_CHECK(!exp.IsValidAddress("int1qvalid "));
+    BOOST_CHECK(!exp.IsValidAddress("int1q valid"));
+    BOOST_CHECK(!exp.IsValidAddress("\tint1q"));
+    BOOST_CHECK(!exp.IsValidAddress("int1q\n"));
+}
+
+BOOST_AUTO_TEST_CASE(address_validation_null_bytes) {
+    explorer::Explorer exp;
+
+    // Null byte injection should fail
+    std::string with_null = "int1q";
+    with_null += '\0';
+    with_null += "evil";
+    BOOST_CHECK(!exp.IsValidAddress(with_null));
+}
+
+// ============================================================================
+// API endpoint tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(api_request_invalid_method) {
+    explorer::Explorer exp;
+
+    // Only GET is allowed
+    std::string result = exp.HandleApiRequest("POST", "/api/v1/status", "");
+    BOOST_CHECK(result.find("405") != std::string::npos);
+
+    result = exp.HandleApiRequest("PUT", "/api/v1/status", "");
+    BOOST_CHECK(result.find("405") != std::string::npos);
+
+    result = exp.HandleApiRequest("DELETE", "/api/v1/status", "");
+    BOOST_CHECK(result.find("405") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(api_request_invalid_path) {
+    explorer::Explorer exp;
+
+    // Path must start with /api/v1/
+    std::string result = exp.HandleApiRequest("GET", "/v1/status", "");
+    BOOST_CHECK(result.find("400") != std::string::npos);
+
+    result = exp.HandleApiRequest("GET", "/status", "");
+    BOOST_CHECK(result.find("400") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(api_request_unknown_endpoint) {
+    explorer::Explorer exp;
+
+    std::string result = exp.HandleApiRequest("GET", "/api/v1/unknown", "");
+    BOOST_CHECK(result.find("404") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(api_request_status) {
+    explorer::Explorer exp;
+
+    std::string result = exp.HandleApiRequest("GET", "/api/v1/status", "");
+    BOOST_CHECK(result.find("status") != std::string::npos);
+    BOOST_CHECK(result.find("running") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(api_request_stats) {
+    explorer::Explorer exp;
+
+    std::string result = exp.HandleApiRequest("GET", "/api/v1/stats", "");
+    BOOST_CHECK(result.find("block_height") != std::string::npos);
+    BOOST_CHECK(result.find("mempool_size") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(api_request_block) {
+    explorer::Explorer exp;
+
+    // Block request with hash
+    std::string result = exp.HandleApiRequest("GET", "/api/v1/block/abc123", "");
+    BOOST_CHECK(result.find("block") != std::string::npos);
+
+    // Empty block ID should fail
+    result = exp.HandleApiRequest("GET", "/api/v1/block/", "");
+    BOOST_CHECK(result.find("400") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(api_request_tx_valid) {
+    explorer::Explorer exp;
+
+    // Valid 64-char hex txid
+    std::string validTxid = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    std::string result = exp.HandleApiRequest("GET", "/api/v1/tx/" + validTxid, "");
+    BOOST_CHECK(result.find("txid") != std::string::npos);
+    BOOST_CHECK(result.find(validTxid) != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(api_request_tx_invalid) {
+    explorer::Explorer exp;
+
+    // Too short
+    std::string result = exp.HandleApiRequest("GET", "/api/v1/tx/abc", "");
+    BOOST_CHECK(result.find("400") != std::string::npos);
+
+    // Non-hex characters
+    result = exp.HandleApiRequest("GET", "/api/v1/tx/ghij" + std::string(60, '0'), "");
+    BOOST_CHECK(result.find("400") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(api_request_address_valid) {
+    explorer::Explorer exp;
+
+    // Valid address
+    std::string result = exp.HandleApiRequest(
+        "GET",
+        "/api/v1/address/int1qr7vy6sqrl8y22zl6rzw59v07e6r3k9unuwe3r9v2snz30swzaqw7wwd24y",
+        ""
+    );
+    BOOST_CHECK(result.find("address") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(api_request_address_invalid) {
+    explorer::Explorer exp;
+
+    // Invalid address
+    std::string result = exp.HandleApiRequest("GET", "/api/v1/address/invalid", "");
+    BOOST_CHECK(result.find("400") != std::string::npos);
+    BOOST_CHECK(result.find("Invalid address") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(network_stats_default) {
+    explorer::Explorer exp;
+
+    auto stats = exp.GetNetworkStats();
+
+    // Without initialization, stats should be zero/default
+    BOOST_CHECK_EQUAL(stats.block_height, 0);
+    BOOST_CHECK(stats.best_block_hash.IsNull());
+    BOOST_CHECK_EQUAL(stats.mempool_size, 0u);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
