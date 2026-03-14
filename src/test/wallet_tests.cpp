@@ -189,11 +189,14 @@ BOOST_AUTO_TEST_CASE(hdmaster_derive_key) {
 }
 
 BOOST_AUTO_TEST_CASE(mnemonic_validation) {
-    // Valid word counts
-    BOOST_CHECK(wallet::ValidateMnemonic("word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12"));
+    // Valid 12-word mnemonic (actual BIP39 words)
+    BOOST_CHECK(wallet::ValidateMnemonic("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"));
 
     // Invalid word count
-    BOOST_CHECK(!wallet::ValidateMnemonic("word1 word2 word3"));
+    BOOST_CHECK(!wallet::ValidateMnemonic("abandon abandon abandon"));
+
+    // Invalid words (not in BIP39 wordlist)
+    BOOST_CHECK(!wallet::ValidateMnemonic("word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12"));
 }
 
 BOOST_AUTO_TEST_SUITE_END() // hdwallet_tests

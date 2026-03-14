@@ -1410,9 +1410,9 @@ BOOST_AUTO_TEST_CASE(coin_height_serialization_negative_handled)
 
 BOOST_AUTO_TEST_CASE(coin_height_serialization_max)
 {
-    // Test maximum safe height
+    // Test maximum safe height (MAX_BLOCK_HEIGHT = INT32_MAX - 1)
     CTxOut out(1000, CScript());
-    storage::Coin coin(out, 2147483647, false);  // INT32_MAX
+    storage::Coin coin(out, Consensus::MAX_BLOCK_HEIGHT, false);
 
     std::vector<uint8_t> data;
     VectorWriter writer(data, 0);
@@ -1422,8 +1422,7 @@ BOOST_AUTO_TEST_CASE(coin_height_serialization_max)
     VectorReader reader(data);
     coin2.Unserialize(reader);
 
-    // Should be clamped to safe maximum
-    BOOST_CHECK(coin2.nHeight >= 0);
+    BOOST_CHECK_EQUAL(coin2.nHeight, Consensus::MAX_BLOCK_HEIGHT);
     BOOST_CHECK_EQUAL(coin2.fCoinBase, false);
 }
 

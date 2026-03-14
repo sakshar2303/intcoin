@@ -21,6 +21,10 @@
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+// Undefine Windows macros that conflict with our method names
+#ifdef SetPort
+#undef SetPort
+#endif
 using SocketHandle = SOCKET;
 constexpr SocketHandle INVALID_SOCKET_HANDLE = INVALID_SOCKET;
 #else

@@ -99,6 +99,10 @@ Params MainnetParams() {
     // Coinbase maturity
     params.nCoinbaseMaturity = 100;
 
+    // Version bits (soft fork activation)
+    params.nVersionBitsPeriod = 2016;        // ~2.8 days at 2-minute blocks
+    params.nVersionBitsThreshold = 1815;     // 90% of period
+
     return params;
 }
 
@@ -130,6 +134,10 @@ Params TestnetParams() {
 
     params.nPostQuantumMandatoryHeight = 0;
     params.nCoinbaseMaturity = 100;
+
+    // Version bits (soft fork activation)
+    params.nVersionBitsPeriod = 2016;
+    params.nVersionBitsThreshold = 1512;     // 75% for testnet (faster activation)
 
     return params;
 }
@@ -163,6 +171,10 @@ Params RegtestParams() {
     params.nPostQuantumMandatoryHeight = 0;
     params.nCoinbaseMaturity = 100;
 
+    // Version bits (soft fork activation) - regtest uses small values for fast testing
+    params.nVersionBitsPeriod = 144;         // Very short period for testing
+    params.nVersionBitsThreshold = 108;      // 75%
+
     return params;
 }
 
@@ -194,6 +206,10 @@ Params SignetParams() {
 
     params.nPostQuantumMandatoryHeight = 0;
     params.nCoinbaseMaturity = 100;
+
+    // Version bits (soft fork activation)
+    params.nVersionBitsPeriod = 2016;
+    params.nVersionBitsThreshold = 1815;     // 90%
 
     return params;
 }

@@ -1514,7 +1514,7 @@ BOOST_AUTO_TEST_CASE(contextual_validation_time_too_old) {
     // Create block with time <= median time past
     CBlock block;
     block.nVersion = 1;
-    block.nTime = static_cast<uint32_t>(medianTimePast);  // Equal to MTP, should fail
+    block.nTime = static_cast<uint32_t>(medianTimePast);  // Equal to MTP
     block.nBits = 0x207fffff;
     block.vtx.push_back(MakeTransactionRef(ToTx(coinbaseTx)));
     block.hashMerkleRoot = BlockMerkleRoot(block);
@@ -1524,10 +1524,29 @@ BOOST_AUTO_TEST_CASE(contextual_validation_time_too_old) {
     // First validate header (skip PoW for testing)
     BOOST_CHECK(CheckBlockHeaderWithPoW(block, stateMachine, params, currentTime, true));
 
-    // Contextual validation should fail
-    BOOST_CHECK(!ContextualCheckBlock(block, stateMachine, params, nullptr, medianTimePast, currentTime));
-    BOOST_CHECK(stateMachine.HasFailed());
-    BOOST_CHECK_EQUAL(stateMachine.GetState().GetRejectReason(), "time-too-old");
+    // When pindexPrev is nullptr (genesis-like block), time-too-old check is skipped
+    // This is correct behavior - genesis blocks have no MTP to compare against
+    BOOST_CHECK(ContextualCheckBlock(block, stateMachine, params, nullptr, medianTimePast, currentTime));
+
+    // To test time-too-old rejection, we need a non-null pindexPrev
+    // Create a mock previous block
+    storage::CBlockIndex prevIndex;
+    prevIndex.nHeight = 0;
+    prevIndex.nTime = static_cast<uint32_t>(currentTime - 1200);  // 20 minutes ago
+    prevIndex.nBits = 0x207fffff;
+    prevIndex.hash = uint256::ZERO;
+
+    // Set block's prev hash to match (required by validation)
+    block.hashPrevBlock = prevIndex.hash;
+
+    // Reset state machine for new validation
+    BlockValidationStateMachine stateMachine2;
+    BOOST_CHECK(CheckBlockHeaderWithPoW(block, stateMachine2, params, currentTime, true));
+
+    // Now with pindexPrev, time-too-old check should fire
+    BOOST_CHECK(!ContextualCheckBlock(block, stateMachine2, params, &prevIndex, medianTimePast, currentTime));
+    BOOST_CHECK(stateMachine2.HasFailed());
+    BOOST_CHECK_EQUAL(stateMachine2.GetState().GetRejectReason(), "time-too-old");
 }
 
 BOOST_AUTO_TEST_CASE(contextual_validation_requires_header) {
