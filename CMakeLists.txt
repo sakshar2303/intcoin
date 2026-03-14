@@ -23,12 +23,35 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 
 # Find required packages
-find_package(PkgConfig REQUIRED)
+find_package(PkgConfig QUIET)
 
 # liboqs (post-quantum crypto)
-find_package(liboqs REQUIRED)
+# Try multiple detection methods for cross-platform compatibility
+find_package(liboqs QUIET CONFIG)
 if(NOT liboqs_FOUND)
-    pkg_check_modules(LIBOQS REQUIRED liboqs)
+    # Try pkg-config
+    if(PkgConfig_FOUND)
+        pkg_check_modules(LIBOQS QUIET liboqs)
+    endif()
+
+    # Try manual detection
+    if(NOT LIBOQS_FOUND)
+        find_library(OQS_LIBRARY NAMES oqs liboqs
+            HINTS ${CMAKE_PREFIX_PATH}/lib $ENV{OQS_ROOT}/lib)
+        find_path(OQS_INCLUDE_DIR oqs/oqs.h
+            HINTS ${CMAKE_PREFIX_PATH}/include $ENV{OQS_ROOT}/include)
+
+        if(OQS_LIBRARY AND OQS_INCLUDE_DIR)
+            set(LIBOQS_FOUND ON)
+            set(LIBOQS_LIBRARIES ${OQS_LIBRARY})
+            set(LIBOQS_INCLUDE_DIRS ${OQS_INCLUDE_DIR})
+            message(STATUS "liboqs found manually: ${OQS_LIBRARY}")
+        endif()
+    endif()
+endif()
+
+if(NOT liboqs_FOUND AND NOT LIBOQS_FOUND)
+    message(FATAL_ERROR "liboqs not found. Install liboqs or set CMAKE_PREFIX_PATH/OQS_ROOT.")
 endif()
 
 # Boost (for unit tests)
