@@ -350,6 +350,525 @@ uint256 sighash = SignatureHash(
 );
 ```
 
+## Extended Keys (ixpub/ixprv)
+
+INTcoin uses extended key encoding for HD wallet support, similar to Bitcoin's xpub/xprv but adapted for post-quantum keys.
+
+### Key Encoding Format
+
+| Type | Prefix | Size | Encoded Length |
+|------|--------|------|----------------|
+| Extended Public Key | `ixpub1` | 2637 bytes | ~3600 chars |
+| Extended Private Key | `ixprv1` | 7533 bytes | ~10300 chars |
+| Testnet Public Key | `ixpub_test1` | 2637 bytes | ~3600 chars |
+| Testnet Private Key | `ixprv_test1` | 7533 bytes | ~10300 chars |
+
+### Extended Key Structure
+
+```cpp
+// Extended public key structure
+struct CExtPubKey {
+    uint8_t nDepth;           // Derivation depth (0 = master)
+    uint32_t nFingerprint;    // Parent key fingerprint
+    uint32_t nChild;          // Child index (with hardened bit if applicable)
+    std::array<uint8_t, 32> chaincode;  // Chain code for derivation
+    CPubKey pubkey;           // 2592-byte Dilithium5 public key
+};
+
+// Extended private key structure
+struct CExtKey {
+    uint8_t nDepth;
+    uint32_t nFingerprint;
+    uint32_t nChild;
+    std::array<uint8_t, 32> chaincode;
+    CKey key;                 // 4896-byte Dilithium5 secret key
+    // Plus stored public key (Dilithium can't derive pubkey from secret)
+};
+```
+
+### Using Extended Keys
+
+```cpp
+#include <wallet/hdchain.h>
+
+// Create master key from seed
+wallet::CExtKey masterKey;
+std::array<uint8_t, 32> seed = {...};
+masterKey.SetMaster(seed);
+
+// Derive BIP44 path: m/44'/2210'/0'/0/0
+wallet::CExtKey child44, child2210, child0, child_external, child_addr;
+masterKey.Derive(child44, wallet::Hardened(44));
+child44.Derive(child2210, wallet::Hardened(2210));
+child2210.Derive(child0, wallet::Hardened(0));
+child0.Derive(child_external, 0);
+child_external.Derive(child_addr, 0);
+
+// Encode to string
+std::string encoded = child_addr.Encode(true);  // mainnet
+// Result: ixprv1qpzry9x8gf2...
+
+// Decode from string
+auto decoded = wallet::CExtKey::Decode(encoded);
+if (decoded) {
+    // Use decoded->key
+}
+
+// Get extended public key (neuter)
+wallet::CExtPubKey extPub = masterKey.Neuter();
+std::string pubEncoded = extPub.Encode(true);
+// Result: ixpub1qpzry9x8gf2...
+```
+
+### Key Derivation Paths
+
+INTcoin uses BIP44-style paths with coin type 2210:
+
+```
+m / 44' / 2210' / account' / change / address_index
+```
+
+| Path Component | Value | Description |
+|----------------|-------|-------------|
+| purpose | 44' | BIP44 compliant |
+| coin_type | 2210' | INTcoin (matches mainnet port) |
+| account | 0', 1', ... | Account index (hardened) |
+| change | 0 or 1 | 0 = external (receiving), 1 = internal (change) |
+| address_index | 0, 1, ... | Address sequence |
+
+**Note**: Due to properties of Dilithium5 signatures, child public key derivation from extended public keys is not supported. Extended public keys can be used for address generation and verification, but deriving new child keys requires the corresponding private key.
+
+## P2P Mining Client
+
+The standalone miner includes a lightweight P2P client for mining without running a full node.
+
+### P2P Client Architecture
+
+```cpp
+#include <mining/p2p_client.h>
+
+// P2P client states
+enum class P2PState {
+    DISCONNECTED,      // Not connected
+    CONNECTING,        // TCP connection in progress
+    VERSION_SENT,      // Version message sent
+    VERACK_RECEIVED,   // Handshake complete
+    CONNECTED,         // Connected, ready to sync
+    SYNCING_HEADERS,   // Downloading headers
+    READY,             // Synced, ready to mine
+    ERROR              // Connection error
+};
+```
+
+### Using the P2P Client
+
+```cpp
+#include <mining/p2p_client.h>
+
+// Configure client
+mining::P2PClientConfig config;
+config.host = "51.155.97.192";
+config.port = 2210;
+config.testnet = false;
+config.useV2Transport = true;  // Kyber1024 encrypted
+
+// Create client
+mining::P2PClient client(config);
+
+// Connect and sync
+if (client.Connect()) {
+    // Wait for header sync
+    while (!client.IsReady()) {
+        client.ProcessIO();
+    }
+
+    std::cout << "Synced to height: " << client.GetBestHeight() << std::endl;
+}
+
+// Set up callbacks
+client.SetNewTipCallback([](const CBlockHeader& header, int32_t height) {
+    std::cout << "New tip at height " << height << std::endl;
+});
+
+client.SetBlockAcceptedCallback([](const uint256& hash, bool accepted) {
+    std::cout << "Block " << hash.ToString() << (accepted ? " accepted" : " rejected") << std::endl;
+});
+
+// Create block template
+CScript coinbaseScript;
+coinbaseScript << OP_DUP << OP_HASH160 << addressHash << OP_EQUALVERIFY << OP_CHECKSIG;
+
+auto tmpl = mining::CreateP2PBlockTemplate(client, coinbaseScript, "Miner Message");
+if (tmpl && tmpl->IsValid()) {
+    // Mine on tmpl->header
+    // ...
+
+    // Submit found block
+    CBlock block;
+    // ... fill block ...
+    client.SubmitBlock(block);
+}
+
+// Cleanup
+client.Disconnect();
+```
+
+### P2P Protocol Messages
+
+The P2P client implements minimal protocol support:
+
+| Message | Direction | Purpose |
+|---------|-----------|---------|
+| VERSION | Both | Initial handshake |
+| VERACK | Both | Handshake acknowledgment |
+| GETHEADERS | Out | Request block headers |
+| HEADERS | In | Receive headers |
+| INV | Both | Announce blocks |
+| BLOCK | Out | Submit mined block |
+| PING/PONG | Both | Keep connection alive |
+
+### V2 Transport
+
+P2P connections use V2 encrypted transport by default:
+
+1. Exchange Kyber1024 ephemeral public keys
+2. Encapsulate shared secret using Kyber KEM
+3. Derive ChaCha20-Poly1305 session keys
+4. All subsequent messages are authenticated-encrypted
+
+Disable V2 transport with `config.useV2Transport = false` for compatibility with older nodes.
+
+## AssumeUTXO
+
+AssumeUTXO allows nodes to bootstrap quickly by loading a pre-validated UTXO set snapshot.
+
+### How It Works
+
+1. A trusted snapshot is created at a known block height
+2. New nodes can load this snapshot to start with a complete UTXO set
+3. The node can immediately start validating new blocks
+4. Full validation of historical blocks proceeds in the background
+
+### Creating Snapshots
+
+```bash
+# Via RPC (requires intcoind)
+intcoin-cli dumptxoutset /path/to/snapshot.dat
+
+# Response includes metadata:
+# {
+#   "path": "/path/to/snapshot.dat",
+#   "height": 10000,
+#   "blockhash": "0000000000000...",
+#   "utxo_hash": "abcdef123456...",
+#   "coins": 50000,
+#   "txs": 10000
+# }
+```
+
+### Snapshot Format
+
+```cpp
+// Snapshot file structure
+struct UTXOSnapshotMetadata {
+    uint32_t magic;        // 0x494E5455 ("INTU")
+    uint32_t version;      // 1
+    int32_t height;        // Block height
+    uint256 blockhash;     // Block hash at height
+    uint256 utxoSetHash;   // SHA256 of serialized UTXO set
+    uint64_t nCoins;       // Number of UTXOs
+    uint64_t nTxs;         // Cumulative transaction count
+};
+// Followed by serialized coins...
+```
+
+### Using Snapshots
+
+```cpp
+#include <storage/utxo.h>
+#include <storage/chainstate.h>
+
+// Load snapshot into UTXO set
+storage::UTXOSnapshotMetadata metadata;
+auto result = storage::LoadUTXOSnapshot(utxoSet, "/path/to/snapshot.dat", metadata);
+
+if (result == storage::SnapshotResult::SUCCESS) {
+    std::cout << "Loaded " << metadata.nCoins << " UTXOs at height " << metadata.height << std::endl;
+}
+
+// Validate a snapshot without loading
+auto verifyResult = storage::VerifyUTXOSnapshot("/path/to/snapshot.dat", metadata);
+if (verifyResult == storage::SnapshotResult::SUCCESS) {
+    std::cout << "Snapshot is valid" << std::endl;
+}
+```
+
+### Consensus Parameters
+
+AssumeUTXO hashes are defined in consensus parameters:
+
+```cpp
+// In consensus/params.h
+struct Params {
+    struct AssumeUTXOData {
+        int32_t height;         // Block height of snapshot
+        uint256 blockhash;      // Block hash at that height
+        uint256 utxoSetHash;    // Hash of serialized UTXO set
+        uint64_t nCoins;        // Number of UTXOs
+        uint64_t nTxs;          // Cumulative transaction count
+    };
+
+    std::vector<AssumeUTXOData> assumeutxo;
+
+    const AssumeUTXOData* GetAssumeUTXO(int32_t height) const;
+};
+```
+
+### RPC Commands
+
+| Command | Description |
+|---------|-------------|
+| `dumptxoutset <path>` | Dump UTXO set to snapshot file |
+| `loadtxoutset <path>` | Validate a snapshot file |
+
+### Snapshot Result Codes
+
+```cpp
+enum class SnapshotResult {
+    SUCCESS,             // Operation completed successfully
+    OPEN_FAILED,         // Could not open file
+    WRITE_FAILED,        // Write error
+    READ_FAILED,         // Read error
+    INVALID_MAGIC,       // Bad magic bytes (not a snapshot)
+    INVALID_VERSION,     // Unsupported snapshot version
+    HASH_MISMATCH,       // UTXO set hash doesn't match
+    COIN_COUNT_MISMATCH, // Coin count doesn't match
+};
+```
+
+## V2 Transport (Post-Quantum Encrypted P2P)
+
+INTcoin uses V2 Transport for encrypted P2P communication using Kyber1024 key exchange.
+
+### V2 vs V1 Transport
+
+| Feature | V1 Transport | V2 Transport |
+|---------|--------------|--------------|
+| Encryption | None | ChaCha20-Poly1305 |
+| Key Exchange | N/A | Kyber1024 KEM |
+| Handshake | None | 4-message KEM exchange |
+| Forward Secrecy | No | Yes |
+| Post-Quantum | No | Yes (NIST Level 5) |
+
+### V2 Handshake Protocol
+
+```
+ Initiator                              Responder
+    |                                      |
+    |-- PublicKey (1568 bytes) ----------->|
+    |                                      |
+    |<--------- PublicKey (1568 bytes) ----|
+    |                                      |
+    |-- Ciphertext (1568 bytes) ---------->|
+    |                                      |
+    |<-------- Ciphertext (1568 bytes) ----|
+    |                                      |
+    [Both derive session keys from shared secrets]
+```
+
+Both parties derive identical session keys using SHA3-256:
+- Session ID: `SHA3(initiator_secret || responder_secret || "session_id")`
+- Send Key: `SHA3(initiator_secret || responder_secret || direction_label)`
+- Recv Key: (opposite direction)
+
+### Using V2 Transport
+
+```cpp
+#include <net/transport.h>
+
+// Create V2 transport (initiator)
+std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+auto transport = net::CreateTransport(magic, true /* v2 */, true /* initiator */);
+
+// Initiate handshake
+std::vector<uint8_t> handshakeData;
+transport->InitiateHandshake(handshakeData);
+// Send handshakeData to peer...
+
+// Process handshake responses
+size_t consumed;
+std::vector<uint8_t> response;
+while (!transport->IsReady()) {
+    auto result = transport->ProcessHandshake(receivedData, consumed, response);
+    if (result == net::TransportResult::SUCCESS && !response.empty()) {
+        // Send response to peer
+    }
+}
+
+// Encrypt/decrypt messages once established
+if (transport->IsReady()) {
+    // Encrypt
+    net::CNetMessage msg;
+    msg.header = net::CMessageHeader(magic, "ping", 8);
+    msg.payload = {0, 1, 2, 3, 4, 5, 6, 7};
+
+    std::vector<uint8_t> encrypted;
+    transport->EncryptMessage(msg, encrypted);
+
+    // Decrypt
+    net::CNetMessage decrypted;
+    size_t consumed;
+    transport->DecryptMessage(encrypted, consumed, decrypted);
+}
+```
+
+### Transport Constants
+
+```cpp
+namespace net::transport {
+    // Kyber1024 sizes
+    constexpr size_t V2_PUBKEY_SIZE = 1568;     // Kyber1024 public key
+    constexpr size_t V2_CIPHERTEXT_SIZE = 1568; // Kyber1024 ciphertext
+
+    // Message overhead
+    constexpr size_t V2_HEADER_SIZE = 3;        // Encrypted length
+    constexpr size_t V2_TAG_SIZE = 16;          // Poly1305 tag
+    constexpr size_t V2_OVERHEAD = 19;          // Per-message overhead
+
+    constexpr size_t V2_MAX_CONTENTS = 4 * 1024 * 1024;  // 4MB max message
+}
+```
+
+### Session Verification
+
+Each V2 session has a unique session ID that can be used for out-of-band verification:
+
+```cpp
+auto sessionId = transport->GetSessionId();
+// Display or compare session ID to verify connection
+```
+
+## NAT-PMP Port Mapping
+
+NAT-PMP (RFC 6886) allows nodes behind NAT firewalls to request port forwarding from the gateway router.
+
+### Configuration
+
+```cpp
+#include <net/natpmp.h>
+
+net::NatPmpConfig config;
+config.enabled = true;               // Enable NAT-PMP
+config.gatewayAddress = "";          // Auto-discover gateway
+config.defaultLifetime = 3600;       // 1 hour mapping lifetime
+config.renewalMargin = 120;          // Renew 2 minutes before expiry
+config.requestTimeout = 5000;        // 5 second timeout
+config.maxRetries = 3;               // Retry 3 times
+```
+
+### Basic Usage
+
+```cpp
+#include <net/natpmp.h>
+
+net::NatPmpConfig config;
+config.enabled = true;
+
+net::NatPmpClient client(config);
+
+// Initialize (discovers gateway, tests support)
+auto result = client.Initialize();
+if (result == net::NatPmpResult::SUCCESS) {
+    std::cout << "Gateway: " << client.GetGatewayAddress() << std::endl;
+
+    // Get external IP
+    std::string externalIP;
+    if (client.GetExternalAddress(externalIP) == net::NatPmpResult::SUCCESS) {
+        std::cout << "External IP: " << externalIP << std::endl;
+    }
+
+    // Request port mapping
+    net::PortMapping mapping;
+    result = client.AddMapping(2210, 2210, net::Protocol::TCP, mapping);
+    if (result == net::NatPmpResult::SUCCESS) {
+        std::cout << "Mapped port " << mapping.externalPort
+                  << " for " << mapping.lifetime << " seconds" << std::endl;
+    }
+
+    // Start background renewal thread
+    client.StartRenewalThread();
+
+    // ... application runs ...
+
+    // Cleanup
+    client.StopRenewalThread();
+    client.RemoveAllMappings();
+}
+```
+
+### Port Mapping Lifecycle
+
+```cpp
+// Check if mapping needs renewal
+if (mapping.NeedsRenewal(60)) {  // Renew 60s before expiry
+    client.RenewMappings();
+}
+
+// Check if mapping expired
+if (mapping.IsExpired()) {
+    // Re-request mapping
+    client.AddMapping(...);
+}
+
+// Get all active mappings
+auto mappings = client.GetMappings();
+for (const auto& m : mappings) {
+    std::cout << net::FormatMapping(m) << std::endl;
+}
+```
+
+### Callbacks
+
+```cpp
+client.SetCallback([](const net::PortMapping& mapping, net::NatPmpResult result) {
+    if (result == net::NatPmpResult::SUCCESS) {
+        std::cout << "Mapping updated: " << net::FormatMapping(mapping) << std::endl;
+    } else {
+        std::cerr << "Mapping failed: " << net::NatPmpResultString(result) << std::endl;
+    }
+});
+```
+
+### Result Codes
+
+| Code | Description |
+|------|-------------|
+| `SUCCESS` | Operation completed successfully |
+| `NOT_INITIALIZED` | Client not initialized or disabled |
+| `GATEWAY_NOT_FOUND` | Could not discover default gateway |
+| `GATEWAY_UNREACHABLE` | Gateway address unreachable |
+| `UNSUPPORTED` | Gateway doesn't support NAT-PMP |
+| `MAPPING_FAILED` | Mapping request failed |
+| `NETWORK_ERROR` | Network communication error |
+| `TIMEOUT` | Request timed out |
+| `INVALID_RESPONSE` | Malformed response from gateway |
+| `REFUSED` | Gateway refused the request |
+
+### Command Line Options
+
+The `intcoind` daemon supports NAT-PMP via command line:
+
+```bash
+# Enable NAT-PMP with auto-discovery
+intcoind -natpmp
+
+# Specify gateway explicitly
+intcoind -natpmp -natpmp-gateway=192.168.1.1
+
+# Disable NAT-PMP (default)
+intcoind -nonatpmp
+```
+
 ## Testing
 
 ### Running Unit Tests

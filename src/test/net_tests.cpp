@@ -725,6 +725,244 @@ BOOST_AUTO_TEST_CASE(transport_constants) {
     BOOST_CHECK_EQUAL(net::transport::V2_TAG_SIZE, 16u);
 }
 
+BOOST_AUTO_TEST_CASE(v2_transport_short_pubkey) {
+    crypto::Initialize();
+
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    net::V2Transport responder(magic, false);
+
+    // Send truncated public key - should need more data
+    std::vector<uint8_t> shortPubKey(100, 0x42);
+
+    size_t consumed;
+    std::vector<uint8_t> response;
+    auto result = responder.ProcessHandshake(
+        crypto::ByteSpan{shortPubKey.data(), shortPubKey.size()},
+        consumed,
+        response);
+
+    // Should need more data
+    BOOST_CHECK(result == net::TransportResult::NEED_MORE_DATA);
+    BOOST_CHECK_EQUAL(consumed, 0u);
+}
+
+BOOST_AUTO_TEST_CASE(v2_transport_tampered_ciphertext) {
+    // Kyber uses implicit rejection: tampered ciphertexts decapsulate to
+    // random-looking shared secrets, causing session key mismatch.
+    // This test verifies that tampered ciphertexts result in different
+    // session IDs (different shared secrets).
+    crypto::Initialize();
+
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    net::V2Transport initiator(magic, true);
+    net::V2Transport responder(magic, false);
+
+    // Complete handshake up to ciphertext exchange
+    std::vector<uint8_t> initiatorPubKey;
+    initiator.InitiateHandshake(initiatorPubKey);
+
+    size_t consumed;
+    std::vector<uint8_t> responderPubKey;
+    responder.ProcessHandshake(
+        crypto::ByteSpan{initiatorPubKey.data(), initiatorPubKey.size()},
+        consumed, responderPubKey);
+
+    std::vector<uint8_t> initiatorCT;
+    initiator.ProcessHandshake(
+        crypto::ByteSpan{responderPubKey.data(), responderPubKey.size()},
+        consumed, initiatorCT);
+
+    // Tamper with ciphertext
+    std::vector<uint8_t> tamperedCT = initiatorCT;
+    if (!tamperedCT.empty()) {
+        tamperedCT[0] ^= 0xFF;
+    }
+
+    // Responder processes tampered ciphertext - Kyber implicit rejection
+    // means this "succeeds" but produces wrong shared secret
+    std::vector<uint8_t> responderCT;
+    auto result = responder.ProcessHandshake(
+        crypto::ByteSpan{tamperedCT.data(), tamperedCT.size()},
+        consumed, responderCT);
+
+    // With Kyber implicit rejection, handshake appears to complete
+    BOOST_CHECK(result == net::TransportResult::SUCCESS);
+
+    // Initiator completes with responder's ciphertext
+    std::vector<uint8_t> empty;
+    initiator.ProcessHandshake(
+        crypto::ByteSpan{responderCT.data(), responderCT.size()},
+        consumed, empty);
+
+    // Both think they're ready
+    BOOST_CHECK(initiator.IsReady());
+    BOOST_CHECK(responder.IsReady());
+
+    // But they have different session IDs due to tampered ciphertext
+    // This is the security property: tampering causes key mismatch
+    BOOST_CHECK(initiator.GetSessionId() != responder.GetSessionId());
+}
+
+BOOST_AUTO_TEST_CASE(v2_transport_message_tampering) {
+    crypto::Initialize();
+
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    net::V2Transport initiator(magic, true);
+    net::V2Transport responder(magic, false);
+
+    // Complete handshake
+    std::vector<uint8_t> data;
+    size_t consumed;
+    initiator.InitiateHandshake(data);
+    std::vector<uint8_t> response;
+    responder.ProcessHandshake(crypto::ByteSpan{data.data(), data.size()}, consumed, response);
+    initiator.ProcessHandshake(crypto::ByteSpan{response.data(), response.size()}, consumed, data);
+    responder.ProcessHandshake(crypto::ByteSpan{data.data(), data.size()}, consumed, response);
+    initiator.ProcessHandshake(crypto::ByteSpan{response.data(), response.size()}, consumed, data);
+
+    BOOST_CHECK(initiator.IsReady());
+    BOOST_CHECK(responder.IsReady());
+
+    // Send encrypted message
+    std::vector<uint8_t> payload = {0xDE, 0xAD, 0xBE, 0xEF};
+    net::CNetMessage msg(magic, "test", payload);
+
+    std::vector<uint8_t> encrypted;
+    BOOST_CHECK(initiator.EncryptMessage(msg, encrypted) == net::TransportResult::SUCCESS);
+
+    // Tamper with encrypted data (modify tag area)
+    if (encrypted.size() > 10) {
+        encrypted[encrypted.size() - 5] ^= 0xFF;
+    }
+
+    // Attempt to decrypt
+    net::CNetMessage decrypted;
+    auto result = responder.DecryptMessage(
+        crypto::ByteSpan{encrypted.data(), encrypted.size()},
+        consumed,
+        decrypted);
+
+    // Should fail authentication
+    BOOST_CHECK(result == net::TransportResult::DECRYPTION_FAILED);
+}
+
+BOOST_AUTO_TEST_CASE(v2_transport_session_id_uniqueness) {
+    crypto::Initialize();
+
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+
+    // Create two separate sessions
+    net::V2Transport initiator1(magic, true);
+    net::V2Transport responder1(magic, false);
+    net::V2Transport initiator2(magic, true);
+    net::V2Transport responder2(magic, false);
+
+    // Complete first handshake
+    std::vector<uint8_t> data;
+    size_t consumed;
+    initiator1.InitiateHandshake(data);
+    std::vector<uint8_t> response;
+    responder1.ProcessHandshake(crypto::ByteSpan{data.data(), data.size()}, consumed, response);
+    initiator1.ProcessHandshake(crypto::ByteSpan{response.data(), response.size()}, consumed, data);
+    responder1.ProcessHandshake(crypto::ByteSpan{data.data(), data.size()}, consumed, response);
+    initiator1.ProcessHandshake(crypto::ByteSpan{response.data(), response.size()}, consumed, data);
+
+    // Complete second handshake
+    initiator2.InitiateHandshake(data);
+    responder2.ProcessHandshake(crypto::ByteSpan{data.data(), data.size()}, consumed, response);
+    initiator2.ProcessHandshake(crypto::ByteSpan{response.data(), response.size()}, consumed, data);
+    responder2.ProcessHandshake(crypto::ByteSpan{data.data(), data.size()}, consumed, response);
+    initiator2.ProcessHandshake(crypto::ByteSpan{response.data(), response.size()}, consumed, data);
+
+    // Session IDs should be different
+    BOOST_CHECK(initiator1.GetSessionId() != initiator2.GetSessionId());
+    BOOST_CHECK(responder1.GetSessionId() != responder2.GetSessionId());
+}
+
+BOOST_AUTO_TEST_CASE(v2_transport_bidirectional) {
+    crypto::Initialize();
+
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    net::V2Transport initiator(magic, true);
+    net::V2Transport responder(magic, false);
+
+    // Complete handshake
+    std::vector<uint8_t> data;
+    size_t consumed;
+    initiator.InitiateHandshake(data);
+    std::vector<uint8_t> response;
+    responder.ProcessHandshake(crypto::ByteSpan{data.data(), data.size()}, consumed, response);
+    initiator.ProcessHandshake(crypto::ByteSpan{response.data(), response.size()}, consumed, data);
+    responder.ProcessHandshake(crypto::ByteSpan{data.data(), data.size()}, consumed, response);
+    initiator.ProcessHandshake(crypto::ByteSpan{response.data(), response.size()}, consumed, data);
+
+    BOOST_CHECK(initiator.IsReady());
+    BOOST_CHECK(responder.IsReady());
+
+    // Test message in both directions
+
+    // Initiator -> Responder
+    std::vector<uint8_t> payload1 = {0x01, 0x02, 0x03};
+    net::CNetMessage msg1(magic, "ping", payload1);
+    std::vector<uint8_t> encrypted1;
+    BOOST_CHECK(initiator.EncryptMessage(msg1, encrypted1) == net::TransportResult::SUCCESS);
+
+    net::CNetMessage decrypted1;
+    BOOST_CHECK(responder.DecryptMessage(
+        crypto::ByteSpan{encrypted1.data(), encrypted1.size()},
+        consumed, decrypted1) == net::TransportResult::SUCCESS);
+    BOOST_CHECK_EQUAL(decrypted1.GetCommand(), "ping");
+    BOOST_CHECK(decrypted1.payload == payload1);
+
+    // Responder -> Initiator
+    std::vector<uint8_t> payload2 = {0x04, 0x05, 0x06};
+    net::CNetMessage msg2(magic, "pong", payload2);
+    std::vector<uint8_t> encrypted2;
+    BOOST_CHECK(responder.EncryptMessage(msg2, encrypted2) == net::TransportResult::SUCCESS);
+
+    net::CNetMessage decrypted2;
+    BOOST_CHECK(initiator.DecryptMessage(
+        crypto::ByteSpan{encrypted2.data(), encrypted2.size()},
+        consumed, decrypted2) == net::TransportResult::SUCCESS);
+    BOOST_CHECK_EQUAL(decrypted2.GetCommand(), "pong");
+    BOOST_CHECK(decrypted2.payload == payload2);
+}
+
+BOOST_AUTO_TEST_CASE(v2_transport_multiple_messages) {
+    crypto::Initialize();
+
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    net::V2Transport initiator(magic, true);
+    net::V2Transport responder(magic, false);
+
+    // Complete handshake
+    std::vector<uint8_t> data;
+    size_t consumed;
+    initiator.InitiateHandshake(data);
+    std::vector<uint8_t> response;
+    responder.ProcessHandshake(crypto::ByteSpan{data.data(), data.size()}, consumed, response);
+    initiator.ProcessHandshake(crypto::ByteSpan{response.data(), response.size()}, consumed, data);
+    responder.ProcessHandshake(crypto::ByteSpan{data.data(), data.size()}, consumed, response);
+    initiator.ProcessHandshake(crypto::ByteSpan{response.data(), response.size()}, consumed, data);
+
+    // Send multiple messages to test key ratcheting
+    for (int i = 0; i < 10; ++i) {
+        std::vector<uint8_t> payload = {static_cast<uint8_t>(i)};
+        net::CNetMessage msg(magic, "test", payload);
+
+        std::vector<uint8_t> encrypted;
+        BOOST_CHECK(initiator.EncryptMessage(msg, encrypted) == net::TransportResult::SUCCESS);
+
+        net::CNetMessage decrypted;
+        BOOST_CHECK(responder.DecryptMessage(
+            crypto::ByteSpan{encrypted.data(), encrypted.size()},
+            consumed, decrypted) == net::TransportResult::SUCCESS);
+
+        BOOST_CHECK(decrypted.payload.size() == 1);
+        BOOST_CHECK_EQUAL(decrypted.payload[0], static_cast<uint8_t>(i));
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 // ============================================================================
@@ -1070,6 +1308,180 @@ BOOST_AUTO_TEST_CASE(connman_callbacks) {
     // For now, just verify callbacks are set without crashing
 
     connman.Stop();
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// NAT-PMP Tests
+// ============================================================================
+
+#include <net/natpmp.h>
+
+BOOST_AUTO_TEST_SUITE(natpmp_tests)
+
+BOOST_AUTO_TEST_CASE(natpmp_result_strings) {
+    // Test that all result codes have string representations
+    BOOST_CHECK_EQUAL(std::string(net::NatPmpResultString(net::NatPmpResult::SUCCESS)), "Success");
+    BOOST_CHECK_EQUAL(std::string(net::NatPmpResultString(net::NatPmpResult::NOT_INITIALIZED)), "Not initialized");
+    BOOST_CHECK_EQUAL(std::string(net::NatPmpResultString(net::NatPmpResult::GATEWAY_NOT_FOUND)), "Gateway not found");
+    BOOST_CHECK_EQUAL(std::string(net::NatPmpResultString(net::NatPmpResult::GATEWAY_UNREACHABLE)), "Gateway unreachable");
+    BOOST_CHECK_EQUAL(std::string(net::NatPmpResultString(net::NatPmpResult::UNSUPPORTED)), "NAT-PMP not supported");
+    BOOST_CHECK_EQUAL(std::string(net::NatPmpResultString(net::NatPmpResult::MAPPING_FAILED)), "Mapping failed");
+    BOOST_CHECK_EQUAL(std::string(net::NatPmpResultString(net::NatPmpResult::NETWORK_ERROR)), "Network error");
+    BOOST_CHECK_EQUAL(std::string(net::NatPmpResultString(net::NatPmpResult::TIMEOUT)), "Request timed out");
+    BOOST_CHECK_EQUAL(std::string(net::NatPmpResultString(net::NatPmpResult::INVALID_RESPONSE)), "Invalid response");
+    BOOST_CHECK_EQUAL(std::string(net::NatPmpResultString(net::NatPmpResult::REFUSED)), "Request refused");
+}
+
+BOOST_AUTO_TEST_CASE(natpmp_config_defaults) {
+    net::NatPmpConfig config;
+
+    BOOST_CHECK(!config.enabled);
+    BOOST_CHECK(config.gatewayAddress.empty());
+    BOOST_CHECK_EQUAL(config.defaultLifetime, 3600u);
+    BOOST_CHECK_EQUAL(config.renewalMargin, 120u);
+    BOOST_CHECK_EQUAL(config.discoveryTimeout, 2000u);
+    BOOST_CHECK_EQUAL(config.requestTimeout, 5000u);
+    BOOST_CHECK_EQUAL(config.maxRetries, 3u);
+}
+
+BOOST_AUTO_TEST_CASE(natpmp_client_disabled) {
+    net::NatPmpConfig config;
+    config.enabled = false;
+
+    net::NatPmpClient client(config);
+
+    // Should fail when disabled
+    auto result = client.Initialize();
+    BOOST_CHECK(result == net::NatPmpResult::NOT_INITIALIZED);
+    BOOST_CHECK(!client.IsInitialized());
+    BOOST_CHECK(!client.IsSupported());
+}
+
+BOOST_AUTO_TEST_CASE(natpmp_client_no_gateway) {
+    net::NatPmpConfig config;
+    config.enabled = true;
+    config.gatewayAddress = "192.0.2.1";  // TEST-NET-1, guaranteed unreachable
+    config.requestTimeout = 100;           // Short timeout for test
+    config.maxRetries = 0;
+
+    net::NatPmpClient client(config);
+
+    // Will timeout trying to reach non-existent gateway
+    auto result = client.Initialize();
+    BOOST_CHECK(result == net::NatPmpResult::TIMEOUT ||
+                result == net::NatPmpResult::NETWORK_ERROR ||
+                result == net::NatPmpResult::UNSUPPORTED);
+}
+
+BOOST_AUTO_TEST_CASE(port_mapping_struct) {
+    net::PortMapping mapping;
+    mapping.internalPort = 2210;
+    mapping.externalPort = 2210;
+    mapping.protocol = net::Protocol::TCP;
+    mapping.lifetime = 3600;
+    mapping.createdAt = std::chrono::steady_clock::now();
+    mapping.expiresAt = mapping.createdAt + std::chrono::seconds(3600);
+
+    // Should not be expired immediately
+    BOOST_CHECK(!mapping.IsExpired());
+
+    // Should not need renewal with default margin
+    BOOST_CHECK(!mapping.NeedsRenewal(60));
+
+    // Create an expired mapping
+    net::PortMapping expired;
+    expired.expiresAt = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    BOOST_CHECK(expired.IsExpired());
+}
+
+BOOST_AUTO_TEST_CASE(port_mapping_renewal_check) {
+    net::PortMapping mapping;
+    mapping.internalPort = 2210;
+    mapping.externalPort = 2210;
+    mapping.protocol = net::Protocol::TCP;
+    mapping.lifetime = 60;  // 60 seconds
+    mapping.createdAt = std::chrono::steady_clock::now();
+    mapping.expiresAt = mapping.createdAt + std::chrono::seconds(60);
+
+    // With 60 second margin (renew 60s before expiry), should need renewal immediately
+    BOOST_CHECK(mapping.NeedsRenewal(60));
+
+    // With 30 second margin, shouldn't need renewal yet (30 seconds before expiry)
+    BOOST_CHECK(!mapping.NeedsRenewal(30));
+
+    // With very small margin, definitely should not need renewal yet
+    BOOST_CHECK(!mapping.NeedsRenewal(1));
+
+    // Test mapping that expires soon
+    net::PortMapping expiringSoon;
+    expiringSoon.expiresAt = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    BOOST_CHECK(expiringSoon.NeedsRenewal(30));  // 30s margin, only 10s left -> needs renewal
+}
+
+BOOST_AUTO_TEST_CASE(natpmp_format_mapping) {
+    net::PortMapping mapping;
+    mapping.internalPort = 2210;
+    mapping.externalPort = 12210;
+    mapping.protocol = net::Protocol::TCP;
+    mapping.lifetime = 3600;
+
+    std::string formatted = net::FormatMapping(mapping);
+    BOOST_CHECK(formatted.find("TCP") != std::string::npos);
+    BOOST_CHECK(formatted.find("2210") != std::string::npos);
+    BOOST_CHECK(formatted.find("12210") != std::string::npos);
+    BOOST_CHECK(formatted.find("3600") != std::string::npos);
+
+    // Test UDP
+    mapping.protocol = net::Protocol::UDP;
+    formatted = net::FormatMapping(mapping);
+    BOOST_CHECK(formatted.find("UDP") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(natpmp_client_callbacks) {
+    net::NatPmpConfig config;
+    config.enabled = false;  // Keep disabled for unit test
+
+    net::NatPmpClient client(config);
+
+    int callbackCount = 0;
+    client.SetCallback([&](const net::PortMapping&, net::NatPmpResult) {
+        ++callbackCount;
+    });
+
+    // Callback is set but won't be invoked since client is disabled
+    BOOST_CHECK_EQUAL(callbackCount, 0);
+}
+
+BOOST_AUTO_TEST_CASE(natpmp_client_renewal_thread) {
+    net::NatPmpConfig config;
+    config.enabled = false;
+
+    net::NatPmpClient client(config);
+
+    // Should be able to start/stop renewal thread even when disabled
+    BOOST_CHECK(!client.IsRenewalThreadRunning());
+
+    // Note: We don't actually start the thread since client isn't initialized
+    // Just verify the state tracking works
+}
+
+BOOST_AUTO_TEST_CASE(natpmp_client_mappings_empty) {
+    net::NatPmpConfig config;
+    config.enabled = false;
+
+    net::NatPmpClient client(config);
+
+    // Should return empty list when not initialized
+    auto mappings = client.GetMappings();
+    BOOST_CHECK(mappings.empty());
+}
+
+BOOST_AUTO_TEST_CASE(protocol_enum_values) {
+    // Verify protocol enum matches NAT-PMP spec
+    BOOST_CHECK_EQUAL(static_cast<int>(net::Protocol::UDP), 0);
+    BOOST_CHECK_EQUAL(static_cast<int>(net::Protocol::TCP), 1);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

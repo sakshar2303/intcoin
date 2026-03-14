@@ -14,6 +14,7 @@ list(APPEND NET_SOURCES
     transport.cpp
     peer.cpp
     connman.cpp
+    natpmp.cpp
 )
 
 # Header files
@@ -26,6 +27,7 @@ set(NET_HEADERS
     transport.h
     peer.h
     connman.h
+    natpmp.h
 )
 
 # Create static library

@@ -9,6 +9,7 @@
 #include <qt/unitdisplaytype.h>
 
 #include <consensus/amount.h>
+#include <primitives/uint256.h>
 
 #include <QMainWindow>
 #include <QSystemTrayIcon>
@@ -23,6 +24,7 @@ class QTimer;
 namespace gui {
 
 class AddressTableModel;
+class MiningPage;
 class OverviewPage;
 class ReceivePage;
 class SendCoinsPage;
@@ -70,6 +72,11 @@ public Q_SLOTS:
     void UpdateMiningStatus(bool mining, double hashRate, int blocksFound);
 
     /**
+     * Update chain tip (for mining page tip change detection).
+     */
+    void UpdateChainTip(int height, const uint256& hash, int64_t time);
+
+    /**
      * Show a notification message.
      */
     void ShowNotification(const QString& title, const QString& message);
@@ -100,6 +107,16 @@ Q_SIGNALS:
      */
     void miningToggled(bool enable);
 
+    /**
+     * Emitted when user requests mining with specific parameters.
+     */
+    void miningRequested(bool enable, const QString& address, int threads);
+
+    /**
+     * Emitted when user requests to generate a new mining address.
+     */
+    void generateMiningAddressRequested();
+
 protected:
     void closeEvent(QCloseEvent* event) override;
     void changeEvent(QEvent* event) override;
@@ -109,6 +126,7 @@ private Q_SLOTS:
     void GotoSendCoinsPage();
     void GotoReceivePage();
     void GotoTransactionsPage();
+    void GotoMiningPage();
 
     void ShowAboutDialog();
     void ShowSettingsDialog();
@@ -138,12 +156,14 @@ private:
     OverviewPage* overviewPage_{nullptr};
     SendCoinsPage* sendPage_{nullptr};
     ReceivePage* receivePage_{nullptr};
+    MiningPage* miningPage_{nullptr};
     QWidget* transactionsPage_{nullptr};
 
     // Actions
     QAction* overviewAction_{nullptr};
     QAction* sendAction_{nullptr};
     QAction* receiveAction_{nullptr};
+    QAction* miningPageAction_{nullptr};
     QAction* transactionsAction_{nullptr};
     QAction* settingsAction_{nullptr};
     QAction* aboutAction_{nullptr};

@@ -8,6 +8,7 @@
 #include <qt/guiconstants.h>
 #include <qt/guiutil.h>
 #include <qt/intcoinamount.h>
+#include <qt/miningpage.h>
 #include <qt/overviewpage.h>
 #include <qt/platformstyle.h>
 #include <qt/receivepage.h>
@@ -89,6 +90,14 @@ void INTcoinGUI::CreatePages()
     // Receive page
     receivePage_ = new ReceivePage(this);
     centralStack_->addWidget(receivePage_);
+
+    // Mining page
+    miningPage_ = new MiningPage(this);
+    connect(miningPage_, &MiningPage::miningRequested,
+            this, &INTcoinGUI::miningRequested);
+    connect(miningPage_, &MiningPage::generateAddressRequested,
+            this, &INTcoinGUI::generateMiningAddressRequested);
+    centralStack_->addWidget(miningPage_);
 
     // Transactions page (simple table view for now)
     transactionsPage_ = new QWidget(this);
@@ -182,6 +191,11 @@ void INTcoinGUI::CreateToolBar()
     receiveAction_->setActionGroup(navGroup);
     connect(receiveAction_, &QAction::triggered, this, &INTcoinGUI::GotoReceivePage);
 
+    miningPageAction_ = toolbar->addAction(tr("Mining"));
+    miningPageAction_->setCheckable(true);
+    miningPageAction_->setActionGroup(navGroup);
+    connect(miningPageAction_, &QAction::triggered, this, &INTcoinGUI::GotoMiningPage);
+
     transactionsAction_ = toolbar->addAction(tr("Transactions"));
     transactionsAction_->setCheckable(true);
     transactionsAction_->setActionGroup(navGroup);
@@ -259,6 +273,7 @@ void INTcoinGUI::SetModels(AddressTableModel* addressModel, TransactionTableMode
     overviewPage_->SetTransactionModel(txModel);
     sendPage_->SetAddressTableModel(addressModel);
     receivePage_->SetAddressTableModel(addressModel);
+    miningPage_->SetAddressTableModel(addressModel);
 
     // Set up transaction table
     QTableView* txTable = transactionsPage_->property("txTable").value<QTableView*>();
@@ -273,6 +288,7 @@ void INTcoinGUI::SetDisplayUnit(UnitDisplayType unit)
     overviewPage_->SetDisplayUnit(unit);
     sendPage_->SetDisplayUnit(unit);
     receivePage_->SetDisplayUnit(unit);
+    miningPage_->SetDisplayUnit(unit);
 
     if (txModel_) {
         txModel_->SetDisplayUnit(unit);
@@ -332,6 +348,12 @@ void INTcoinGUI::UpdateMiningStatus(bool mining, double hashRate, int blocksFoun
     }
 
     overviewPage_->SetMiningStatus(mining, hashRate, blocksFound);
+    miningPage_->SetMiningStatus(mining, hashRate, blocksFound);
+}
+
+void INTcoinGUI::UpdateChainTip(int height, const uint256& hash, int64_t time)
+{
+    miningPage_->SetChainTip(height, hash, time);
 }
 
 void INTcoinGUI::ShowNotification(const QString& title, const QString& message)
@@ -390,6 +412,12 @@ void INTcoinGUI::GotoTransactionsPage()
 {
     centralStack_->setCurrentWidget(transactionsPage_);
     transactionsAction_->setChecked(true);
+}
+
+void INTcoinGUI::GotoMiningPage()
+{
+    centralStack_->setCurrentWidget(miningPage_);
+    miningPageAction_->setChecked(true);
 }
 
 void INTcoinGUI::ShowAboutDialog()
