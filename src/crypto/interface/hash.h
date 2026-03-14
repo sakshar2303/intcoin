@@ -6,6 +6,7 @@
 #define INTCOIN_CRYPTO_INTERFACE_HASH_H
 
 #include <crypto/interface/types.h>
+#include <algorithm>
 #include <memory>
 #include <string>
 

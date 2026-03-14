@@ -44,6 +44,8 @@
 #include <crypto/interface/aead.h>
 #include <crypto/interface/random.h>
 
+#include <algorithm>
+
 namespace crypto {
 
 /**

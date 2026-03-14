@@ -9,6 +9,7 @@
 #include <primitives/uint256.h>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <vector>
 
