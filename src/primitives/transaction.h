@@ -9,6 +9,7 @@
 #include <util/serialize.h>
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <ostream>
 #include <vector>
