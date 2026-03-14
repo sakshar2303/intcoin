@@ -339,6 +339,127 @@ private:
  */
 std::unique_ptr<IUTXOSet> CreateUTXOSet(const std::string& type = "disk");
 
+// ============================================================================
+// AssumeUTXO Snapshot Support
+// ============================================================================
+
+/**
+ * UTXO snapshot metadata.
+ *
+ * Stored at the beginning of a snapshot file to enable validation.
+ */
+struct UTXOSnapshotMetadata {
+    static constexpr uint32_t SNAPSHOT_MAGIC = 0x494E5455;  // "INTU" in ASCII
+    static constexpr uint32_t SNAPSHOT_VERSION = 1;
+
+    uint32_t magic{SNAPSHOT_MAGIC};
+    uint32_t version{SNAPSHOT_VERSION};
+    int32_t height{0};              // Block height of snapshot
+    uint256 blockhash;              // Block hash at that height
+    uint256 utxoSetHash;            // Hash of serialized UTXO set
+    uint64_t nCoins{0};             // Number of UTXOs in snapshot
+    uint64_t nTxs{0};               // Cumulative transaction count
+
+    template<typename Stream>
+    void Serialize(Stream& s) const
+    {
+        ::Serialize(s, magic);
+        ::Serialize(s, version);
+        ::Serialize(s, height);
+        ::Serialize(s, blockhash);
+        ::Serialize(s, utxoSetHash);
+        ::Serialize(s, nCoins);
+        ::Serialize(s, nTxs);
+    }
+
+    template<typename Stream>
+    void Unserialize(Stream& s)
+    {
+        ::Unserialize(s, magic);
+        ::Unserialize(s, version);
+        ::Unserialize(s, height);
+        ::Unserialize(s, blockhash);
+        ::Unserialize(s, utxoSetHash);
+        ::Unserialize(s, nCoins);
+        ::Unserialize(s, nTxs);
+    }
+
+    /**
+     * Validate metadata fields.
+     */
+    bool IsValid() const {
+        return magic == SNAPSHOT_MAGIC && version == SNAPSHOT_VERSION && height >= 0;
+    }
+};
+
+/**
+ * Result of a snapshot operation.
+ */
+enum class SnapshotResult {
+    SUCCESS,
+    OPEN_FAILED,
+    WRITE_FAILED,
+    READ_FAILED,
+    INVALID_MAGIC,
+    INVALID_VERSION,
+    HASH_MISMATCH,
+    COIN_COUNT_MISMATCH,
+};
+
+/**
+ * Convert snapshot result to string.
+ */
+std::string SnapshotResultToString(SnapshotResult result);
+
+/**
+ * Dump UTXO set to snapshot file.
+ *
+ * @param utxoSet  The UTXO set to dump
+ * @param path     Output file path
+ * @param metadata Output metadata (filled in with hash/count info)
+ * @return SnapshotResult indicating success or failure
+ */
+SnapshotResult DumpUTXOSnapshot(
+    const IUTXOSet& utxoSet,
+    const std::filesystem::path& path,
+    UTXOSnapshotMetadata& metadata);
+
+/**
+ * Load UTXO set from snapshot file.
+ *
+ * @param utxoSet   The UTXO set to load into (should be empty)
+ * @param path      Input file path
+ * @param metadata  Output: the metadata from the snapshot
+ * @param verify    Whether to verify the hash after loading
+ * @return SnapshotResult indicating success or failure
+ */
+SnapshotResult LoadUTXOSnapshot(
+    IUTXOSet& utxoSet,
+    const std::filesystem::path& path,
+    UTXOSnapshotMetadata& metadata,
+    bool verify = true);
+
+/**
+ * Verify a snapshot file without loading.
+ *
+ * @param path      Input file path
+ * @param metadata  Output: the metadata from the snapshot
+ * @return SnapshotResult indicating success or failure
+ */
+SnapshotResult VerifyUTXOSnapshot(
+    const std::filesystem::path& path,
+    UTXOSnapshotMetadata& metadata);
+
+/**
+ * Calculate hash of UTXO set for comparison.
+ *
+ * Uses deterministic ordering (sorted by outpoint).
+ *
+ * @param utxoSet  The UTXO set to hash
+ * @return SHA256 hash of serialized UTXO set
+ */
+uint256 CalculateUTXOSetHash(const IUTXOSet& utxoSet);
+
 } // namespace storage
 
 #endif // INTCOIN_STORAGE_UTXO_H

@@ -277,6 +277,43 @@ fs->Encrypt(aad, plaintext, ciphertext);
 // Key is automatically ratcheted after 224 messages
 ```
 
+## V2 Transport Session Keys
+
+The V2 transport derives multiple keys from the Kyber1024 shared secrets:
+
+```cpp
+// After both encapsulations complete:
+// - initiatorSecret: shared secret from initiator's encapsulation to responder
+// - responderSecret: shared secret from responder's encapsulation to initiator
+
+// Session ID (for verification/logging)
+auto hasher = crypto::GetHasher();
+hasher->Update(initiatorSecret);
+hasher->Update(responderSecret);
+hasher->Update("session_id");
+auto sessionId = hasher->Finalize();
+
+// Send key (direction depends on role)
+hasher->Init();
+hasher->Update(initiatorSecret);
+hasher->Update(responderSecret);
+hasher->Update(isInitiator ? "initiator_send" : "responder_send");
+auto sendKey = hasher->Finalize();
+
+// Recv key (opposite direction)
+hasher->Init();
+hasher->Update(initiatorSecret);
+hasher->Update(responderSecret);
+hasher->Update(isInitiator ? "responder_send" : "initiator_send");
+auto recvKey = hasher->Finalize();
+```
+
+**Security properties:**
+- Both parties derive identical session keys from both shared secrets
+- Mutual authentication: both peers contribute randomness
+- Forward secrecy: ephemeral keys are discarded after derivation
+- Quantum resistance: NIST Level 5 (Kyber1024)
+
 ## Secure Memory
 
 ### SecureArray
@@ -294,7 +331,7 @@ crypto::SecureArray<32> key;
 Variable-size vector with secure wiping:
 
 ```cpp
-crypto::SecureVector secret(4864);  // For Dilithium5 secret key
+crypto::SecureVector secret(4896);  // For ML-DSA-87 secret key
 // ... use secret ...
 // Automatically zeroed on destruction
 ```

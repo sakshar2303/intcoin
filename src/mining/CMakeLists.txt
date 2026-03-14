@@ -8,12 +8,14 @@ set(MINING_HEADERS
     block_template.h
     coinbase.h
     miner.h
+    p2p_client.h
 )
 
 set(MINING_SOURCES
     block_template.cpp
     coinbase.cpp
     miner.cpp
+    p2p_client.cpp
 )
 
 add_library(intcoin_mining STATIC
@@ -32,5 +34,6 @@ target_link_libraries(intcoin_mining
         intcoin_consensus
         intcoin_pow
         intcoin_storage
+        intcoin_net
         intcoin_crypto
 )

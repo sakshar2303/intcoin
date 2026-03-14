@@ -33,9 +33,9 @@ target_include_directories(intcoin_pow
 # C++20 required
 target_compile_features(intcoin_pow PUBLIC cxx_std_20)
 
-# Future: link librandomx when available
-# find_package(RandomX)
-# if(RandomX_FOUND)
-#     target_link_libraries(intcoin_pow PRIVATE RandomX::randomx)
-#     target_compile_definitions(intcoin_pow PRIVATE HAVE_RANDOMX)
-# endif()
+# RandomX integration (when available)
+if(RANDOMX_FOUND)
+    target_include_directories(intcoin_pow PRIVATE ${RANDOMX_INCLUDE})
+    target_link_libraries(intcoin_pow PRIVATE ${RANDOMX_LIB})
+    target_compile_definitions(intcoin_pow PRIVATE HAVE_RANDOMX)
+endif()

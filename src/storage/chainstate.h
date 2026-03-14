@@ -6,6 +6,7 @@
 #define INTCOIN_STORAGE_CHAINSTATE_H
 
 #include <consensus/amount.h>
+#include <consensus/params.h>
 #include <primitives/block.h>
 #include <primitives/uint256.h>
 #include <storage/blockstore.h>
@@ -329,6 +330,44 @@ public:
      * Flush to disk.
      */
     void Flush();
+
+    // =========================================================================
+    // AssumeUTXO Support
+    // =========================================================================
+
+    /**
+     * Load UTXO set from a snapshot file.
+     *
+     * This allows fast initial sync by loading a pre-computed UTXO set
+     * at a known block height, then validating the full chain in background.
+     *
+     * @param snapshotPath  Path to the snapshot file
+     * @param metadata      Output: the snapshot metadata
+     * @return true on success
+     */
+    bool LoadUTXOSnapshot(
+        const std::filesystem::path& snapshotPath,
+        UTXOSnapshotMetadata& metadata);
+
+    /**
+     * Dump current UTXO set to a snapshot file.
+     *
+     * @param snapshotPath  Path to write snapshot
+     * @param metadata      Output: the snapshot metadata
+     * @return true on success
+     */
+    bool DumpUTXOSnapshot(
+        const std::filesystem::path& snapshotPath,
+        UTXOSnapshotMetadata& metadata);
+
+    /**
+     * Check if current chain state matches an AssumeUTXO entry.
+     *
+     * @param height  Height to check
+     * @param data    AssumeUTXO data to verify against
+     * @return true if UTXO set hash matches
+     */
+    bool VerifyAssumeUTXO(int32_t height, const Consensus::Params::AssumeUTXOData& data) const;
 
 private:
     bool LoadBlockIndex();

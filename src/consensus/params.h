@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace Consensus {
 
@@ -89,6 +90,41 @@ struct Params {
 
     /** Number of blocks before coinbase outputs can be spent */
     int nCoinbaseMaturity;
+
+    // =========================================================================
+    // AssumeUTXO
+    // =========================================================================
+
+    /**
+     * AssumeUTXO parameters for fast initial sync.
+     *
+     * Each entry specifies a UTXO set snapshot at a specific block height.
+     * Nodes can download and verify these snapshots to bootstrap quickly,
+     * then validate the full chain in the background.
+     */
+    struct AssumeUTXOData {
+        int32_t height;                 // Block height of snapshot
+        uint256 blockhash;              // Block hash at that height
+        uint256 utxoSetHash;            // SHA256 hash of serialized UTXO set
+        uint64_t nCoins;                // Number of UTXOs in snapshot
+        uint64_t nTxs;                  // Cumulative transaction count
+    };
+
+    /** Map of block heights to their AssumeUTXO data */
+    std::vector<AssumeUTXOData> assumeutxo;
+
+    /**
+     * Get AssumeUTXO data for a specific height.
+     * @return pointer to data if available, nullptr otherwise
+     */
+    const AssumeUTXOData* GetAssumeUTXO(int32_t height) const {
+        for (const auto& entry : assumeutxo) {
+            if (entry.height == height) {
+                return &entry;
+            }
+        }
+        return nullptr;
+    }
 
     // =========================================================================
     // Computed Values

@@ -1,0 +1,814 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#include <rpc/rawtransaction.h>
+
+#include <consensus/amount.h>
+#include <mempool/mempool.h>
+#include <primitives/address.h>
+#include <primitives/transaction.h>
+#include <script/script.h>
+#include <storage/chainstate.h>
+#include <wallet/wallet.h>
+
+#include <iomanip>
+#include <sstream>
+
+namespace rpc {
+
+// Global chain state manager (shared with other RPC modules)
+storage::ChainStateManager* g_chainman = nullptr;
+
+void SetChainStateManager(storage::ChainStateManager* chainman)
+{
+    g_chainman = chainman;
+}
+
+// Global mempool pointer (shared with other RPC modules)
+mempool::Mempool* g_mempool = nullptr;
+
+void SetMempool(mempool::Mempool* mp)
+{
+    g_mempool = mp;
+}
+
+mempool::Mempool* GetMempool()
+{
+    return g_mempool;
+}
+
+// ============================================================================
+// Helper functions
+// ============================================================================
+
+static std::string HexEncode(const uint8_t* data, size_t len)
+{
+    std::ostringstream ss;
+    for (size_t i = 0; i < len; ++i) {
+        ss << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(data[i]);
+    }
+    return ss.str();
+}
+
+static std::vector<uint8_t> HexDecode(const std::string& hex)
+{
+    std::vector<uint8_t> result;
+    result.reserve(hex.length() / 2);
+
+    for (size_t i = 0; i + 1 < hex.length(); i += 2) {
+        uint8_t byte = 0;
+        for (int j = 0; j < 2; ++j) {
+            char c = hex[i + j];
+            byte <<= 4;
+            if (c >= '0' && c <= '9') byte |= (c - '0');
+            else if (c >= 'a' && c <= 'f') byte |= (c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') byte |= (c - 'A' + 10);
+        }
+        result.push_back(byte);
+    }
+    return result;
+}
+
+static std::string ScriptToAsm(const std::vector<uint8_t>& script)
+{
+    // Simplified - just return hex for now
+    return HexEncode(script.data(), script.size());
+}
+
+static JSONValue TxToJSON(const CTransaction& tx, const uint256* blockHash = nullptr, int confirmations = 0)
+{
+    JSONObject result;
+
+    result.emplace_back("txid", JSONValue{tx.GetHash().ToString()});
+    result.emplace_back("hash", JSONValue{tx.GetHash().ToString()});
+    result.emplace_back("version", JSONValue{tx.nVersion});
+    result.emplace_back("size", JSONValue{static_cast<int64_t>(GetSerializeSize(tx))});
+    result.emplace_back("locktime", JSONValue{static_cast<int64_t>(tx.nLockTime)});
+
+    // Inputs
+    JSONArray vins;
+    for (size_t i = 0; i < tx.vin.size(); ++i) {
+        const auto& input = tx.vin[i];
+        JSONObject vinObj;
+
+        if (tx.IsCoinBase()) {
+            // Coinbase input
+            vinObj.emplace_back("coinbase", JSONValue{HexEncode(
+                input.scriptSig.data(), input.scriptSig.size())});
+        } else {
+            vinObj.emplace_back("txid", JSONValue{input.prevout.hash.ToString()});
+            vinObj.emplace_back("vout", JSONValue{static_cast<int64_t>(input.prevout.n)});
+
+            JSONObject scriptSig;
+            scriptSig.emplace_back("asm", JSONValue{ScriptToAsm(input.scriptSig)});
+            scriptSig.emplace_back("hex", JSONValue{HexEncode(
+                input.scriptSig.data(), input.scriptSig.size())});
+            vinObj.emplace_back("scriptSig", JSONValue{std::move(scriptSig)});
+        }
+
+        vinObj.emplace_back("sequence", JSONValue{static_cast<int64_t>(input.nSequence)});
+        vins.push_back(JSONValue{std::move(vinObj)});
+    }
+    result.emplace_back("vin", JSONValue{std::move(vins)});
+
+    // Outputs
+    JSONArray vouts;
+    for (size_t i = 0; i < tx.vout.size(); ++i) {
+        const auto& output = tx.vout[i];
+        JSONObject voutObj;
+
+        voutObj.emplace_back("value", JSONValue{static_cast<double>(output.nValue) / COIN});
+        voutObj.emplace_back("n", JSONValue{static_cast<int64_t>(i)});
+
+        JSONObject scriptPubKey;
+        scriptPubKey.emplace_back("asm", JSONValue{ScriptToAsm(output.scriptPubKey)});
+        scriptPubKey.emplace_back("hex", JSONValue{HexEncode(
+            output.scriptPubKey.data(), output.scriptPubKey.size())});
+
+        // Try to extract address
+        CScript script(output.scriptPubKey.begin(), output.scriptPubKey.end());
+        wallet::CTxDestination dest;
+        if (wallet::ExtractDestination(script, dest)) {
+            if (std::holds_alternative<wallet::CKeyID>(dest)) {
+                scriptPubKey.emplace_back("type", JSONValue{"pubkeyhash"});
+                scriptPubKey.emplace_back("address", JSONValue{
+                    EncodeHash160(std::get<wallet::CKeyID>(dest), "int1q")});
+            } else if (std::holds_alternative<wallet::CScriptID>(dest)) {
+                scriptPubKey.emplace_back("type", JSONValue{"scripthash"});
+                scriptPubKey.emplace_back("address", JSONValue{
+                    EncodeHash160(std::get<wallet::CScriptID>(dest), "int1s")});
+            }
+        } else if (script.IsUnspendable()) {
+            scriptPubKey.emplace_back("type", JSONValue{"nulldata"});
+        } else {
+            scriptPubKey.emplace_back("type", JSONValue{"nonstandard"});
+        }
+
+        voutObj.emplace_back("scriptPubKey", JSONValue{std::move(scriptPubKey)});
+        vouts.push_back(JSONValue{std::move(voutObj)});
+    }
+    result.emplace_back("vout", JSONValue{std::move(vouts)});
+
+    if (blockHash) {
+        result.emplace_back("blockhash", JSONValue{blockHash->ToString()});
+        result.emplace_back("confirmations", JSONValue{confirmations});
+    }
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// getrawtransaction
+// ============================================================================
+
+JSONValue getrawtransaction(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing txid");
+    }
+
+    uint256 txid;
+    txid.SetHex(request.getParam(0).getString());
+
+    bool verbose = false;
+    if (request.paramCount() >= 2) {
+        if (request.getParam(1).isBool()) {
+            verbose = request.getParam(1).getBool();
+        } else if (request.getParam(1).isInt()) {
+            verbose = request.getParam(1).getInt() != 0;
+        }
+    }
+
+    CTransactionRef tx;
+    uint256 hashBlock;
+    int confirmations = 0;
+
+    // First check mempool
+    if (g_mempool) {
+        tx = g_mempool->Get(txid);
+    }
+
+    // Then check blockchain
+    if (!tx && g_chainman) {
+        // Search through blocks (simplified - in production would use txindex)
+        // For now, just check if it's a coinbase from recent blocks
+        const auto* tip = g_chainman->ActiveTip();
+        int searchDepth = 100;
+
+        for (const auto* pindex = tip; pindex && searchDepth > 0; pindex = pindex->pprev, --searchDepth) {
+            CBlock block;
+            auto location = pindex->location;
+            if (g_chainman->GetBlockStore().ReadBlock(location, block)) {
+                for (const auto& btx : block.vtx) {
+                    if (btx->GetHash() == txid) {
+                        tx = btx;
+                        hashBlock = pindex->GetBlockHash();
+                        confirmations = g_chainman->ActiveHeight() - pindex->nHeight + 1;
+                        break;
+                    }
+                }
+            }
+            if (tx) break;
+        }
+    }
+
+    if (!tx) {
+        throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Transaction not found");
+    }
+
+    if (verbose) {
+        return TxToJSON(*tx, hashBlock.IsNull() ? nullptr : &hashBlock, confirmations);
+    } else {
+        // Return hex
+        DataStream ss;
+        ss << *tx;
+        return JSONValue{HexEncode(ss.data(), ss.size())};
+    }
+}
+
+// ============================================================================
+// decoderawtransaction
+// ============================================================================
+
+JSONValue decoderawtransaction(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing hex string");
+    }
+
+    std::vector<uint8_t> txData = HexDecode(request.getParam(0).getString());
+
+    CMutableTransaction mtx;
+    try {
+        DataStream ss(txData);
+        ss >> mtx;
+    } catch (const std::exception& e) {
+        throw JSONRPCError(RPCErrorCode::DESERIALIZATION_ERROR, "Failed to decode transaction");
+    }
+
+    // Convert to immutable transaction for JSON
+    CTransaction tx(std::move(mtx.vin), std::move(mtx.vout), mtx.nVersion, mtx.nLockTime);
+    return TxToJSON(tx);
+}
+
+// ============================================================================
+// decodescript
+// ============================================================================
+
+JSONValue decodescript(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing hex string");
+    }
+
+    std::vector<uint8_t> scriptData = HexDecode(request.getParam(0).getString());
+    CScript script(scriptData.begin(), scriptData.end());
+
+    JSONObject result;
+    result.emplace_back("asm", JSONValue{script.ToString()});
+
+    // Try to determine script type
+    wallet::CTxDestination dest;
+    if (wallet::ExtractDestination(script, dest)) {
+        if (std::holds_alternative<wallet::CKeyID>(dest)) {
+            result.emplace_back("type", JSONValue{"pubkeyhash"});
+            result.emplace_back("address", JSONValue{
+                EncodeHash160(std::get<wallet::CKeyID>(dest), "int1q")});
+        } else if (std::holds_alternative<wallet::CScriptID>(dest)) {
+            result.emplace_back("type", JSONValue{"scripthash"});
+            result.emplace_back("address", JSONValue{
+                EncodeHash160(std::get<wallet::CScriptID>(dest), "int1s")});
+        }
+    } else if (script.IsPayToScriptHash()) {
+        result.emplace_back("type", JSONValue{"scripthash"});
+    } else {
+        result.emplace_back("type", JSONValue{"nonstandard"});
+    }
+
+    // P2SH address (what this script would be if wrapped in P2SH)
+    wallet::CScriptID scriptId(script);
+    result.emplace_back("p2sh", JSONValue{EncodeHash160(scriptId, "int1s")});
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// createrawtransaction
+// ============================================================================
+
+JSONValue createrawtransaction(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 2) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing inputs or outputs");
+    }
+
+    if (!request.getParam(0).isArray()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Inputs must be an array");
+    }
+
+    if (!request.getParam(1).isObject()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Outputs must be an object");
+    }
+
+    CMutableTransaction mtx;
+    mtx.nVersion = CTransaction::CURRENT_VERSION;
+    mtx.nLockTime = 0;
+
+    if (request.paramCount() >= 3 && request.getParam(2).isInt()) {
+        mtx.nLockTime = static_cast<uint32_t>(request.getParam(2).getInt());
+    }
+
+    // Parse inputs
+    const auto& inputs = request.getParam(0).getArray();
+    for (const auto& input : inputs) {
+        if (!input.isObject()) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid input format");
+        }
+
+        const auto& inputObj = input.getObject();
+
+        // Find txid
+        std::string txidStr;
+        uint32_t vout = 0;
+        uint32_t sequence = CTxIn::SEQUENCE_FINAL;
+
+        for (const auto& [key, value] : inputObj) {
+            if (key == "txid" && value.isString()) {
+                txidStr = value.getString();
+            } else if (key == "vout" && value.isInt()) {
+                vout = static_cast<uint32_t>(value.getInt());
+            } else if (key == "sequence" && value.isInt()) {
+                sequence = static_cast<uint32_t>(value.getInt());
+            }
+        }
+
+        if (txidStr.empty()) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing txid in input");
+        }
+
+        uint256 txid;
+        txid.SetHex(txidStr);
+
+        mtx.vin.emplace_back(COutPoint(txid, vout), std::vector<uint8_t>{}, sequence);
+    }
+
+    // Parse outputs
+    const auto& outputs = request.getParam(1).getObject();
+    for (const auto& [addrStr, value] : outputs) {
+        CAmount amount = 0;
+        if (value.isInt()) {
+            amount = value.getInt() * COIN;
+        } else if (value.isDouble()) {
+            amount = static_cast<CAmount>(value.getDouble() * COIN);
+        } else {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid amount for " + addrStr);
+        }
+
+        if (addrStr == "data") {
+            // OP_RETURN output
+            std::vector<uint8_t> script;
+            script.push_back(OP_RETURN);
+            mtx.vout.emplace_back(0, std::move(script));
+        } else {
+            // Regular address output - decode address
+            uint160 hash;
+            bool isPubkeyHash;
+            if (!DecodeHash160(addrStr, hash, isPubkeyHash)) {
+                throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Invalid address: " + addrStr);
+            }
+
+            wallet::CTxDestination dest;
+            if (isPubkeyHash) {
+                dest = wallet::CKeyID(hash);
+            } else {
+                dest = wallet::CScriptID(hash);
+            }
+
+            CScript script = wallet::GetScriptForDestination(dest);
+            mtx.vout.emplace_back(amount, std::vector<uint8_t>(script.begin(), script.end()));
+        }
+    }
+
+    // Serialize and return hex
+    DataStream ss;
+    ss << mtx;
+    return JSONValue{HexEncode(ss.data(), ss.size())};
+}
+
+// ============================================================================
+// signrawtransactionwithkey
+// ============================================================================
+
+JSONValue signrawtransactionwithkey(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 2) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing transaction or keys");
+    }
+
+    if (!request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid transaction hex");
+    }
+
+    if (!request.getParam(1).isArray()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Keys must be an array");
+    }
+
+    // Decode transaction
+    std::vector<uint8_t> txData = HexDecode(request.getParam(0).getString());
+    CMutableTransaction mtx;
+
+    try {
+        DataStream ss(txData);
+        ss >> mtx;
+    } catch (const std::exception& e) {
+        throw JSONRPCError(RPCErrorCode::DESERIALIZATION_ERROR, "Failed to decode transaction");
+    }
+
+    // Parse private keys
+    std::map<wallet::CKeyID, std::pair<std::vector<uint8_t>, wallet::CPubKey>> keyMap;
+
+    const auto& keys = request.getParam(1).getArray();
+    for (const auto& keyVal : keys) {
+        if (!keyVal.isString()) continue;
+
+        std::string keyHex = keyVal.getString();
+        // Key format: secretkey_hex:pubkey_hex (both needed for Dilithium5)
+        size_t colonPos = keyHex.find(':');
+        if (colonPos == std::string::npos) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+                "Key must be in format 'secretkey_hex:pubkey_hex' for Dilithium5");
+        }
+
+        std::string skHex = keyHex.substr(0, colonPos);
+        std::string pkHex = keyHex.substr(colonPos + 1);
+
+        std::vector<uint8_t> skData = HexDecode(skHex);
+        std::vector<uint8_t> pkData = HexDecode(pkHex);
+
+        if (skData.size() != wallet::CKey::SIZE || pkData.size() != wallet::CPubKey::SIZE) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid key size");
+        }
+
+        wallet::CPubKey pubkey(pkData);
+        wallet::CKeyID keyId(pubkey);
+        keyMap[keyId] = {skData, pubkey};
+    }
+
+    // Parse previous outputs (for getting scriptPubKeys)
+    std::map<COutPoint, CScript> prevScripts;
+    if (request.paramCount() >= 3 && request.getParam(2).isArray()) {
+        for (const auto& prev : request.getParam(2).getArray()) {
+            if (!prev.isObject()) continue;
+
+            const auto& prevObj = prev.getObject();
+            std::string txidStr;
+            uint32_t vout = 0;
+            std::string scriptHex;
+
+            for (const auto& [key, value] : prevObj) {
+                if (key == "txid" && value.isString()) {
+                    txidStr = value.getString();
+                } else if (key == "vout" && value.isInt()) {
+                    vout = static_cast<uint32_t>(value.getInt());
+                } else if (key == "scriptPubKey" && value.isString()) {
+                    scriptHex = value.getString();
+                }
+            }
+
+            if (!txidStr.empty() && !scriptHex.empty()) {
+                uint256 txid;
+                txid.SetHex(txidStr);
+                auto scriptData = HexDecode(scriptHex);
+                prevScripts[COutPoint(txid, vout)] = CScript(scriptData.begin(), scriptData.end());
+            }
+        }
+    }
+
+    // Sign each input
+    bool complete = true;
+    JSONArray errors;
+
+    for (size_t i = 0; i < mtx.vin.size(); ++i) {
+        const auto& input = mtx.vin[i];
+
+        // Get the script to sign
+        CScript scriptPubKey;
+        auto it = prevScripts.find(input.prevout);
+        if (it != prevScripts.end()) {
+            scriptPubKey = it->second;
+        } else {
+            // Try to get from UTXO set
+            if (g_chainman) {
+                auto coin = g_chainman->GetUTXOSet().GetCoin(input.prevout);
+                if (coin) {
+                    scriptPubKey = CScript(coin->out.scriptPubKey.begin(), coin->out.scriptPubKey.end());
+                }
+            }
+        }
+
+        if (scriptPubKey.empty()) {
+            complete = false;
+            JSONObject error;
+            error.emplace_back("txid", JSONValue{input.prevout.hash.ToString()});
+            error.emplace_back("vout", JSONValue{static_cast<int64_t>(input.prevout.n)});
+            error.emplace_back("error", JSONValue{"Missing previous output"});
+            errors.push_back(JSONValue{std::move(error)});
+            continue;
+        }
+
+        // Extract destination and find key
+        wallet::CTxDestination dest;
+        if (!wallet::ExtractDestination(scriptPubKey, dest)) {
+            complete = false;
+            continue;
+        }
+
+        if (!std::holds_alternative<wallet::CKeyID>(dest)) {
+            complete = false;
+            continue;
+        }
+
+        wallet::CKeyID keyId = std::get<wallet::CKeyID>(dest);
+
+        auto keyIt = keyMap.find(keyId);
+        if (keyIt == keyMap.end()) {
+            complete = false;
+            JSONObject error;
+            error.emplace_back("txid", JSONValue{input.prevout.hash.ToString()});
+            error.emplace_back("vout", JSONValue{static_cast<int64_t>(input.prevout.n)});
+            error.emplace_back("error", JSONValue{"Key not found"});
+            errors.push_back(JSONValue{std::move(error)});
+            continue;
+        }
+
+        // Sign
+        wallet::CKey key;
+        key.Set(keyIt->second.first.data(), keyIt->second.first.size(),
+                keyIt->second.second.data(), keyIt->second.second.size());
+
+        // Compute sighash (simplified - just hash the tx for now)
+        DataStream ss;
+        ss << mtx;
+        auto hashBytes = crypto::Hash256(crypto::ByteSpan(ss.data(), ss.size()));
+        uint256 sighash;
+        std::copy(hashBytes.begin(), hashBytes.end(), sighash.begin());
+
+        std::vector<uint8_t> sig;
+        if (!key.Sign(sighash, sig)) {
+            complete = false;
+            JSONObject error;
+            error.emplace_back("txid", JSONValue{input.prevout.hash.ToString()});
+            error.emplace_back("vout", JSONValue{static_cast<int64_t>(input.prevout.n)});
+            error.emplace_back("error", JSONValue{"Signing failed"});
+            errors.push_back(JSONValue{std::move(error)});
+            continue;
+        }
+
+        // Create scriptSig: <sig> <pubkey>
+        CScript scriptSig;
+        scriptSig << sig << keyIt->second.second.GetVch();
+        mtx.vin[i].scriptSig = std::vector<uint8_t>(scriptSig.begin(), scriptSig.end());
+    }
+
+    // Serialize result
+    DataStream ss;
+    ss << mtx;
+
+    JSONObject result;
+    result.emplace_back("hex", JSONValue{HexEncode(ss.data(), ss.size())});
+    result.emplace_back("complete", JSONValue{complete});
+
+    if (!errors.empty()) {
+        result.emplace_back("errors", JSONValue{std::move(errors)});
+    }
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// sendrawtransaction
+// ============================================================================
+
+JSONValue sendrawtransaction(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing hex string");
+    }
+
+    std::vector<uint8_t> txData = HexDecode(request.getParam(0).getString());
+
+    CMutableTransaction mtx;
+    try {
+        DataStream ss(txData);
+        ss >> mtx;
+    } catch (const std::exception& e) {
+        throw JSONRPCError(RPCErrorCode::DESERIALIZATION_ERROR, "Failed to decode transaction");
+    }
+
+    CTransactionRef tx = MakeTransactionRef(mtx);
+
+    // Validate transaction
+    if (tx->vin.empty()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Transaction has no inputs");
+    }
+
+    if (tx->vout.empty()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Transaction has no outputs");
+    }
+
+    // Check for duplicate in mempool
+    if (g_mempool && g_mempool->Exists(tx->GetHash())) {
+        throw JSONRPCError(RPCErrorCode::VERIFY_ALREADY_IN_CHAIN,
+            "Transaction already in mempool");
+    }
+
+    // Add to mempool
+    if (g_mempool) {
+        // Calculate fee (simplified - should check actual inputs)
+        CAmount fee = 1000;  // Minimum fee
+
+        uint32_t height = 0;
+        if (g_chainman) {
+            height = static_cast<uint32_t>(g_chainman->ActiveHeight());
+        }
+
+        if (!g_mempool->AddTx(tx, fee, height)) {
+            throw JSONRPCError(RPCErrorCode::VERIFY_ERROR, "Transaction rejected");
+        }
+    }
+
+    return JSONValue{tx->GetHash().ToString()};
+}
+
+// ============================================================================
+// testmempoolaccept
+// ============================================================================
+
+JSONValue testmempoolaccept(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isArray()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing raw transactions array");
+    }
+
+    const auto& rawtxs = request.getParam(0).getArray();
+    JSONArray results;
+
+    for (const auto& rawtx : rawtxs) {
+        if (!rawtx.isString()) continue;
+
+        std::vector<uint8_t> txData = HexDecode(rawtx.getString());
+
+        CMutableTransaction mtx;
+        bool decoded = true;
+        try {
+            DataStream ss(txData);
+            ss >> mtx;
+        } catch (...) {
+            decoded = false;
+        }
+
+        JSONObject result;
+
+        if (!decoded) {
+            result.emplace_back("txid", JSONValue{""});
+            result.emplace_back("allowed", JSONValue{false});
+            result.emplace_back("reject-reason", JSONValue{"decode-failed"});
+        } else {
+            CTransaction tx(std::move(mtx.vin), std::move(mtx.vout), mtx.nVersion, mtx.nLockTime);
+            result.emplace_back("txid", JSONValue{tx.GetHash().ToString()});
+
+            // Check if already in mempool
+            if (g_mempool && g_mempool->Exists(tx.GetHash())) {
+                result.emplace_back("allowed", JSONValue{false});
+                result.emplace_back("reject-reason", JSONValue{"txn-already-in-mempool"});
+            } else {
+                // Basic validation
+                bool valid = !tx.vin.empty() && !tx.vout.empty();
+
+                result.emplace_back("allowed", JSONValue{valid});
+                if (!valid) {
+                    result.emplace_back("reject-reason", JSONValue{"invalid-tx"});
+                }
+            }
+        }
+
+        results.push_back(JSONValue{std::move(result)});
+    }
+
+    return JSONValue{std::move(results)};
+}
+
+// ============================================================================
+// combinepsbt
+// ============================================================================
+
+JSONValue combinepsbt(const JSONRPCRequest& request)
+{
+    // PSBT support is a future feature
+    throw JSONRPCError(RPCErrorCode::MISC_ERROR, "PSBT not yet implemented");
+}
+
+// ============================================================================
+// Registration
+// ============================================================================
+
+void RegisterRawTransactionRPCCommands(RPCServer& server)
+{
+    std::vector<RPCCommand> commands = {
+        {
+            "getrawtransaction",
+            RPCCategory::RAWTRANSACTIONS,
+            "Get raw transaction data.",
+            {
+                {"txid", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Transaction ID"},
+                {"verbose", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Return JSON", "false"},
+                {"blockhash", RPCArg::Type::STR_HEX, RPCArg::Flags::OPTIONAL, "Block to search"},
+            },
+            {RPCResult::Type::ANY, "transaction data"},
+            {"getrawtransaction \"txid\"", "getrawtransaction \"txid\" true"},
+            getrawtransaction
+        },
+        {
+            "decoderawtransaction",
+            RPCCategory::RAWTRANSACTIONS,
+            "Decode a raw transaction hex.",
+            {{"hexstring", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Raw transaction hex"}},
+            {RPCResult::Type::OBJ, "decoded transaction"},
+            {"decoderawtransaction \"hex\""},
+            decoderawtransaction
+        },
+        {
+            "decodescript",
+            RPCCategory::RAWTRANSACTIONS,
+            "Decode a script hex.",
+            {{"hexstring", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Script hex"}},
+            {RPCResult::Type::OBJ, "decoded script"},
+            {"decodescript \"hex\""},
+            decodescript
+        },
+        {
+            "createrawtransaction",
+            RPCCategory::RAWTRANSACTIONS,
+            "Create a raw transaction.",
+            {
+                {"inputs", RPCArg::Type::ARR, RPCArg::Flags::NONE, "[{\"txid\":\"id\",\"vout\":n}, ...]"},
+                {"outputs", RPCArg::Type::OBJ, RPCArg::Flags::NONE, "{\"address\": amount, ...}"},
+                {"locktime", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Lock time", "0"},
+            },
+            {RPCResult::Type::STR_HEX, "transaction hex"},
+            {"createrawtransaction \"[{...}]\" \"{...}\""},
+            createrawtransaction
+        },
+        {
+            "signrawtransactionwithkey",
+            RPCCategory::RAWTRANSACTIONS,
+            "Sign a raw transaction with provided keys.",
+            {
+                {"hexstring", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Raw transaction hex"},
+                {"privkeys", RPCArg::Type::ARR, RPCArg::Flags::NONE, "Private keys (sk_hex:pk_hex)"},
+                {"prevtxs", RPCArg::Type::ARR, RPCArg::Flags::OPTIONAL, "Previous outputs"},
+            },
+            {RPCResult::Type::OBJ, "{hex, complete}"},
+            {"signrawtransactionwithkey \"hex\" \"[...]\""},
+            signrawtransactionwithkey
+        },
+        {
+            "sendrawtransaction",
+            RPCCategory::RAWTRANSACTIONS,
+            "Submit a raw transaction to the network.",
+            {
+                {"hexstring", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Raw transaction hex"},
+                {"maxfeerate", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Max fee rate", "0.10"},
+            },
+            {RPCResult::Type::STR_HEX, "txid"},
+            {"sendrawtransaction \"hex\""},
+            sendrawtransaction
+        },
+        {
+            "testmempoolaccept",
+            RPCCategory::RAWTRANSACTIONS,
+            "Test if raw transactions would be accepted.",
+            {
+                {"rawtxs", RPCArg::Type::ARR, RPCArg::Flags::NONE, "Raw transaction hexes"},
+                {"maxfeerate", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Max fee rate"},
+            },
+            {RPCResult::Type::ARR, "test results"},
+            {"testmempoolaccept \"[...]\""},
+            testmempoolaccept
+        },
+        {
+            "combinepsbt",
+            RPCCategory::RAWTRANSACTIONS,
+            "Combine multiple PSBTs.",
+            {{"psbts", RPCArg::Type::ARR, RPCArg::Flags::NONE, "PSBTs"}},
+            {RPCResult::Type::STR, "combined PSBT"},
+            {"combinepsbt \"[...]\""},
+            combinepsbt
+        },
+    };
+
+    server.RegisterCommands(std::move(commands));
+}
+
+} // namespace rpc

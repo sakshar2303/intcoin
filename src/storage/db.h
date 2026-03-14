@@ -261,6 +261,51 @@ private:
     mutable std::mutex m_mutex;
 };
 
+#ifdef USE_LEVELDB
+/**
+ * LevelDB database implementation (for production).
+ *
+ * Provides persistent key-value storage using Google's LevelDB.
+ * Features:
+ * - Sorted key-value store
+ * - Atomic batch writes
+ * - Compression (Snappy)
+ * - Bloom filters for fast negative lookups
+ */
+class LevelDBDatabase : public IDatabase {
+public:
+    LevelDBDatabase();
+    ~LevelDBDatabase() override;
+
+    // Non-copyable
+    LevelDBDatabase(const LevelDBDatabase&) = delete;
+    LevelDBDatabase& operator=(const LevelDBDatabase&) = delete;
+
+    DBError Open(const std::string& path, const DBOptions& options = {}) override;
+    void Close() override;
+    bool IsOpen() const override;
+
+    DBError Get(std::span<const uint8_t> key, std::vector<uint8_t>& value) const override;
+    DBError Put(std::span<const uint8_t> key, std::span<const uint8_t> value, bool sync = false) override;
+    DBError Delete(std::span<const uint8_t> key, bool sync = false) override;
+    bool Exists(std::span<const uint8_t> key) const override;
+
+    DBError Write(const DBBatch& batch, bool sync = false) override;
+    std::unique_ptr<DBBatch> NewBatch() override;
+    std::unique_ptr<DBIterator> NewIterator() const override;
+
+    void Compact() override;
+    size_t ApproximateSize() const override;
+    const std::string& GetPath() const override { return m_path; }
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> m_impl;
+    std::string m_path;
+    DBOptions m_options;
+};
+#endif // USE_LEVELDB
+
 /**
  * Create a database instance.
  *

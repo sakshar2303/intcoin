@@ -13,7 +13,7 @@ namespace storage {
 
 // Key prefixes for block index database
 static constexpr uint8_t DB_BLOCK_INDEX = 'b';  // hash -> CBlockIndex
-static constexpr uint8_t DB_LAST_BLOCK = 'l';   // -> last block hash
+[[maybe_unused]] static constexpr uint8_t DB_LAST_BLOCK = 'l';   // -> last block hash
 
 // ============================================================================
 // CBlockIndex implementation
@@ -146,7 +146,11 @@ bool ChainStateManager::Init(const std::filesystem::path& datadir)
     }
 
     // Initialize block index database
-    m_blockIndexDB = CreateDatabase("memory");  // TODO: Use LevelDB in production
+#ifdef USE_LEVELDB
+    m_blockIndexDB = CreateDatabase("leveldb");
+#else
+    m_blockIndexDB = CreateDatabase("memory");
+#endif
     if (!m_blockIndexDB) {
         return false;
     }
@@ -158,13 +162,21 @@ bool ChainStateManager::Init(const std::filesystem::path& datadir)
     }
 
     // Initialize block store
-    m_blockStore = CreateBlockStore("memory");  // TODO: Use disk in production
+#ifdef USE_LEVELDB
+    m_blockStore = CreateBlockStore("leveldb");
+#else
+    m_blockStore = CreateBlockStore("memory");
+#endif
     if (!m_blockStore || !m_blockStore->Init(datadir)) {
         return false;
     }
 
     // Initialize UTXO set
-    m_utxoSet = CreateUTXOSet("memory");  // TODO: Use disk in production
+#ifdef USE_LEVELDB
+    m_utxoSet = CreateUTXOSet("leveldb");
+#else
+    m_utxoSet = CreateUTXOSet("memory");
+#endif
     if (!m_utxoSet || !m_utxoSet->Init(datadir)) {
         return false;
     }
@@ -443,6 +455,77 @@ void ChainStateManager::Flush()
     if (m_blockIndexDB) {
         m_blockIndexDB->Compact();
     }
+}
+
+// ============================================================================
+// AssumeUTXO Support
+// ============================================================================
+
+bool ChainStateManager::LoadUTXOSnapshot(
+    const std::filesystem::path& snapshotPath,
+    UTXOSnapshotMetadata& metadata)
+{
+    std::unique_lock lock(m_mutex);
+
+    if (!m_utxoSet) {
+        return false;
+    }
+
+    auto result = storage::LoadUTXOSnapshot(*m_utxoSet, snapshotPath, metadata, true);
+    if (result != SnapshotResult::SUCCESS) {
+        return false;
+    }
+
+    // Find the block index for this snapshot
+    auto* pindex = GetBlockIndex(metadata.blockhash);
+    if (pindex) {
+        m_activeChain.SetTip(pindex);
+    }
+
+    return true;
+}
+
+bool ChainStateManager::DumpUTXOSnapshot(
+    const std::filesystem::path& snapshotPath,
+    UTXOSnapshotMetadata& metadata)
+{
+    std::shared_lock lock(m_mutex);
+
+    if (!m_utxoSet) {
+        return false;
+    }
+
+    // Set height from active chain
+    metadata.height = ActiveHeight();
+
+    auto result = storage::DumpUTXOSnapshot(*m_utxoSet, snapshotPath, metadata);
+    return result == SnapshotResult::SUCCESS;
+}
+
+bool ChainStateManager::VerifyAssumeUTXO(int32_t height, const Consensus::Params::AssumeUTXOData& data) const
+{
+    std::shared_lock lock(m_mutex);
+
+    if (!m_utxoSet) {
+        return false;
+    }
+
+    // Check height matches active chain
+    if (height != ActiveHeight()) {
+        return false;
+    }
+
+    // Check block hash
+    auto* tip = ActiveTip();
+    if (!tip || tip->hash != data.blockhash) {
+        return false;
+    }
+
+    // Calculate current UTXO set hash
+    auto stats = m_utxoSet->GetStats();
+
+    // Verify hash and coin count
+    return stats.hashSerialized == data.utxoSetHash && stats.nCoins == data.nCoins;
 }
 
 // ============================================================================

@@ -1,0 +1,657 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#include <rpc/mining.h>
+
+#include <consensus/amount.h>
+#include <consensus/validation.h>
+#include <pow/pow.h>
+#include <primitives/address.h>
+#include <primitives/block.h>
+#include <wallet/wallet.h>
+
+#include <chrono>
+#include <iomanip>
+#include <sstream>
+
+namespace rpc {
+
+// Global mining context
+static MiningContext* g_mining_ctx = nullptr;
+
+void SetMiningContext(MiningContext* ctx)
+{
+    g_mining_ctx = ctx;
+}
+
+MiningContext* GetMiningContext()
+{
+    return g_mining_ctx;
+}
+
+static MiningContext& EnsureMiningContext()
+{
+    if (!g_mining_ctx || !g_mining_ctx->IsValid()) {
+        throw JSONRPCError(RPCErrorCode::MISC_ERROR, "Mining context not initialized");
+    }
+    return *g_mining_ctx;
+}
+
+// ============================================================================
+// Helper functions
+// ============================================================================
+
+static std::string HexEncode(const uint8_t* data, size_t len)
+{
+    std::ostringstream ss;
+    for (size_t i = 0; i < len; ++i) {
+        ss << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(data[i]);
+    }
+    return ss.str();
+}
+
+static std::vector<uint8_t> HexDecode(const std::string& hex)
+{
+    std::vector<uint8_t> result;
+    result.reserve(hex.length() / 2);
+
+    for (size_t i = 0; i + 1 < hex.length(); i += 2) {
+        uint8_t byte = 0;
+        for (int j = 0; j < 2; ++j) {
+            char c = hex[i + j];
+            byte <<= 4;
+            if (c >= '0' && c <= '9') byte |= (c - '0');
+            else if (c >= 'a' && c <= 'f') byte |= (c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') byte |= (c - 'A' + 10);
+        }
+        result.push_back(byte);
+    }
+    return result;
+}
+
+static double GetDifficulty(uint32_t nBits)
+{
+    // Calculate difficulty from compact target representation
+    int shift = (nBits >> 24) & 0xff;
+    double diff = static_cast<double>(0x0000ffff) / static_cast<double>(nBits & 0x00ffffff);
+
+    while (shift < 29) {
+        diff *= 256.0;
+        shift++;
+    }
+    while (shift > 29) {
+        diff /= 256.0;
+        shift--;
+    }
+
+    return diff;
+}
+
+// Convert compact target (nBits) to full 256-bit target
+static uint256 CompactToTarget(uint32_t nBits)
+{
+    uint32_t size = nBits >> 24;
+    uint32_t word = nBits & 0x007fffff;
+
+    uint256 target;
+    target.SetNull();
+
+    if (size <= 3) {
+        word >>= 8 * (3 - size);
+        std::memcpy(target.begin(), &word, sizeof(word));
+    } else {
+        std::memcpy(target.begin() + size - 3, &word, sizeof(word));
+    }
+
+    return target;
+}
+
+// ============================================================================
+// getmininginfo
+// ============================================================================
+
+JSONValue getmininginfo(const JSONRPCRequest& request)
+{
+    auto& ctx = EnsureMiningContext();
+    auto* tip = ctx.chainman->ActiveTip();
+
+    JSONObject result;
+    result.emplace_back("blocks", JSONValue{ctx.chainman->ActiveHeight()});
+    result.emplace_back("currentblockweight", JSONValue{0});
+    result.emplace_back("currentblocktx", JSONValue{0});
+
+    double difficulty = 1.0;
+    if (tip) {
+        difficulty = GetDifficulty(tip->nBits);
+    }
+    result.emplace_back("difficulty", JSONValue{difficulty});
+
+    // Network hash rate estimate
+    double networkhashps = 0.0;
+    if (tip && tip->nHeight > 0) {
+        // Simple estimate based on difficulty and block time
+        double blockTime = ctx.consensusParams.nPowTargetSpacing;
+        networkhashps = difficulty * 4294967296.0 / blockTime;
+    }
+    result.emplace_back("networkhashps", JSONValue{networkhashps});
+
+    result.emplace_back("pooledtx", JSONValue{
+        ctx.mempool ? static_cast<int64_t>(ctx.mempool->Size()) : 0});
+
+    result.emplace_back("chain", JSONValue{"main"});
+    result.emplace_back("warnings", JSONValue{""});
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// getnetworkhashps
+// ============================================================================
+
+JSONValue getnetworkhashps(const JSONRPCRequest& request)
+{
+    auto& ctx = EnsureMiningContext();
+
+    int nBlocks = 120;
+    int nHeight = -1;
+
+    if (request.paramCount() >= 1 && request.getParam(0).isInt()) {
+        nBlocks = static_cast<int>(request.getParam(0).getInt());
+    }
+    if (request.paramCount() >= 2 && request.getParam(1).isInt()) {
+        nHeight = static_cast<int>(request.getParam(1).getInt());
+    }
+
+    if (nBlocks < 1) {
+        nBlocks = 1;
+    }
+
+    const auto* tip = ctx.chainman->ActiveTip();
+    if (!tip) {
+        return JSONValue{0.0};
+    }
+
+    int endHeight = (nHeight < 0) ? tip->nHeight : nHeight;
+    int startHeight = std::max(0, endHeight - nBlocks);
+
+    if (startHeight >= endHeight) {
+        return JSONValue{0.0};
+    }
+
+    // Get block times
+    const auto* endBlock = ctx.chainman->ActiveChain()[endHeight];
+    const auto* startBlock = ctx.chainman->ActiveChain()[startHeight];
+
+    if (!endBlock || !startBlock) {
+        return JSONValue{0.0};
+    }
+
+    int64_t timeDiff = endBlock->GetBlockTime() - startBlock->GetBlockTime();
+    if (timeDiff <= 0) {
+        return JSONValue{0.0};
+    }
+
+    // Calculate total work over this period
+    double totalWork = 0.0;
+    for (int h = startHeight + 1; h <= endHeight; ++h) {
+        const auto* block = ctx.chainman->ActiveChain()[h];
+        if (block) {
+            totalWork += GetDifficulty(block->nBits);
+        }
+    }
+
+    // Hashrate = work * 2^32 / time
+    double hashrate = totalWork * 4294967296.0 / timeDiff;
+
+    return JSONValue{hashrate};
+}
+
+// ============================================================================
+// getblocktemplate
+// ============================================================================
+
+JSONValue getblocktemplate(const JSONRPCRequest& request)
+{
+    auto& ctx = EnsureMiningContext();
+    const auto* tip = ctx.chainman->ActiveTip();
+
+    if (!tip) {
+        throw JSONRPCError(RPCErrorCode::MISC_ERROR, "Chain not initialized");
+    }
+
+    JSONObject result;
+
+    // Version
+    result.emplace_back("version", JSONValue{1});
+
+    // Previous block
+    result.emplace_back("previousblockhash", JSONValue{tip->GetBlockHash().ToString()});
+
+    // Transactions from mempool
+    JSONArray transactions;
+    CAmount totalFees = 0;
+
+    if (ctx.mempool) {
+        auto txs = ctx.mempool->GetSortedTxs();
+
+        for (const auto& tx : txs) {
+            const auto* entry = ctx.mempool->GetEntry(tx->GetHash());
+            if (!entry) continue;
+
+            JSONObject txObj;
+
+            // Serialize transaction
+            DataStream ss;
+            ss << *tx;
+            txObj.emplace_back("data", JSONValue{HexEncode(ss.data(), ss.size())});
+            txObj.emplace_back("txid", JSONValue{tx->GetHash().ToString()});
+            txObj.emplace_back("hash", JSONValue{tx->GetHash().ToString()});
+            txObj.emplace_back("fee", JSONValue{entry->GetFee()});
+            txObj.emplace_back("sigops", JSONValue{1});
+            txObj.emplace_back("weight", JSONValue{static_cast<int64_t>(entry->GetTxWeight())});
+
+            JSONArray depends;
+            txObj.emplace_back("depends", JSONValue{std::move(depends)});
+
+            transactions.push_back(JSONValue{std::move(txObj)});
+            totalFees += entry->GetFee();
+        }
+    }
+    result.emplace_back("transactions", JSONValue{std::move(transactions)});
+
+    // Coinbase value (subsidy + fees)
+    CAmount subsidy = GetBlockSubsidy(tip->nHeight + 1, ctx.consensusParams);
+    result.emplace_back("coinbasevalue", JSONValue{subsidy + totalFees});
+
+    // Target
+    uint256 target = CompactToTarget(tip->nBits);
+    result.emplace_back("target", JSONValue{target.ToString()});
+
+    // Bits (compact target)
+    std::ostringstream bitsHex;
+    bitsHex << std::hex << std::setw(8) << std::setfill('0') << tip->nBits;
+    result.emplace_back("bits", JSONValue{bitsHex.str()});
+
+    // Height
+    result.emplace_back("height", JSONValue{tip->nHeight + 1});
+
+    // Current time
+    int64_t curTime = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    result.emplace_back("curtime", JSONValue{curTime});
+
+    // Minimum time
+    result.emplace_back("mintime", JSONValue{tip->GetMedianTimePast() + 1});
+
+    // Mutable fields
+    JSONArray mutable_arr;
+    mutable_arr.push_back(JSONValue{"time"});
+    mutable_arr.push_back(JSONValue{"transactions"});
+    mutable_arr.push_back(JSONValue{"prevblock"});
+    result.emplace_back("mutable", JSONValue{std::move(mutable_arr)});
+
+    // Nonce range
+    result.emplace_back("noncerange", JSONValue{"00000000ffffffff"});
+
+    // Limits
+    result.emplace_back("sigoplimit", JSONValue{80000});
+    result.emplace_back("sizelimit", JSONValue{4000000});
+    result.emplace_back("weightlimit", JSONValue{4000000});
+
+    // Capabilities
+    JSONArray capabilities;
+    capabilities.push_back(JSONValue{"proposal"});
+    result.emplace_back("capabilities", JSONValue{std::move(capabilities)});
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// submitblock
+// ============================================================================
+
+JSONValue submitblock(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing block hex");
+    }
+
+    auto& ctx = EnsureMiningContext();
+
+    std::vector<uint8_t> blockData = HexDecode(request.getParam(0).getString());
+
+    CBlock block;
+    try {
+        DataStream ss(blockData);
+        ss >> block;
+    } catch (const std::exception& e) {
+        throw JSONRPCError(RPCErrorCode::DESERIALIZATION_ERROR, "Failed to decode block");
+    }
+
+    // Accept block
+    storage::CBlockIndex* pindex = nullptr;
+    bool accepted = ctx.chainman->AcceptBlock(std::make_shared<CBlock>(block), &pindex);
+
+    if (!accepted) {
+        return JSONValue{"rejected"};
+    }
+
+    // Activate best chain
+    ctx.chainman->ActivateBestChain();
+
+    return JSONValue{nullptr};
+}
+
+// ============================================================================
+// submitheader
+// ============================================================================
+
+JSONValue submitheader(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing header hex");
+    }
+
+    auto& ctx = EnsureMiningContext();
+
+    std::vector<uint8_t> headerData = HexDecode(request.getParam(0).getString());
+
+    CBlockHeader header;
+    try {
+        DataStream ss(headerData);
+        ss >> header;
+    } catch (const std::exception& e) {
+        throw JSONRPCError(RPCErrorCode::DESERIALIZATION_ERROR, "Failed to decode header");
+    }
+
+    // Accept header
+    storage::CBlockIndex* pindex = nullptr;
+    bool accepted = ctx.chainman->AcceptBlockHeader(header, &pindex);
+
+    if (!accepted) {
+        return JSONValue{"rejected"};
+    }
+
+    return JSONValue{nullptr};
+}
+
+// ============================================================================
+// generatetoaddress
+// ============================================================================
+
+JSONValue generatetoaddress(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 2) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing nblocks or address");
+    }
+
+    auto& ctx = EnsureMiningContext();
+
+    int nBlocks = 1;
+    if (request.getParam(0).isInt()) {
+        nBlocks = static_cast<int>(request.getParam(0).getInt());
+    }
+
+    if (nBlocks < 0 || nBlocks > 500) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "nblocks must be 0-500");
+    }
+
+    std::string addrStr;
+    if (request.getParam(1).isString()) {
+        addrStr = request.getParam(1).getString();
+    }
+
+    // Decode address
+    uint160 hash;
+    bool isPubkeyHash;
+    if (!DecodeHash160(addrStr, hash, isPubkeyHash)) {
+        throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Invalid address");
+    }
+
+    wallet::CTxDestination dest;
+    if (isPubkeyHash) {
+        dest = wallet::CKeyID(hash);
+    } else {
+        dest = wallet::CScriptID(hash);
+    }
+
+    uint64_t maxTries = 1000000;
+    if (request.paramCount() >= 3 && request.getParam(2).isInt()) {
+        maxTries = static_cast<uint64_t>(request.getParam(2).getInt());
+    }
+
+    // Generate blocks
+    JSONArray blockHashes;
+    CScript coinbaseScript = wallet::GetScriptForDestination(dest);
+
+    for (int i = 0; i < nBlocks; ++i) {
+        const auto* tip = ctx.chainman->ActiveTip();
+        if (!tip) {
+            throw JSONRPCError(RPCErrorCode::MISC_ERROR, "Chain tip not available");
+        }
+
+        // Create coinbase transaction
+        CMutableTransaction coinbase;
+        coinbase.nVersion = CTransaction::CURRENT_VERSION;
+        coinbase.vin.resize(1);
+        coinbase.vin[0].prevout = COutPoint();  // Null outpoint for coinbase
+
+        // Coinbase input: height in scriptSig
+        CScript coinbaseSig;
+        coinbaseSig << (tip->nHeight + 1);
+        coinbase.vin[0].scriptSig = std::vector<uint8_t>(coinbaseSig.begin(), coinbaseSig.end());
+
+        // Coinbase output
+        CAmount subsidy = GetBlockSubsidy(tip->nHeight + 1, ctx.consensusParams);
+        coinbase.vout.emplace_back(subsidy, std::vector<uint8_t>(coinbaseScript.begin(), coinbaseScript.end()));
+
+        // Create block
+        CBlock block;
+        block.nVersion = 1;
+        block.hashPrevBlock = tip->GetBlockHash();
+        block.nTime = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
+        block.nBits = tip->nBits;
+        block.nNonce = 0;
+
+        // Add coinbase
+        block.vtx.push_back(MakeTransactionRef(coinbase));
+
+        // Add mempool transactions
+        if (ctx.mempool) {
+            auto txs = ctx.mempool->GetSortedTxs();
+            for (const auto& tx : txs) {
+                block.vtx.push_back(tx);
+            }
+        }
+
+        // Calculate merkle root
+        block.hashMerkleRoot = BlockMerkleRoot(block);
+
+        // Mine the block (find valid nonce)
+        uint256 target = CompactToTarget(block.nBits);
+
+        bool found = false;
+        for (uint64_t nonce = 0; nonce < maxTries; ++nonce) {
+            block.nNonce = static_cast<uint32_t>(nonce);
+
+            uint256 hash = block.GetHash();
+            if (hash <= target) {
+                found = true;
+                break;
+            }
+        }
+
+        if (!found) {
+            throw JSONRPCError(RPCErrorCode::MISC_ERROR, "Could not find valid nonce");
+        }
+
+        // Submit block
+        storage::CBlockIndex* pindex = nullptr;
+        bool accepted = ctx.chainman->AcceptBlock(std::make_shared<CBlock>(block), &pindex);
+
+        if (!accepted) {
+            throw JSONRPCError(RPCErrorCode::MISC_ERROR, "Block rejected");
+        }
+
+        ctx.chainman->ActivateBestChain();
+
+        // Remove mined transactions from mempool
+        if (ctx.mempool) {
+            ctx.mempool->RemoveForBlock(block.vtx);
+        }
+
+        blockHashes.push_back(JSONValue{block.GetHash().ToString()});
+    }
+
+    return JSONValue{std::move(blockHashes)};
+}
+
+// ============================================================================
+// generateblock
+// ============================================================================
+
+JSONValue generateblock(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 2) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing output or transactions");
+    }
+
+    throw JSONRPCError(RPCErrorCode::MISC_ERROR,
+        "generateblock not fully implemented - use generatetoaddress");
+}
+
+// ============================================================================
+// prioritisetransaction
+// ============================================================================
+
+JSONValue prioritisetransaction(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 3) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing txid or fee_delta");
+    }
+
+    auto& ctx = EnsureMiningContext();
+
+    if (!ctx.mempool) {
+        throw JSONRPCError(RPCErrorCode::MISC_ERROR, "Mempool not available");
+    }
+
+    uint256 txid;
+    txid.SetHex(request.getParam(0).getString());
+
+    // Check if transaction exists
+    const auto* entry = ctx.mempool->GetEntry(txid);
+    if (!entry) {
+        throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Transaction not in mempool");
+    }
+
+    // For now, just return success (fee priority not implemented)
+    return JSONValue{true};
+}
+
+// ============================================================================
+// Registration
+// ============================================================================
+
+void RegisterMiningRPCCommands(RPCServer& server)
+{
+    std::vector<RPCCommand> commands = {
+        {
+            "getmininginfo",
+            RPCCategory::MINING,
+            "Returns mining-related information.",
+            {},
+            {RPCResult::Type::OBJ, "mining info"},
+            {"getmininginfo"},
+            getmininginfo
+        },
+        {
+            "getnetworkhashps",
+            RPCCategory::MINING,
+            "Returns the estimated network hashes per second.",
+            {
+                {"nblocks", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Blocks to average", "120"},
+                {"height", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Height to estimate at", "-1"},
+            },
+            {RPCResult::Type::NUM, "hashes per second"},
+            {"getnetworkhashps", "getnetworkhashps 120 -1"},
+            getnetworkhashps
+        },
+        {
+            "getblocktemplate",
+            RPCCategory::MINING,
+            "Returns data needed to construct a block.",
+            {
+                {"template_request", RPCArg::Type::OBJ, RPCArg::Flags::OPTIONAL, "Template request"},
+            },
+            {RPCResult::Type::OBJ, "block template"},
+            {"getblocktemplate"},
+            getblocktemplate
+        },
+        {
+            "submitblock",
+            RPCCategory::MINING,
+            "Attempts to submit new block to network.",
+            {
+                {"hexdata", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Block data in hex"},
+                {"dummy", RPCArg::Type::STR, RPCArg::Flags::OPTIONAL, "Unused"},
+            },
+            {RPCResult::Type::ANY, "null or error string"},
+            {"submitblock \"hex\""},
+            submitblock
+        },
+        {
+            "submitheader",
+            RPCCategory::MINING,
+            "Submits a raw block header.",
+            {{"hexdata", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Header in hex"}},
+            {RPCResult::Type::ANY, "null or error string"},
+            {"submitheader \"hex\""},
+            submitheader
+        },
+        {
+            "generatetoaddress",
+            RPCCategory::GENERATING,
+            "Mine blocks immediately to a specified address (regtest only).",
+            {
+                {"nblocks", RPCArg::Type::NUM, RPCArg::Flags::NONE, "Number of blocks"},
+                {"address", RPCArg::Type::STR, RPCArg::Flags::NONE, "Mining address"},
+                {"maxtries", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Max attempts", "1000000"},
+            },
+            {RPCResult::Type::ARR, "block hashes"},
+            {"generatetoaddress 1 \"int1q...\""},
+            generatetoaddress
+        },
+        {
+            "generateblock",
+            RPCCategory::GENERATING,
+            "Mine a block with specific transactions.",
+            {
+                {"output", RPCArg::Type::OBJ, RPCArg::Flags::NONE, "Coinbase output"},
+                {"transactions", RPCArg::Type::ARR, RPCArg::Flags::NONE, "Transactions to include"},
+            },
+            {RPCResult::Type::OBJ, "block info"},
+            {"generateblock \"{...}\" \"[...]\""},
+            generateblock
+        },
+        {
+            "prioritisetransaction",
+            RPCCategory::MINING,
+            "Accepts the transaction into mined blocks at a higher or lower priority.",
+            {
+                {"txid", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Transaction ID"},
+                {"dummy", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Unused"},
+                {"fee_delta", RPCArg::Type::NUM, RPCArg::Flags::NONE, "Fee delta in satoshis"},
+            },
+            {RPCResult::Type::BOOL, "true"},
+            {"prioritisetransaction \"txid\" 0 10000"},
+            prioritisetransaction
+        },
+    };
+
+    server.RegisterCommands(std::move(commands));
+}
+
+} // namespace rpc

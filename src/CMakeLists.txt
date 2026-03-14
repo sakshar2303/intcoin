@@ -12,6 +12,9 @@ add_subdirectory(script)
 add_subdirectory(consensus)
 add_subdirectory(pow)
 
+# Transaction Memory Pool
+add_subdirectory(mempool)
+
 # Layer 5 & 6: P2P Network & Transport
 add_subdirectory(net)
 
@@ -27,5 +30,64 @@ add_subdirectory(mining)
 # Layer 10: GUI (requires Qt6)
 add_subdirectory(qt)
 
-# Future layers will be added here:
-# add_subdirectory(wallet)        # Wallet functionality
+# Wallet (key management, address generation, signing)
+add_subdirectory(wallet)
+
+# Block Sync (header-first synchronization)
+add_subdirectory(sync)
+
+# Full Node (integration)
+add_subdirectory(node)
+
+# Daemon executable
+add_executable(intcoind intcoind.cpp)
+target_link_libraries(intcoind
+    PRIVATE
+        intcoin_node
+        intcoin_sync
+        intcoin_wallet
+        intcoin_mining
+        intcoin_rpc
+        intcoin_storage
+        intcoin_mempool
+        intcoin_net
+        intcoin_pow
+        intcoin_consensus
+        intcoin_crypto
+        intcoin_primitives
+        intcoin_script
+)
+target_include_directories(intcoind PRIVATE ${CMAKE_SOURCE_DIR}/src)
+set_target_properties(intcoind PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
+)
+
+# CLI executable
+add_executable(intcoin-cli intcoin-cli.cpp)
+target_link_libraries(intcoin-cli
+    PRIVATE
+        intcoin_rpc
+        intcoin_primitives
+)
+target_include_directories(intcoin-cli PRIVATE ${CMAKE_SOURCE_DIR}/src)
+set_target_properties(intcoin-cli PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
+)
+
+# Miner executable
+add_executable(intcoin-miner intcoin-miner.cpp)
+target_link_libraries(intcoin-miner
+    PRIVATE
+        intcoin_mining
+        intcoin_pow
+        intcoin_consensus
+        intcoin_rpc
+        intcoin_net
+        intcoin_crypto
+        intcoin_primitives
+        intcoin_script
+)
+target_include_directories(intcoin-miner PRIVATE ${CMAKE_SOURCE_DIR}/src)
+set_target_properties(intcoin-miner PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
+)

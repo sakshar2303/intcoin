@@ -14,6 +14,9 @@ set(TEST_SOURCES
     # Layer 4: Consensus tests
     consensus_tests.cpp
 
+    # Mempool tests
+    mempool_tests.cpp
+
     # Layer 5 & 6: Network & Transport tests
     net_tests.cpp
 
@@ -25,6 +28,18 @@ set(TEST_SOURCES
 
     # Layer 9: Mining tests
     mining_tests.cpp
+
+    # Wallet tests
+    wallet_tests.cpp
+
+    # Node tests
+    node_tests.cpp
+
+    # CLI tests
+    cli_tests.cpp
+
+    # Phase 5 & 6: RPC Wallet, Mempool, Mining tests
+    rpc_wallet_tests.cpp
 )
 
 # Create test executable
@@ -33,9 +48,13 @@ add_executable(test_intcoin ${TEST_SOURCES})
 # Link libraries
 target_link_libraries(test_intcoin
     PRIVATE
+        intcoin_node
+        intcoin_sync
+        intcoin_wallet
         intcoin_mining
         intcoin_rpc
         intcoin_storage
+        intcoin_mempool
         intcoin_net
         intcoin_pow
         intcoin_consensus
@@ -139,8 +158,29 @@ add_test(NAME blockstore_tests COMMAND test_intcoin --run_test=storage_tests/blo
 add_test(NAME utxo_tests COMMAND test_intcoin --run_test=storage_tests/utxo_tests)
 add_test(NAME chainstate_tests COMMAND test_intcoin --run_test=storage_tests/chainstate_tests)
 
+# LevelDB-specific tests (conditional)
+if(USE_LEVELDB)
+    add_test(NAME leveldb_tests COMMAND test_intcoin --run_test=storage_tests/db_tests/leveldb*)
+    set_tests_properties(leveldb_tests PROPERTIES LABELS "storage;leveldb")
+endif()
+
 set_tests_properties(storage_tests db_tests blockstore_tests utxo_tests chainstate_tests PROPERTIES
     LABELS "storage"
+)
+
+# Mempool tests
+add_test(NAME mempool_tests COMMAND test_intcoin --run_test=mempool_tests)
+add_test(NAME mempool_basic_tests COMMAND test_intcoin --run_test=mempool_tests/basic_tests)
+add_test(NAME mempool_fee_tests COMMAND test_intcoin --run_test=mempool_tests/fee_sorting_tests)
+add_test(NAME mempool_ancestor_tests COMMAND test_intcoin --run_test=mempool_tests/ancestor_tests)
+add_test(NAME mempool_rbf_tests COMMAND test_intcoin --run_test=mempool_tests/rbf_tests)
+add_test(NAME mempool_block_tests COMMAND test_intcoin --run_test=mempool_tests/block_tests)
+add_test(NAME mempool_stats_tests COMMAND test_intcoin --run_test=mempool_tests/stats_tests)
+add_test(NAME mempool_limits_tests COMMAND test_intcoin --run_test=mempool_tests/limits_tests)
+add_test(NAME mempool_callback_tests COMMAND test_intcoin --run_test=mempool_tests/callback_tests)
+
+set_tests_properties(mempool_tests mempool_basic_tests mempool_fee_tests mempool_ancestor_tests mempool_rbf_tests mempool_block_tests mempool_stats_tests mempool_limits_tests mempool_callback_tests PROPERTIES
+    LABELS "mempool"
 )
 
 # Individual test suites - Layer 8: RPC
@@ -164,6 +204,45 @@ add_test(NAME miner_tests COMMAND test_intcoin --run_test=mining_tests/miner_tes
 
 set_tests_properties(mining_tests coinbase_tests block_template_tests mining_result_tests template_generator_tests miner_tests PROPERTIES
     LABELS "mining"
+)
+
+# Wallet tests
+add_test(NAME wallet_tests COMMAND test_intcoin --run_test=wallet_tests)
+add_test(NAME ckey_tests COMMAND test_intcoin --run_test=wallet_tests/ckey_tests)
+add_test(NAME cpubkey_tests COMMAND test_intcoin --run_test=wallet_tests/cpubkey_tests)
+add_test(NAME hdwallet_tests COMMAND test_intcoin --run_test=wallet_tests/hdwallet_tests)
+add_test(NAME destination_tests COMMAND test_intcoin --run_test=wallet_tests/destination_tests)
+add_test(NAME walletdb_tests COMMAND test_intcoin --run_test=wallet_tests/walletdb_tests)
+add_test(NAME txbuilder_tests COMMAND test_intcoin --run_test=wallet_tests/txbuilder_tests)
+
+set_tests_properties(wallet_tests ckey_tests cpubkey_tests hdwallet_tests destination_tests walletdb_tests txbuilder_tests PROPERTIES
+    LABELS "wallet"
+)
+
+# Node tests
+add_test(NAME node_tests COMMAND test_intcoin --run_test=node_tests)
+add_test(NAME netprocessing_tests COMMAND test_intcoin --run_test=netprocessing_tests)
+
+set_tests_properties(node_tests netprocessing_tests PROPERTIES
+    LABELS "node"
+)
+
+# CLI tests
+add_test(NAME cli_tests COMMAND test_intcoin --run_test=cli_tests)
+add_test(NAME jsonrpc_client_tests COMMAND test_intcoin --run_test=jsonrpc_client_tests)
+
+set_tests_properties(cli_tests jsonrpc_client_tests PROPERTIES
+    LABELS "cli"
+)
+
+# Phase 5 & 6: Wallet, Mempool, Raw Transaction, Mining RPC tests
+add_test(NAME rpc_wallet_tests COMMAND test_intcoin --run_test=rpc_wallet_tests)
+add_test(NAME rpc_mempool_tests COMMAND test_intcoin --run_test=rpc_mempool_tests)
+add_test(NAME rpc_rawtransaction_tests COMMAND test_intcoin --run_test=rpc_rawtransaction_tests)
+add_test(NAME rpc_mining_tests COMMAND test_intcoin --run_test=rpc_mining_tests)
+
+set_tests_properties(rpc_wallet_tests rpc_mempool_tests rpc_rawtransaction_tests rpc_mining_tests PROPERTIES
+    LABELS "rpc"
 )
 
 # Layer 10: Qt GUI tests (conditional on Qt6)

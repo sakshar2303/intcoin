@@ -1,0 +1,1130 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#include <rpc/wallet.h>
+
+#include <consensus/amount.h>
+#include <crypto/crypto.h>
+#include <primitives/address.h>
+#include <wallet/hdchain.h>
+
+#include <algorithm>
+#include <chrono>
+#include <iomanip>
+#include <sstream>
+
+namespace rpc {
+
+// Global wallet context
+static WalletContext* g_wallet_ctx = nullptr;
+
+void SetWalletContext(WalletContext* ctx)
+{
+    g_wallet_ctx = ctx;
+}
+
+WalletContext* GetWalletContext()
+{
+    return g_wallet_ctx;
+}
+
+static WalletContext& EnsureWalletContext()
+{
+    if (!g_wallet_ctx || !g_wallet_ctx->IsValid()) {
+        throw JSONRPCError(RPCErrorCode::WALLET_NOT_FOUND, "Wallet not loaded");
+    }
+    return *g_wallet_ctx;
+}
+
+// ============================================================================
+// Helper functions
+// ============================================================================
+
+static std::string EncodeAddress(const wallet::CTxDestination& dest)
+{
+    if (std::holds_alternative<wallet::CKeyID>(dest)) {
+        const auto& keyId = std::get<wallet::CKeyID>(dest);
+        return EncodeHash160(keyId, "int1q");
+    }
+    if (std::holds_alternative<wallet::CScriptID>(dest)) {
+        const auto& scriptId = std::get<wallet::CScriptID>(dest);
+        return EncodeHash160(scriptId, "int1s");
+    }
+    return "";
+}
+
+static bool DecodeAddress(const std::string& str, wallet::CTxDestination& dest)
+{
+    uint160 hash;
+    bool isPubkeyHash;
+    if (!DecodeHash160(str, hash, isPubkeyHash)) {
+        return false;
+    }
+    if (isPubkeyHash) {
+        dest = wallet::CKeyID(hash);
+    } else {
+        dest = wallet::CScriptID(hash);
+    }
+    return true;
+}
+
+static std::string HexEncode(const uint8_t* data, size_t len)
+{
+    std::ostringstream ss;
+    for (size_t i = 0; i < len; ++i) {
+        ss << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(data[i]);
+    }
+    return ss.str();
+}
+
+static std::vector<uint8_t> HexDecode(const std::string& hex)
+{
+    std::vector<uint8_t> result;
+    result.reserve(hex.length() / 2);
+
+    for (size_t i = 0; i + 1 < hex.length(); i += 2) {
+        uint8_t byte = 0;
+        for (int j = 0; j < 2; ++j) {
+            char c = hex[i + j];
+            byte <<= 4;
+            if (c >= '0' && c <= '9') byte |= (c - '0');
+            else if (c >= 'a' && c <= 'f') byte |= (c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') byte |= (c - 'A' + 10);
+        }
+        result.push_back(byte);
+    }
+    return result;
+}
+
+// Base64 encoding for signatures
+static const char* BASE64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+static std::string Base64Encode(const std::vector<uint8_t>& data)
+{
+    std::string result;
+    int val = 0;
+    int valb = -6;
+
+    for (uint8_t c : data) {
+        val = (val << 8) + c;
+        valb += 8;
+        while (valb >= 0) {
+            result.push_back(BASE64_CHARS[(val >> valb) & 0x3F]);
+            valb -= 6;
+        }
+    }
+
+    if (valb > -6) {
+        result.push_back(BASE64_CHARS[((val << 8) >> (valb + 8)) & 0x3F]);
+    }
+
+    while (result.size() % 4) {
+        result.push_back('=');
+    }
+
+    return result;
+}
+
+static std::vector<uint8_t> Base64Decode(const std::string& encoded)
+{
+    std::vector<uint8_t> result;
+    int val = 0;
+    int valb = -8;
+
+    for (char c : encoded) {
+        if (c == '=') break;
+        const char* p = std::strchr(BASE64_CHARS, c);
+        if (!p) continue;
+        val = (val << 6) + static_cast<int>(p - BASE64_CHARS);
+        valb += 6;
+        if (valb >= 0) {
+            result.push_back(static_cast<uint8_t>((val >> valb) & 0xFF));
+            valb -= 8;
+        }
+    }
+    return result;
+}
+
+// ============================================================================
+// getnewaddress
+// ============================================================================
+
+JSONValue getnewaddress(const JSONRPCRequest& request)
+{
+    auto& ctx = EnsureWalletContext();
+
+    std::string label;
+    if (request.paramCount() >= 1 && request.getParam(0).isString()) {
+        label = request.getParam(0).getString();
+    }
+
+    // Generate new key
+    wallet::CKey key;
+    if (!key.MakeNewKey()) {
+        throw JSONRPCError(RPCErrorCode::WALLET_KEYPOOL_RAN_OUT, "Failed to generate key");
+    }
+
+    wallet::CPubKey pubkey = key.GetPubKey();
+    wallet::CKeyID keyId(pubkey);
+
+    // Store key in wallet context
+    if (ctx.keys) {
+        (*ctx.keys)[keyId] = std::move(key);
+    }
+    if (ctx.pubkeys) {
+        (*ctx.pubkeys)[keyId] = pubkey;
+    }
+
+    // Store in database
+    if (ctx.walletdb) {
+        std::vector<uint8_t> keyData(key.begin(), key.end());
+        ctx.walletdb->WriteKey(keyId, keyData, pubkey);
+
+        wallet::CTxDestination dest = keyId;
+        if (!label.empty()) {
+            ctx.walletdb->WriteAddressLabel(dest, label);
+        }
+        ctx.walletdb->WriteAddressPurpose(dest, "receive");
+    }
+
+    return JSONValue{EncodeAddress(keyId)};
+}
+
+// ============================================================================
+// getaddressinfo
+// ============================================================================
+
+JSONValue getaddressinfo(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing address parameter");
+    }
+
+    auto& ctx = EnsureWalletContext();
+    std::string addrStr = request.getParam(0).getString();
+
+    wallet::CTxDestination dest;
+    if (!DecodeAddress(addrStr, dest)) {
+        throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Invalid address");
+    }
+
+    JSONObject result;
+    result.emplace_back("address", JSONValue{addrStr});
+
+    bool ismine = false;
+    bool iswatchonly = false;
+    std::string scriptType = "unknown";
+
+    if (std::holds_alternative<wallet::CKeyID>(dest)) {
+        const auto& keyId = std::get<wallet::CKeyID>(dest);
+        scriptType = "pubkeyhash";
+
+        if (ctx.keys && ctx.keys->count(keyId)) {
+            ismine = true;
+        } else if (ctx.walletdb && ctx.walletdb->HaveKey(keyId)) {
+            ismine = true;
+        }
+    } else if (std::holds_alternative<wallet::CScriptID>(dest)) {
+        scriptType = "scripthash";
+    }
+
+    result.emplace_back("scriptPubKey", JSONValue{wallet::GetScriptForDestination(dest).ToString()});
+    result.emplace_back("ismine", JSONValue{ismine});
+    result.emplace_back("iswatchonly", JSONValue{iswatchonly});
+    result.emplace_back("isscript", JSONValue{std::holds_alternative<wallet::CScriptID>(dest)});
+    result.emplace_back("type", JSONValue{scriptType});
+
+    // Get label from address book
+    if (ctx.walletdb) {
+        auto addressBook = ctx.walletdb->GetAddressBook();
+        for (const auto& entry : addressBook) {
+            if (entry.dest == dest) {
+                result.emplace_back("label", JSONValue{entry.label});
+                result.emplace_back("purpose", JSONValue{entry.purpose});
+                break;
+            }
+        }
+    }
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// listaddresses
+// ============================================================================
+
+JSONValue listaddresses(const JSONRPCRequest& request)
+{
+    auto& ctx = EnsureWalletContext();
+
+    JSONArray result;
+
+    if (ctx.walletdb) {
+        auto keys = ctx.walletdb->GetKeys();
+        auto addressBook = ctx.walletdb->GetAddressBook();
+
+        for (const auto& keyId : keys) {
+            JSONObject addrObj;
+            wallet::CTxDestination dest = keyId;
+            addrObj.emplace_back("address", JSONValue{EncodeAddress(dest)});
+
+            // Find label/purpose
+            for (const auto& entry : addressBook) {
+                if (entry.dest == dest) {
+                    addrObj.emplace_back("label", JSONValue{entry.label});
+                    addrObj.emplace_back("purpose", JSONValue{entry.purpose});
+                    break;
+                }
+            }
+
+            result.push_back(JSONValue{std::move(addrObj)});
+        }
+    }
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// getbalance
+// ============================================================================
+
+JSONValue getbalance(const JSONRPCRequest& request)
+{
+    auto& ctx = EnsureWalletContext();
+
+    int minconf = 1;
+    if (request.paramCount() >= 1 && request.getParam(0).isInt()) {
+        minconf = static_cast<int>(request.getParam(0).getInt());
+    }
+
+    if (!ctx.utxoset || !ctx.getChainHeight) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "UTXO set not available");
+    }
+
+    int chainHeight = ctx.getChainHeight();
+    CAmount balance = 0;
+
+    ctx.utxoset->ForEachCoin([&](const wallet::Coin& coin) {
+        int conf = chainHeight - coin.nHeight + 1;
+        if (conf >= minconf && coin.IsSpendable(chainHeight)) {
+            balance += coin.GetValue();
+        }
+    });
+
+    return JSONValue{static_cast<double>(balance) / COIN};
+}
+
+// ============================================================================
+// getunconfirmedbalance
+// ============================================================================
+
+JSONValue getunconfirmedbalance(const JSONRPCRequest& request)
+{
+    auto& ctx = EnsureWalletContext();
+
+    if (!ctx.utxoset || !ctx.getChainHeight) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "UTXO set not available");
+    }
+
+    int chainHeight = ctx.getChainHeight();
+    CAmount unconfirmed = 0;
+
+    ctx.utxoset->ForEachCoin([&](const wallet::Coin& coin) {
+        if (coin.nHeight < 0 || coin.nHeight > chainHeight) {
+            unconfirmed += coin.GetValue();
+        }
+    });
+
+    return JSONValue{static_cast<double>(unconfirmed) / COIN};
+}
+
+// ============================================================================
+// listunspent
+// ============================================================================
+
+JSONValue listunspent(const JSONRPCRequest& request)
+{
+    auto& ctx = EnsureWalletContext();
+
+    int minconf = 1;
+    int maxconf = 9999999;
+
+    if (request.paramCount() >= 1 && request.getParam(0).isInt()) {
+        minconf = static_cast<int>(request.getParam(0).getInt());
+    }
+    if (request.paramCount() >= 2 && request.getParam(1).isInt()) {
+        maxconf = static_cast<int>(request.getParam(1).getInt());
+    }
+
+    if (!ctx.utxoset || !ctx.getChainHeight) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "UTXO set not available");
+    }
+
+    int chainHeight = ctx.getChainHeight();
+    JSONArray result;
+
+    ctx.utxoset->ForEachCoin([&](const wallet::Coin& coin) {
+        int conf = coin.nHeight < 0 ? 0 : chainHeight - coin.nHeight + 1;
+
+        if (conf >= minconf && conf <= maxconf) {
+            JSONObject utxo;
+            utxo.emplace_back("txid", JSONValue{coin.outpoint.hash.ToString()});
+            utxo.emplace_back("vout", JSONValue{static_cast<int64_t>(coin.outpoint.n)});
+            utxo.emplace_back("amount", JSONValue{static_cast<double>(coin.GetValue()) / COIN});
+            utxo.emplace_back("confirmations", JSONValue{conf});
+            utxo.emplace_back("spendable", JSONValue{coin.IsSpendable(chainHeight)});
+            utxo.emplace_back("solvable", JSONValue{true});
+            utxo.emplace_back("safe", JSONValue{conf > 0});
+
+            result.push_back(JSONValue{std::move(utxo)});
+        }
+    });
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// sendtoaddress
+// ============================================================================
+
+JSONValue sendtoaddress(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 2) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing address or amount");
+    }
+
+    auto& ctx = EnsureWalletContext();
+
+    if (!request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid address");
+    }
+    std::string addrStr = request.getParam(0).getString();
+
+    wallet::CTxDestination dest;
+    if (!DecodeAddress(addrStr, dest)) {
+        throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Invalid address");
+    }
+
+    CAmount amount = 0;
+    if (request.getParam(1).isInt()) {
+        amount = request.getParam(1).getInt() * COIN;
+    } else if (request.getParam(1).isDouble()) {
+        amount = static_cast<CAmount>(request.getParam(1).getDouble() * COIN);
+    } else {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid amount");
+    }
+
+    if (amount <= 0) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Amount must be positive");
+    }
+
+    bool subtractFee = false;
+    if (request.paramCount() >= 4 && request.getParam(3).isBool()) {
+        subtractFee = request.getParam(3).getBool();
+    }
+
+    if (!ctx.utxoset || !ctx.getChainHeight) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "UTXO set not available");
+    }
+
+    // Get spendable coins
+    int chainHeight = ctx.getChainHeight();
+    auto coins = ctx.utxoset->GetSpendableCoins(chainHeight);
+
+    if (coins.empty()) {
+        throw JSONRPCError(RPCErrorCode::WALLET_INSUFFICIENT_FUNDS, "No spendable coins");
+    }
+
+    // Create signing provider
+    class WalletSigningProvider : public wallet::SigningProvider {
+    public:
+        WalletSigningProvider(WalletContext& ctx) : m_ctx(ctx) {}
+
+        std::optional<wallet::CKey> GetKey(const wallet::CKeyID& keyId) const override {
+            if (m_ctx.keys && m_ctx.keys->count(keyId)) {
+                // Note: CKey is non-copyable, so we need to regenerate or use a workaround
+                // For now, we'll read from DB
+            }
+            if (m_ctx.walletdb) {
+                std::vector<uint8_t> keyData;
+                if (m_ctx.walletdb->ReadKey(keyId, keyData) == wallet::WalletError::OK) {
+                    wallet::CPubKey pubkey;
+                    if (m_ctx.walletdb->ReadPubKey(keyId, pubkey) == wallet::WalletError::OK) {
+                        wallet::CKey key;
+                        if (key.Set(keyData.data(), keyData.size(), pubkey.data(), pubkey.size())) {
+                            return key;
+                        }
+                    }
+                }
+            }
+            return std::nullopt;
+        }
+
+        std::optional<wallet::CPubKey> GetPubKey(const wallet::CKeyID& keyId) const override {
+            if (m_ctx.pubkeys && m_ctx.pubkeys->count(keyId)) {
+                return m_ctx.pubkeys->at(keyId);
+            }
+            if (m_ctx.walletdb) {
+                wallet::CPubKey pubkey;
+                if (m_ctx.walletdb->ReadPubKey(keyId, pubkey) == wallet::WalletError::OK) {
+                    return pubkey;
+                }
+            }
+            return std::nullopt;
+        }
+
+        bool HaveKey(const wallet::CTxDestination& dest) const override {
+            if (std::holds_alternative<wallet::CKeyID>(dest)) {
+                const auto& keyId = std::get<wallet::CKeyID>(dest);
+                if (m_ctx.keys && m_ctx.keys->count(keyId)) return true;
+                if (m_ctx.walletdb) return m_ctx.walletdb->HaveKey(keyId);
+            }
+            return false;
+        }
+
+    private:
+        WalletContext& m_ctx;
+    };
+
+    WalletSigningProvider provider(ctx);
+
+    // Build recipient
+    wallet::Recipient recipient{dest, amount, subtractFee};
+
+    // Get change address
+    wallet::CTxDestination changeAddr;
+    if (ctx.getChangeAddress) {
+        changeAddr = ctx.getChangeAddress();
+    } else {
+        // Use first available address as change
+        if (ctx.walletdb) {
+            auto keys = ctx.walletdb->GetKeys();
+            if (!keys.empty()) {
+                changeAddr = keys[0];
+            }
+        }
+    }
+
+    wallet::TransactionBuildOptions options;
+    options.changeAddress = changeAddr;
+    options.sign = true;
+
+    // Build transaction
+    auto result = wallet::TransactionBuilder::Build({recipient}, coins, provider, options);
+
+    if (!result.success) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, result.error);
+    }
+
+    // Mark used coins as spent
+    for (const auto& coin : result.usedCoins) {
+        ctx.utxoset->SpendCoin(coin.outpoint);
+    }
+
+    return JSONValue{result.tx->GetHash().ToString()};
+}
+
+// ============================================================================
+// sendmany
+// ============================================================================
+
+JSONValue sendmany(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isObject()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing amounts object");
+    }
+
+    auto& ctx = EnsureWalletContext();
+
+    const auto& amounts = request.getParam(0).getObject();
+    std::vector<wallet::Recipient> recipients;
+
+    for (const auto& [addrStr, value] : amounts) {
+        wallet::CTxDestination dest;
+        if (!DecodeAddress(addrStr, dest)) {
+            throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Invalid address: " + addrStr);
+        }
+
+        CAmount amount = 0;
+        if (value.isInt()) {
+            amount = value.getInt() * COIN;
+        } else if (value.isDouble()) {
+            amount = static_cast<CAmount>(value.getDouble() * COIN);
+        }
+
+        if (amount <= 0) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid amount for " + addrStr);
+        }
+
+        recipients.emplace_back(dest, amount, false);
+    }
+
+    if (recipients.empty()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "No recipients");
+    }
+
+    // Similar to sendtoaddress, build and sign transaction
+    if (!ctx.utxoset || !ctx.getChainHeight) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "UTXO set not available");
+    }
+
+    int chainHeight = ctx.getChainHeight();
+    auto coins = ctx.utxoset->GetSpendableCoins(chainHeight);
+
+    if (coins.empty()) {
+        throw JSONRPCError(RPCErrorCode::WALLET_INSUFFICIENT_FUNDS, "No spendable coins");
+    }
+
+    // Simple signing provider using DB
+    class SimpleSigningProvider : public wallet::SigningProvider {
+    public:
+        SimpleSigningProvider(WalletContext& ctx) : m_ctx(ctx) {}
+        std::optional<wallet::CKey> GetKey(const wallet::CKeyID& keyId) const override {
+            if (m_ctx.walletdb) {
+                std::vector<uint8_t> keyData;
+                if (m_ctx.walletdb->ReadKey(keyId, keyData) == wallet::WalletError::OK) {
+                    wallet::CPubKey pubkey;
+                    if (m_ctx.walletdb->ReadPubKey(keyId, pubkey) == wallet::WalletError::OK) {
+                        wallet::CKey key;
+                        key.Set(keyData.data(), keyData.size(), pubkey.data(), pubkey.size());
+                        return key;
+                    }
+                }
+            }
+            return std::nullopt;
+        }
+        std::optional<wallet::CPubKey> GetPubKey(const wallet::CKeyID& keyId) const override {
+            if (m_ctx.walletdb) {
+                wallet::CPubKey pubkey;
+                if (m_ctx.walletdb->ReadPubKey(keyId, pubkey) == wallet::WalletError::OK) {
+                    return pubkey;
+                }
+            }
+            return std::nullopt;
+        }
+        bool HaveKey(const wallet::CTxDestination& dest) const override {
+            if (std::holds_alternative<wallet::CKeyID>(dest)) {
+                return m_ctx.walletdb && m_ctx.walletdb->HaveKey(std::get<wallet::CKeyID>(dest));
+            }
+            return false;
+        }
+    private:
+        WalletContext& m_ctx;
+    };
+
+    SimpleSigningProvider provider(ctx);
+
+    wallet::CTxDestination changeAddr;
+    if (ctx.getChangeAddress) {
+        changeAddr = ctx.getChangeAddress();
+    }
+
+    wallet::TransactionBuildOptions options;
+    options.changeAddress = changeAddr;
+    options.sign = true;
+
+    auto result = wallet::TransactionBuilder::Build(recipients, coins, provider, options);
+
+    if (!result.success) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, result.error);
+    }
+
+    for (const auto& coin : result.usedCoins) {
+        ctx.utxoset->SpendCoin(coin.outpoint);
+    }
+
+    return JSONValue{result.tx->GetHash().ToString()};
+}
+
+// ============================================================================
+// gettransaction
+// ============================================================================
+
+JSONValue gettransaction(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing txid");
+    }
+
+    auto& ctx = EnsureWalletContext();
+
+    uint256 txid;
+    txid.SetHex(request.getParam(0).getString());
+
+    if (!ctx.walletdb) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Wallet database not available");
+    }
+
+    wallet::WalletTx wtx;
+    if (ctx.walletdb->ReadTx(txid, wtx) != wallet::WalletError::OK) {
+        throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Transaction not found");
+    }
+
+    int chainHeight = ctx.getChainHeight ? ctx.getChainHeight() : 0;
+
+    JSONObject result;
+    result.emplace_back("txid", JSONValue{txid.ToString()});
+    result.emplace_back("confirmations", JSONValue{wtx.GetDepthInMainChain(chainHeight)});
+
+    if (wtx.IsConfirmed()) {
+        result.emplace_back("blockhash", JSONValue{wtx.blockHash.ToString()});
+        result.emplace_back("blockheight", JSONValue{wtx.blockHeight});
+        result.emplace_back("blockindex", JSONValue{wtx.blockIndex});
+    }
+
+    result.emplace_back("time", JSONValue{wtx.timeReceived});
+    result.emplace_back("timereceived", JSONValue{wtx.timeReceived});
+
+    CAmount netAmount = wtx.credit - wtx.debit;
+    result.emplace_back("amount", JSONValue{static_cast<double>(netAmount) / COIN});
+    result.emplace_back("fee", JSONValue{static_cast<double>(wtx.fee) / COIN});
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// listtransactions
+// ============================================================================
+
+JSONValue listtransactions(const JSONRPCRequest& request)
+{
+    auto& ctx = EnsureWalletContext();
+
+    int count = 10;
+    int skip = 0;
+
+    if (request.paramCount() >= 1 && request.getParam(0).isInt()) {
+        count = static_cast<int>(request.getParam(0).getInt());
+    }
+    if (request.paramCount() >= 2 && request.getParam(1).isInt()) {
+        skip = static_cast<int>(request.getParam(1).getInt());
+    }
+
+    if (!ctx.walletdb) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Wallet database not available");
+    }
+
+    auto txids = ctx.walletdb->GetTxIds();
+    int chainHeight = ctx.getChainHeight ? ctx.getChainHeight() : 0;
+
+    JSONArray result;
+    int processed = 0;
+
+    for (size_t i = skip; i < txids.size() && processed < count; ++i, ++processed) {
+        wallet::WalletTx wtx;
+        if (ctx.walletdb->ReadTx(txids[i], wtx) != wallet::WalletError::OK) {
+            continue;
+        }
+
+        JSONObject txObj;
+        txObj.emplace_back("txid", JSONValue{txids[i].ToString()});
+        txObj.emplace_back("confirmations", JSONValue{wtx.GetDepthInMainChain(chainHeight)});
+
+        CAmount netAmount = wtx.credit - wtx.debit;
+        txObj.emplace_back("amount", JSONValue{static_cast<double>(netAmount) / COIN});
+        txObj.emplace_back("fee", JSONValue{static_cast<double>(wtx.fee) / COIN});
+        txObj.emplace_back("time", JSONValue{wtx.timeReceived});
+
+        std::string category = wtx.fromMe ? "send" : "receive";
+        txObj.emplace_back("category", JSONValue{category});
+
+        result.push_back(JSONValue{std::move(txObj)});
+    }
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// signmessage
+// ============================================================================
+
+JSONValue signmessage(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 2) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing address or message");
+    }
+
+    auto& ctx = EnsureWalletContext();
+
+    std::string addrStr = request.getParam(0).getString();
+    std::string message = request.getParam(1).getString();
+
+    wallet::CTxDestination dest;
+    if (!DecodeAddress(addrStr, dest)) {
+        throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Invalid address");
+    }
+
+    if (!std::holds_alternative<wallet::CKeyID>(dest)) {
+        throw JSONRPCError(RPCErrorCode::TYPE_ERROR, "Address must be a P2PKH address");
+    }
+
+    wallet::CKeyID keyId = std::get<wallet::CKeyID>(dest);
+
+    // Get private key
+    std::vector<uint8_t> keyData;
+    wallet::CPubKey pubkey;
+
+    if (!ctx.walletdb ||
+        ctx.walletdb->ReadKey(keyId, keyData) != wallet::WalletError::OK ||
+        ctx.walletdb->ReadPubKey(keyId, pubkey) != wallet::WalletError::OK) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Private key not available");
+    }
+
+    wallet::CKey key;
+    if (!key.Set(keyData.data(), keyData.size(), pubkey.data(), pubkey.size())) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Failed to load key");
+    }
+
+    // Sign message with prefix
+    std::string prefixedMessage = "INTcoin Signed Message:\n" + message;
+    std::vector<uint8_t> sig;
+
+    if (!key.SignData(std::span<const uint8_t>(
+            reinterpret_cast<const uint8_t*>(prefixedMessage.data()),
+            prefixedMessage.size()), sig)) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Signing failed");
+    }
+
+    return JSONValue{Base64Encode(sig)};
+}
+
+// ============================================================================
+// verifymessage
+// ============================================================================
+
+JSONValue verifymessage(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 3) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing parameters");
+    }
+
+    std::string addrStr = request.getParam(0).getString();
+    std::string sigBase64 = request.getParam(1).getString();
+    std::string message = request.getParam(2).getString();
+
+    wallet::CTxDestination dest;
+    if (!DecodeAddress(addrStr, dest)) {
+        throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Invalid address");
+    }
+
+    if (!std::holds_alternative<wallet::CKeyID>(dest)) {
+        throw JSONRPCError(RPCErrorCode::TYPE_ERROR, "Address must be a P2PKH address");
+    }
+
+    wallet::CKeyID keyId = std::get<wallet::CKeyID>(dest);
+
+    // Get public key
+    auto& ctx = EnsureWalletContext();
+    wallet::CPubKey pubkey;
+
+    if (!ctx.walletdb || ctx.walletdb->ReadPubKey(keyId, pubkey) != wallet::WalletError::OK) {
+        throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Public key not found");
+    }
+
+    // Decode signature
+    std::vector<uint8_t> sig = Base64Decode(sigBase64);
+
+    // Verify
+    std::string prefixedMessage = "INTcoin Signed Message:\n" + message;
+
+    bool valid = pubkey.VerifyData(
+        std::span<const uint8_t>(
+            reinterpret_cast<const uint8_t*>(prefixedMessage.data()),
+            prefixedMessage.size()),
+        std::span<const uint8_t>(sig.data(), sig.size()));
+
+    return JSONValue{valid};
+}
+
+// ============================================================================
+// dumpprivkey
+// ============================================================================
+
+JSONValue dumpprivkey(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing address");
+    }
+
+    auto& ctx = EnsureWalletContext();
+    std::string addrStr = request.getParam(0).getString();
+
+    wallet::CTxDestination dest;
+    if (!DecodeAddress(addrStr, dest)) {
+        throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Invalid address");
+    }
+
+    if (!std::holds_alternative<wallet::CKeyID>(dest)) {
+        throw JSONRPCError(RPCErrorCode::TYPE_ERROR, "Address must be a P2PKH address");
+    }
+
+    wallet::CKeyID keyId = std::get<wallet::CKeyID>(dest);
+
+    std::vector<uint8_t> keyData;
+    if (!ctx.walletdb || ctx.walletdb->ReadKey(keyId, keyData) != wallet::WalletError::OK) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Private key not available");
+    }
+
+    return JSONValue{HexEncode(keyData.data(), keyData.size())};
+}
+
+// ============================================================================
+// importprivkey
+// ============================================================================
+
+JSONValue importprivkey(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing private key");
+    }
+
+    // Ensure wallet is loaded (validates context even though we can't import)
+    [[maybe_unused]] auto& ctx = EnsureWalletContext();
+    std::string keyHex = request.getParam(0).getString();
+
+    std::string label;
+    if (request.paramCount() >= 2 && request.getParam(1).isString()) {
+        label = request.getParam(1).getString();
+    }
+
+    // Decode hex key
+    std::vector<uint8_t> keyData = HexDecode(keyHex);
+
+    if (keyData.size() != wallet::CKey::SIZE) {
+        throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Invalid private key length");
+    }
+
+    // We need the public key too - for Dilithium5 we can't derive it
+    // This is a limitation - importprivkey needs both sk and pk
+    throw JSONRPCError(RPCErrorCode::WALLET_ERROR,
+        "Dilithium5 keys cannot be imported without public key. "
+        "Use importpubkey with both keys.");
+}
+
+// ============================================================================
+// getwalletinfo
+// ============================================================================
+
+JSONValue getwalletinfo(const JSONRPCRequest& request)
+{
+    auto& ctx = EnsureWalletContext();
+
+    JSONObject result;
+    result.emplace_back("walletname", JSONValue{"default"});
+    result.emplace_back("walletversion", JSONValue{wallet::WALLET_DB_VERSION});
+
+    // Get balance
+    CAmount balance = 0;
+    CAmount unconfirmed = 0;
+    CAmount immature = 0;
+    size_t txcount = 0;
+
+    if (ctx.utxoset && ctx.getChainHeight) {
+        int chainHeight = ctx.getChainHeight();
+        balance = ctx.utxoset->GetBalance(chainHeight);
+        immature = ctx.utxoset->GetImmatureBalance(chainHeight);
+    }
+
+    if (ctx.walletdb) {
+        txcount = ctx.walletdb->GetTxIds().size();
+    }
+
+    result.emplace_back("balance", JSONValue{static_cast<double>(balance) / COIN});
+    result.emplace_back("unconfirmed_balance", JSONValue{static_cast<double>(unconfirmed) / COIN});
+    result.emplace_back("immature_balance", JSONValue{static_cast<double>(immature) / COIN});
+    result.emplace_back("txcount", JSONValue{static_cast<int64_t>(txcount)});
+
+    // Key pool info
+    size_t keypoolsize = 0;
+    if (ctx.walletdb) {
+        keypoolsize = ctx.walletdb->GetKeys().size();
+    }
+    result.emplace_back("keypoolsize", JSONValue{static_cast<int64_t>(keypoolsize)});
+
+    result.emplace_back("unlocked_until", JSONValue{0});
+    result.emplace_back("paytxfee", JSONValue{static_cast<double>(DEFAULT_FEE_PER_KB) / COIN});
+    result.emplace_back("private_keys_enabled", JSONValue{true});
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// Registration
+// ============================================================================
+
+void RegisterWalletRPCCommands(RPCServer& server)
+{
+    std::vector<RPCCommand> commands = {
+        {
+            "getnewaddress",
+            RPCCategory::WALLET,
+            "Generate a new INTcoin address.",
+            {
+                {"label", RPCArg::Type::STR, RPCArg::Flags::OPTIONAL, "Label for address"},
+            },
+            {RPCResult::Type::STR, "address"},
+            {"getnewaddress", "getnewaddress \"myaddress\""},
+            getnewaddress
+        },
+        {
+            "getaddressinfo",
+            RPCCategory::WALLET,
+            "Get information about an address.",
+            {{"address", RPCArg::Type::STR, RPCArg::Flags::NONE, "The address to query"}},
+            {RPCResult::Type::OBJ, "address info"},
+            {"getaddressinfo \"int1q...\""},
+            getaddressinfo
+        },
+        {
+            "listaddresses",
+            RPCCategory::WALLET,
+            "List all addresses in the wallet.",
+            {},
+            {RPCResult::Type::ARR, "addresses"},
+            {"listaddresses"},
+            listaddresses
+        },
+        {
+            "getbalance",
+            RPCCategory::WALLET,
+            "Get the wallet balance.",
+            {{"minconf", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Minimum confirmations", "1"}},
+            {RPCResult::Type::NUM, "balance"},
+            {"getbalance", "getbalance 6"},
+            getbalance
+        },
+        {
+            "getunconfirmedbalance",
+            RPCCategory::WALLET,
+            "Get the unconfirmed balance.",
+            {},
+            {RPCResult::Type::NUM, "balance"},
+            {"getunconfirmedbalance"},
+            getunconfirmedbalance
+        },
+        {
+            "listunspent",
+            RPCCategory::WALLET,
+            "List unspent transaction outputs.",
+            {
+                {"minconf", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Minimum confirmations", "1"},
+                {"maxconf", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Maximum confirmations", "9999999"},
+            },
+            {RPCResult::Type::ARR, "unspent outputs"},
+            {"listunspent", "listunspent 6 9999999"},
+            listunspent
+        },
+        {
+            "sendtoaddress",
+            RPCCategory::WALLET,
+            "Send INT to an address.",
+            {
+                {"address", RPCArg::Type::STR, RPCArg::Flags::NONE, "Destination address"},
+                {"amount", RPCArg::Type::AMOUNT, RPCArg::Flags::NONE, "Amount in INT"},
+                {"comment", RPCArg::Type::STR, RPCArg::Flags::OPTIONAL, "Comment"},
+                {"subtractfee", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Subtract fee from amount", "false"},
+            },
+            {RPCResult::Type::STR_HEX, "txid"},
+            {"sendtoaddress \"int1q...\" 0.1"},
+            sendtoaddress
+        },
+        {
+            "sendmany",
+            RPCCategory::WALLET,
+            "Send to multiple addresses.",
+            {
+                {"amounts", RPCArg::Type::OBJ, RPCArg::Flags::NONE, "{\"address\": amount, ...}"},
+                {"minconf", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Minimum confirmations", "1"},
+                {"comment", RPCArg::Type::STR, RPCArg::Flags::OPTIONAL, "Comment"},
+            },
+            {RPCResult::Type::STR_HEX, "txid"},
+            {"sendmany \"{\\\"int1q...\\\": 0.1, \\\"int1q...\\\": 0.2}\""},
+            sendmany
+        },
+        {
+            "gettransaction",
+            RPCCategory::WALLET,
+            "Get detailed information about a wallet transaction.",
+            {
+                {"txid", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Transaction ID"},
+                {"verbose", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Include decoded tx", "false"},
+            },
+            {RPCResult::Type::OBJ, "transaction details"},
+            {"gettransaction \"txid\""},
+            gettransaction
+        },
+        {
+            "listtransactions",
+            RPCCategory::WALLET,
+            "List wallet transactions.",
+            {
+                {"count", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Number to return", "10"},
+                {"skip", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Number to skip", "0"},
+            },
+            {RPCResult::Type::ARR, "transactions"},
+            {"listtransactions", "listtransactions 20 0"},
+            listtransactions
+        },
+        {
+            "signmessage",
+            RPCCategory::WALLET,
+            "Sign a message with a private key.",
+            {
+                {"address", RPCArg::Type::STR, RPCArg::Flags::NONE, "Address to sign with"},
+                {"message", RPCArg::Type::STR, RPCArg::Flags::NONE, "Message to sign"},
+            },
+            {RPCResult::Type::STR, "signature"},
+            {"signmessage \"int1q...\" \"hello world\""},
+            signmessage
+        },
+        {
+            "verifymessage",
+            RPCCategory::WALLET,
+            "Verify a signed message.",
+            {
+                {"address", RPCArg::Type::STR, RPCArg::Flags::NONE, "Address that signed"},
+                {"signature", RPCArg::Type::STR, RPCArg::Flags::NONE, "Signature"},
+                {"message", RPCArg::Type::STR, RPCArg::Flags::NONE, "Message"},
+            },
+            {RPCResult::Type::BOOL, "valid"},
+            {"verifymessage \"int1q...\" \"signature\" \"hello world\""},
+            verifymessage
+        },
+        {
+            "dumpprivkey",
+            RPCCategory::WALLET,
+            "Dump private key for an address.",
+            {{"address", RPCArg::Type::STR, RPCArg::Flags::NONE, "Address"}},
+            {RPCResult::Type::STR_HEX, "private key"},
+            {"dumpprivkey \"int1q...\""},
+            dumpprivkey
+        },
+        {
+            "importprivkey",
+            RPCCategory::WALLET,
+            "Import a private key.",
+            {
+                {"privkey", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Private key"},
+                {"label", RPCArg::Type::STR, RPCArg::Flags::OPTIONAL, "Label"},
+                {"rescan", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Rescan blockchain", "true"},
+            },
+            {RPCResult::Type::NONE, ""},
+            {"importprivkey \"privkey\""},
+            importprivkey
+        },
+        {
+            "getwalletinfo",
+            RPCCategory::WALLET,
+            "Get wallet state info.",
+            {},
+            {RPCResult::Type::OBJ, "wallet info"},
+            {"getwalletinfo"},
+            getwalletinfo
+        },
+    };
+
+    server.RegisterCommands(std::move(commands));
+}
+
+} // namespace rpc

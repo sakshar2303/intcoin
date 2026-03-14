@@ -10,6 +10,10 @@ set(RPC_HEADERS
     blockchain.h
     net.h
     control.h
+    wallet.h
+    rawtransaction.h
+    mempool.h
+    mining.h
 )
 
 set(RPC_SOURCES
@@ -18,6 +22,10 @@ set(RPC_SOURCES
     blockchain.cpp
     net.cpp
     control.cpp
+    wallet.cpp
+    rawtransaction.cpp
+    mempool.cpp
+    mining.cpp
 )
 
 add_library(intcoin_rpc STATIC
@@ -36,4 +44,8 @@ target_link_libraries(intcoin_rpc
         intcoin_storage
         intcoin_net
         intcoin_consensus
+        intcoin_mempool
+        intcoin_wallet
+        intcoin_mining
+        intcoin_pow
 )

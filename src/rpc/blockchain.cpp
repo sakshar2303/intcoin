@@ -422,7 +422,7 @@ JSONValue gettxoutsetinfo(const JSONRPCRequest& request)
 JSONValue verifychain(const JSONRPCRequest& request)
 {
     // Simple verification - just check that the chain is valid
-    auto& chainman = GetChainman();
+    [[maybe_unused]] auto& chainman = GetChainman();
 
     int checkLevel = 3;
     int checkDepth = 6;
@@ -439,6 +439,73 @@ JSONValue verifychain(const JSONRPCRequest& request)
     (void)checkDepth;
 
     return JSONValue{true};
+}
+
+// ============================================================================
+// dumputxoset (AssumeUTXO)
+// ============================================================================
+
+JSONValue dumptxoutset(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing required parameter: path");
+    }
+
+    std::string path = request.getParam(0).getString();
+    auto& chainman = GetChainman();
+
+    storage::UTXOSnapshotMetadata metadata;
+    if (!chainman.DumpUTXOSnapshot(path, metadata)) {
+        throw JSONRPCError(RPCErrorCode::INTERNAL_ERROR, "Failed to dump UTXO snapshot");
+    }
+
+    JSONObject result;
+    result.emplace_back("path", JSONValue{path});
+    result.emplace_back("height", JSONValue{metadata.height});
+    result.emplace_back("blockhash", JSONValue{metadata.blockhash.ToString()});
+    result.emplace_back("utxo_hash", JSONValue{metadata.utxoSetHash.ToString()});
+    result.emplace_back("coins", JSONValue{static_cast<int64_t>(metadata.nCoins)});
+    result.emplace_back("txs", JSONValue{static_cast<int64_t>(metadata.nTxs)});
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// loadtxoutset (AssumeUTXO)
+// ============================================================================
+
+JSONValue loadtxoutset(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing required parameter: path");
+    }
+
+    std::string path = request.getParam(0).getString();
+
+    // First verify the snapshot
+    storage::UTXOSnapshotMetadata metadata;
+    auto verifyResult = storage::VerifyUTXOSnapshot(path, metadata);
+
+    if (verifyResult != storage::SnapshotResult::SUCCESS) {
+        throw JSONRPCError(
+            RPCErrorCode::INVALID_PARAMS,
+            "Invalid snapshot: " + storage::SnapshotResultToString(verifyResult));
+    }
+
+    JSONObject result;
+    result.emplace_back("path", JSONValue{path});
+    result.emplace_back("height", JSONValue{metadata.height});
+    result.emplace_back("blockhash", JSONValue{metadata.blockhash.ToString()});
+    result.emplace_back("utxo_hash", JSONValue{metadata.utxoSetHash.ToString()});
+    result.emplace_back("coins", JSONValue{static_cast<int64_t>(metadata.nCoins)});
+    result.emplace_back("txs", JSONValue{static_cast<int64_t>(metadata.nTxs)});
+    result.emplace_back("status", JSONValue{"validated"});
+
+    // Note: Actual loading would be done during node startup with -loadtxoutset
+    result.emplace_back("note", JSONValue{
+        "Snapshot validated. Use -loadtxoutset=<path> on next startup to load it."});
+
+    return JSONValue{std::move(result)};
 }
 
 // ============================================================================
@@ -558,6 +625,30 @@ void RegisterBlockchainRPCCommands(RPCServer& server)
             {RPCResult::Type::BOOL, "verified"},
             {"verifychain"},
             verifychain
+        },
+        {
+            "dumptxoutset",
+            RPCCategory::BLOCKCHAIN,
+            "Dump the UTXO set to a file for AssumeUTXO.\n"
+            "This creates a snapshot of the current UTXO set that can be used for fast initial sync.",
+            {
+                {"path", RPCArg::Type::STR, RPCArg::Flags::NONE, "Path to output file"}
+            },
+            {RPCResult::Type::OBJ, "snapshot metadata"},
+            {"dumptxoutset /path/to/utxo.dat"},
+            dumptxoutset
+        },
+        {
+            "loadtxoutset",
+            RPCCategory::BLOCKCHAIN,
+            "Validate a UTXO snapshot file.\n"
+            "Returns snapshot metadata if valid. Use -loadtxoutset=<path> at startup to actually load.",
+            {
+                {"path", RPCArg::Type::STR, RPCArg::Flags::NONE, "Path to snapshot file"}
+            },
+            {RPCResult::Type::OBJ, "snapshot metadata"},
+            {"loadtxoutset /path/to/utxo.dat"},
+            loadtxoutset
         },
     };
 

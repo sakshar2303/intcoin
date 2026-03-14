@@ -7,12 +7,16 @@
 #include <storage/db.h>
 #include <storage/utxo.h>
 
+#include <consensus/params.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
+#include <script/script.h>
+#include <util/serialize.h>
 
 #include <boost/test/unit_test.hpp>
 
 #include <filesystem>
+#include <fstream>
 
 BOOST_AUTO_TEST_SUITE(storage_tests)
 
@@ -133,6 +137,223 @@ BOOST_AUTO_TEST_CASE(db_error_string)
     BOOST_CHECK_EQUAL(std::string(storage::DBErrorString(storage::DBError::NOT_FOUND)), "Not found");
     BOOST_CHECK_EQUAL(std::string(storage::DBErrorString(storage::DBError::CORRUPTION)), "Database corruption");
 }
+
+#ifdef USE_LEVELDB
+
+BOOST_AUTO_TEST_CASE(leveldb_basic)
+{
+    auto tempDir = std::filesystem::temp_directory_path() / "intcoin_test_leveldb_basic";
+    std::filesystem::remove_all(tempDir);
+
+    auto db = storage::CreateDatabase("leveldb");
+    BOOST_REQUIRE(db != nullptr);
+
+    BOOST_CHECK(db->Open(tempDir.string()) == storage::DBError::OK);
+    BOOST_CHECK(db->IsOpen());
+
+    // Put and Get
+    std::string key = "test_key";
+    std::string value = "test_value";
+
+    BOOST_CHECK(db->Put(storage::ToSpan(key), storage::ToSpan(value)) == storage::DBError::OK);
+
+    std::vector<uint8_t> retrieved;
+    BOOST_CHECK(db->Get(storage::ToSpan(key), retrieved) == storage::DBError::OK);
+    BOOST_CHECK_EQUAL(storage::ToString(retrieved), value);
+
+    // Exists
+    BOOST_CHECK(db->Exists(storage::ToSpan(key)));
+    BOOST_CHECK(!db->Exists(storage::ToSpan(std::string("nonexistent"))));
+
+    db->Close();
+    BOOST_CHECK(!db->IsOpen());
+
+    std::filesystem::remove_all(tempDir);
+}
+
+BOOST_AUTO_TEST_CASE(leveldb_persistence)
+{
+    auto tempDir = std::filesystem::temp_directory_path() / "intcoin_test_leveldb_persist";
+    std::filesystem::remove_all(tempDir);
+
+    // Write data
+    {
+        auto db = storage::CreateDatabase("leveldb");
+        BOOST_REQUIRE(db != nullptr);
+        BOOST_REQUIRE(db->Open(tempDir.string()) == storage::DBError::OK);
+
+        db->Put(storage::ToSpan(std::string("persist_key")), storage::ToSpan(std::string("persist_value")));
+        db->Close();
+    }
+
+    // Reopen and read
+    {
+        auto db = storage::CreateDatabase("leveldb");
+        BOOST_REQUIRE(db != nullptr);
+        BOOST_REQUIRE(db->Open(tempDir.string()) == storage::DBError::OK);
+
+        std::vector<uint8_t> retrieved;
+        BOOST_CHECK(db->Get(storage::ToSpan(std::string("persist_key")), retrieved) == storage::DBError::OK);
+        BOOST_CHECK_EQUAL(storage::ToString(retrieved), "persist_value");
+
+        db->Close();
+    }
+
+    std::filesystem::remove_all(tempDir);
+}
+
+BOOST_AUTO_TEST_CASE(leveldb_delete)
+{
+    auto tempDir = std::filesystem::temp_directory_path() / "intcoin_test_leveldb_delete";
+    std::filesystem::remove_all(tempDir);
+
+    auto db = storage::CreateDatabase("leveldb");
+    BOOST_REQUIRE(db != nullptr);
+    db->Open(tempDir.string());
+
+    std::string key = "delete_key";
+    std::string value = "delete_value";
+
+    db->Put(storage::ToSpan(key), storage::ToSpan(value));
+    BOOST_CHECK(db->Exists(storage::ToSpan(key)));
+
+    db->Delete(storage::ToSpan(key));
+    BOOST_CHECK(!db->Exists(storage::ToSpan(key)));
+
+    std::vector<uint8_t> retrieved;
+    BOOST_CHECK(db->Get(storage::ToSpan(key), retrieved) == storage::DBError::NOT_FOUND);
+
+    db->Close();
+    std::filesystem::remove_all(tempDir);
+}
+
+BOOST_AUTO_TEST_CASE(leveldb_batch)
+{
+    auto tempDir = std::filesystem::temp_directory_path() / "intcoin_test_leveldb_batch";
+    std::filesystem::remove_all(tempDir);
+
+    auto db = storage::CreateDatabase("leveldb");
+    BOOST_REQUIRE(db != nullptr);
+    db->Open(tempDir.string());
+
+    auto batch = db->NewBatch();
+    BOOST_REQUIRE(batch != nullptr);
+
+    batch->Put(storage::ToSpan(std::string("key1")), storage::ToSpan(std::string("value1")));
+    batch->Put(storage::ToSpan(std::string("key2")), storage::ToSpan(std::string("value2")));
+    batch->Put(storage::ToSpan(std::string("key3")), storage::ToSpan(std::string("value3")));
+
+    // Keys shouldn't exist yet
+    BOOST_CHECK(!db->Exists(storage::ToSpan(std::string("key1"))));
+
+    // Write batch atomically
+    BOOST_CHECK(db->Write(*batch) == storage::DBError::OK);
+
+    // Now keys should exist
+    BOOST_CHECK(db->Exists(storage::ToSpan(std::string("key1"))));
+    BOOST_CHECK(db->Exists(storage::ToSpan(std::string("key2"))));
+    BOOST_CHECK(db->Exists(storage::ToSpan(std::string("key3"))));
+
+    db->Close();
+    std::filesystem::remove_all(tempDir);
+}
+
+BOOST_AUTO_TEST_CASE(leveldb_iterator)
+{
+    auto tempDir = std::filesystem::temp_directory_path() / "intcoin_test_leveldb_iter";
+    std::filesystem::remove_all(tempDir);
+
+    auto db = storage::CreateDatabase("leveldb");
+    BOOST_REQUIRE(db != nullptr);
+    db->Open(tempDir.string());
+
+    // Insert some data
+    db->Put(storage::ToSpan(std::string("aaa")), storage::ToSpan(std::string("1")));
+    db->Put(storage::ToSpan(std::string("bbb")), storage::ToSpan(std::string("2")));
+    db->Put(storage::ToSpan(std::string("ccc")), storage::ToSpan(std::string("3")));
+
+    {
+        // Scope the iterator so it's destroyed before db->Close()
+        auto iter = db->NewIterator();
+        BOOST_REQUIRE(iter != nullptr);
+
+        // SeekToFirst
+        iter->SeekToFirst();
+        BOOST_CHECK(iter->Valid());
+        BOOST_CHECK_EQUAL(storage::ToString(iter->Key()), "aaa");
+
+        // Next
+        iter->Next();
+        BOOST_CHECK(iter->Valid());
+        BOOST_CHECK_EQUAL(storage::ToString(iter->Key()), "bbb");
+
+        // Seek
+        iter->Seek(storage::ToSpan(std::string("bb")));
+        BOOST_CHECK(iter->Valid());
+        BOOST_CHECK_EQUAL(storage::ToString(iter->Key()), "bbb");
+
+        // SeekToLast
+        iter->SeekToLast();
+        BOOST_CHECK(iter->Valid());
+        BOOST_CHECK_EQUAL(storage::ToString(iter->Key()), "ccc");
+    }
+
+    db->Close();
+    std::filesystem::remove_all(tempDir);
+}
+
+BOOST_AUTO_TEST_CASE(leveldb_compact)
+{
+    auto tempDir = std::filesystem::temp_directory_path() / "intcoin_test_leveldb_compact";
+    std::filesystem::remove_all(tempDir);
+
+    auto db = storage::CreateDatabase("leveldb");
+    BOOST_REQUIRE(db != nullptr);
+    db->Open(tempDir.string());
+
+    // Write some data
+    for (int i = 0; i < 100; ++i) {
+        std::string key = "key_" + std::to_string(i);
+        std::string value = "value_" + std::to_string(i);
+        db->Put(storage::ToSpan(key), storage::ToSpan(value));
+    }
+
+    // Compact should not throw
+    db->Compact();
+
+    // Data should still be accessible
+    std::vector<uint8_t> retrieved;
+    BOOST_CHECK(db->Get(storage::ToSpan(std::string("key_50")), retrieved) == storage::DBError::OK);
+    BOOST_CHECK_EQUAL(storage::ToString(retrieved), "value_50");
+
+    BOOST_CHECK(db->ApproximateSize() > 0);
+
+    db->Close();
+    std::filesystem::remove_all(tempDir);
+}
+
+BOOST_AUTO_TEST_CASE(leveldb_sync_write)
+{
+    auto tempDir = std::filesystem::temp_directory_path() / "intcoin_test_leveldb_sync";
+    std::filesystem::remove_all(tempDir);
+
+    auto db = storage::CreateDatabase("leveldb");
+    BOOST_REQUIRE(db != nullptr);
+    db->Open(tempDir.string());
+
+    // Write with sync=true (forces fsync)
+    BOOST_CHECK(db->Put(storage::ToSpan(std::string("sync_key")),
+                        storage::ToSpan(std::string("sync_value")),
+                        true) == storage::DBError::OK);
+
+    std::vector<uint8_t> retrieved;
+    BOOST_CHECK(db->Get(storage::ToSpan(std::string("sync_key")), retrieved) == storage::DBError::OK);
+
+    db->Close();
+    std::filesystem::remove_all(tempDir);
+}
+
+#endif // USE_LEVELDB
 
 BOOST_AUTO_TEST_SUITE_END() // db_tests
 
@@ -593,5 +814,236 @@ BOOST_AUTO_TEST_CASE(chain_locator)
 }
 
 BOOST_AUTO_TEST_SUITE_END() // chainstate_tests
+
+// ============================================================================
+// AssumeUTXO tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(assumeutxo_tests)
+
+BOOST_AUTO_TEST_CASE(snapshot_metadata_basic)
+{
+    storage::UTXOSnapshotMetadata metadata;
+
+    // Check defaults
+    BOOST_CHECK_EQUAL(metadata.magic, storage::UTXOSnapshotMetadata::SNAPSHOT_MAGIC);
+    BOOST_CHECK_EQUAL(metadata.version, storage::UTXOSnapshotMetadata::SNAPSHOT_VERSION);
+    BOOST_CHECK_EQUAL(metadata.height, 0);
+    BOOST_CHECK_EQUAL(metadata.nCoins, 0u);
+    BOOST_CHECK_EQUAL(metadata.nTxs, 0u);
+    BOOST_CHECK(metadata.IsValid());
+
+    // Test serialization roundtrip
+    metadata.height = 100;
+    metadata.nCoins = 50000;
+    metadata.nTxs = 10000;
+    metadata.blockhash.SetHex("0000000000000000000000000000000000000000000000000000000000001234");
+    metadata.utxoSetHash.SetHex("abcdef0000000000000000000000000000000000000000000000000000000001");
+
+    // Serialize
+    DataStream ss;
+    ss << metadata;
+
+    // Deserialize
+    storage::UTXOSnapshotMetadata restored;
+    ss >> restored;
+
+    BOOST_CHECK_EQUAL(restored.magic, metadata.magic);
+    BOOST_CHECK_EQUAL(restored.version, metadata.version);
+    BOOST_CHECK_EQUAL(restored.height, 100);
+    BOOST_CHECK_EQUAL(restored.nCoins, 50000u);
+    BOOST_CHECK_EQUAL(restored.nTxs, 10000u);
+    BOOST_CHECK(restored.blockhash == metadata.blockhash);
+    BOOST_CHECK(restored.utxoSetHash == metadata.utxoSetHash);
+    BOOST_CHECK(restored.IsValid());
+}
+
+BOOST_AUTO_TEST_CASE(snapshot_metadata_invalid)
+{
+    storage::UTXOSnapshotMetadata metadata;
+
+    // Invalid magic
+    metadata.magic = 0x12345678;
+    BOOST_CHECK(!metadata.IsValid());
+
+    // Reset magic, invalid version
+    metadata.magic = storage::UTXOSnapshotMetadata::SNAPSHOT_MAGIC;
+    metadata.version = 999;
+    BOOST_CHECK(!metadata.IsValid());
+
+    // Reset version, negative height
+    metadata.version = storage::UTXOSnapshotMetadata::SNAPSHOT_VERSION;
+    metadata.height = -1;
+    BOOST_CHECK(!metadata.IsValid());
+}
+
+BOOST_AUTO_TEST_CASE(snapshot_result_to_string)
+{
+    BOOST_CHECK_EQUAL(storage::SnapshotResultToString(storage::SnapshotResult::SUCCESS), "success");
+    BOOST_CHECK_EQUAL(storage::SnapshotResultToString(storage::SnapshotResult::OPEN_FAILED), "failed to open file");
+    BOOST_CHECK_EQUAL(storage::SnapshotResultToString(storage::SnapshotResult::INVALID_MAGIC), "invalid magic bytes");
+    BOOST_CHECK_EQUAL(storage::SnapshotResultToString(storage::SnapshotResult::HASH_MISMATCH), "hash mismatch");
+}
+
+BOOST_AUTO_TEST_CASE(snapshot_dump_and_load)
+{
+    // Create a memory UTXO set with some coins
+    auto utxo = storage::CreateUTXOSet("memory");
+    BOOST_REQUIRE(utxo != nullptr);
+    BOOST_CHECK(utxo->Init(""));
+
+    // Add some coins
+    uint256 txhash1;
+    txhash1.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+    uint256 txhash2;
+    txhash2.SetHex("2222222222222222222222222222222222222222222222222222222222222222");
+
+    COutPoint outpoint1(txhash1, 0);
+    COutPoint outpoint2(txhash2, 1);
+
+    CTxOut txout1;
+    txout1.nValue = 50 * COIN;
+    txout1.scriptPubKey = CScript() << OP_TRUE;
+
+    CTxOut txout2;
+    txout2.nValue = 100 * COIN;
+    txout2.scriptPubKey = CScript() << OP_DUP << OP_HASH160;
+
+    storage::Coin coin1(txout1, 1, true);
+    storage::Coin coin2(txout2, 2, false);
+
+    BOOST_CHECK(utxo->AddCoin(outpoint1, coin1));
+    BOOST_CHECK(utxo->AddCoin(outpoint2, coin2));
+
+    // Set best block
+    uint256 bestBlock;
+    bestBlock.SetHex("0000000000000000000000000000000000000000000000000000000000005678");
+    utxo->SetBestBlock(bestBlock);
+
+    // Dump snapshot
+    auto tempPath = std::filesystem::temp_directory_path() / "intcoin_test_snapshot.dat";
+    std::filesystem::remove(tempPath);  // Clean up any existing file
+
+    storage::UTXOSnapshotMetadata metadata;
+    auto dumpResult = storage::DumpUTXOSnapshot(*utxo, tempPath, metadata);
+    BOOST_CHECK(dumpResult == storage::SnapshotResult::SUCCESS);
+    BOOST_CHECK(metadata.IsValid());
+    BOOST_CHECK(metadata.blockhash == bestBlock);
+    BOOST_CHECK_EQUAL(metadata.nCoins, 2u);
+
+    // Verify the snapshot file
+    storage::UTXOSnapshotMetadata verifyMetadata;
+    auto verifyResult = storage::VerifyUTXOSnapshot(tempPath, verifyMetadata);
+    BOOST_CHECK(verifyResult == storage::SnapshotResult::SUCCESS);
+    BOOST_CHECK_EQUAL(verifyMetadata.nCoins, metadata.nCoins);
+    BOOST_CHECK(verifyMetadata.blockhash == metadata.blockhash);
+
+    // Clean up
+    std::filesystem::remove(tempPath);
+    utxo->Shutdown();
+}
+
+BOOST_AUTO_TEST_CASE(snapshot_verify_nonexistent_file)
+{
+    storage::UTXOSnapshotMetadata metadata;
+    auto result = storage::VerifyUTXOSnapshot("/nonexistent/path/snapshot.dat", metadata);
+    BOOST_CHECK(result == storage::SnapshotResult::OPEN_FAILED);
+}
+
+BOOST_AUTO_TEST_CASE(snapshot_verify_invalid_file)
+{
+    // Create a file with invalid magic but full metadata size
+    // Metadata size: 2*uint32 + int32 + 2*uint256 + 2*uint64 = 8 + 4 + 64 + 16 = 92 bytes
+    auto tempPath = std::filesystem::temp_directory_path() / "intcoin_test_invalid.dat";
+
+    {
+        std::ofstream file(tempPath, std::ios::binary);
+        // Write invalid magic followed by zeros for the rest
+        uint32_t badMagic = 0xDEADBEEF;
+        file.write(reinterpret_cast<const char*>(&badMagic), sizeof(badMagic));
+        // Write padding to make total size >= 92 bytes
+        std::vector<uint8_t> padding(88, 0);  // 92 - 4 = 88 more bytes
+        file.write(reinterpret_cast<const char*>(padding.data()), padding.size());
+    }
+
+    storage::UTXOSnapshotMetadata metadata;
+    auto result = storage::VerifyUTXOSnapshot(tempPath, metadata);
+    BOOST_CHECK(result == storage::SnapshotResult::INVALID_MAGIC);
+
+    std::filesystem::remove(tempPath);
+}
+
+BOOST_AUTO_TEST_CASE(assumeutxo_params)
+{
+    // Test AssumeUTXO data structure in consensus params
+    Consensus::Params params;
+
+    // Initially empty
+    BOOST_CHECK(params.assumeutxo.empty());
+    BOOST_CHECK(params.GetAssumeUTXO(0) == nullptr);
+    BOOST_CHECK(params.GetAssumeUTXO(100) == nullptr);
+
+    // Add an entry
+    Consensus::Params::AssumeUTXOData entry;
+    entry.height = 100;
+    entry.blockhash.SetHex("0000000000000000000000000000000000000000000000000000000000001234");
+    entry.utxoSetHash.SetHex("abcdef0000000000000000000000000000000000000000000000000000000001");
+    entry.nCoins = 50000;
+    entry.nTxs = 10000;
+    params.assumeutxo.push_back(entry);
+
+    // Should find height 100
+    auto* found = params.GetAssumeUTXO(100);
+    BOOST_REQUIRE(found != nullptr);
+    BOOST_CHECK_EQUAL(found->height, 100);
+    BOOST_CHECK_EQUAL(found->nCoins, 50000u);
+    BOOST_CHECK_EQUAL(found->nTxs, 10000u);
+
+    // Should not find other heights
+    BOOST_CHECK(params.GetAssumeUTXO(0) == nullptr);
+    BOOST_CHECK(params.GetAssumeUTXO(99) == nullptr);
+    BOOST_CHECK(params.GetAssumeUTXO(101) == nullptr);
+}
+
+BOOST_AUTO_TEST_CASE(chainstate_manager_dump_snapshot)
+{
+    // Test snapshot dump without full chain activation
+    // (Full activation test is slow due to RandomX init)
+    auto utxo = storage::CreateUTXOSet("memory");
+    BOOST_REQUIRE(utxo != nullptr);
+    BOOST_CHECK(utxo->Init(""));
+
+    // Add some coins
+    uint256 txhash;
+    txhash.SetHex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    COutPoint outpoint(txhash, 0);
+
+    CTxOut txout;
+    txout.nValue = 100 * COIN;
+    txout.scriptPubKey = CScript() << OP_TRUE;
+    storage::Coin coin(txout, 0, true);
+
+    BOOST_CHECK(utxo->AddCoin(outpoint, coin));
+
+    uint256 bestBlock;
+    bestBlock.SetHex("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    utxo->SetBestBlock(bestBlock);
+
+    // Dump snapshot directly
+    auto tempPath = std::filesystem::temp_directory_path() / "intcoin_test_snapshot_direct.dat";
+    std::filesystem::remove(tempPath);
+
+    storage::UTXOSnapshotMetadata metadata;
+    auto result = storage::DumpUTXOSnapshot(*utxo, tempPath, metadata);
+    BOOST_CHECK(result == storage::SnapshotResult::SUCCESS);
+    BOOST_CHECK(metadata.IsValid());
+    BOOST_CHECK(metadata.blockhash == bestBlock);
+    BOOST_CHECK_EQUAL(metadata.nCoins, 1u);
+
+    std::filesystem::remove(tempPath);
+    utxo->Shutdown();
+}
+
+BOOST_AUTO_TEST_SUITE_END() // assumeutxo_tests
 
 BOOST_AUTO_TEST_SUITE_END() // storage_tests

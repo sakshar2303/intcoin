@@ -1,0 +1,289 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#ifndef INTCOIN_NODE_NODE_H
+#define INTCOIN_NODE_NODE_H
+
+#include <consensus/params.h>
+#include <mempool/mempool.h>
+#include <net/connman.h>
+#include <net/params.h>
+#include <storage/chainstate.h>
+#include <sync/syncman.h>
+
+#include <atomic>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace node {
+
+/**
+ * Node initialization state.
+ */
+enum class NodeState {
+    UNINITIALIZED,
+    INITIALIZING,
+    RUNNING,
+    SHUTTING_DOWN,
+    SHUTDOWN,
+};
+
+/**
+ * Node configuration.
+ */
+struct NodeConfig {
+    // Data directory
+    std::filesystem::path datadir;
+
+    // Network
+    net::ChainType network{net::ChainType::MAINNET};
+    std::string bindAddress{"0.0.0.0"};
+    uint16_t port{2210};
+    int maxConnections{125};
+    int maxOutbound{8};
+
+    // Mempool
+    size_t maxMempoolSize{300'000'000};  // 300 MB
+    CAmount minRelayTxFee{MIN_RELAY_FEE_PER_KB};
+
+    // Mining
+    bool enableMining{false};
+    int miningThreads{0};
+    std::string minerAddress;
+
+    // RPC
+    bool enableRpc{true};
+    std::string rpcBindAddress{"127.0.0.1"};
+    uint16_t rpcPort{2211};
+    std::string rpcUser;
+    std::string rpcPassword;
+
+    // Debug
+    bool debug{false};
+    std::string debugCategories;
+};
+
+/**
+ * Node statistics.
+ */
+struct NodeStats {
+    // Chain
+    int chainHeight{-1};
+    uint256 bestBlockHash;
+    int64_t bestBlockTime{0};
+
+    // Network
+    size_t connectionCount{0};
+    size_t inboundCount{0};
+    size_t outboundCount{0};
+
+    // Mempool
+    size_t mempoolSize{0};
+    size_t mempoolBytes{0};
+
+    // Sync
+    bool isSyncing{false};
+    double syncProgress{0.0};
+};
+
+/**
+ * Callback types for node events.
+ */
+using BlockConnectedCallback = std::function<void(const CBlock& block, int height)>;
+using BlockDisconnectedCallback = std::function<void(const CBlock& block, int height)>;
+using TransactionAddedCallback = std::function<void(const CTransactionRef& tx)>;
+
+/**
+ * Full node - coordinates all node components.
+ *
+ * This is the main entry point for running a full INTcoin node.
+ * It manages:
+ * - Chain state and validation
+ * - P2P networking
+ * - Transaction mempool
+ * - Block synchronization
+ * - RPC server
+ */
+class Node {
+public:
+    Node();
+    ~Node();
+
+    // Non-copyable
+    Node(const Node&) = delete;
+    Node& operator=(const Node&) = delete;
+
+    /**
+     * Initialize the node.
+     *
+     * @param config Node configuration
+     * @return true on success
+     */
+    bool Initialize(const NodeConfig& config);
+
+    /**
+     * Start the node (begins networking and processing).
+     *
+     * @return true on success
+     */
+    bool Start();
+
+    /**
+     * Stop the node.
+     */
+    void Stop();
+
+    /**
+     * Shutdown and cleanup.
+     */
+    void Shutdown();
+
+    /**
+     * Check if node is running.
+     */
+    bool IsRunning() const { return m_state == NodeState::RUNNING; }
+
+    /**
+     * Get current state.
+     */
+    NodeState GetState() const { return m_state.load(); }
+
+    /**
+     * Get node statistics.
+     */
+    NodeStats GetStats() const;
+
+    /**
+     * Get chain state manager.
+     */
+    storage::ChainStateManager& GetChainState() { return *m_chainState; }
+    const storage::ChainStateManager& GetChainState() const { return *m_chainState; }
+
+    /**
+     * Get mempool.
+     */
+    mempool::Mempool& GetMempool() { return *m_mempool; }
+    const mempool::Mempool& GetMempool() const { return *m_mempool; }
+
+    /**
+     * Get connection manager.
+     */
+    net::ConnectionManager& GetConnMan() { return *m_connman; }
+    const net::ConnectionManager& GetConnMan() const { return *m_connman; }
+
+    /**
+     * Get sync manager.
+     */
+    blocksync::SyncManager& GetSyncManager() { return *m_syncManager; }
+    const blocksync::SyncManager& GetSyncManager() const { return *m_syncManager; }
+
+    /**
+     * Get consensus parameters.
+     */
+    const Consensus::Params& GetConsensusParams() const { return m_params; }
+
+    /**
+     * Get network parameters.
+     */
+    const net::ChainParams& GetNetworkParams() const { return m_netParams; }
+
+    /**
+     * Accept a transaction to mempool.
+     *
+     * @param tx Transaction to accept
+     * @param error Error message if failed
+     * @return true if accepted
+     */
+    bool AcceptTransaction(const CTransactionRef& tx, std::string& error);
+
+    /**
+     * Submit a block to the node.
+     *
+     * @param block Block to submit
+     * @param error Error message if failed
+     * @return true if accepted
+     */
+    bool SubmitBlock(const std::shared_ptr<const CBlock>& block, std::string& error);
+
+    /**
+     * Register block connected callback.
+     */
+    void RegisterBlockConnected(BlockConnectedCallback cb) {
+        m_blockConnectedCallbacks.push_back(std::move(cb));
+    }
+
+    /**
+     * Register block disconnected callback.
+     */
+    void RegisterBlockDisconnected(BlockDisconnectedCallback cb) {
+        m_blockDisconnectedCallbacks.push_back(std::move(cb));
+    }
+
+    /**
+     * Register transaction added callback.
+     */
+    void RegisterTransactionAdded(TransactionAddedCallback cb) {
+        m_txAddedCallbacks.push_back(std::move(cb));
+    }
+
+private:
+    // Initialization helpers
+    bool InitChainState();
+    bool InitMempool();
+    bool InitNetwork();
+    bool InitSync();
+
+    // Message processing
+    void ProcessMessages();
+    void MessageProcessingLoop();
+
+    // Callbacks
+    void OnBlockConnected(const CBlock& block, int height);
+    void OnBlockDisconnected(const CBlock& block, int height);
+    void OnTransactionAdded(const CTransactionRef& tx);
+
+    // State
+    std::atomic<NodeState> m_state{NodeState::UNINITIALIZED};
+    NodeConfig m_config;
+    Consensus::Params m_params;
+    net::ChainParams m_netParams;
+
+    // Components
+    std::unique_ptr<storage::ChainStateManager> m_chainState;
+    std::unique_ptr<mempool::Mempool> m_mempool;
+    std::unique_ptr<net::ConnectionManager> m_connman;
+    std::unique_ptr<blocksync::SyncManager> m_syncManager;
+
+    // Threads
+    std::thread m_messageThread;
+    std::atomic<bool> m_stopRequested{false};
+
+    // Callbacks
+    std::vector<BlockConnectedCallback> m_blockConnectedCallbacks;
+    std::vector<BlockDisconnectedCallback> m_blockDisconnectedCallbacks;
+    std::vector<TransactionAddedCallback> m_txAddedCallbacks;
+};
+
+/**
+ * Get network parameters for a network type.
+ */
+const net::ChainParams& GetNetworkParams(net::ChainType type);
+
+/**
+ * Get consensus parameters for a network type.
+ */
+Consensus::Params GetConsensusParams(net::ChainType type);
+
+/**
+ * Default data directory for the network.
+ */
+std::filesystem::path GetDefaultDataDir(net::ChainType type = net::ChainType::MAINNET);
+
+} // namespace node
+
+#endif // INTCOIN_NODE_NODE_H

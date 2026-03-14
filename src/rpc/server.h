@@ -39,7 +39,7 @@ struct RPCArg {
     Type type;
     Flags flags{Flags::NONE};
     std::string description;
-    std::string defaultVal;
+    std::string defaultVal{};
 
     bool isOptional() const {
         return static_cast<int>(flags) & static_cast<int>(Flags::OPTIONAL);

@@ -36,9 +36,19 @@ target_link_libraries(intcoin_storage
         intcoin_util
 )
 
-# Future: add LevelDB support
-# find_package(LevelDB)
-# if(LevelDB_FOUND)
-#     target_compile_definitions(intcoin_storage PRIVATE HAVE_LEVELDB)
-#     target_link_libraries(intcoin_storage PRIVATE LevelDB::LevelDB)
-# endif()
+# LevelDB support for persistent storage
+if(USE_LEVELDB)
+    target_compile_definitions(intcoin_storage PUBLIC USE_LEVELDB)
+    if(leveldb_FOUND)
+        target_link_libraries(intcoin_storage PUBLIC leveldb::leveldb)
+    elseif(LEVELDB_FOUND)
+        target_include_directories(intcoin_storage PRIVATE ${LEVELDB_INCLUDE_DIRS})
+        target_link_libraries(intcoin_storage PUBLIC ${LEVELDB_LIBRARIES})
+    endif()
+
+    # Link Snappy (LevelDB compression dependency)
+    find_library(SNAPPY_LIB snappy HINTS /opt/homebrew/lib /usr/local/lib /usr/lib)
+    if(SNAPPY_LIB)
+        target_link_libraries(intcoin_storage PUBLIC ${SNAPPY_LIB})
+    endif()
+endif()

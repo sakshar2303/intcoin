@@ -42,19 +42,84 @@ Check mining status:
 
 ### 3. Standalone Miner (intcoin-miner)
 
-For dedicated mining machines:
+The standalone miner supports two connection modes:
+
+#### RPC Mode (default)
+
+Connect to a running intcoind via RPC:
 
 ```bash
-./intcoin-miner --address=int1q... --threads=4
+./intcoin-miner -address=int1q... -threads=4 \
+    -rpcuser=user -rpcpassword=pass
 ```
 
-Options:
+RPC mode requires intcoind to be running with RPC enabled.
+
+#### P2P Mode (standalone)
+
+Mine without running intcoind by connecting directly to network peers:
+
+```bash
+./intcoin-miner -p2p -connect=51.155.97.192:2210 \
+    -address=int1q... -threads=4
 ```
---address=<addr>     Mining reward address (required)
---threads=<n>        Number of mining threads (default: all cores)
---node=<ip:port>     Connect to specific node (default: seed nodes)
---testnet            Mine on testnet
---benchmark          Run hashrate benchmark only
+
+P2P mode connects to a network node, syncs headers, and mines independently. This is ideal for:
+- Dedicated mining machines
+- Environments where running a full node is impractical
+- Reduced setup complexity
+
+**P2P Mode Features:**
+- V2 encrypted transport (Kyber1024 key exchange)
+- Automatic header synchronization
+- Direct block submission to network
+- No intcoind dependency
+
+#### Command-Line Options
+
+**Connection Mode (choose one):**
+```
+RPC Mode (default):
+  -rpcconnect=<ip>     RPC server address (default: 127.0.0.1)
+  -rpcport=<port>      RPC port (default: 2211)
+  -rpcuser=<user>      RPC username
+  -rpcpassword=<pass>  RPC password
+
+P2P Mode:
+  -p2p                 Enable P2P mode (no intcoind required)
+  -connect=<ip:port>   Node to connect to (required for -p2p)
+  -nov2                Disable V2 encrypted transport
+```
+
+**General Options:**
+```
+  -address=<addr>      Mining reward address (required)
+  -threads=<n>         Number of mining threads (default: 1)
+  -testnet             Mine on testnet
+  -regtest             Mine on regtest
+  -benchmark           Run hashrate benchmark and exit
+```
+
+#### Examples
+
+RPC mode (local intcoind):
+```bash
+./intcoin-miner -address=int1q... -rpcuser=user -rpcpassword=pass
+```
+
+P2P mode (standalone):
+```bash
+./intcoin-miner -p2p -connect=51.155.97.192:2210 -address=int1q... -threads=4
+```
+
+P2P mode with V1 transport:
+```bash
+./intcoin-miner -p2p -connect=74.208.112.43:2210 -nov2 -address=int1q...
+```
+
+Testnet P2P mode:
+```bash
+./intcoin-miner -testnet -p2p -connect=51.155.97.192:12210 -address=tint1q...
 ```
 
 ## Mining Configuration

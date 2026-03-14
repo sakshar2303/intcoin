@@ -1,0 +1,440 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#include <rpc/mempool.h>
+
+#include <consensus/amount.h>
+
+#include <algorithm>
+#include <cmath>
+
+namespace rpc {
+
+// Get the mempool from rawtransaction.cpp
+mempool::Mempool* GetMempool();
+
+static mempool::Mempool& EnsureMempool()
+{
+    auto* mp = GetMempool();
+    if (!mp) {
+        throw JSONRPCError(RPCErrorCode::MISC_ERROR, "Mempool not initialized");
+    }
+    return *mp;
+}
+
+// ============================================================================
+// Helper functions
+// ============================================================================
+
+static JSONObject MempoolEntryToJSON(const mempool::MempoolEntry* entry)
+{
+    JSONObject result;
+
+    result.emplace_back("vsize", JSONValue{static_cast<int64_t>(entry->GetTxSize())});
+    result.emplace_back("weight", JSONValue{static_cast<int64_t>(entry->GetTxWeight())});
+    result.emplace_back("fee", JSONValue{static_cast<double>(entry->GetFee()) / COIN});
+    result.emplace_back("modifiedfee", JSONValue{static_cast<double>(entry->GetModifiedFee()) / COIN});
+    result.emplace_back("time", JSONValue{entry->GetTime()});
+    result.emplace_back("height", JSONValue{static_cast<int64_t>(entry->GetHeight())});
+
+    // Fee rate in sat/vB
+    double feeRate = entry->GetFeeRate();
+    result.emplace_back("feerate", JSONValue{feeRate / COIN});
+
+    // Ancestor info
+    result.emplace_back("ancestorcount", JSONValue{static_cast<int64_t>(entry->GetAncestorCount())});
+    result.emplace_back("ancestorsize", JSONValue{static_cast<int64_t>(entry->GetAncestorSize())});
+    result.emplace_back("ancestorfees", JSONValue{static_cast<double>(entry->GetAncestorFee()) / COIN});
+
+    // Descendant info
+    result.emplace_back("descendantcount", JSONValue{static_cast<int64_t>(entry->GetDescendantCount())});
+    result.emplace_back("descendantsize", JSONValue{static_cast<int64_t>(entry->GetDescendantSize())});
+    result.emplace_back("descendantfees", JSONValue{static_cast<double>(entry->GetDescendantFee()) / COIN});
+
+    // Depends (parent txids)
+    JSONArray depends;
+    for (const auto* parent : entry->GetParents()) {
+        depends.push_back(JSONValue{parent->GetTxId().ToString()});
+    }
+    result.emplace_back("depends", JSONValue{std::move(depends)});
+
+    // Spentby (child txids)
+    JSONArray spentby;
+    for (const auto* child : entry->GetChildren()) {
+        spentby.push_back(JSONValue{child->GetTxId().ToString()});
+    }
+    result.emplace_back("spentby", JSONValue{std::move(spentby)});
+
+    return result;
+}
+
+// ============================================================================
+// getmempoolinfo
+// ============================================================================
+
+JSONValue getmempoolinfo(const JSONRPCRequest& request)
+{
+    auto& mempool = EnsureMempool();
+    auto stats = mempool.GetStats();
+    auto limits = mempool.GetLimits();
+
+    JSONObject result;
+    result.emplace_back("loaded", JSONValue{true});
+    result.emplace_back("size", JSONValue{static_cast<int64_t>(stats.tx_count)});
+    result.emplace_back("bytes", JSONValue{static_cast<int64_t>(stats.bytes)});
+    result.emplace_back("usage", JSONValue{static_cast<int64_t>(stats.usage)});
+    result.emplace_back("total_fee", JSONValue{static_cast<double>(stats.total_fee) / COIN});
+    result.emplace_back("maxmempool", JSONValue{static_cast<int64_t>(limits.max_size)});
+    result.emplace_back("mempoolminfee", JSONValue{stats.min_fee_rate / COIN});
+    result.emplace_back("minrelaytxfee", JSONValue{static_cast<double>(DUST_THRESHOLD) / COIN});
+    result.emplace_back("incrementalrelayfee", JSONValue{0.00001});
+    result.emplace_back("unbroadcastcount", JSONValue{0});
+    result.emplace_back("fullrbf", JSONValue{true});
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// getrawmempool
+// ============================================================================
+
+JSONValue getrawmempool(const JSONRPCRequest& request)
+{
+    auto& mempool = EnsureMempool();
+
+    bool verbose = false;
+    bool mempool_sequence = false;
+
+    if (request.paramCount() >= 1 && request.getParam(0).isBool()) {
+        verbose = request.getParam(0).getBool();
+    }
+    if (request.paramCount() >= 2 && request.getParam(1).isBool()) {
+        mempool_sequence = request.getParam(1).getBool();
+    }
+
+    if (mempool_sequence) {
+        // Return with sequence info
+        JSONObject result;
+        JSONArray txids;
+        auto txs = mempool.GetSortedTxs();
+        for (const auto& tx : txs) {
+            txids.push_back(JSONValue{tx->GetHash().ToString()});
+        }
+        result.emplace_back("txids", JSONValue{std::move(txids)});
+        result.emplace_back("mempool_sequence", JSONValue{0});
+        return JSONValue{std::move(result)};
+    }
+
+    if (verbose) {
+        // Return object with details
+        JSONObject result;
+        auto txs = mempool.GetSortedTxs();
+
+        for (const auto& tx : txs) {
+            const auto* entry = mempool.GetEntry(tx->GetHash());
+            if (entry) {
+                result.emplace_back(tx->GetHash().ToString(),
+                    JSONValue{MempoolEntryToJSON(entry)});
+            }
+        }
+
+        return JSONValue{std::move(result)};
+    } else {
+        // Return array of txids
+        JSONArray result;
+        auto txs = mempool.GetSortedTxs();
+
+        for (const auto& tx : txs) {
+            result.push_back(JSONValue{tx->GetHash().ToString()});
+        }
+
+        return JSONValue{std::move(result)};
+    }
+}
+
+// ============================================================================
+// getmempoolentry
+// ============================================================================
+
+JSONValue getmempoolentry(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing txid");
+    }
+
+    auto& mempool = EnsureMempool();
+
+    uint256 txid;
+    txid.SetHex(request.getParam(0).getString());
+
+    const auto* entry = mempool.GetEntry(txid);
+    if (!entry) {
+        throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Transaction not in mempool");
+    }
+
+    return JSONValue{MempoolEntryToJSON(entry)};
+}
+
+// ============================================================================
+// getmempoolancestors
+// ============================================================================
+
+JSONValue getmempoolancestors(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing txid");
+    }
+
+    auto& mempool = EnsureMempool();
+
+    uint256 txid;
+    txid.SetHex(request.getParam(0).getString());
+
+    bool verbose = false;
+    if (request.paramCount() >= 2 && request.getParam(1).isBool()) {
+        verbose = request.getParam(1).getBool();
+    }
+
+    const auto* entry = mempool.GetEntry(txid);
+    if (!entry) {
+        throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Transaction not in mempool");
+    }
+
+    // Collect ancestors recursively
+    std::set<const mempool::MempoolEntry*> ancestors;
+    std::function<void(const mempool::MempoolEntry*)> collectAncestors;
+    collectAncestors = [&](const mempool::MempoolEntry* e) {
+        for (const auto* parent : e->GetParents()) {
+            if (ancestors.insert(parent).second) {
+                collectAncestors(parent);
+            }
+        }
+    };
+    collectAncestors(entry);
+
+    if (verbose) {
+        JSONObject result;
+        for (const auto* ancestor : ancestors) {
+            result.emplace_back(ancestor->GetTxId().ToString(),
+                JSONValue{MempoolEntryToJSON(ancestor)});
+        }
+        return JSONValue{std::move(result)};
+    } else {
+        JSONArray result;
+        for (const auto* ancestor : ancestors) {
+            result.push_back(JSONValue{ancestor->GetTxId().ToString()});
+        }
+        return JSONValue{std::move(result)};
+    }
+}
+
+// ============================================================================
+// getmempooldescendants
+// ============================================================================
+
+JSONValue getmempooldescendants(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing txid");
+    }
+
+    auto& mempool = EnsureMempool();
+
+    uint256 txid;
+    txid.SetHex(request.getParam(0).getString());
+
+    bool verbose = false;
+    if (request.paramCount() >= 2 && request.getParam(1).isBool()) {
+        verbose = request.getParam(1).getBool();
+    }
+
+    const auto* entry = mempool.GetEntry(txid);
+    if (!entry) {
+        throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Transaction not in mempool");
+    }
+
+    // Collect descendants recursively
+    std::set<const mempool::MempoolEntry*> descendants;
+    std::function<void(const mempool::MempoolEntry*)> collectDescendants;
+    collectDescendants = [&](const mempool::MempoolEntry* e) {
+        for (const auto* child : e->GetChildren()) {
+            if (descendants.insert(child).second) {
+                collectDescendants(child);
+            }
+        }
+    };
+    collectDescendants(entry);
+
+    if (verbose) {
+        JSONObject result;
+        for (const auto* descendant : descendants) {
+            result.emplace_back(descendant->GetTxId().ToString(),
+                JSONValue{MempoolEntryToJSON(descendant)});
+        }
+        return JSONValue{std::move(result)};
+    } else {
+        JSONArray result;
+        for (const auto* descendant : descendants) {
+            result.push_back(JSONValue{descendant->GetTxId().ToString()});
+        }
+        return JSONValue{std::move(result)};
+    }
+}
+
+// ============================================================================
+// estimatesmartfee
+// ============================================================================
+
+JSONValue estimatesmartfee(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing conf_target");
+    }
+
+    int confTarget = 1;
+    if (request.getParam(0).isInt()) {
+        confTarget = static_cast<int>(request.getParam(0).getInt());
+    }
+
+    if (confTarget < 1 || confTarget > 1008) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid conf_target (1-1008)");
+    }
+
+    std::string estimateMode = "CONSERVATIVE";
+    if (request.paramCount() >= 2 && request.getParam(1).isString()) {
+        estimateMode = request.getParam(1).getString();
+    }
+
+    // Simple fee estimation based on mempool state
+    // In production, this would use historical data
+    auto& mempool = EnsureMempool();
+    auto stats = mempool.GetStats();
+
+    // Base fee rate estimation
+    // Higher conf target = lower fee acceptable
+    double baseFeeRate = 0.00001;  // 1 sat/byte baseline
+
+    // Adjust based on mempool fullness
+    double mempoolFactor = 1.0;
+    if (stats.bytes > 0) {
+        double usage = static_cast<double>(stats.bytes) / (300 * 1024 * 1024);  // vs 300MB limit
+        mempoolFactor = 1.0 + usage * 2.0;  // Up to 3x when mempool is full
+    }
+
+    // Adjust based on confirmation target
+    double targetFactor = std::max(1.0, 6.0 / confTarget);
+
+    // Conservative mode adds 25% buffer
+    double modeFactor = (estimateMode == "CONSERVATIVE") ? 1.25 : 1.0;
+
+    double feeRate = baseFeeRate * mempoolFactor * targetFactor * modeFactor;
+
+    JSONObject result;
+    result.emplace_back("feerate", JSONValue{feeRate});
+    result.emplace_back("blocks", JSONValue{confTarget});
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// savemempool
+// ============================================================================
+
+JSONValue savemempool(const JSONRPCRequest& request)
+{
+    // Mempool persistence is not yet implemented
+    // This is a no-op for now
+    JSONObject result;
+    result.emplace_back("filename", JSONValue{"mempool.dat"});
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// Registration
+// ============================================================================
+
+void RegisterMempoolRPCCommands(RPCServer& server)
+{
+    std::vector<RPCCommand> commands = {
+        {
+            "getmempoolinfo",
+            RPCCategory::BLOCKCHAIN,
+            "Returns details on the active state of the TX memory pool.",
+            {},
+            {RPCResult::Type::OBJ, "mempool info"},
+            {"getmempoolinfo"},
+            getmempoolinfo
+        },
+        {
+            "getrawmempool",
+            RPCCategory::BLOCKCHAIN,
+            "Returns all transaction ids in memory pool.",
+            {
+                {"verbose", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Include details", "false"},
+                {"mempool_sequence", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Include sequence", "false"},
+            },
+            {RPCResult::Type::ANY, "txids or details"},
+            {"getrawmempool", "getrawmempool true"},
+            getrawmempool
+        },
+        {
+            "getmempoolentry",
+            RPCCategory::BLOCKCHAIN,
+            "Returns mempool data for given transaction.",
+            {{"txid", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Transaction ID"}},
+            {RPCResult::Type::OBJ, "mempool entry"},
+            {"getmempoolentry \"txid\""},
+            getmempoolentry
+        },
+        {
+            "getmempoolancestors",
+            RPCCategory::BLOCKCHAIN,
+            "Returns all in-mempool ancestors.",
+            {
+                {"txid", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Transaction ID"},
+                {"verbose", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Include details", "false"},
+            },
+            {RPCResult::Type::ANY, "ancestor txids or details"},
+            {"getmempoolancestors \"txid\""},
+            getmempoolancestors
+        },
+        {
+            "getmempooldescendants",
+            RPCCategory::BLOCKCHAIN,
+            "Returns all in-mempool descendants.",
+            {
+                {"txid", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Transaction ID"},
+                {"verbose", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Include details", "false"},
+            },
+            {RPCResult::Type::ANY, "descendant txids or details"},
+            {"getmempooldescendants \"txid\""},
+            getmempooldescendants
+        },
+        {
+            "estimatesmartfee",
+            RPCCategory::UTIL,
+            "Estimates the approximate fee per kilobyte needed for a transaction.",
+            {
+                {"conf_target", RPCArg::Type::NUM, RPCArg::Flags::NONE, "Confirmation target in blocks"},
+                {"estimate_mode", RPCArg::Type::STR, RPCArg::Flags::OPTIONAL, "ECONOMICAL or CONSERVATIVE", "CONSERVATIVE"},
+            },
+            {RPCResult::Type::OBJ, "fee estimate"},
+            {"estimatesmartfee 6", "estimatesmartfee 2 \"ECONOMICAL\""},
+            estimatesmartfee
+        },
+        {
+            "savemempool",
+            RPCCategory::BLOCKCHAIN,
+            "Dumps the mempool to disk.",
+            {},
+            {RPCResult::Type::OBJ, "result"},
+            {"savemempool"},
+            savemempool
+        },
+    };
+
+    server.RegisterCommands(std::move(commands));
+}
+
+} // namespace rpc

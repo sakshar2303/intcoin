@@ -187,11 +187,19 @@ public:
     CInv() : type{InvType::ERROR} {}
     CInv(InvType typeIn, const uint256& hashIn) : type{typeIn}, hash{hashIn} {}
 
-    SERIALIZE_METHODS(CInv, obj) {
-        uint32_t nType = static_cast<uint32_t>(obj.type);
-        READWRITE(nType);
-        obj.type = static_cast<InvType>(nType);
-        READWRITE(obj.hash);
+    template<typename Stream>
+    void Serialize(Stream& s) const {
+        uint32_t nType = static_cast<uint32_t>(type);
+        ::Serialize(s, nType);
+        ::Serialize(s, hash);
+    }
+
+    template<typename Stream>
+    void Unserialize(Stream& s) {
+        uint32_t nType;
+        ::Unserialize(s, nType);
+        type = static_cast<InvType>(nType);
+        ::Unserialize(s, hash);
     }
 
     bool operator==(const CInv& other) const {

@@ -15,6 +15,8 @@ INTcoin is a post-quantum cryptocurrency using:
 
 - [Getting Started](users/README.md) - Installation, wallet setup, basic usage
 - [Mining Guide](users/mining.md) - CPU mining with RandomX
+- [CLI Reference](users/cli-reference.md) - intcoind, intcoin-cli, intcoin-miner options
+- [RPC Reference](users/rpc-reference.md) - Complete JSON-RPC command reference
 
 ### For Developers
 
@@ -24,6 +26,9 @@ INTcoin is a post-quantum cryptocurrency using:
 ### API Reference
 
 - [Crypto API](api/crypto-api.md) - Complete crypto layer API documentation
+- [Script API](api/script-api.md) - Script engine and transaction signing
+- [Network API](api/network-api.md) - P2P networking and transport
+- [Consensus API](api/consensus-api.md) - Validation and consensus rules
 
 ## Quick Links
 
@@ -48,8 +53,8 @@ INTcoin is a post-quantum cryptocurrency using:
 
 ## Cryptographic Parameters
 
-| Algorithm | Security | Key Size | Signature/CT Size |
-|-----------|----------|----------|-------------------|
-| Dilithium5 | NIST L5 | 2592 / 4864 B | 4595 B |
+| Algorithm | Security | Key Size (Pub/Sec) | Signature/CT Size |
+|-----------|----------|-------------------|-------------------|
+| ML-DSA-87 (Dilithium5) | NIST L5 | 2592 / 4896 B | 4627 B |
 | Kyber1024 | NIST L5 | 1568 / 3168 B | 1568 B |
 | SHA3-256 | 128-bit | - | 32 B |

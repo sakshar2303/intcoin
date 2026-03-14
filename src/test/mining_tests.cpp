@@ -5,6 +5,7 @@
 #include <mining/block_template.h>
 #include <mining/coinbase.h>
 #include <mining/miner.h>
+#include <mining/p2p_client.h>
 
 #include <consensus/params.h>
 #include <pow/pow.h>
@@ -493,5 +494,220 @@ BOOST_AUTO_TEST_CASE(miner_generate_block)
 }
 
 BOOST_AUTO_TEST_SUITE_END() // miner_tests
+
+// ============================================================================
+// P2P Mining Client Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(p2p_client_tests)
+
+BOOST_AUTO_TEST_CASE(p2p_state_to_string)
+{
+    BOOST_CHECK_EQUAL(mining::P2PStateToString(mining::P2PState::DISCONNECTED), "DISCONNECTED");
+    BOOST_CHECK_EQUAL(mining::P2PStateToString(mining::P2PState::CONNECTING), "CONNECTING");
+    BOOST_CHECK_EQUAL(mining::P2PStateToString(mining::P2PState::VERSION_SENT), "VERSION_SENT");
+    BOOST_CHECK_EQUAL(mining::P2PStateToString(mining::P2PState::VERACK_RECEIVED), "VERACK_RECEIVED");
+    BOOST_CHECK_EQUAL(mining::P2PStateToString(mining::P2PState::CONNECTED), "CONNECTED");
+    BOOST_CHECK_EQUAL(mining::P2PStateToString(mining::P2PState::SYNCING_HEADERS), "SYNCING_HEADERS");
+    BOOST_CHECK_EQUAL(mining::P2PStateToString(mining::P2PState::READY), "READY");
+    BOOST_CHECK_EQUAL(mining::P2PStateToString(mining::P2PState::ERROR), "ERROR");
+}
+
+BOOST_AUTO_TEST_CASE(p2p_client_config_defaults)
+{
+    mining::P2PClientConfig config;
+
+    BOOST_CHECK_EQUAL(config.port, 2210);
+    BOOST_CHECK_EQUAL(config.testnet, false);
+    BOOST_CHECK_EQUAL(config.useV2Transport, true);
+    BOOST_CHECK_EQUAL(config.startingHeight, 0);
+    BOOST_CHECK(!config.userAgent.empty());
+}
+
+BOOST_AUTO_TEST_CASE(p2p_client_creation)
+{
+    mining::P2PClientConfig config;
+    config.host = "127.0.0.1";
+    config.port = 2210;
+
+    mining::P2PClient client(config);
+
+    BOOST_CHECK(client.GetState() == mining::P2PState::DISCONNECTED);
+    BOOST_CHECK(!client.IsConnected());
+    BOOST_CHECK(!client.IsReady());
+    BOOST_CHECK_EQUAL(client.GetBestHeight(), 0);
+    BOOST_CHECK(client.GetBestBlockHash().IsNull());
+}
+
+BOOST_AUTO_TEST_CASE(p2p_client_testnet_config)
+{
+    mining::P2PClientConfig config;
+    config.host = "127.0.0.1";
+    config.port = 12210;
+    config.testnet = true;
+
+    mining::P2PClient client(config);
+
+    BOOST_CHECK(client.GetState() == mining::P2PState::DISCONNECTED);
+    // Peer info should include host and port
+    std::string peerInfo = client.GetPeerInfo();
+    BOOST_CHECK(peerInfo.find("127.0.0.1") != std::string::npos);
+    BOOST_CHECK(peerInfo.find("12210") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(p2p_client_no_v2_transport)
+{
+    mining::P2PClientConfig config;
+    config.host = "127.0.0.1";
+    config.port = 2210;
+    config.useV2Transport = false;
+
+    mining::P2PClient client(config);
+    BOOST_CHECK(client.GetState() == mining::P2PState::DISCONNECTED);
+}
+
+BOOST_AUTO_TEST_CASE(p2p_client_connect_failure)
+{
+    // Try to connect to an invalid address
+    mining::P2PClientConfig config;
+    config.host = "invalid.host.that.does.not.exist";
+    config.port = 59999;
+
+    mining::P2PClient client(config);
+    bool connected = client.Connect();
+
+    BOOST_CHECK(!connected);
+    BOOST_CHECK(client.GetState() == mining::P2PState::ERROR);
+    BOOST_CHECK(!client.GetLastError().empty());
+}
+
+BOOST_AUTO_TEST_CASE(p2p_client_disconnect_when_disconnected)
+{
+    mining::P2PClientConfig config;
+    config.host = "127.0.0.1";
+    config.port = 2210;
+
+    mining::P2PClient client(config);
+
+    // Disconnect when already disconnected should be safe
+    client.Disconnect();
+    BOOST_CHECK(client.GetState() == mining::P2PState::DISCONNECTED);
+}
+
+BOOST_AUTO_TEST_CASE(p2p_client_submit_block_when_disconnected)
+{
+    mining::P2PClientConfig config;
+    config.host = "127.0.0.1";
+    config.port = 2210;
+
+    mining::P2PClient client(config);
+
+    CBlock block;
+    block.nVersion = 1;
+    block.nTime = 12345;
+
+    // Should fail when not connected
+    bool submitted = client.SubmitBlock(block);
+    BOOST_CHECK(!submitted);
+    BOOST_CHECK(!client.GetLastError().empty());
+}
+
+BOOST_AUTO_TEST_CASE(p2p_client_callbacks)
+{
+    mining::P2PClientConfig config;
+    config.host = "127.0.0.1";
+    config.port = 2210;
+
+    mining::P2PClient client(config);
+
+    bool tipCallbackCalled = false;
+    bool blockCallbackCalled = false;
+
+    client.SetNewTipCallback([&](const CBlockHeader& header, int32_t height) {
+        tipCallbackCalled = true;
+    });
+
+    client.SetBlockAcceptedCallback([&](const uint256& hash, bool accepted) {
+        blockCallbackCalled = true;
+    });
+
+    // Callbacks should be registered without issues
+    BOOST_CHECK(!tipCallbackCalled);  // Not called yet
+    BOOST_CHECK(!blockCallbackCalled);
+}
+
+BOOST_AUTO_TEST_CASE(p2p_client_process_io_when_disconnected)
+{
+    mining::P2PClientConfig config;
+    config.host = "127.0.0.1";
+    config.port = 2210;
+
+    mining::P2PClient client(config);
+
+    // ProcessIO should be safe when disconnected
+    client.ProcessIO();
+    BOOST_CHECK(client.GetState() == mining::P2PState::DISCONNECTED);
+}
+
+BOOST_AUTO_TEST_SUITE_END() // p2p_client_tests
+
+// ============================================================================
+// P2P Block Template Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(p2p_template_tests)
+
+BOOST_AUTO_TEST_CASE(p2p_block_template_validity)
+{
+    mining::P2PBlockTemplate tmpl;
+
+    // Empty template is invalid
+    BOOST_CHECK(!tmpl.IsValid());
+
+    // Set height and bits
+    tmpl.height = 1;
+    tmpl.nBits = 0x1f00ffff;
+    BOOST_CHECK(tmpl.IsValid());
+
+    // Zero height is invalid
+    tmpl.height = 0;
+    BOOST_CHECK(!tmpl.IsValid());
+
+    // Zero bits is invalid
+    tmpl.height = 1;
+    tmpl.nBits = 0;
+    BOOST_CHECK(!tmpl.IsValid());
+}
+
+BOOST_AUTO_TEST_CASE(p2p_block_template_header)
+{
+    mining::P2PBlockTemplate tmpl;
+    tmpl.height = 100;
+    tmpl.nBits = 0x1d00ffff;
+    tmpl.header.nVersion = 4;
+    tmpl.header.nTime = 1234567890;
+
+    BOOST_CHECK(tmpl.IsValid());
+    BOOST_CHECK_EQUAL(tmpl.header.nVersion, 4);
+    BOOST_CHECK_EQUAL(tmpl.header.nTime, 1234567890u);
+}
+
+BOOST_AUTO_TEST_CASE(create_p2p_template_not_ready)
+{
+    mining::P2PClientConfig config;
+    config.host = "127.0.0.1";
+    config.port = 2210;
+
+    mining::P2PClient client(config);
+
+    CScript coinbaseScript;
+    coinbaseScript << OP_TRUE;
+
+    // Client is not connected/ready, should return nullopt
+    auto tmpl = mining::CreateP2PBlockTemplate(client, coinbaseScript);
+    BOOST_CHECK(!tmpl.has_value());
+}
+
+BOOST_AUTO_TEST_SUITE_END() // p2p_template_tests
 
 BOOST_AUTO_TEST_SUITE_END() // mining_tests

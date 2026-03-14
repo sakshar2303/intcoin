@@ -572,9 +572,225 @@ if (banman.IsBanned(peer)) {
 
 ---
 
+## V2 Transport (Post-Quantum Encrypted)
+
+**Header:** `<net/transport.h>`
+
+INTcoin supports V2 encrypted transport using Kyber1024 key encapsulation and ChaCha20-Poly1305 AEAD for post-quantum secure P2P communication.
+
+### Transport Versions
+
+```cpp
+enum class TransportVersion {
+    V1,  // Unencrypted legacy
+    V2,  // Post-quantum encrypted (Kyber1024 + ChaCha20-Poly1305)
+};
+```
+
+### Transport States
+
+```cpp
+enum class TransportState {
+    AWAITING_KEY,       // Waiting for peer's public key
+    KEY_SENT,           // Our public key sent
+    AWAITING_CIPHERTEXT,// Waiting for peer's ciphertext
+    CIPHERTEXT_SENT,    // Our ciphertext sent
+    ESTABLISHED,        // Handshake complete, encrypted channel ready
+    FAILED,             // Handshake failed
+};
+```
+
+### Transport Constants
+
+| Constant | Value | Description |
+|----------|-------|-------------|
+| `V2_PUBKEY_SIZE` | 1568 | Kyber1024 public key size |
+| `V2_CIPHERTEXT_SIZE` | 1568 | Kyber1024 ciphertext size |
+| `V2_TAG_SIZE` | 16 | ChaCha20-Poly1305 authentication tag |
+| `V2_MAX_CONTENTS` | 16 MB | Maximum encrypted message size |
+
+### V2 Handshake Protocol
+
+The V2 handshake uses a mutual Kyber1024 key encapsulation:
+
+```
+Initiator                              Responder
+    |                                       |
+    |  pk_i  (1568 bytes)                   |
+    |-------------------------------------->|
+    |                                       |
+    |  pk_r  (1568 bytes)                   |
+    |<--------------------------------------|
+    |                                       |
+    | ct_i = Encaps(pk_r) -> ss_i          |
+    |-------------------------------------->|
+    |                                       |
+    | ct_r = Encaps(pk_i) -> ss_r          |
+    |<--------------------------------------|
+    |                                       |
+    | ss_r = Decaps(sk_i, ct_r)            | ss_i = Decaps(sk_r, ct_i)
+    |                                       |
+    | session_key = HKDF(ss_i || ss_r)     | session_key = HKDF(ss_i || ss_r)
+```
+
+Both parties derive identical session keys from both shared secrets, providing mutual authentication and forward secrecy.
+
+### ITransport Interface
+
+```cpp
+class ITransport {
+public:
+    virtual TransportVersion Version() const = 0;
+    virtual TransportState State() const = 0;
+    virtual bool IsReady() const = 0;
+
+    // Handshake
+    virtual TransportResult InitiateHandshake(std::vector<uint8_t>& data) = 0;
+    virtual TransportResult ProcessHandshake(
+        crypto::ByteSpan data,
+        size_t& bytesConsumed,
+        std::vector<uint8_t>& response) = 0;
+
+    // Message encryption/decryption
+    virtual TransportResult EncryptMessage(
+        const CNetMessage& msg,
+        std::vector<uint8_t>& data) = 0;
+    virtual TransportResult DecryptMessage(
+        crypto::ByteSpan data,
+        size_t& bytesConsumed,
+        CNetMessage& msg) = 0;
+
+    virtual size_t BytesNeeded() const = 0;
+};
+```
+
+### TransportResult
+
+```cpp
+enum class TransportResult {
+    SUCCESS,
+    NEED_MORE_DATA,
+    MESSAGE_TOO_LARGE,
+    PROTOCOL_ERROR,
+    HANDSHAKE_FAILED,
+    DECRYPTION_FAILED,
+    INVALID_STATE,
+};
+```
+
+### V2Transport Class
+
+Post-quantum encrypted transport using Kyber1024 + ChaCha20-Poly1305.
+
+```cpp
+class V2Transport : public ITransport {
+public:
+    V2Transport(const std::array<uint8_t, 4>& magic, bool initiator);
+
+    // Session verification
+    std::array<uint8_t, 32> GetSessionId() const;
+};
+```
+
+### Creating Transports
+
+```cpp
+std::unique_ptr<ITransport> CreateTransport(
+    const std::array<uint8_t, 4>& magic,
+    bool v2,        // true for V2 encrypted, false for V1
+    bool initiator  // true for outbound connection
+);
+```
+
+### V2 Message Format
+
+Encrypted messages use this wire format:
+
+```
+[3 bytes: encrypted length][16 bytes: tag][ciphertext][16 bytes: tag]
+```
+
+The length is encrypted separately to prevent length-based traffic analysis.
+
+### Example: V2 Handshake
+
+```cpp
+#include <net/transport.h>
+#include <crypto/crypto.h>
+
+crypto::Initialize();
+
+std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+
+// Create transports
+auto initiator = std::make_unique<net::V2Transport>(magic, true);
+auto responder = std::make_unique<net::V2Transport>(magic, false);
+
+// Step 1: Initiator sends public key
+std::vector<uint8_t> initiatorPubKey;
+initiator->InitiateHandshake(initiatorPubKey);
+// Send initiatorPubKey to responder...
+
+// Step 2: Responder processes, sends its public key
+size_t consumed;
+std::vector<uint8_t> responderPubKey;
+responder->ProcessHandshake(
+    crypto::ByteSpan{initiatorPubKey.data(), initiatorPubKey.size()},
+    consumed, responderPubKey);
+// Send responderPubKey to initiator...
+
+// Step 3: Initiator processes, sends ciphertext
+std::vector<uint8_t> initiatorCT;
+initiator->ProcessHandshake(
+    crypto::ByteSpan{responderPubKey.data(), responderPubKey.size()},
+    consumed, initiatorCT);
+// Send initiatorCT to responder...
+
+// Step 4: Responder processes, sends ciphertext, completes
+std::vector<uint8_t> responderCT;
+responder->ProcessHandshake(
+    crypto::ByteSpan{initiatorCT.data(), initiatorCT.size()},
+    consumed, responderCT);
+assert(responder->IsReady());
+// Send responderCT to initiator...
+
+// Step 5: Initiator processes, completes
+std::vector<uint8_t> empty;
+initiator->ProcessHandshake(
+    crypto::ByteSpan{responderCT.data(), responderCT.size()},
+    consumed, empty);
+assert(initiator->IsReady());
+
+// Verify both have same session ID
+assert(initiator->GetSessionId() == responder->GetSessionId());
+
+// Now encrypt/decrypt messages
+net::CNetMessage msg(magic, "ping", {0x01, 0x02, 0x03, 0x04});
+std::vector<uint8_t> encrypted;
+initiator->EncryptMessage(msg, encrypted);
+
+net::CNetMessage decrypted;
+responder->DecryptMessage(
+    crypto::ByteSpan{encrypted.data(), encrypted.size()},
+    consumed, decrypted);
+assert(decrypted.GetCommand() == "ping");
+```
+
+### Security Properties
+
+| Property | V1 | V2 |
+|----------|----|----|
+| Confidentiality | None | ChaCha20-Poly1305 |
+| Integrity | SHA3 checksum | AEAD tag |
+| Authentication | None | Mutual (Kyber KEM) |
+| Forward Secrecy | None | Yes (ephemeral keys) |
+| Quantum Resistance | None | NIST Level 5 |
+
+---
+
 ## Test Coverage
 
-Layer 5 includes 5 test suites:
+Layer 5/6 includes 7 test suites:
 
 | Suite | Tests | Description |
 |-------|-------|-------------|
@@ -583,6 +799,9 @@ Layer 5 includes 5 test suites:
 | `netmessage_tests` | 8 | Message construction, serialization |
 | `netparams_tests` | 6 | Network parameters for all chains |
 | `banman_tests` | 8 | Ban/unban, misbehavior tracking |
+| `transport_tests` | 8 | V1/V2 transport, Kyber handshake, encryption |
+| `peer_tests` | 10 | Peer state, queues, version negotiation |
+| `connman_tests` | 7 | Connection manager, whitelisting |
 
 Run tests:
 ```bash

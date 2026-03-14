@@ -1,0 +1,202 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#include <node/node.h>
+
+#include <csignal>
+#include <cstdlib>
+#include <iostream>
+#include <string>
+
+namespace {
+
+// Global node instance for signal handling
+node::Node* g_node = nullptr;
+std::atomic<bool> g_shutdown_requested{false};
+
+void SignalHandler(int signum) {
+    if (signum == SIGINT || signum == SIGTERM) {
+        std::cout << "\nShutdown requested, please wait..." << std::endl;
+        g_shutdown_requested = true;
+        if (g_node) {
+            g_node->Stop();
+        }
+    }
+}
+
+void PrintUsage(const char* progname) {
+    std::cout << "INTcoin Core Daemon version 1.0.0\n\n";
+    std::cout << "Usage: " << progname << " [options]\n\n";
+    std::cout << "Options:\n";
+    std::cout << "  -datadir=<dir>      Specify data directory\n";
+    std::cout << "  -testnet            Use the test network\n";
+    std::cout << "  -regtest            Use the regression test network\n";
+    std::cout << "  -signet             Use the signet network\n";
+    std::cout << "  -port=<port>        Listen for connections on <port> (default: 2210)\n";
+    std::cout << "  -rpcport=<port>     Listen for RPC connections on <port> (default: 2211)\n";
+    std::cout << "  -rpcuser=<user>     RPC username\n";
+    std::cout << "  -rpcpassword=<pass> RPC password\n";
+    std::cout << "  -maxconnections=<n> Maximum total connections (default: 125)\n";
+    std::cout << "  -debug              Enable debug output\n";
+    std::cout << "  -help               Print this help message and exit\n";
+    std::cout << "  -version            Print version and exit\n";
+}
+
+void PrintVersion() {
+    std::cout << "INTcoin Core Daemon version 1.0.0\n";
+    std::cout << "Copyright (c) 2024-2026 The INTcoin Core developers\n";
+}
+
+bool ParseArg(const std::string& arg, const std::string& prefix, std::string& value) {
+    if (arg.find(prefix + "=") == 0) {
+        value = arg.substr(prefix.length() + 1);
+        return true;
+    }
+    return false;
+}
+
+} // namespace
+
+int main(int argc, char* argv[]) {
+    node::NodeConfig config;
+    std::string value;
+
+    // Parse command line arguments
+    for (int i = 1; i < argc; i++) {
+        std::string arg = argv[i];
+
+        if (arg == "-help" || arg == "--help" || arg == "-h") {
+            PrintUsage(argv[0]);
+            return EXIT_SUCCESS;
+        }
+
+        if (arg == "-version" || arg == "--version" || arg == "-v") {
+            PrintVersion();
+            return EXIT_SUCCESS;
+        }
+
+        if (arg == "-testnet") {
+            config.network = net::ChainType::TESTNET;
+            continue;
+        }
+
+        if (arg == "-regtest") {
+            config.network = net::ChainType::REGTEST;
+            continue;
+        }
+
+        if (arg == "-signet") {
+            config.network = net::ChainType::SIGNET;
+            continue;
+        }
+
+        if (arg == "-debug") {
+            config.debug = true;
+            continue;
+        }
+
+        if (ParseArg(arg, "-datadir", value)) {
+            config.datadir = value;
+            continue;
+        }
+
+        if (ParseArg(arg, "-port", value)) {
+            config.port = static_cast<uint16_t>(std::stoi(value));
+            continue;
+        }
+
+        if (ParseArg(arg, "-rpcport", value)) {
+            config.rpcPort = static_cast<uint16_t>(std::stoi(value));
+            continue;
+        }
+
+        if (ParseArg(arg, "-rpcuser", value)) {
+            config.rpcUser = value;
+            continue;
+        }
+
+        if (ParseArg(arg, "-rpcpassword", value)) {
+            config.rpcPassword = value;
+            continue;
+        }
+
+        if (ParseArg(arg, "-maxconnections", value)) {
+            config.maxConnections = std::stoi(value);
+            continue;
+        }
+
+        std::cerr << "Unknown option: " << arg << std::endl;
+        PrintUsage(argv[0]);
+        return EXIT_FAILURE;
+    }
+
+    // Set default data directory if not specified
+    if (config.datadir.empty()) {
+        config.datadir = node::GetDefaultDataDir(config.network);
+    }
+
+    // Set default ports based on network
+    const auto& netParams = node::GetNetworkParams(config.network);
+    if (config.port == 2210 && config.network != net::ChainType::MAINNET) {
+        config.port = netParams.nDefaultPort;
+    }
+
+    // Set up signal handlers
+    std::signal(SIGINT, SignalHandler);
+    std::signal(SIGTERM, SignalHandler);
+#ifndef _WIN32
+    std::signal(SIGHUP, SIG_IGN);
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
+
+    // Print startup message
+    std::cout << "INTcoin Core Daemon version 1.0.0" << std::endl;
+    std::cout << "Network: " << netParams.networkName << std::endl;
+    std::cout << "Data directory: " << config.datadir.string() << std::endl;
+    std::cout << "Listening on port " << config.port << std::endl;
+
+    // Create and initialize node
+    node::Node node;
+    g_node = &node;
+
+    std::cout << "Initializing node..." << std::endl;
+
+    if (!node.Initialize(config)) {
+        std::cerr << "Failed to initialize node" << std::endl;
+        return EXIT_FAILURE;
+    }
+
+    std::cout << "Starting node..." << std::endl;
+
+    if (!node.Start()) {
+        std::cerr << "Failed to start node" << std::endl;
+        return EXIT_FAILURE;
+    }
+
+    std::cout << "Node started successfully. Press Ctrl+C to stop." << std::endl;
+
+    // Main loop - just wait for shutdown
+    while (!g_shutdown_requested) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+        // Print periodic status (every 30 seconds)
+        static auto lastStatus = std::chrono::steady_clock::now();
+        auto now = std::chrono::steady_clock::now();
+        if (now - lastStatus > std::chrono::seconds(30)) {
+            auto stats = node.GetStats();
+            std::cout << "Height: " << stats.chainHeight
+                      << " | Connections: " << stats.connectionCount
+                      << " | Mempool: " << stats.mempoolSize << " txs"
+                      << std::endl;
+            lastStatus = now;
+        }
+    }
+
+    std::cout << "Shutting down..." << std::endl;
+    node.Shutdown();
+    std::cout << "Shutdown complete." << std::endl;
+
+    g_node = nullptr;
+    return EXIT_SUCCESS;
+}
