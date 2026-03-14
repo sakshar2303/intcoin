@@ -18,6 +18,7 @@
 #include <script/interpreter.h>
 #include <storage/chainstate.h>
 
+#include <cmath>
 #include <ctime>
 #include <limits>
 #include <map>
