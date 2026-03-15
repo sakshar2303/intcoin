@@ -8,6 +8,7 @@
 #include <primitives/uint256.h>
 
 #include <chrono>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
