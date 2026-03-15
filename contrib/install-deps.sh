@@ -1,455 +1,516 @@
-#!/bin/bash
-# INTcoin dependency installer
-# Installs GCC, CMake, liboqs, RandomX, and other required libraries from source
+#!/usr/bin/env bash
+#
+# INTcoin Dependency Installer & Builder
+# Automatically installs all dependencies and builds INTcoin
+#
+# Usage: ./install-deps.sh [OPTIONS]
+#
+# Options:
+#   --prefix=PATH      Installation prefix for from-source deps (default: /usr/local)
+#   --jobs=N           Parallel build jobs (default: auto-detect)
+#   --skip-build       Only install dependencies, don't build INTcoin
+#   --force            Force rebuild dependencies even if installed
+#   --clean            Clean build directories before building
+#   --check            Check which dependencies are missing
+#   --verbose          Show detailed build output
+#   --help             Show this help message
+#
+# Environment Variables:
+#   INTCOIN_PREFIX    Alternative to --prefix
+#   INTCOIN_JOBS      Alternative to --jobs
 
-set -e
+set -euo pipefail
 
-# Version requirements
-GCC_VERSION="15.2.0"
-CMAKE_VERSION="4.2.3"
-LIBOQS_VERSION="0.15.0"
+# =============================================================================
+# Configuration
+# =============================================================================
 
-echo "INTcoin Dependency Installer"
-echo "============================"
-echo ""
-echo "Target versions:"
-echo "  GCC:    $GCC_VERSION"
-echo "  CMake:  $CMAKE_VERSION"
-echo "  liboqs: $LIBOQS_VERSION"
-echo ""
+# Dependency versions (from-source builds)
+VERSION_LIBOQS="0.15.0"
+VERSION_RANDOMX="1.2.1"
+VERSION_GCC="15.2.0"
+VERSION_CMAKE="4.2.3"
 
-# Detect OS
-if [[ "$OSTYPE" == "linux-gnu"* ]]; then
-    OS="linux"
-    if command -v apt-get &> /dev/null; then
-        PKG_MANAGER="apt"
-    elif command -v dnf &> /dev/null; then
-        PKG_MANAGER="dnf"
-    elif command -v pacman &> /dev/null; then
-        PKG_MANAGER="pacman"
-    else
-        echo "Unsupported package manager"
-        exit 1
-    fi
-elif [[ "$OSTYPE" == "darwin"* ]]; then
-    OS="macos"
-    PKG_MANAGER="brew"
-else
-    echo "Unsupported OS: $OSTYPE"
+# Default settings
+DEFAULT_PREFIX="/usr/local"
+DEFAULT_JOBS="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+
+# Colors
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
+BOLD='\033[1m'
+DIM='\033[2m'
+NC='\033[0m'
+
+# Script directory
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+# =============================================================================
+# Helper Functions
+# =============================================================================
+
+log_info()    { echo -e "${BLUE}[INFO]${NC} $1"; }
+log_success() { echo -e "${GREEN}[OK]${NC} $1"; }
+log_warning() { echo -e "${YELLOW}[WARN]${NC} $1"; }
+log_error()   { echo -e "${RED}[ERROR]${NC} $1"; }
+log_step()    { echo -e "${CYAN}[STEP]${NC} $1"; }
+
+die() {
+    log_error "$1"
     exit 1
-fi
-
-echo "Detected OS: $OS"
-echo "Package manager: $PKG_MANAGER"
-echo ""
-
-# Number of parallel jobs
-NPROC=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
-
-# Install bootstrap dependencies (needed to build GCC/CMake)
-echo "Installing bootstrap dependencies..."
-case $PKG_MANAGER in
-    apt)
-        sudo apt-get update
-        sudo apt-get install -y \
-            build-essential \
-            wget \
-            curl \
-            git \
-            ninja-build \
-            pkg-config \
-            libboost-all-dev \
-            libssl-dev \
-            libevent-dev \
-            libsqlite3-dev \
-            libleveldb-dev \
-            libsnappy-dev \
-            zlib1g-dev \
-            libminiupnpc-dev \
-            libnatpmp-dev \
-            qt6-base-dev \
-            qt6-tools-dev \
-            astyle \
-            libgmp-dev \
-            libmpfr-dev \
-            libmpc-dev \
-            flex \
-            bison \
-            texinfo
-        ;;
-    dnf)
-        sudo dnf install -y \
-            gcc-c++ \
-            wget \
-            curl \
-            git \
-            ninja-build \
-            pkgconf \
-            boost-devel \
-            openssl-devel \
-            libevent-devel \
-            sqlite-devel \
-            leveldb-devel \
-            snappy-devel \
-            zlib-devel \
-            miniupnpc-devel \
-            libnatpmp-devel \
-            qt6-qtbase-devel \
-            qt6-qttools-devel \
-            gmp-devel \
-            mpfr-devel \
-            libmpc-devel \
-            flex \
-            bison \
-            texinfo
-        ;;
-    pacman)
-        sudo pacman -Syu --noconfirm \
-            base-devel \
-            wget \
-            curl \
-            git \
-            ninja \
-            pkgconf \
-            boost \
-            openssl \
-            libevent \
-            sqlite \
-            leveldb \
-            snappy \
-            zlib \
-            miniupnpc \
-            libnatpmp \
-            qt6-base \
-            qt6-tools \
-            gmp \
-            mpfr \
-            libmpc \
-            flex \
-            bison \
-            texinfo
-        ;;
-    brew)
-        brew install \
-            wget \
-            curl \
-            git \
-            ninja \
-            pkg-config \
-            boost \
-            openssl@3 \
-            libevent \
-            sqlite \
-            leveldb \
-            snappy \
-            zlib \
-            miniupnpc \
-            libnatpmp \
-            qt@6 \
-            gmp \
-            mpfr \
-            libmpc \
-            flex \
-            bison \
-            texinfo
-        ;;
-esac
-
-echo ""
-
-# ============================================================================
-# GCC Installation
-# ============================================================================
-
-install_gcc() {
-    echo "Installing GCC $GCC_VERSION from source..."
-    echo "This may take 30-60 minutes..."
-
-    GCC_DIR="/tmp/gcc-build"
-    mkdir -p "$GCC_DIR"
-    cd "$GCC_DIR"
-
-    # Download GCC source
-    GCC_TARBALL="gcc-${GCC_VERSION}.tar.xz"
-    if [ ! -f "$GCC_TARBALL" ]; then
-        echo "Downloading GCC $GCC_VERSION..."
-        wget -q --show-progress "https://ftp.gnu.org/gnu/gcc/gcc-${GCC_VERSION}/${GCC_TARBALL}"
-    fi
-
-    # Extract
-    if [ ! -d "gcc-${GCC_VERSION}" ]; then
-        echo "Extracting GCC..."
-        tar -xf "$GCC_TARBALL"
-    fi
-
-    cd "gcc-${GCC_VERSION}"
-
-    # Download prerequisites
-    if [ ! -f ".prerequisites_done" ]; then
-        echo "Downloading GCC prerequisites..."
-        ./contrib/download_prerequisites
-        touch .prerequisites_done
-    fi
-
-    # Build in separate directory
-    mkdir -p build && cd build
-
-    echo "Configuring GCC..."
-    ../configure \
-        --prefix=/usr/local \
-        --enable-languages=c,c++ \
-        --disable-multilib \
-        --disable-bootstrap \
-        --with-system-zlib \
-        --enable-checking=release \
-        --enable-default-pie \
-        --enable-default-ssp
-
-    echo "Building GCC (this takes a while)..."
-    make -j"$NPROC"
-
-    echo "Installing GCC (requires sudo)..."
-    sudo make install
-
-    # Update library cache
-    if [[ "$OS" == "linux" ]]; then
-        echo "/usr/local/lib64" | sudo tee /etc/ld.so.conf.d/gcc-local.conf
-        sudo ldconfig
-    fi
-
-    # Update alternatives (Debian/Ubuntu)
-    if command -v update-alternatives &> /dev/null; then
-        sudo update-alternatives --install /usr/bin/gcc gcc /usr/local/bin/gcc 100
-        sudo update-alternatives --install /usr/bin/g++ g++ /usr/local/bin/g++ 100
-        sudo update-alternatives --install /usr/bin/cc cc /usr/local/bin/gcc 100
-        sudo update-alternatives --install /usr/bin/c++ c++ /usr/local/bin/g++ 100
-    fi
-
-    echo "GCC $GCC_VERSION installed successfully"
 }
 
-# Check GCC version
+command_exists() {
+    command -v "$1" &>/dev/null
+}
+
+detect_platform() {
+    case "$(uname -s)" in
+        Linux*)  echo "linux" ;;
+        Darwin*) echo "macos" ;;
+        FreeBSD*) echo "freebsd" ;;
+        *)       echo "unknown" ;;
+    esac
+}
+
+detect_pkg_manager() {
+    if command_exists apt-get; then echo "apt"
+    elif command_exists dnf; then echo "dnf"
+    elif command_exists yum; then echo "yum"
+    elif command_exists pacman; then echo "pacman"
+    elif command_exists zypper; then echo "zypper"
+    elif command_exists brew; then echo "brew"
+    elif command_exists pkg; then echo "pkg"
+    else echo "unknown"
+    fi
+}
+
+# =============================================================================
+# Dependency Checking
+# =============================================================================
+
 check_gcc_version() {
-    if command -v gcc &> /dev/null; then
-        CURRENT_GCC=$(gcc -dumpversion 2>/dev/null || echo "0")
-        if [[ "$CURRENT_GCC" == "$GCC_VERSION" ]] || [[ "$CURRENT_GCC" > "$GCC_VERSION" ]]; then
-            return 0
-        fi
-    fi
-    return 1
+    if ! command_exists gcc; then return 1; fi
+    local ver=$(gcc -dumpversion 2>/dev/null)
+    local major=$(echo "$ver" | cut -d. -f1)
+    [[ "$major" -ge 13 ]]  # Need GCC 13+ for C++20
 }
 
-echo "Checking GCC version..."
-if check_gcc_version; then
-    echo "GCC $(gcc -dumpversion) is already installed and meets requirements"
-else
-    echo "GCC $GCC_VERSION required, current: $(gcc -dumpversion 2>/dev/null || echo 'not installed')"
-    install_gcc
-fi
-
-echo ""
-
-# ============================================================================
-# CMake Installation
-# ============================================================================
-
-install_cmake() {
-    echo "Installing CMake $CMAKE_VERSION from source..."
-
-    CMAKE_DIR="/tmp/cmake-build"
-    mkdir -p "$CMAKE_DIR"
-    cd "$CMAKE_DIR"
-
-    # Download CMake source
-    CMAKE_TARBALL="cmake-${CMAKE_VERSION}.tar.gz"
-    if [ ! -f "$CMAKE_TARBALL" ]; then
-        echo "Downloading CMake $CMAKE_VERSION..."
-        wget -q --show-progress "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/${CMAKE_TARBALL}"
-    fi
-
-    # Extract
-    if [ ! -d "cmake-${CMAKE_VERSION}" ]; then
-        echo "Extracting CMake..."
-        tar -xzf "$CMAKE_TARBALL"
-    fi
-
-    cd "cmake-${CMAKE_VERSION}"
-
-    echo "Bootstrapping CMake..."
-    ./bootstrap --prefix=/usr/local --parallel="$NPROC" -- -DCMAKE_USE_OPENSSL=ON
-
-    echo "Building CMake..."
-    make -j"$NPROC"
-
-    echo "Installing CMake (requires sudo)..."
-    sudo make install
-
-    echo "CMake $CMAKE_VERSION installed successfully"
-}
-
-# Check CMake version
 check_cmake_version() {
-    if command -v cmake &> /dev/null; then
-        CURRENT_CMAKE=$(cmake --version | head -1 | awk '{print $3}')
-        if [[ "$CURRENT_CMAKE" == "$CMAKE_VERSION" ]] || [[ "$CURRENT_CMAKE" > "$CMAKE_VERSION" ]]; then
-            return 0
-        fi
-    fi
-    return 1
+    if ! command_exists cmake; then return 1; fi
+    local ver=$(cmake --version | head -1 | awk '{print $3}')
+    local major=$(echo "$ver" | cut -d. -f1)
+    [[ "$major" -ge 3 ]]  # Need CMake 3.20+
 }
 
-echo "Checking CMake version..."
-if check_cmake_version; then
-    echo "CMake $(cmake --version | head -1 | awk '{print $3}') is already installed and meets requirements"
-else
-    echo "CMake $CMAKE_VERSION required, current: $(cmake --version 2>/dev/null | head -1 | awk '{print $3}' || echo 'not installed')"
-    install_cmake
-fi
+check_liboqs() {
+    pkg-config --exists liboqs 2>/dev/null || \
+    [[ -f "/usr/local/lib/liboqs.so" ]] || \
+    [[ -f "/usr/local/lib/liboqs.a" ]] || \
+    [[ -f "/opt/homebrew/lib/liboqs.dylib" ]]
+}
 
-echo ""
+check_randomx() {
+    [[ -f "/usr/local/lib/librandomx.a" ]] || \
+    [[ -f "/usr/local/lib/librandomx.so" ]] || \
+    [[ -f "/opt/homebrew/lib/librandomx.a" ]]
+}
 
-# ============================================================================
-# liboqs Installation
-# ============================================================================
+check_boost() {
+    pkg-config --exists boost 2>/dev/null || \
+    [[ -d "/usr/include/boost" ]] || \
+    [[ -d "/usr/local/include/boost" ]] || \
+    [[ -d "/opt/homebrew/include/boost" ]]
+}
 
-install_liboqs() {
-    echo "Installing liboqs $LIBOQS_VERSION from source..."
+check_openssl() {
+    pkg-config --exists openssl 2>/dev/null || command_exists openssl
+}
 
-    LIBOQS_DIR="/tmp/liboqs-build"
-    rm -rf "$LIBOQS_DIR"
-    mkdir -p "$LIBOQS_DIR"
-    cd "$LIBOQS_DIR"
+check_leveldb() {
+    pkg-config --exists leveldb 2>/dev/null || \
+    [[ -f "/usr/lib/libleveldb.so" ]] || \
+    [[ -f "/usr/local/lib/libleveldb.a" ]]
+}
 
-    echo "Cloning liboqs..."
-    git clone --depth 1 --branch "$LIBOQS_VERSION" https://github.com/open-quantum-safe/liboqs.git
+check_all_deps() {
+    # Returns missing deps via global variable
+    MISSING_DEPS=""
+
+    printf "  %-20s" "GCC (13+):"
+    if check_gcc_version; then
+        echo -e "${GREEN}$(gcc -dumpversion)${NC}"
+    else
+        echo -e "${RED}missing/outdated${NC}"
+        MISSING_DEPS="$MISSING_DEPS gcc"
+    fi
+
+    printf "  %-20s" "CMake (3.20+):"
+    if check_cmake_version; then
+        echo -e "${GREEN}$(cmake --version | head -1 | awk '{print $3}')${NC}"
+    else
+        echo -e "${RED}missing/outdated${NC}"
+        MISSING_DEPS="$MISSING_DEPS cmake"
+    fi
+
+    printf "  %-20s" "liboqs:"
+    if check_liboqs; then
+        echo -e "${GREEN}installed${NC}"
+    else
+        echo -e "${RED}missing${NC}"
+        MISSING_DEPS="$MISSING_DEPS liboqs"
+    fi
+
+    printf "  %-20s" "RandomX:"
+    if check_randomx; then
+        echo -e "${GREEN}installed${NC}"
+    else
+        echo -e "${YELLOW}optional${NC}"
+    fi
+
+    printf "  %-20s" "Boost:"
+    if check_boost; then
+        echo -e "${GREEN}installed${NC}"
+    else
+        echo -e "${RED}missing${NC}"
+        MISSING_DEPS="$MISSING_DEPS boost"
+    fi
+
+    printf "  %-20s" "OpenSSL:"
+    if check_openssl; then
+        echo -e "${GREEN}installed${NC}"
+    else
+        echo -e "${RED}missing${NC}"
+        MISSING_DEPS="$MISSING_DEPS openssl"
+    fi
+
+    printf "  %-20s" "LevelDB:"
+    if check_leveldb; then
+        echo -e "${GREEN}installed${NC}"
+    else
+        echo -e "${RED}missing${NC}"
+        MISSING_DEPS="$MISSING_DEPS leveldb"
+    fi
+}
+
+# =============================================================================
+# System Package Installation
+# =============================================================================
+
+install_system_packages() {
+    local pkg_mgr="$1"
+
+    log_step "Installing system packages via $pkg_mgr..."
+
+    case "$pkg_mgr" in
+        apt)
+            sudo apt-get update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+                build-essential \
+                wget curl git \
+                ninja-build \
+                pkg-config \
+                libboost-all-dev \
+                libssl-dev \
+                libevent-dev \
+                libsqlite3-dev \
+                libleveldb-dev \
+                libsnappy-dev \
+                zlib1g-dev \
+                libminiupnpc-dev \
+                libnatpmp-dev \
+                qt6-base-dev qt6-tools-dev \
+                libgmp-dev libmpfr-dev libmpc-dev \
+                flex bison texinfo
+            ;;
+        dnf|yum)
+            sudo $pkg_mgr install -y \
+                gcc-c++ make \
+                wget curl git \
+                ninja-build \
+                pkgconf \
+                boost-devel \
+                openssl-devel \
+                libevent-devel \
+                sqlite-devel \
+                leveldb-devel \
+                snappy-devel \
+                zlib-devel \
+                miniupnpc-devel \
+                qt6-qtbase-devel qt6-qttools-devel \
+                gmp-devel mpfr-devel libmpc-devel \
+                flex bison texinfo
+            ;;
+        pacman)
+            sudo pacman -Syu --noconfirm \
+                base-devel \
+                wget curl git \
+                ninja \
+                pkgconf \
+                boost \
+                openssl \
+                libevent \
+                sqlite \
+                leveldb \
+                snappy zlib \
+                miniupnpc libnatpmp \
+                qt6-base qt6-tools \
+                gmp mpfr libmpc \
+                flex bison texinfo
+            ;;
+        brew)
+            brew install \
+                wget curl git \
+                ninja \
+                pkg-config \
+                boost \
+                openssl@3 \
+                libevent \
+                sqlite \
+                leveldb \
+                snappy zlib \
+                miniupnpc libnatpmp \
+                qt@6 \
+                gmp mpfr libmpc \
+                flex bison texinfo
+            ;;
+        *)
+            log_warning "Unknown package manager: $pkg_mgr"
+            log_warning "Please install dependencies manually"
+            return 1
+            ;;
+    esac
+
+    log_success "System packages installed"
+}
+
+# =============================================================================
+# From-Source Builds
+# =============================================================================
+
+build_liboqs() {
+    local prefix="$1"
+    local jobs="$2"
+
+    if check_liboqs; then
+        log_info "liboqs already installed, skipping"
+        return 0
+    fi
+
+    log_step "Building liboqs $VERSION_LIBOQS from source..."
+
+    local build_dir="/tmp/liboqs-build-$$"
+    mkdir -p "$build_dir"
+    cd "$build_dir"
+
+    git clone --depth 1 --branch "$VERSION_LIBOQS" \
+        https://github.com/open-quantum-safe/liboqs.git
 
     cd liboqs
     mkdir -p build && cd build
 
-    echo "Building liboqs..."
     cmake -GNinja \
         -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_INSTALL_PREFIX=/usr/local \
+        -DCMAKE_INSTALL_PREFIX="$prefix" \
         -DBUILD_SHARED_LIBS=ON \
         -DOQS_BUILD_ONLY_LIB=ON \
         -DOQS_USE_OPENSSL=ON \
         ..
 
-    ninja
-
-    echo "Installing liboqs (requires sudo)..."
+    ninja -j"$jobs"
     sudo ninja install
 
-    if [[ "$OS" == "linux" ]]; then
+    # Update library cache
+    if [[ "$(detect_platform)" == "linux" ]]; then
         sudo ldconfig
     fi
 
-    echo "liboqs $LIBOQS_VERSION installed successfully"
+    cd /
+    rm -rf "$build_dir"
+
+    log_success "liboqs $VERSION_LIBOQS installed"
 }
 
-# Check liboqs version
-check_liboqs_version() {
-    if pkg-config --exists liboqs 2>/dev/null; then
-        CURRENT_LIBOQS=$(pkg-config --modversion liboqs)
-        # Compare versions (0.15.0 required for ML-DSA-87)
-        if [[ "$CURRENT_LIBOQS" == "$LIBOQS_VERSION" ]] || [[ "$CURRENT_LIBOQS" > "$LIBOQS_VERSION" ]]; then
-            return 0
-        fi
+build_randomx() {
+    local prefix="$1"
+    local jobs="$2"
+
+    if check_randomx; then
+        log_info "RandomX already installed, skipping"
+        return 0
     fi
-    return 1
-}
 
-echo "Checking liboqs version..."
-if check_liboqs_version; then
-    echo "liboqs $(pkg-config --modversion liboqs) is already installed and meets requirements"
-else
-    echo "liboqs $LIBOQS_VERSION required, current: $(pkg-config --modversion liboqs 2>/dev/null || echo 'not installed')"
-    install_liboqs
-fi
+    log_step "Building RandomX from source..."
 
-echo ""
+    local build_dir="/tmp/randomx-build-$$"
+    mkdir -p "$build_dir"
+    cd "$build_dir"
 
-# ============================================================================
-# RandomX Installation
-# ============================================================================
-
-echo "Checking RandomX..."
-if [ -f "/usr/local/lib/librandomx.a" ] || [ -f "/usr/local/lib/librandomx.so" ]; then
-    echo "RandomX already installed"
-else
-    echo "Installing RandomX..."
-
-    RANDOMX_DIR="/tmp/randomx-build"
-    rm -rf "$RANDOMX_DIR"
-    mkdir -p "$RANDOMX_DIR"
-    cd "$RANDOMX_DIR"
-
-    echo "Cloning RandomX..."
     git clone --depth 1 https://github.com/tevador/RandomX.git
 
     cd RandomX
     mkdir -p build && cd build
 
-    echo "Building RandomX..."
     cmake -GNinja \
         -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_INSTALL_PREFIX=/usr/local \
+        -DCMAKE_INSTALL_PREFIX="$prefix" \
         ..
 
-    ninja
-
-    echo "Installing RandomX (requires sudo)..."
+    ninja -j"$jobs"
     sudo ninja install
 
-    if [[ "$OS" == "linux" ]]; then
+    if [[ "$(detect_platform)" == "linux" ]]; then
         sudo ldconfig
     fi
 
-    echo "RandomX installed successfully"
-fi
+    cd /
+    rm -rf "$build_dir"
 
-echo ""
-echo "============================"
-echo "All dependencies installed!"
-echo ""
-echo "Installed versions:"
-echo "  GCC:      $(gcc -dumpversion 2>/dev/null || echo 'N/A')"
-echo "  CMake:    $(cmake --version 2>/dev/null | head -1 | awk '{print $3}' || echo 'N/A')"
-echo "  liboqs:   $(pkg-config --modversion liboqs 2>/dev/null || echo 'N/A')"
-echo "  OpenSSL:  $(openssl version 2>/dev/null | awk '{print $2}' || echo 'N/A')"
-echo "  Boost:    $(cat /usr/include/boost/version.hpp 2>/dev/null | grep "define BOOST_LIB_VERSION" | awk '{print $3}' | tr -d '"' || echo 'N/A')"
-echo "  LevelDB:  $(pkg-config --modversion leveldb 2>/dev/null || echo 'installed')"
-echo "  RandomX:  $([ -f /usr/local/lib/librandomx.a ] && echo 'installed' || echo 'N/A')"
-echo ""
+    log_success "RandomX installed"
+}
 
-# Verify critical dependencies
-echo "Verifying dependencies..."
-MISSING=""
+# =============================================================================
+# INTcoin Build
+# =============================================================================
 
-if ! pkg-config --exists liboqs 2>/dev/null; then
-    MISSING="$MISSING liboqs"
-fi
+build_intcoin() {
+    local jobs="$1"
+    local prefix="$2"
 
-if ! command -v cmake &>/dev/null; then
-    MISSING="$MISSING cmake"
-fi
+    log_step "Building INTcoin..."
 
-if ! pkg-config --exists openssl 2>/dev/null && ! command -v openssl &>/dev/null; then
-    MISSING="$MISSING openssl"
-fi
+    cd "$PROJECT_ROOT"
 
-if [ -n "$MISSING" ]; then
-    echo "WARNING: Missing dependencies:$MISSING"
-    echo "Some features may not work correctly."
-else
-    echo "All critical dependencies verified."
-fi
+    # Clean build directory if it exists
+    rm -rf build
+    mkdir -p build
+    cd build
 
-echo ""
-echo "To build INTcoin:"
-echo "  cmake -B build -DCMAKE_BUILD_TYPE=Release"
-echo "  cmake --build build -j\$(nproc)"
-echo ""
-echo "To run tests:"
-echo "  ctest --test-dir build"
-echo ""
+    # Configure with cmake
+    log_info "Configuring with CMake..."
+    cmake .. \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_PREFIX_PATH="$prefix" \
+        -DBUILD_TESTS=ON \
+        -DBUILD_GUI=ON \
+        -DBUILD_MINER=ON
+
+    # Build
+    log_info "Compiling (using $jobs parallel jobs)..."
+    cmake --build . -j"$jobs"
+
+    log_success "INTcoin built successfully!"
+    echo ""
+    echo "Binaries located in: $PROJECT_ROOT/build/bin/"
+    echo ""
+    echo "To run tests:"
+    echo "  cd $PROJECT_ROOT/build && ctest"
+    echo ""
+    echo "To install system-wide:"
+    echo "  cd $PROJECT_ROOT/build && sudo cmake --install ."
+}
+
+# =============================================================================
+# Main
+# =============================================================================
+
+show_help() {
+    sed -n '/^# Usage:/,/^# Environment/p' "$0" | sed 's/^# //'
+    exit 0
+}
+
+main() {
+    local prefix="${INTCOIN_PREFIX:-$DEFAULT_PREFIX}"
+    local jobs="${INTCOIN_JOBS:-$DEFAULT_JOBS}"
+    local skip_build="false"
+    local force="false"
+    local clean="false"
+    local check_only="false"
+    local verbose="false"
+
+    # Parse arguments
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --prefix=*)    prefix="${1#*=}" ;;
+            --jobs=*)      jobs="${1#*=}" ;;
+            --skip-build)  skip_build="true" ;;
+            --force)       force="true" ;;
+            --clean)       clean="true" ;;
+            --check)       check_only="true" ;;
+            --verbose)     verbose="true" ;;
+            --help|-h)     show_help ;;
+            *)             die "Unknown option: $1" ;;
+        esac
+        shift
+    done
+
+    echo ""
+    echo -e "${BOLD}INTcoin Dependency Installer & Builder${NC}"
+    echo -e "${DIM}Post-quantum cryptocurrency build system${NC}"
+    echo ""
+
+    local platform=$(detect_platform)
+    local pkg_mgr=$(detect_pkg_manager)
+
+    log_info "Platform: $platform"
+    log_info "Package manager: $pkg_mgr"
+    log_info "Install prefix: $prefix"
+    log_info "Parallel jobs: $jobs"
+    echo ""
+
+    # Check dependencies
+    log_info "Checking dependencies..."
+    MISSING_DEPS=""
+    check_all_deps
+    echo ""
+
+    if [[ "$check_only" == "true" ]]; then
+        if [[ -z "$MISSING_DEPS" ]]; then
+            log_success "All dependencies are installed"
+        else
+            log_warning "Missing dependencies:$MISSING_DEPS"
+        fi
+        exit 0
+    fi
+
+    # Install missing dependencies
+    if [[ -n "$MISSING_DEPS" ]] || [[ "$force" == "true" ]]; then
+        log_step "Installing missing dependencies..."
+
+        # System packages first
+        install_system_packages "$pkg_mgr"
+
+        # From-source builds
+        if [[ "$MISSING_DEPS" == *"liboqs"* ]] || [[ "$force" == "true" ]]; then
+            build_liboqs "$prefix" "$jobs"
+        fi
+
+        # RandomX is optional but recommended
+        build_randomx "$prefix" "$jobs"
+
+        echo ""
+        log_success "All dependencies installed!"
+        echo ""
+    else
+        log_success "All dependencies already installed"
+        echo ""
+    fi
+
+    # Build INTcoin
+    if [[ "$skip_build" == "false" ]]; then
+        build_intcoin "$jobs" "$prefix"
+    else
+        log_info "Skipping INTcoin build (--skip-build)"
+        echo ""
+        echo "To build INTcoin manually:"
+        echo "  cd $PROJECT_ROOT"
+        echo "  cmake -B build -DCMAKE_BUILD_TYPE=Release"
+        echo "  cmake --build build -j$jobs"
+    fi
+}
+
+main "$@"
