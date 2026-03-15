@@ -40,16 +40,25 @@ void SignatureCache::Insert(const SignatureCacheEntry& entry)
     std::unique_lock lock(m_mutex);
 
     // Random eviction if cache is full
-    // This is simple and prevents targeted cache pollution
+    // Uses true randomization to prevent targeted cache pollution attacks
     if (m_cache.size() >= m_maxSize) {
         // Evict approximately 12.5% of entries (1/8)
         // This amortizes eviction cost over multiple insertions
         size_t toEvict = m_maxSize / 8;
         if (toEvict == 0) toEvict = 1;
 
-        auto it = m_cache.begin();
-        while (toEvict > 0 && it != m_cache.end()) {
-            it = m_cache.erase(it);
+        // Use thread_local RNG for random eviction selection
+        thread_local std::mt19937 rng(std::random_device{}());
+
+        while (toEvict > 0 && !m_cache.empty()) {
+            // Generate random offset into the cache
+            std::uniform_int_distribution<size_t> dist(0, m_cache.size() - 1);
+            size_t offset = dist(rng);
+
+            // Advance iterator to random position and erase
+            auto it = m_cache.begin();
+            std::advance(it, offset);
+            m_cache.erase(it);
             --toEvict;
         }
     }

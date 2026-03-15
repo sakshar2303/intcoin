@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <ostream>
 #include <vector>
 
@@ -159,9 +160,9 @@ public:
     const uint32_t nLockTime;
 
 private:
-    // Cached transaction hash (computed lazily, thread-safe)
+    // Cached transaction hash (computed lazily, thread-safe via std::call_once)
     mutable uint256 hash;
-    mutable std::atomic<bool> fHashCached{false};
+    mutable std::once_flag m_hash_flag;
 
     uint256 ComputeHash() const;
 
@@ -173,19 +174,13 @@ public:
     CTransaction(std::vector<CTxIn> vin, std::vector<CTxOut> vout,
                  int32_t nVersion = CURRENT_VERSION, uint32_t nLockTime = 0);
 
-    // Copy constructor (atomic<bool> is not copyable, so we handle it manually)
-    CTransaction(const CTransaction& other)
-        : vin(other.vin), vout(other.vout), nVersion(other.nVersion),
-          nLockTime(other.nLockTime), hash(other.hash),
-          fHashCached(other.fHashCached.load(std::memory_order_acquire)) {}
+    // Copy constructor - copies the cached hash if available
+    // Note: std::once_flag is not copyable, so we reinitialize it.
+    // If the source has a cached hash, we copy it and set our flag.
+    CTransaction(const CTransaction& other);
 
     // Move constructor
-    CTransaction(CTransaction&& other) noexcept
-        : vin(std::move(const_cast<std::vector<CTxIn>&>(other.vin))),
-          vout(std::move(const_cast<std::vector<CTxOut>&>(other.vout))),
-          nVersion(other.nVersion), nLockTime(other.nLockTime),
-          hash(std::move(other.hash)),
-          fHashCached(other.fHashCached.load(std::memory_order_acquire)) {}
+    CTransaction(CTransaction&& other) noexcept;
 
     // Delete assignment operators (immutable transaction)
     CTransaction& operator=(const CTransaction&) = delete;

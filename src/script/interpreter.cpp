@@ -93,6 +93,14 @@ std::vector<uint8_t> CScriptNum::getvch() const {
 
     std::vector<uint8_t> result;
     bool neg = m_value < 0;
+
+    // Guard against INT64_MIN negation (undefined behavior in C++)
+    // This should never happen due to constructor/operator guards, but
+    // defense-in-depth ensures safety even if those are bypassed.
+    if (neg && m_value == std::numeric_limits<int64_t>::min()) {
+        throw std::runtime_error("CScriptNum: cannot serialize INT64_MIN");
+    }
+
     uint64_t absvalue = neg ? static_cast<uint64_t>(-m_value) : static_cast<uint64_t>(m_value);
 
     while (absvalue) {

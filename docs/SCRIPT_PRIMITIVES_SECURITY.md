@@ -4,10 +4,10 @@ This document describes security issues identified in the `src/script/` and `src
 
 ## Overview
 
-The security scan identified 16 issues:
+The security scan identified 20 issues across two scan passes:
 - 1 CRITICAL: Missing opcode implementations
-- 6 HIGH: Bounds checking, validation, and thread safety issues
-- 9 MEDIUM: Input validation and defensive programming improvements
+- 7 HIGH: Bounds checking, validation, and thread safety issues
+- 12 MEDIUM: Input validation, cache security, and defensive programming improvements
 
 ## Critical Issues
 
@@ -47,7 +47,22 @@ case OP_PICK: {
 
 ## High Priority Issues
 
-### 2. Address Decoding Bounds Issues (address.h)
+### 2. CScriptNum::getvch() INT64_MIN Undefined Behavior (interpreter.cpp)
+
+**Issue**: The `getvch()` method computes `-m_value` for negative numbers. If `m_value == INT64_MIN`, this negation is undefined behavior in C++ because INT64_MIN cannot be represented as a positive int64_t.
+
+**Risk**: Undefined behavior could cause crashes, incorrect serialization, or exploitable memory corruption.
+
+**Fix**: Added explicit guard before the negation:
+```cpp
+if (neg && m_value == std::numeric_limits<int64_t>::min()) {
+    throw std::runtime_error("CScriptNum: cannot serialize INT64_MIN");
+}
+```
+
+**Note**: The constructor already rejects INT64_MIN, but this defense-in-depth guard ensures safety even if those checks are bypassed.
+
+### 3. Address Decoding Bounds Issues (address.h)
 
 **Issue**: `DecodeHash160()` could accept malformed addresses with extra bytes or invalid padding.
 
@@ -71,7 +86,7 @@ if (decoded.size() != 20) {
 
 **Test coverage**: `primitives_security_tests.cpp` - Tests for valid addresses, wrong-length data, non-zero padding, and boundary conditions.
 
-### 3. base_blob Span Constructor Size Validation (uint256.h)
+### 4. base_blob Span Constructor Size Validation (uint256.h)
 
 **Issue**: The `base_blob` span constructor would silently truncate or zero-pad data that wasn't the exact expected size.
 
@@ -91,40 +106,70 @@ explicit base_blob(const std::span<const uint8_t> data) {
 
 **Test coverage**: `primitives_security_tests.cpp` - Tests for correct size, too small, too large, empty span, and boundary cases.
 
-### 4. Transaction Hash Caching Race Condition (transaction.h/cpp)
+### 5. Transaction Hash Caching Race Condition (transaction.h/cpp)
 
-**Issue**: The `GetHash()` method used a plain `bool` for cache state, which is not thread-safe when multiple threads call `GetHash()` concurrently.
+**Issue**: The `GetHash()` method used `std::atomic<bool>` for cache state, but the 32-byte write to `hash` itself was not atomic. Multiple threads could write concurrently, causing a data race.
 
-**Risk**: Data race causing undefined behavior, potential double computation, or corrupted hash values.
+**Risk**: Data race causing undefined behavior under concurrent access.
 
-**Fix**: Changed to atomic with proper memory ordering:
+**Fix**: Changed to `std::call_once` for proper thread-safe lazy initialization:
 ```cpp
 // Header
-mutable std::atomic<bool> fHashCached{false};
+mutable uint256 hash;
+mutable std::once_flag m_hash_flag;
 
 // Implementation
 const uint256& CTransaction::GetHash() const {
-    if (!fHashCached.load(std::memory_order_acquire)) {
+    std::call_once(m_hash_flag, [this]() {
         hash = ComputeHash();
-        fHashCached.store(true, std::memory_order_release);
-    }
+    });
     return hash;
 }
 ```
 
-Added explicit copy/move constructors since `std::atomic<bool>` is not copyable:
+The copy/move constructors now properly copy the cached hash:
 ```cpp
 CTransaction(const CTransaction& other)
     : vin(other.vin), vout(other.vout), nVersion(other.nVersion),
-      nLockTime(other.nLockTime), hash(other.hash),
-      fHashCached(other.fHashCached.load(std::memory_order_acquire)) {}
+      nLockTime(other.nLockTime)
+{
+    hash = other.GetHash();
+    std::call_once(m_hash_flag, [](){});
+}
 ```
 
-**Test coverage**: `primitives_security_tests.cpp` - Tests for atomic operations, thread safety guarantees, and copy/move semantics.
+**Test coverage**: `primitives_security_tests.cpp` - Tests for deterministic hashing and copy semantics.
+
+### 6. Signature Cache Eviction Not Random (signature_cache.cpp)
+
+**Issue**: Cache eviction claimed to be "random" but actually performed sequential eviction from the beginning of the unordered_set. An attacker could craft entries that land in later buckets, making them sticky.
+
+**Risk**: Cache pollution attacks could degrade signature verification performance.
+
+**Fix**: Use true randomization with `std::mt19937`:
+```cpp
+thread_local std::mt19937 rng(std::random_device{}());
+while (toEvict > 0 && !m_cache.empty()) {
+    std::uniform_int_distribution<size_t> dist(0, m_cache.size() - 1);
+    size_t offset = dist(rng);
+    auto it = m_cache.begin();
+    std::advance(it, offset);
+    m_cache.erase(it);
+    --toEvict;
+}
+```
+
+### 7. Bech32 Address Encoding Missing Checksum (address.h)
+
+**Issue**: The address encoding uses simplified Bech32 without the BIP173 checksum. Typos in addresses cannot be detected.
+
+**Risk**: Users could lose funds by sending to mistyped addresses.
+
+**Mitigation**: Added documentation warning. Applications MUST implement additional validation (address confirmation dialogs, copy-paste only, QR codes). Full BIP173 checksum implementation is planned for a future version.
 
 ## Medium Priority Issues
 
-### 5-16. Previously Fixed Issues
+### 8-20. Previously Fixed Issues
 
 The following issues were previously addressed or require no code changes:
 

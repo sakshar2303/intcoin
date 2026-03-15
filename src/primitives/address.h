@@ -18,11 +18,18 @@
 constexpr char BECH32_CHARSET[] = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 
 /**
- * Encode a 160-bit hash as a Bech32 address string.
+ * Encode a 160-bit hash as a Bech32-style address string.
  *
  * @param hash      The 160-bit hash
  * @param prefix    Address prefix ("int1q" for P2PKH, "int1s" for P2SH)
  * @return Bech32-encoded address string
+ *
+ * @warning This is a simplified Bech32 encoding WITHOUT a checksum.
+ * Unlike BIP173 Bech32, this encoding cannot detect transcription errors.
+ * A future version should implement full BIP173 with a 6-character checksum
+ * to prevent funds loss due to address typos. For now, applications MUST
+ * implement additional validation (e.g., address confirmation dialogs,
+ * copy-paste only, QR codes) to mitigate this risk.
  */
 inline std::string EncodeHash160(const uint160& hash, const std::string& prefix)
 {

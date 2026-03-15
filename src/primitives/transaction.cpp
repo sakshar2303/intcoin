@@ -51,6 +51,28 @@ CTransaction::CTransaction(std::vector<CTxIn> vinIn, std::vector<CTxOut> voutIn,
     : vin{std::move(vinIn)}, vout{std::move(voutIn)},
       nVersion{nVersionIn}, nLockTime{nLockTimeIn} {}
 
+CTransaction::CTransaction(const CTransaction& other)
+    : vin(other.vin), vout(other.vout), nVersion(other.nVersion),
+      nLockTime(other.nLockTime)
+{
+    // Copy the cached hash. The once_flag is default-initialized (not called).
+    // We'll set it up so GetHash() returns the copied hash immediately.
+    // Force computation of source hash if not yet computed, then copy it.
+    hash = other.GetHash();
+    // Now call_once on our flag to mark as computed
+    std::call_once(m_hash_flag, [](){});
+}
+
+CTransaction::CTransaction(CTransaction&& other) noexcept
+    : vin(std::move(const_cast<std::vector<CTxIn>&>(other.vin))),
+      vout(std::move(const_cast<std::vector<CTxOut>&>(other.vout))),
+      nVersion(other.nVersion), nLockTime(other.nLockTime)
+{
+    // Move the hash. Force computation first if needed.
+    hash = other.GetHash();
+    std::call_once(m_hash_flag, [](){});
+}
+
 uint256 CTransaction::ComputeHash() const {
     // Serialize the transaction
     std::vector<uint8_t> data;
@@ -66,13 +88,12 @@ uint256 CTransaction::ComputeHash() const {
 }
 
 const uint256& CTransaction::GetHash() const {
-    // Thread-safe lazy hash computation using acquire-release semantics.
-    // Multiple threads may compute the hash concurrently, but the result
-    // is deterministic so this is safe. The atomic ensures visibility.
-    if (!fHashCached.load(std::memory_order_acquire)) {
+    // Thread-safe lazy hash computation using std::call_once.
+    // This guarantees the hash is computed exactly once, even under
+    // concurrent access, with no data races on the hash member.
+    std::call_once(m_hash_flag, [this]() {
         hash = ComputeHash();
-        fHashCached.store(true, std::memory_order_release);
-    }
+    });
     return hash;
 }
 
