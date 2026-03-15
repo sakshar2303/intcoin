@@ -8,6 +8,8 @@
 #include <crypto/interface/aead.h>
 #include <crypto/interface/hash.h>
 #include <crypto/interface/kem.h>
+#include <util/logging.h>
+#include <util/memory_safety.h>
 
 #include <algorithm>
 #include <cstring>
@@ -135,20 +137,32 @@ TransportResult V2Transport::ProcessPeerCiphertext(crypto::ByteSpan data, size_t
 
 TransportResult V2Transport::DeriveSessionKeys()
 {
-    // Combine both shared secrets to derive session keys
-    // Key derivation: SHA3-256(initiator_secret || responder_secret || label)
+    // Key derivation includes:
+    // - Both shared secrets (from KEM encapsulation)
+    // - Network magic (prevents cross-network attacks)
+    // - Both public keys (binds session to specific key exchange)
+    // - Label string (domain separation)
 
     auto hasher = crypto::GetHasher();
 
-    // Derive session ID (for verification)
+    // Derive session ID: H(magic || initiator_pk || responder_pk || secrets || "session_id")
+    hasher->Update(crypto::ByteSpan{m_magic.data(), m_magic.size()});
+    if (m_handshake.isInitiator) {
+        hasher->Update(crypto::ByteSpan{m_handshake.ourPublicKey.data(), m_handshake.ourPublicKey.size()});
+        hasher->Update(crypto::ByteSpan{m_handshake.peerPublicKey.data(), m_handshake.peerPublicKey.size()});
+    } else {
+        hasher->Update(crypto::ByteSpan{m_handshake.peerPublicKey.data(), m_handshake.peerPublicKey.size()});
+        hasher->Update(crypto::ByteSpan{m_handshake.ourPublicKey.data(), m_handshake.ourPublicKey.size()});
+    }
     hasher->Update(crypto::ByteSpan{m_handshake.initiatorSecret.data(), 32});
     hasher->Update(crypto::ByteSpan{m_handshake.responderSecret.data(), 32});
     hasher->Update(crypto::ByteSpan{reinterpret_cast<const uint8_t*>("session_id"), 10});
     auto sessionId = hasher->Finalize();
     std::copy(sessionId.begin(), sessionId.end(), m_handshake.sessionId.begin());
 
-    // Derive send key (initiator->responder key for initiator, responder->initiator for responder)
+    // Derive send key: H(magic || secrets || label)
     hasher->Init();
+    hasher->Update(crypto::ByteSpan{m_magic.data(), m_magic.size()});
     hasher->Update(crypto::ByteSpan{m_handshake.initiatorSecret.data(), 32});
     hasher->Update(crypto::ByteSpan{m_handshake.responderSecret.data(), 32});
     if (m_handshake.isInitiator) {
@@ -161,6 +175,7 @@ TransportResult V2Transport::DeriveSessionKeys()
 
     // Derive recv key (opposite direction)
     hasher->Init();
+    hasher->Update(crypto::ByteSpan{m_magic.data(), m_magic.size()});
     hasher->Update(crypto::ByteSpan{m_handshake.initiatorSecret.data(), 32});
     hasher->Update(crypto::ByteSpan{m_handshake.responderSecret.data(), 32});
     if (m_handshake.isInitiator) {
@@ -175,25 +190,43 @@ TransportResult V2Transport::DeriveSessionKeys()
     m_sendCipher->Initialize(crypto::ByteSpan{m_handshake.sendKey.data(), 32});
     m_recvCipher->Initialize(crypto::ByteSpan{m_handshake.recvKey.data(), 32});
 
+    // SECURITY: Wipe ephemeral key material from memory
+    // The session keys in m_handshake.sendKey/recvKey are still needed
+    // but shared secrets and secret keys are no longer needed
+    memory_safety::SecureZero(m_handshake.ourSecretKey.data(), m_handshake.ourSecretKey.size());
+    memory_safety::SecureZero(m_handshake.initiatorSecret.data(), m_handshake.initiatorSecret.size());
+    memory_safety::SecureZero(m_handshake.responderSecret.data(), m_handshake.responderSecret.size());
+
+    logging::GetLogger().Debug(logging::Category::NET, "transport.cpp:DeriveSessionKeys",
+        "V2 session established, session_id=" +
+        std::string(reinterpret_cast<const char*>(m_handshake.sessionId.data()), 8).substr(0, 8));
+
     return TransportResult::SUCCESS;
 }
 
 TransportResult V2Transport::InitiateHandshake(std::vector<uint8_t>& data)
 {
     if (!m_handshake.isInitiator) {
+        logging::GetLogger().Warning(logging::Category::NET, "transport.cpp:InitiateHandshake",
+            "Cannot initiate handshake on responder transport");
         return TransportResult::INVALID_STATE;
     }
 
-    // Generate our ephemeral keypair
+    // Generate our ephemeral Kyber1024 keypair
     auto result = GenerateEphemeralKey();
     if (result != TransportResult::SUCCESS) {
+        logging::GetLogger().Warning(logging::Category::NET, "transport.cpp:InitiateHandshake",
+            "Failed to generate ephemeral Kyber1024 keypair");
         m_state = TransportState::FAILED;
         return result;
     }
 
-    // Send our public key
+    // Send our public key (1568 bytes)
     data = m_handshake.ourPublicKey;
     m_state = TransportState::KEY_SENT;
+
+    logging::GetLogger().Debug(logging::Category::NET, "transport.cpp:InitiateHandshake",
+        "V2 handshake initiated, sending " + std::to_string(data.size()) + " byte pubkey");
 
     return TransportResult::SUCCESS;
 }
@@ -211,8 +244,15 @@ TransportResult V2Transport::ProcessHandshake(
     }
 
     if (m_state == TransportState::FAILED) {
+        logging::GetLogger().Debug(logging::Category::NET, "transport.cpp:ProcessHandshake",
+            "Handshake already failed");
         return TransportResult::HANDSHAKE_FAILED;
     }
+
+    logging::GetLogger().Debug(logging::Category::NET, "transport.cpp:ProcessHandshake",
+        "Processing " + std::to_string(data.size()) + " bytes, state=" +
+        std::to_string(static_cast<int>(m_state)) +
+        ", initiator=" + (m_handshake.isInitiator ? "true" : "false"));
 
     if (m_handshake.isInitiator) {
         // Initiator flow:
@@ -244,6 +284,8 @@ TransportResult V2Transport::ProcessHandshake(
             auto result = ProcessPeerCiphertext(data, bytesConsumed);
             if (result != TransportResult::SUCCESS) {
                 if (result == TransportResult::NEED_MORE_DATA) return result;
+                logging::GetLogger().Warning(logging::Category::NET, "transport.cpp:ProcessHandshake",
+                    "Initiator: failed to process responder ciphertext");
                 m_state = TransportState::FAILED;
                 return result;
             }
@@ -251,11 +293,15 @@ TransportResult V2Transport::ProcessHandshake(
             // Derive session keys
             result = DeriveSessionKeys();
             if (result != TransportResult::SUCCESS) {
+                logging::GetLogger().Warning(logging::Category::NET, "transport.cpp:ProcessHandshake",
+                    "Initiator: failed to derive session keys");
                 m_state = TransportState::FAILED;
                 return result;
             }
 
             m_state = TransportState::ESTABLISHED;
+            logging::GetLogger().Debug(logging::Category::NET, "transport.cpp:ProcessHandshake",
+                "Initiator: V2 handshake complete");
             return TransportResult::SUCCESS;
         }
     } else {
@@ -290,6 +336,8 @@ TransportResult V2Transport::ProcessHandshake(
             auto result = ProcessPeerCiphertext(data, bytesConsumed);
             if (result != TransportResult::SUCCESS) {
                 if (result == TransportResult::NEED_MORE_DATA) return result;
+                logging::GetLogger().Warning(logging::Category::NET, "transport.cpp:ProcessHandshake",
+                    "Responder: failed to process initiator ciphertext");
                 m_state = TransportState::FAILED;
                 return result;
             }
@@ -297,6 +345,8 @@ TransportResult V2Transport::ProcessHandshake(
             // Create and send our ciphertext
             result = CreateCiphertext(response);
             if (result != TransportResult::SUCCESS) {
+                logging::GetLogger().Warning(logging::Category::NET, "transport.cpp:ProcessHandshake",
+                    "Responder: failed to create ciphertext");
                 m_state = TransportState::FAILED;
                 return result;
             }
@@ -304,15 +354,21 @@ TransportResult V2Transport::ProcessHandshake(
             // Derive session keys
             result = DeriveSessionKeys();
             if (result != TransportResult::SUCCESS) {
+                logging::GetLogger().Warning(logging::Category::NET, "transport.cpp:ProcessHandshake",
+                    "Responder: failed to derive session keys");
                 m_state = TransportState::FAILED;
                 return result;
             }
 
             m_state = TransportState::ESTABLISHED;
+            logging::GetLogger().Debug(logging::Category::NET, "transport.cpp:ProcessHandshake",
+                "Responder: V2 handshake complete, sending " + std::to_string(response.size()) + " byte ciphertext");
             return TransportResult::SUCCESS;
         }
     }
 
+    logging::GetLogger().Warning(logging::Category::NET, "transport.cpp:ProcessHandshake",
+        "Invalid handshake state: " + std::to_string(static_cast<int>(m_state)));
     return TransportResult::INVALID_STATE;
 }
 
