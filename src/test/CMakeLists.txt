@@ -91,6 +91,9 @@ set(TEST_SOURCES
 
     # Privacy networks (I2P, Tor, CJDNS) tests
     privacy_net_tests.cpp
+
+    # PCP (Port Control Protocol) tests
+    pcp_tests.cpp
 )
 
 # Create test executable
@@ -431,6 +434,16 @@ add_test(NAME cjdns_tests COMMAND test_intcoin --run_test=privacy_net_tests/cjdn
 
 set_tests_properties(privacy_net_tests i2p_tests tor_control_tests cjdns_tests PROPERTIES
     LABELS "net;privacy"
+)
+
+# PCP (Port Control Protocol) tests
+add_test(NAME pcp_tests COMMAND test_intcoin --run_test=pcp_tests)
+add_test(NAME pcp_constants_tests COMMAND test_intcoin --run_test=pcp_tests/pcp_constants)
+add_test(NAME pcp_nonce_tests COMMAND test_intcoin --run_test=pcp_tests/generate_nonce)
+add_test(NAME pcp_client_tests COMMAND test_intcoin --run_test=pcp_tests/client_*)
+
+set_tests_properties(pcp_tests pcp_constants_tests pcp_nonce_tests pcp_client_tests PROPERTIES
+    LABELS "net;pcp"
 )
 
 # Layer 10: Qt GUI tests (conditional on Qt6)
