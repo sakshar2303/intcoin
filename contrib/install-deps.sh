@@ -63,6 +63,10 @@ case $PKG_MANAGER in
             libevent-dev \
             libsqlite3-dev \
             libleveldb-dev \
+            libsnappy-dev \
+            zlib1g-dev \
+            libminiupnpc-dev \
+            libnatpmp-dev \
             qt6-base-dev \
             qt6-tools-dev \
             astyle \
@@ -86,6 +90,10 @@ case $PKG_MANAGER in
             libevent-devel \
             sqlite-devel \
             leveldb-devel \
+            snappy-devel \
+            zlib-devel \
+            miniupnpc-devel \
+            libnatpmp-devel \
             qt6-qtbase-devel \
             qt6-qttools-devel \
             gmp-devel \
@@ -108,6 +116,10 @@ case $PKG_MANAGER in
             libevent \
             sqlite \
             leveldb \
+            snappy \
+            zlib \
+            miniupnpc \
+            libnatpmp \
             qt6-base \
             qt6-tools \
             gmp \
@@ -129,6 +141,10 @@ case $PKG_MANAGER in
             libevent \
             sqlite \
             leveldb \
+            snappy \
+            zlib \
+            miniupnpc \
+            libnatpmp \
             qt@6 \
             gmp \
             mpfr \
@@ -397,9 +413,38 @@ echo "============================"
 echo "All dependencies installed!"
 echo ""
 echo "Installed versions:"
-echo "  GCC:    $(gcc -dumpversion 2>/dev/null || echo 'N/A')"
-echo "  CMake:  $(cmake --version 2>/dev/null | head -1 | awk '{print $3}' || echo 'N/A')"
-echo "  liboqs: $(pkg-config --modversion liboqs 2>/dev/null || echo 'N/A')"
+echo "  GCC:      $(gcc -dumpversion 2>/dev/null || echo 'N/A')"
+echo "  CMake:    $(cmake --version 2>/dev/null | head -1 | awk '{print $3}' || echo 'N/A')"
+echo "  liboqs:   $(pkg-config --modversion liboqs 2>/dev/null || echo 'N/A')"
+echo "  OpenSSL:  $(openssl version 2>/dev/null | awk '{print $2}' || echo 'N/A')"
+echo "  Boost:    $(cat /usr/include/boost/version.hpp 2>/dev/null | grep "define BOOST_LIB_VERSION" | awk '{print $3}' | tr -d '"' || echo 'N/A')"
+echo "  LevelDB:  $(pkg-config --modversion leveldb 2>/dev/null || echo 'installed')"
+echo "  RandomX:  $([ -f /usr/local/lib/librandomx.a ] && echo 'installed' || echo 'N/A')"
+echo ""
+
+# Verify critical dependencies
+echo "Verifying dependencies..."
+MISSING=""
+
+if ! pkg-config --exists liboqs 2>/dev/null; then
+    MISSING="$MISSING liboqs"
+fi
+
+if ! command -v cmake &>/dev/null; then
+    MISSING="$MISSING cmake"
+fi
+
+if ! pkg-config --exists openssl 2>/dev/null && ! command -v openssl &>/dev/null; then
+    MISSING="$MISSING openssl"
+fi
+
+if [ -n "$MISSING" ]; then
+    echo "WARNING: Missing dependencies:$MISSING"
+    echo "Some features may not work correctly."
+else
+    echo "All critical dependencies verified."
+fi
+
 echo ""
 echo "To build INTcoin:"
 echo "  cmake -B build -DCMAKE_BUILD_TYPE=Release"
