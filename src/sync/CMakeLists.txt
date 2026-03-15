@@ -9,6 +9,7 @@ set(SYNC_SOURCES
     staletip.cpp
     orphanpool.cpp
     compactblock.cpp
+    peerscore.cpp
 )
 
 # Header files
@@ -20,6 +21,7 @@ set(SYNC_HEADERS
     staletip.h
     orphanpool.h
     compactblock.h
+    peerscore.h
 )
 
 # Create static library

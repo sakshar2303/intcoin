@@ -517,4 +517,154 @@ void PeerManager::DisconnectAll(DisconnectReason reason)
     }
 }
 
+// ============================================================================
+// Peer rate limiting
+// ============================================================================
+
+// Rate window duration (1 second)
+static constexpr int64_t RATE_WINDOW_SECONDS = 1;
+
+// Seconds per day for ADDR rate limiting
+static constexpr int64_t SECONDS_PER_DAY = 24 * 60 * 60;
+
+bool Peer::IsSendThrottled(int64_t now) const
+{
+    if (m_stats.rateLimits.nMaxSendBytesPerSec == 0) {
+        return false;  // Unlimited
+    }
+
+    const auto& state = m_stats.rateState;
+    if (state.fSendThrottled && now < state.nThrottledUntil) {
+        return true;
+    }
+
+    return false;
+}
+
+bool Peer::IsRecvThrottled(int64_t now) const
+{
+    if (m_stats.rateLimits.nMaxRecvBytesPerSec == 0) {
+        return false;  // Unlimited
+    }
+
+    const auto& state = m_stats.rateState;
+    if (state.fRecvThrottled && now < state.nThrottledUntil) {
+        return true;
+    }
+
+    return false;
+}
+
+bool Peer::RecordBytesSent(uint64_t bytes, int64_t now)
+{
+    auto& state = m_stats.rateState;
+
+    // Reset window if expired
+    if (now - state.nWindowStart >= RATE_WINDOW_SECONDS) {
+        state.ResetWindow(now);
+    }
+
+    state.nBytesSentInWindow += bytes;
+
+    // Check limit
+    if (m_stats.rateLimits.nMaxSendBytesPerSec > 0) {
+        if (state.nBytesSentInWindow > m_stats.rateLimits.nMaxSendBytesPerSec) {
+            state.fSendThrottled = true;
+            state.nThrottledUntil = state.nWindowStart + RATE_WINDOW_SECONDS;
+            return false;
+        }
+    }
+
+    state.fSendThrottled = false;
+    return true;
+}
+
+bool Peer::RecordBytesRecv(uint64_t bytes, int64_t now)
+{
+    auto& state = m_stats.rateState;
+
+    // Reset window if expired
+    if (now - state.nWindowStart >= RATE_WINDOW_SECONDS) {
+        state.ResetWindow(now);
+    }
+
+    state.nBytesRecvInWindow += bytes;
+
+    // Check limit
+    if (m_stats.rateLimits.nMaxRecvBytesPerSec > 0) {
+        if (state.nBytesRecvInWindow > m_stats.rateLimits.nMaxRecvBytesPerSec) {
+            state.fRecvThrottled = true;
+            state.nThrottledUntil = state.nWindowStart + RATE_WINDOW_SECONDS;
+            return false;
+        }
+    }
+
+    state.fRecvThrottled = false;
+    return true;
+}
+
+bool Peer::RecordAddrMessage(uint32_t count, int64_t now)
+{
+    auto& state = m_stats.rateState;
+
+    // Reset day counter if new day
+    if (now - state.nAddrDayStart >= SECONDS_PER_DAY) {
+        state.nAddrDayStart = now;
+        state.nAddrCount = 0;
+    }
+
+    state.nAddrCount += count;
+
+    return state.nAddrCount <= m_stats.rateLimits.nMaxAddrPerDay;
+}
+
+bool Peer::RecordInvItems(uint32_t count, int64_t now)
+{
+    auto& state = m_stats.rateState;
+
+    // Reset second counter if new second
+    if (now != state.nInvSecondStart) {
+        state.nInvSecondStart = now;
+        state.nInvCount = 0;
+    }
+
+    state.nInvCount += count;
+
+    return state.nInvCount <= m_stats.rateLimits.nMaxInvPerSec;
+}
+
+uint64_t Peer::GetSendRate() const
+{
+    const auto& state = m_stats.rateState;
+    int64_t now = GetTime();
+
+    if (now == state.nWindowStart) {
+        return state.nBytesSentInWindow;
+    }
+
+    int64_t elapsed = now - state.nWindowStart;
+    if (elapsed <= 0 || elapsed > RATE_WINDOW_SECONDS) {
+        return 0;
+    }
+
+    return state.nBytesSentInWindow / static_cast<uint64_t>(elapsed);
+}
+
+uint64_t Peer::GetRecvRate() const
+{
+    const auto& state = m_stats.rateState;
+    int64_t now = GetTime();
+
+    if (now == state.nWindowStart) {
+        return state.nBytesRecvInWindow;
+    }
+
+    int64_t elapsed = now - state.nWindowStart;
+    if (elapsed <= 0 || elapsed > RATE_WINDOW_SECONDS) {
+        return 0;
+    }
+
+    return state.nBytesRecvInWindow / static_cast<uint64_t>(elapsed);
+}
+
 } // namespace net

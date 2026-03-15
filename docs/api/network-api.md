@@ -131,6 +131,26 @@ Compute message checksum (first 4 bytes of SHA3-256).
 
 **Header:** `<net/netaddress.h>`
 
+### Address Size Constants
+
+| Constant | Value | Description |
+|----------|-------|-------------|
+| `ADDR_IPV4_SIZE` | 4 | IPv4 address size |
+| `ADDR_IPV6_SIZE` | 16 | IPv6 address size |
+| `ADDR_TORV3_SIZE` | 32 | Tor v3 address size (ed25519 pubkey) |
+| `ADDR_I2P_SIZE` | 32 | I2P address size (b32 hash) |
+| `ADDR_CJDNS_SIZE` | 16 | CJDNS address size |
+| `ADDR_INTERNAL_SIZE` | 10 | Internal address size |
+| `CJDNS_PREFIX` | 0xFC | CJDNS address prefix |
+
+### Address Encoding Prefixes
+
+| Constant | Description |
+|----------|-------------|
+| `IPV4_IN_IPV6_PREFIX` | 12-byte prefix for IPv4-mapped IPv6 (::ffff:x.x.x.x) |
+| `TORV2_IN_IPV6_PREFIX` | 6-byte prefix for deprecated Tor v2 addresses |
+| `INTERNAL_IN_IPV6_PREFIX` | 6-byte prefix for internal addresses |
+
 ### Network Types
 
 ```cpp
@@ -156,6 +176,8 @@ public:
     explicit CNetAddr(const std::string& strIp);
     explicit CNetAddr(const std::array<uint8_t, 4>& ipv4Addr);
     explicit CNetAddr(const std::array<uint8_t, 16>& ipv6Addr);
+    explicit CNetAddr(const struct in_addr& ipv4Addr);  // From native IPv4
+    explicit CNetAddr(const struct in6_addr& ipv6Addr, uint32_t scope = 0);  // From native IPv6
 
     // Type queries
     Network GetNetwork() const;
@@ -163,10 +185,31 @@ public:
     bool IsRoutable() const;
     bool IsLocal() const;
 
-    // RFC classification
+    // RFC classification (IPv4)
     bool IsRFC1918() const;  // Private IPv4 (10/8, 172.16/12, 192.168/16)
+    bool IsRFC2544() const;  // Benchmarking (198.18.0.0/15)
+    bool IsRFC3927() const;  // Link-local (169.254.0.0/16)
+    bool IsRFC5737() const;  // Documentation (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24)
+    bool IsRFC6598() const;  // Shared address space / CGN (100.64.0.0/10)
+
+    // RFC classification (IPv6)
+    bool IsRFC3849() const;  // Documentation (2001:db8::/32)
+    bool IsRFC3964() const;  // 6to4 tunneling (2002::/16)
+    bool IsRFC4380() const;  // Teredo tunneling (2001:0000::/32)
+    bool IsRFC4843() const;  // ORCHID deprecated (2001:10::/28)
+    bool IsRFC4862() const;  // SLAAC / link-local (fe80::/10)
+    bool IsRFC6052() const;  // NAT64 well-known prefix (64:ff9b::/96)
     bool IsRFC6145() const;  // IPv4-translated (::ffff:0:0:0/96)
-    bool IsRFC4843() const;  // ORCHID (2001:10::/28)
+    bool IsRFC7343() const;  // ORCHIDv2 (2001:20::/28)
+
+    // IPv6 tunneling detection
+    bool Is6to4() const;       // 2002::/16 prefix
+    bool IsTeredo() const;     // 2001:0000::/32 prefix
+    bool IsNAT64() const;      // 64:ff9b::/96 prefix
+    bool HasLinkedIPv4() const; // Any tunneling mechanism
+
+    // Extract tunneled IPv4 address
+    std::array<uint8_t, 4> GetTunneledIPv4() const;
 
     // Network type checks
     bool IsIPv4() const;
@@ -174,11 +217,86 @@ public:
     bool IsTor() const;
     bool IsI2P() const;
     bool IsCJDNS() const;
+    bool IsInternal() const;       // Internal address (DNS seed tracking)
+
+    // Privacy and relay checks
+    bool IsPrivacyNet() const;     // True for Tor or I2P
+    bool IsRelayable() const;      // True if should be relayed to peers
+    bool HasCJDNSPrefix() const;   // True if starts with 0xFC
+
+    // Internal address creation (for DNS seed tracking)
+    bool SetInternal(const std::string& name);
+
+    // Socket address family
+    sa_family_t GetSAFamily() const;  // AF_INET, AF_INET6, or AF_UNSPEC
+
+    // Reachability scoring for routing decisions
+    Reachability GetReachabilityFrom(const CNetAddr& source) const;
+
+    // Network group key for eclipse attack prevention
+    std::vector<uint8_t> GetGroup() const;
+
+    // BIP155 (ADDRv2) serialization
+    BIP155Network GetBIP155Network() const;
+    void SerializeV1(std::vector<uint8_t>& data) const;
+    void SerializeV2(std::vector<uint8_t>& data) const;
+    bool UnserializeV1(const std::vector<uint8_t>& data);
+    bool UnserializeV2(const std::vector<uint8_t>& data, size_t& consumed);
+
+    // IPv6 scope ID (for link-local addresses)
+    void SetScopeId(uint32_t scopeId);
+    uint32_t GetScopeId() const;
 
     // Conversion
     std::string ToString() const;
     std::vector<uint8_t> GetAddrBytes() const;
     uint32_t GetIPv4() const;  // Host byte order
+
+    // Copy from another address
+    void SetIP(const CNetAddr& ip);
+
+    // Legacy IPv6 format parsing (ADDRv1 compatibility)
+    void SetLegacyIPv6(const std::array<uint8_t, 16>& ipv6);
+
+    // Native socket type extraction
+    bool GetInAddr(struct in_addr* pipv4Addr) const;   // Get as native IPv4
+    bool GetIn6Addr(struct in6_addr* pipv6Addr) const; // Get as native IPv6
+
+    // Linked IPv4 (for tunneling protocols)
+    uint32_t GetLinkedIPv4Raw() const;  // Network byte order
+};
+```
+
+### Reachability Enum
+
+Network reachability scoring for routing decisions:
+
+```cpp
+enum class Reachability {
+    UNREACHABLE = 0,    // Cannot route to this address
+    IPV4 = 1,           // IPv4 only
+    IPV6_WEAK = 2,      // IPv6 via protocol translation
+    IPV4_BEHIND_CGN = 3, // IPv4 behind carrier-grade NAT (RFC6598)
+    IPV6_TUNNELED = 4,  // IPv6 via tunnel (6to4, Teredo, NAT64)
+    IPV6 = 5,           // Native IPv6
+    PRIVATE_NET = 6,    // Private network (TOR, I2P)
+};
+
+std::string ReachabilityToString(Reachability r);
+```
+
+### BIP155Network Enum
+
+Network identifiers for ADDRv2 serialization (BIP155):
+
+```cpp
+enum class BIP155Network : uint8_t {
+    IPV4 = 1,    // 4 bytes
+    IPV6 = 2,    // 16 bytes
+    TORV2 = 3,   // 10 bytes (deprecated)
+    TORV3 = 4,   // 32 bytes
+    I2P = 5,     // 32 bytes
+    CJDNS = 6,   // 16 bytes
 };
 ```
 
@@ -193,12 +311,65 @@ public:
     CService(const CNetAddr& addr, uint16_t port);
     explicit CService(const std::string& strAddrPort);
     CService(const std::string& strAddr, uint16_t port);
+    explicit CService(const struct sockaddr_in& addr);   // From native IPv4 socket address
+    explicit CService(const struct sockaddr_in6& addr);  // From native IPv6 socket address
 
     uint16_t GetPort() const;
     void SetPort(uint16_t port);
     std::string ToString() const;  // "1.2.3.4:2210"
     std::string ToStringIPPort() const;
+
+    // Unique key for lookups (includes port)
+    std::vector<uint8_t> GetKey() const;
+
+    // sockaddr interoperability
+    bool GetSockAddr(sockaddr* paddr, socklen_t* addrlen) const;
+    bool SetSockAddr(const sockaddr* paddr);
+    bool SetSockAddr(const sockaddr* paddr, socklen_t addrlen);  // With length validation
 };
+```
+
+### CServiceHash
+
+Hash functor for use with `std::unordered_set` and `std::unordered_map`:
+
+```cpp
+class CServiceHash {
+public:
+    CServiceHash();  // Random salt
+    CServiceHash(uint64_t salt_k0, uint64_t salt_k1);  // Explicit salt
+
+    size_t operator()(const CService& addr) const noexcept;
+};
+
+// Usage example
+std::unordered_set<CService, CServiceHash> connectedPeers;
+std::unordered_map<CService, PeerInfo, CServiceHash> peerMap;
+```
+
+#### sockaddr Interoperability
+
+Convert between CService and POSIX sockaddr structures:
+
+```cpp
+// Convert CService to sockaddr for socket operations
+CService service("192.168.1.100", 2210);
+sockaddr_storage ss;
+socklen_t len = sizeof(ss);
+if (service.GetSockAddr(reinterpret_cast<sockaddr*>(&ss), &len)) {
+    // Use ss with connect(), bind(), etc.
+    connect(sock, reinterpret_cast<sockaddr*>(&ss), len);
+}
+
+// Convert sockaddr to CService (e.g., from accept())
+sockaddr_storage clientAddr;
+socklen_t clientLen = sizeof(clientAddr);
+int clientSock = accept(listenSock, reinterpret_cast<sockaddr*>(&clientAddr), &clientLen);
+
+CService clientService;
+if (clientService.SetSockAddr(reinterpret_cast<sockaddr*>(&clientAddr))) {
+    // clientService now contains the client's address and port
+}
 ```
 
 ### CAddress
@@ -521,13 +692,61 @@ struct ChainParams {
 | Signet | `INT\x03` | 22210 | 22211 | `sint` |
 | Regtest | `INT\x04` | 32210 | 32211 | `rint` |
 
+### Connection Types
+
+```cpp
+enum class ConnectionType {
+    INBOUND,              // Incoming connection from peer
+    OUTBOUND_FULL_RELAY,  // Standard outbound (blocks + transactions)
+    BLOCK_RELAY,          // Block-only outbound (no transactions)
+    MANUAL,               // User-requested connection (-addnode)
+    FEELER,               // Temporary connection to verify address
+    ANCHOR,               // Persistent connection for eclipse protection
+    ADDR_FETCH,           // Short-lived connection to fetch addresses
+    PRIVATE_BROADCAST,    // Privacy network relay for own transactions
+};
+
+std::string ConnectionTypeToString(ConnectionType type);
+bool SupportsTransactionRelay(ConnectionType type);  // True if relays transactions
+bool SupportsAddressRelay(ConnectionType type);      // True if relays addresses
+```
+
+| Type | Direction | TX Relay | Addr Relay | Purpose |
+|------|-----------|----------|------------|---------|
+| `INBOUND` | In | Yes | Yes | Accept incoming connections |
+| `OUTBOUND_FULL_RELAY` | Out | Yes | Yes | Standard outbound |
+| `BLOCK_RELAY` | Out | No | No | Privacy (no tx fingerprinting) |
+| `MANUAL` | Out | Yes | No | User-specified nodes |
+| `FEELER` | Out | No | No | Address verification |
+| `ANCHOR` | Out | No | No | Eclipse attack protection |
+| `ADDR_FETCH` | Out | No | Yes | Fetch addresses from seeds |
+| `PRIVATE_BROADCAST` | Out | Own only | No | Relay own txs via Tor/I2P |
+
+### Transport Protocol Type
+
+Protocol version detection and selection:
+
+```cpp
+enum class TransportProtocolType : uint8_t {
+    DETECTING,  // Initial state, protocol not yet determined
+    V1,         // Plaintext protocol (unencrypted)
+    V2,         // Encrypted protocol (Kyber1024 + ChaCha20)
+};
+
+std::string TransportTypeToString(TransportProtocolType type);
+```
+
 ### Connection Limits
 
 | Constant | Value | Description |
 |----------|-------|-------------|
 | `MAX_OUTBOUND_CONNECTIONS` | 8 | Outbound peer limit |
+| `MAX_OUTBOUND_FULL_RELAY` | 6 | Full relay outbound limit |
+| `MAX_BLOCK_RELAY_ONLY` | 2 | Block-only outbound limit |
 | `MAX_INBOUND_CONNECTIONS` | 125 | Inbound peer limit |
 | `MAX_CONNECTIONS` | 133 | Total limit |
+| `MAX_FEELER` | 2 | Concurrent feeler limit |
+| `MAX_ANCHOR` | 10 | Anchor connection limit |
 | `CONNECTION_TIMEOUT` | 60s | Connection timeout |
 | `PING_TIMEOUT` | 20min | Ping response timeout |
 | `PING_INTERVAL` | 2min | Ping send interval |
@@ -1063,21 +1282,653 @@ assert(decrypted.GetCommand() == "ping");
 
 ---
 
+## Connection Manager
+
+**Header:** `<net/connman.h>`
+
+The connection manager handles peer connections, address book, and network-level operations.
+
+### ConnectionManager Class
+
+```cpp
+class ConnectionManager {
+public:
+    ConnectionManager(const ConnmanOptions& options);
+
+    // Lifecycle
+    bool Start();
+    void Stop();
+    bool IsRunning() const;
+
+    // Connection type management
+    size_t GetConnectionCount(ConnectionType type) const;
+    size_t GetFeelerCount() const;
+    size_t GetAnchorCount() const;
+    bool IsFeelerConnection(PeerId id) const;
+    bool CanStartFeeler() const;
+
+    // Anchor connections (eclipse protection)
+    void AddAnchorAddress(const CService& addr);
+    std::vector<CService> GetAnchorAddresses() const;
+    size_t LoadAnchors();
+    bool SaveAnchors() const;
+
+    // Local address discovery
+    void AddLocalAddress(const CService& addr, LocalAddressScore score);
+    std::vector<LocalAddress> GetLocalAddresses() const;
+    std::optional<CService> GetBestLocalAddress(const CNetAddr& peer) const;
+
+    // Peer-reported external IP consensus
+    void RecordPeerReportedAddress(const CService& addr, PeerId fromPeer);
+
+    // Proxy settings
+    void SetProxy(Network net, const ProxySettings& proxy);
+    std::optional<ProxySettings> GetProxy(Network net) const;
+
+    // Upload rate limiting
+    void SetMaxUploadTarget(uint64_t bytesPerDay);
+    uint64_t GetMaxUploadTarget() const;
+    void RecordBytesSent(uint64_t bytes);
+    void RecordBytesRecv(uint64_t bytes);
+    uint64_t GetTotalBytesSent() const;
+    uint64_t GetTotalBytesRecv() const;
+
+    // Peer persistence
+    size_t LoadPeers();
+    bool SavePeers() const;
+
+    // Statistics
+    ConnmanStats GetStats() const;
+
+    // Per-network connection counts
+    size_t GetNetworkConnectionCount(Network network) const;
+
+    // Address response caching (privacy protection)
+    std::vector<CAddress> GetCachedAddrResponse(const Peer& peer);
+    void ClearAddrResponseCaches();
+
+    // Extra block-relay peer management
+    bool ShouldTryAnotherOutboundPeer() const;
+    void SetTryAnotherOutboundPeer(bool flag);
+    bool ShouldStartExtraBlockRelayPeers() const;
+    void EnableExtraBlockRelayPeers();
+
+    // Reconnection queue (V1 fallback)
+    void QueueReconnection(const CAddress& addr, ConnectionType type, bool useV2);
+    void ProcessReconnections();
+
+    // Message capture (debugging)
+    void SetCaptureMessages(bool capture);
+    bool IsCaptureMessages() const;
+
+    // RAII node iteration
+    class NodesSnapshot {
+    public:
+        explicit NodesSnapshot(const ConnectionManager& connman, bool shuffle = false);
+        const std::vector<PeerId>& Nodes() const;
+        size_t size() const;
+        bool empty() const;
+    };
+
+    // Extended node counting
+    size_t GetNodeCount(ConnectionDirection direction) const;
+    void GetNodeStats(std::vector<CNodeStats>& vstats) const;
+
+    // Disconnect operations
+    bool DisconnectNode(const std::string& node);
+    size_t DisconnectNode(const CSubNet& subnet);
+    size_t DisconnectNode(const CNetAddr& addr);
+
+    // Service flags management
+    uint64_t GetLocalServices() const;
+    void AddLocalServices(uint64_t services);
+    void RemoveLocalServices(uint64_t services);
+
+    // Self-connection detection
+    bool CheckIncomingNonce(uint64_t nonce) const;
+
+    // Deterministic randomization
+    std::pair<uint64_t, uint64_t> GetDeterministicRandomizer(uint64_t id) const;
+
+    // Node iteration with callback
+    bool ForNode(PeerId id, std::function<bool(Peer*)> func);
+    void ForEachNode(std::function<void(Peer*)> func);
+
+    // Upload target management
+    uint64_t GetMaxOutboundTarget() const;
+    bool OutboundTargetReached(bool historicalBlockServingLimit) const;
+    uint64_t GetOutboundTargetBytesLeft() const;
+    int64_t GetMaxOutboundTimeLeftInCycle() const;
+
+    // Message handler
+    void WakeMessageHandler();
+    bool ShouldRunInactivityChecks(PeerId id) const;
+
+    // Network connection analysis
+    bool MultipleManualOrFullOutboundConns(Network net) const;
+
+    // Added node management
+    bool AddNode(const AddedNodeParams& params);
+    bool AddedNodesContain(const CAddress& addr) const;
+    std::vector<AddedNodeInfo> GetAddedNodeInfo(bool include_connected = true) const;
+
+    // Connection management
+    bool AddConnection(const std::string& address, ConnectionType conn_type,
+                       bool use_v2transport = true);
+
+    // Outbound counting
+    size_t GetFullOutboundConnCount() const;
+    size_t GetExtraFullOutboundCount() const;
+    size_t GetExtraBlockRelayCount() const;
+};
+```
+
+### CNodeStats Structure
+
+Per-node statistics for RPC and monitoring:
+
+```cpp
+struct CNodeStats {
+    PeerId nodeid;
+    std::string addrName;
+    CService addrLocal;
+    CService addr;
+    ConnectionDirection direction;
+    int64_t nTimeConnected;
+    int64_t nLastSend;
+    int64_t nLastRecv;
+    uint64_t nBytesSent;
+    uint64_t nBytesRecv;
+    int nVersion;
+    std::string strSubVer;
+    bool fInbound;
+    int nStartingHeight;
+};
+```
+
+### AddedNodeParams and AddedNodeInfo
+
+Manual node management structures:
+
+```cpp
+struct AddedNodeParams {
+    std::string strAddedNode;   // Address string
+    bool m_use_v2transport;     // Use V2 transport
+};
+
+struct AddedNodeInfo {
+    AddedNodeParams m_params;   // Original parameters
+    CService resolvedAddress;   // Resolved IP:port
+    bool fConnected;            // Currently connected
+    bool fInbound;              // Connection direction
+    std::string strNetworkType; // Network type string
+};
+```
+
+### Extended Node Counting
+
+Count nodes by connection direction:
+
+```cpp
+// Count by direction
+size_t inbound = connman.GetNodeCount(ConnectionDirection::IN);
+size_t outbound = connman.GetNodeCount(ConnectionDirection::OUT);
+size_t total = connman.GetNodeCount(ConnectionDirection::BOTH);
+
+// Get detailed per-node stats
+std::vector<CNodeStats> stats;
+connman.GetNodeStats(stats);
+for (const auto& s : stats) {
+    // Process each node's statistics
+}
+```
+
+### Service Flags Management
+
+Atomic service flag operations:
+
+```cpp
+// Get current local services
+uint64_t services = connman.GetLocalServices();
+
+// Add NODE_PQ service
+connman.AddLocalServices(NODE_PQ);
+
+// Remove a service (rare)
+connman.RemoveLocalServices(NODE_BLOOM);
+```
+
+### Self-Connection Detection
+
+Prevent self-connections via nonce matching:
+
+```cpp
+// During VERSION handshake, check remote nonce
+if (connman.CheckIncomingNonce(remotePeer.nonce)) {
+    // This is a self-connection, disconnect
+    peer.Disconnect(DisconnectReason::DUPLICATE_CONN);
+}
+```
+
+### Deterministic Randomization
+
+Generate deterministic random values for peer selection:
+
+```cpp
+// Get randomizer for relay decisions
+auto [r1, r2] = connman.GetDeterministicRandomizer(RANDOMIZER_ID_RELAY);
+
+// Use for consistent peer selection
+uint64_t selected = (r1 ^ peer.GetId()) % numPeers;
+```
+
+### Node Iteration
+
+Iterate over connected nodes with callbacks:
+
+```cpp
+// Execute function for specific node
+bool found = connman.ForNode(peerId, [](Peer* peer) {
+    peer->QueueMessage(pingMsg);
+    return true;
+});
+
+// Execute function for all nodes
+connman.ForEachNode([&](Peer* peer) {
+    if (peer->IsReady()) {
+        peer->QueueMessage(addrMsg);
+    }
+});
+```
+
+### Upload Target Management
+
+Manage bandwidth limiting for historical block serving:
+
+```cpp
+// Check if upload target reached
+if (connman.OutboundTargetReached(true)) {
+    // Don't serve historical blocks
+}
+
+// Get remaining allowance
+uint64_t remaining = connman.GetOutboundTargetBytesLeft();
+
+// Get time left in cycle
+int64_t timeLeft = connman.GetMaxOutboundTimeLeftInCycle();
+```
+
+### Outbound Connection Counting
+
+Count different types of outbound connections:
+
+```cpp
+// Full outbound connections (OUTBOUND_FULL_RELAY + MANUAL)
+size_t fullOutbound = connman.GetFullOutboundConnCount();
+
+// Extra connections beyond target
+size_t extraFull = connman.GetExtraFullOutboundCount();
+size_t extraBlockRelay = connman.GetExtraBlockRelayCount();
+```
+
+### Global Helper Functions
+
+Network-level utility functions:
+
+```cpp
+// Discover local addresses
+Discover(connman);
+
+// Get default listen port for chain type
+uint16_t port = GetListenPort(ChainType::MAINNET);  // 2210
+uint16_t tport = GetListenPort(ChainType::TESTNET); // 12210
+
+// Clear local address list
+ClearLocal(connman);
+
+// Add local address with score
+AddLocal(connman, CService("192.168.1.100", 2210), LocalAddressScore::IF);
+```
+
+### ConnectionManager Constants
+
+```cpp
+// Health check interval for AS-map
+static constexpr int64_t ASMAP_HEALTH_CHECK_INTERVAL = 24 * 60 * 60;
+
+// File descriptors for message capture
+static constexpr int NUM_FDS_MESSAGE_CAPTURE = 1;
+
+// Whitelist defaults
+static constexpr bool DEFAULT_WHITELISTRELAY = true;
+static constexpr bool DEFAULT_WHITELISTFORCERELAY = false;
+
+// Upload target cycle (24 hours)
+static constexpr int64_t UPLOAD_TARGET_CYCLE_SECONDS = 24 * 60 * 60;
+```
+
+### Address Response Caching
+
+Prevents timing attacks by caching address responses:
+
+```cpp
+struct CachedAddrResponse {
+    std::vector<CAddress> m_addrs_response_cache;
+    int64_t m_cache_entry_expiration;  // Unix timestamp
+};
+
+// Cache expires after 24 hours
+static constexpr int64_t ADDR_RESPONSE_CACHE_EXPIRY = 24 * 60 * 60;
+```
+
+### LocalAddressScore Enum
+
+Priority scoring for local address discovery:
+
+```cpp
+enum class LocalAddressScore : uint8_t {
+    NONE = 0,    // Not a valid local address
+    IF = 1,      // Found on network interface
+    BIND = 2,    // Explicitly bound
+    UPNP = 3,    // Discovered via UPnP
+    NAT_PMP = 3, // Discovered via NAT-PMP
+    HTTP = 3,    // Discovered via HTTP service
+    MANUAL = 4,  // User-configured
+};
+```
+
+### ConnmanStats Structure
+
+Extended statistics including connection type breakdown:
+
+```cpp
+struct ConnmanStats {
+    // Basic counts
+    size_t nPeers;
+    size_t nInbound;
+    size_t nOutbound;
+    int64_t nStartTime;
+
+    // Connection type breakdown
+    size_t nOutboundFullRelay;
+    size_t nBlockRelayOnly;
+    size_t nFeeler;
+    size_t nAnchor;
+    size_t nManual;
+
+    // Network diversity
+    size_t nNetworkGroups;
+    double fDiversityScore;  // 0.0 to 1.0
+
+    // Memory usage
+    size_t nSendBufferBytes;
+    size_t nRecvBufferBytes;
+
+    // Traffic
+    uint64_t nTotalBytesSent;
+    uint64_t nTotalBytesRecv;
+};
+```
+
+### Feeler Connections
+
+Feeler connections verify addresses in the address book:
+
+```cpp
+// Check if feeler slot is available
+if (connman.CanStartFeeler()) {
+    // Select untried address from new table
+    auto addr = addrman.SelectAddress(0);  // 0% bias = new table
+    if (addr) {
+        connman.StartFeeler(*addr);
+    }
+}
+
+// Feeler completes after VERSION/VERACK
+// - Success: Mark address as "tried" (Good)
+// - Failure: Remove from address book
+```
+
+### Anchor Connections
+
+Anchor connections persist across restarts for eclipse attack protection:
+
+```cpp
+// At startup, load anchor addresses
+size_t loaded = connman.LoadAnchors();
+
+// Connect to anchors before other outbound
+for (const auto& anchor : connman.GetAnchorAddresses()) {
+    connman.Connect(anchor, ConnectionType::ANCHOR);
+}
+
+// At shutdown, save successful block-relay peers as anchors
+connman.SaveAnchors();
+```
+
+Anchor connections:
+- Saved to `anchors.dat` on graceful shutdown
+- Loaded and connected to on startup
+- Maximum 10 anchor connections
+- Provides eclipse attack resistance
+
+### Network Diversity
+
+The connection manager tracks network group diversity:
+
+```cpp
+auto stats = connman.GetStats();
+
+// Diversity score: 0.0 (all same group) to 1.0 (perfectly diverse)
+if (stats.fDiversityScore < 0.5) {
+    // Connections too concentrated in few network groups
+    // Prefer addresses from under-represented groups
+}
+
+// Number of distinct /16 (IPv4) or /32 (IPv6) prefixes
+size_t groups = stats.nNetworkGroups;
+```
+
+---
+
+## UPnP Port Mapping
+
+**Header:** `<net/upnp.h>`
+
+UPnP IGD (Internet Gateway Device) support for automatic port forwarding.
+
+### UpnpClient Class
+
+```cpp
+UpnpConfig config;
+config.enabled = true;
+config.discoveryTimeout = 3000;  // 3 seconds
+config.leaseDuration = 0;        // Permanent mapping
+
+UpnpClient client(config);
+if (client.Initialize() == UpnpResult::SUCCESS) {
+    // Get external IP
+    std::string extAddr;
+    client.GetExternalAddress(extAddr);
+
+    // Add port mapping
+    UpnpMapping mapping;
+    if (client.AddMapping(2210, 2210, UpnpProtocol::TCP, mapping) == UpnpResult::SUCCESS) {
+        // Port mapped successfully
+    }
+
+    // Start background renewal
+    client.StartRenewalThread();
+}
+```
+
+### UpnpResult Codes
+
+| Result | Description |
+|--------|-------------|
+| `SUCCESS` | Operation completed successfully |
+| `NO_IGD_FOUND` | No Internet Gateway Device found |
+| `IGD_NOT_CONNECTED` | IGD found but not connected to WAN |
+| `MAPPING_FAILED` | Port mapping request failed |
+| `MAPPING_CONFLICT` | Mapping exists for different host |
+| `NO_SUCH_ENTRY` | Mapping doesn't exist (for delete) |
+
+### SSDP Discovery
+
+UPnP uses SSDP (Simple Service Discovery Protocol) to find IGD devices:
+
+- Multicast address: 239.255.255.250:1900
+- Search target: `urn:schemas-upnp-org:device:InternetGatewayDevice:1`
+- Services: WANIPConnection or WANPPPConnection
+
+---
+
+## Per-Peer Rate Limiting
+
+**Header:** `<net/peer.h>`
+
+Per-peer bandwidth and message rate limiting.
+
+### PeerRateLimits
+
+```cpp
+struct PeerRateLimits {
+    uint64_t nMaxSendBytesPerSec{0};  // 0 = unlimited
+    uint64_t nMaxRecvBytesPerSec{0};  // 0 = unlimited
+    uint32_t nMaxAddrPerDay{1000};    // Max ADDR messages per day
+    uint32_t nMaxInvPerSec{100};      // Max INV items per second
+};
+```
+
+### Rate Limiting Methods
+
+```cpp
+// Set limits for a peer
+peer.SetRateLimits(limits);
+
+// Check if throttled
+if (peer.IsSendThrottled(now)) {
+    // Skip sending to this peer
+}
+
+// Record traffic (returns false if exceeds limit)
+if (!peer.RecordBytesSent(bytes, now)) {
+    // Peer is over send limit
+}
+
+// Rate limit ADDR messages
+if (!peer.RecordAddrMessage(count, now)) {
+    // ADDR rate limit exceeded - potential DoS
+}
+
+// Rate limit INV items
+if (!peer.RecordInvItems(count, now)) {
+    // INV rate limit exceeded
+}
+```
+
+### Usage Example
+
+```cpp
+// Configure rate limits for historical block serving
+PeerRateLimits limits;
+limits.nMaxSendBytesPerSec = 512 * 1024;  // 512 KB/s
+peer.SetRateLimits(limits);
+
+// In send loop
+int64_t now = GetTime();
+while (peer.HasMessagesToSend() && !peer.IsSendThrottled(now)) {
+    auto msg = peer.GetNextMessage();
+    size_t sent = SendMessage(*msg);
+    peer.RecordBytesSent(sent, now);
+}
+```
+
+---
+
+## Local Address Discovery
+
+The connection manager discovers local addresses automatically:
+
+```cpp
+// Called at startup
+connman.DiscoverLocalAddresses();
+```
+
+Discovery sources (in order of priority):
+1. **BIND** - Explicitly bound addresses
+2. **IF** - Network interface enumeration (getifaddrs)
+3. **NAT_PMP** - NAT-PMP external address
+4. **UPNP** - UPnP external address
+5. **HTTP** - External IP lookup services
+
+---
+
 ## Test Coverage
 
-Layer 5/6 includes 8 test suites:
+Layer 5/6 includes 54 test suites (~340 test cases):
 
 | Suite | Tests | Description |
 |-------|-------|-------------|
 | `protocol_tests` | 10 | Protocol version, headers, checksums |
-| `netaddress_tests` | 12 | Address parsing, types, subnets |
+| `netaddress_tests` | 14 | Address parsing, types, subnets |
 | `netmessage_tests` | 8 | Message construction, serialization |
 | `netparams_tests` | 6 | Network parameters for all chains |
 | `banman_tests` | 8 | Ban/unban, misbehavior tracking |
-| `selfconn_tests` | 20 | Self-connection, loopback, nonces, external IP |
-| `transport_tests` | 8 | V1/V2 transport, Kyber handshake, encryption |
+| `transport_tests` | 14 | V1/V2 transport, Kyber handshake, encryption |
 | `peer_tests` | 10 | Peer state, queues, version negotiation |
-| `connman_tests` | 7 | Connection manager, whitelisting |
+| `connman_tests` | 8 | Connection manager, whitelisting |
+| `natpmp_tests` | 12 | NAT-PMP port mapping |
+| `peerscore_tests` | 8 | Peer reputation scoring |
+| `dnsseeds_tests` | 4 | DNS seed lookup |
+| `netgroup_tests` | 6 | Network group diversity |
+| `addrman_tests` | 8 | Address manager |
+| `selfconn_tests` | 20 | Self-connection, loopback, nonces, external IP |
+| `rfc_classification_tests` | 11 | RFC2544, RFC3927, RFC5737, RFC6598, etc. |
+| `ipv6_tunneling_tests` | 7 | 6to4, Teredo, NAT64 detection |
+| `reachability_tests` | 5 | Network reachability scoring |
+| `network_group_key_tests` | 3 | Eclipse prevention grouping |
+| `sockaddr_tests` | 5 | POSIX sockaddr interoperability |
+| `bip155_tests` | 4 | BIP155 network types |
+| `connection_type_tests` | 3 | Connection type classification |
+| `feeler_connection_tests` | 1 | Feeler connection management |
+| `anchor_connection_tests` | 2 | Anchor persistence |
+| `local_address_tests` | 3 | Local address discovery |
+| `upload_limit_tests` | 1 | Upload statistics |
+| `peer_persistence_tests` | 1 | peers.dat save/load |
+| `ipv6_scope_tests` | 2 | Link-local scope ID |
+| `connman_stats_extended_tests` | 3 | Extended statistics |
+| `privacy_network_tests` | 7 | IsPrivacyNet, IsRelayable |
+| `cjdns_prefix_tests` | 3 | HasCJDNSPrefix detection |
+| `internal_address_tests` | 4 | SetInternal for DNS seeds |
+| `sa_family_tests` | 5 | GetSAFamily socket address family |
+| `service_hash_tests` | 5 | CServiceHash unordered container support |
+| `service_getkey_tests` | 3 | CService::GetKey with port |
+| `address_size_constants_tests` | 7 | Address size constants |
+| `new_connection_types_tests` | 5 | ADDR_FETCH, PRIVATE_BROADCAST |
+| `transport_protocol_type_tests` | 4 | TransportProtocolType enum |
+| `cached_addr_response_tests` | 3 | Address response caching |
+| `per_network_count_tests` | 1 | Per-network connection counts |
+| `nodes_snapshot_tests` | 2 | NodesSnapshot RAII helper |
+| `extra_block_relay_tests` | 4 | Extra block-relay peer flags |
+| `message_capture_tests` | 2 | Message capture mode |
+| `connman_constants_tests` | 3 | New connection constants |
+| `address_prefix_tests` | 3 | IPV4_IN_IPV6_PREFIX, TORV2_IN_IPV6_PREFIX |
+| `socket_constructor_tests` | 6 | Socket-based CNetAddr/CService construction |
+| `cnetaddr_extended_tests` | 5 | SetIP, SetLegacyIPv6, GetLinkedIPv4Raw |
+| `global_helper_tests` | 3 | OnionToString, MaybeFlipIPv6toCJDNS |
+| `node_count_direction_tests` | 4 | GetNodeCount by ConnectionDirection |
+| `upload_target_tests` | 5 | OutboundTargetReached, BytesLeft, TimeLeftInCycle |
+| `service_flags_tests` | 3 | Atomic Add/Remove local services |
+| `self_connection_tests` | 4 | CheckIncomingNonce detection |
+| `deterministic_randomizer_tests` | 3 | GetDeterministicRandomizer consistency |
+| `extra_outbound_count_tests` | 4 | GetExtraFullOutbound/BlockRelayCount |
+| `added_node_extended_tests` | 5 | AddedNodeParams, GetAddedNodeInfo |
+| `byte_counter_tests` | 3 | GetTotalBytesRecv/Sent tracking |
+| `new_constants_tests` | 3 | ASMAP_HEALTH_CHECK_INTERVAL, etc. |
+| `upnp_tests` | 6 | UPnP/IGD port mapping |
+| `peer_rate_limiting_tests` | 6 | Per-peer bandwidth throttling |
+| `local_address_discovery_tests` | 2 | getifaddrs-based discovery |
 
 Run tests:
 ```bash

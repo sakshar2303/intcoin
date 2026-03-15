@@ -43,8 +43,11 @@ enum class PeerState {
  * Peer connection direction.
  */
 enum class ConnectionDirection {
-    INBOUND,            // Peer connected to us
-    OUTBOUND,           // We connected to peer
+    IN,                 // Peer connected to us (alias for INBOUND)
+    OUT,                // We connected to peer (alias for OUTBOUND)
+    BOTH,               // Both directions (for counting)
+    INBOUND = IN,       // Backwards compatibility alias
+    OUTBOUND = OUT,     // Backwards compatibility alias
 };
 
 /**
@@ -125,6 +128,49 @@ struct HandshakeState {
 };
 
 /**
+ * Per-peer rate limiting configuration.
+ */
+struct PeerRateLimits {
+    uint64_t nMaxSendBytesPerSec{0};    // 0 = unlimited
+    uint64_t nMaxRecvBytesPerSec{0};    // 0 = unlimited
+    uint32_t nMaxAddrPerDay{1000};      // Max ADDR messages per day
+    uint32_t nMaxInvPerSec{100};        // Max INV items per second
+
+    bool IsUnlimited() const {
+        return nMaxSendBytesPerSec == 0 && nMaxRecvBytesPerSec == 0;
+    }
+};
+
+/**
+ * Per-peer rate limiting state.
+ */
+struct PeerRateState {
+    // Rolling window for bandwidth calculation
+    int64_t nWindowStart{0};            // Start of current window (Unix timestamp)
+    uint64_t nBytesSentInWindow{0};     // Bytes sent in current window
+    uint64_t nBytesRecvInWindow{0};     // Bytes received in current window
+
+    // ADDR rate limiting
+    int64_t nAddrDayStart{0};           // Start of ADDR day (Unix timestamp)
+    uint32_t nAddrCount{0};             // ADDR count in current day
+
+    // INV rate limiting (per-second)
+    int64_t nInvSecondStart{0};         // Start of INV second
+    uint32_t nInvCount{0};              // INV count in current second
+
+    // Throttling state
+    bool fSendThrottled{false};         // Currently throttled on send
+    bool fRecvThrottled{false};         // Currently throttled on recv
+    int64_t nThrottledUntil{0};         // Throttled until this time
+
+    void ResetWindow(int64_t now) {
+        nWindowStart = now;
+        nBytesSentInWindow = 0;
+        nBytesRecvInWindow = 0;
+    }
+};
+
+/**
  * Statistics for a peer connection.
  */
 struct PeerStats {
@@ -154,6 +200,10 @@ struct PeerStats {
     std::string strSubVer;          // Peer's user agent
     int32_t nStartingHeight{0};     // Peer's best known height at connect
     bool fRelay{true};              // Whether peer relays transactions
+
+    // Rate limiting
+    PeerRateLimits rateLimits;      // Rate limit configuration
+    PeerRateState rateState;        // Current rate state
 };
 
 /**
@@ -318,6 +368,77 @@ public:
         return (m_stats.nServices & flag) == flag;
     }
     bool SupportsPostQuantum() const { return HasService(NODE_PQ); }
+
+    // Rate limiting
+    /**
+     * Set rate limits for this peer.
+     */
+    void SetRateLimits(const PeerRateLimits& limits) {
+        m_stats.rateLimits = limits;
+    }
+
+    /**
+     * Get current rate limits.
+     */
+    const PeerRateLimits& GetRateLimits() const {
+        return m_stats.rateLimits;
+    }
+
+    /**
+     * Check if sending is currently throttled.
+     * @param now Current Unix timestamp
+     * @return true if should not send
+     */
+    bool IsSendThrottled(int64_t now) const;
+
+    /**
+     * Check if receiving is currently throttled.
+     * @param now Current Unix timestamp
+     * @return true if should not receive
+     */
+    bool IsRecvThrottled(int64_t now) const;
+
+    /**
+     * Record bytes sent for rate limiting.
+     * @param bytes Number of bytes sent
+     * @param now Current Unix timestamp
+     * @return true if within limits, false if should throttle
+     */
+    bool RecordBytesSent(uint64_t bytes, int64_t now);
+
+    /**
+     * Record bytes received for rate limiting.
+     * @param bytes Number of bytes received
+     * @param now Current Unix timestamp
+     * @return true if within limits, false if should throttle
+     */
+    bool RecordBytesRecv(uint64_t bytes, int64_t now);
+
+    /**
+     * Record ADDR message for rate limiting.
+     * @param count Number of addresses in message
+     * @param now Current Unix timestamp
+     * @return true if within limits
+     */
+    bool RecordAddrMessage(uint32_t count, int64_t now);
+
+    /**
+     * Record INV items for rate limiting.
+     * @param count Number of INV items
+     * @param now Current Unix timestamp
+     * @return true if within limits
+     */
+    bool RecordInvItems(uint32_t count, int64_t now);
+
+    /**
+     * Get current send rate (bytes per second).
+     */
+    uint64_t GetSendRate() const;
+
+    /**
+     * Get current receive rate (bytes per second).
+     */
+    uint64_t GetRecvRate() const;
 
     // String representation
     std::string ToString() const;

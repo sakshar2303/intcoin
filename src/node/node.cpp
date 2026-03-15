@@ -16,6 +16,8 @@
 #include <rpc/rawtransaction.h>
 #include <rpc/server.h>
 #include <storage/blockstore.h>
+#include <util/config.h>
+#include <util/logging.h>
 #include <util/serialize.h>
 
 #include <cstdlib>
@@ -144,6 +146,20 @@ bool Node::InitMempool() {
     limits.max_size = m_config.maxMempoolSize;
 
     m_mempool = std::make_unique<mempool::Mempool>(limits);
+
+    // Load mempool from disk if persistence is enabled
+    if (util::GetConfig().GetBool("persistmempool", true)) {
+        auto mempoolPath = mempool::Mempool::GetDefaultPath(m_config.datadir);
+        if (std::filesystem::exists(mempoolPath)) {
+            uint32_t height = 0;
+            if (m_chainState && m_chainState->ActiveTip()) {
+                height = m_chainState->ActiveTip()->nHeight;
+            }
+
+            m_mempool->LoadFromDisk(mempoolPath, height);
+        }
+    }
+
     return true;
 }
 
@@ -445,6 +461,14 @@ void Node::Shutdown() {
     // Shutdown sync manager
     if (m_syncManager) {
         m_syncManager->Shutdown();
+    }
+
+    // Save mempool to disk before clearing
+    if (m_mempool && util::GetConfig().GetBool("persistmempool", true)) {
+        auto mempoolPath = mempool::Mempool::GetDefaultPath(m_config.datadir);
+        if (m_mempool->Size() > 0) {
+            m_mempool->SaveToDisk(mempoolPath);
+        }
     }
 
     // Flush chain state

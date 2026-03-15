@@ -3,12 +3,14 @@
 # Source files
 set(UTIL_SOURCES
     logging.cpp
+    config.cpp
 )
 
 # Header files
 set(UTIL_HEADERS
     serialize.h
     logging.h
+    config.h
 )
 
 # Create static library

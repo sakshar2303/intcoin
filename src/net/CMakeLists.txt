@@ -22,6 +22,7 @@ list(APPEND NET_SOURCES
     connman.cpp
     socket.cpp
     natpmp.cpp
+    upnp.cpp
     dnsseeds.cpp
 )
 
@@ -41,6 +42,7 @@ set(NET_HEADERS
     connman.h
     socket.h
     natpmp.h
+    upnp.h
     dnsseeds.h
     bloom.h
     p2p_features.h

@@ -6,6 +6,7 @@
 #define INTCOIN_SYNC_SYNCMAN_H
 
 #include <sync/headerchain.h>
+#include <sync/peerscore.h>
 #include <primitives/block.h>
 #include <primitives/uint256.h>
 
@@ -74,6 +75,16 @@ struct PeerSyncState {
     bool headersSync{false};    // Are we syncing headers from this peer?
     std::chrono::steady_clock::time_point lastHeaderTime;
     std::vector<uint256> blocksInFlight;  // Blocks requested from this peer
+
+    // Announcement mode
+    AnnouncementMode announcementMode{AnnouncementMode::HEADERS};
+    bool sentSendHeaders{false};     // We sent SENDHEADERS to this peer
+    bool peerWantsHeaders{false};    // Peer sent SENDHEADERS to us
+    bool supportsCompactBlocks{false};
+    bool isHighBandwidth{false};     // High-bandwidth compact block relay
+
+    // Request timing for scoring
+    std::chrono::steady_clock::time_point lastRequestTime;
 };
 
 /**
@@ -207,6 +218,90 @@ public:
      */
     void CheckStalls();
 
+    /**
+     * Get peer sync scorer.
+     */
+    PeerSyncScorer& GetPeerScorer() { return m_peerScorer; }
+    const PeerSyncScorer& GetPeerScorer() const { return m_peerScorer; }
+
+    /**
+     * Get checkpoint validator.
+     */
+    SyncCheckpointValidator& GetCheckpointValidator() { return m_checkpointValidator; }
+
+    /**
+     * Set checkpoint validation callback.
+     * Should return true if block passes checkpoints.
+     */
+    void SetCheckpointCallback(SyncCheckpointValidator::CheckpointCallback callback) {
+        m_checkpointValidator.SetCheckpointCallback(std::move(callback));
+    }
+
+    /**
+     * Set highest checkpoint callback.
+     */
+    void SetHighestCheckpointCallback(SyncCheckpointValidator::GetHighestCheckpointCallback callback) {
+        m_checkpointValidator.SetHighestCheckpointCallback(std::move(callback));
+    }
+
+    // Announcement mode management
+
+    /**
+     * Record that peer prefers headers announcements (received SENDHEADERS).
+     */
+    void RecordPeerPrefersHeaders(uint64_t peerId);
+
+    /**
+     * Record that we sent SENDHEADERS to peer.
+     */
+    void RecordSentSendHeaders(uint64_t peerId);
+
+    /**
+     * Set peer's compact block support.
+     */
+    void SetPeerSupportsCompactBlocks(uint64_t peerId, bool supports);
+
+    /**
+     * Set peer as high-bandwidth compact block relay.
+     */
+    void SetPeerHighBandwidth(uint64_t peerId, bool enabled);
+
+    /**
+     * Get announcement mode for a peer.
+     */
+    AnnouncementMode GetPeerAnnouncementMode(uint64_t peerId) const;
+
+    /**
+     * Get peers that should receive headers announcements.
+     */
+    std::vector<uint64_t> GetHeaderAnnouncementPeers() const;
+
+    /**
+     * Get high-bandwidth compact block relay peers.
+     */
+    std::vector<uint64_t> GetHighBandwidthPeers() const;
+
+    /**
+     * Should we announce block to peer via headers?
+     */
+    bool ShouldAnnounceViaHeaders(uint64_t peerId) const;
+
+    // Fee estimation integration
+
+    /**
+     * Callback for IBD state changes.
+     * Used to notify fee estimator when IBD ends.
+     */
+    using IBDStateCallback = std::function<void(bool inIBD)>;
+    void SetIBDStateCallback(IBDStateCallback callback) {
+        m_ibdCallback = std::move(callback);
+    }
+
+    /**
+     * Check if we're in initial block download.
+     */
+    bool IsInIBD() const { return m_inIBD.load(); }
+
 private:
     /**
      * Request headers from best peer.
@@ -255,6 +350,16 @@ private:
     // Callbacks
     RequestHeadersCallback m_requestHeaders;
     RequestBlocksCallback m_requestBlocks;
+    IBDStateCallback m_ibdCallback;
+
+    // Peer scoring
+    PeerSyncScorer m_peerScorer;
+
+    // Checkpoint validation
+    SyncCheckpointValidator m_checkpointValidator;
+
+    // IBD state
+    std::atomic<bool> m_inIBD{true};
 };
 
 } // namespace blocksync

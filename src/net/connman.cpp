@@ -4,17 +4,53 @@
 
 #include <net/connman.h>
 #include <net/dnsseeds.h>
+#include <net/upnp.h>
 #include <util/logging.h>
 
 #include <algorithm>
 #include <chrono>
 #include <fstream>
 #include <set>
+#include <sstream>
+
+#if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)
+#include <ifaddrs.h>
+#include <net/if.h>
+#endif
 
 namespace net {
 
 // I/O polling interval (milliseconds)
 static constexpr int IO_POLL_INTERVAL_MS = 50;
+
+// File names for persistence
+static const char* PEERS_FILENAME = "peers.dat";
+static const char* ANCHORS_FILENAME = "anchors.dat";
+
+std::string ConnectionTypeToString(ConnectionType type)
+{
+    switch (type) {
+        case ConnectionType::OUTBOUND_FULL_RELAY: return "outbound-full-relay";
+        case ConnectionType::BLOCK_RELAY: return "block-relay-only";
+        case ConnectionType::MANUAL: return "manual";
+        case ConnectionType::FEELER: return "feeler";
+        case ConnectionType::ANCHOR: return "anchor";
+        case ConnectionType::INBOUND: return "inbound";
+        case ConnectionType::ADDR_FETCH: return "addr-fetch";
+        case ConnectionType::PRIVATE_BROADCAST: return "private-broadcast";
+        default: return "unknown";
+    }
+}
+
+std::string TransportTypeToString(TransportProtocolType type)
+{
+    switch (type) {
+        case TransportProtocolType::DETECTING: return "detecting";
+        case TransportProtocolType::V1: return "v1";
+        case TransportProtocolType::V2: return "v2";
+        default: return "unknown";
+    }
+}
 
 // Convert DisconnectReason to user-friendly string for logging
 static const char* DisconnectReasonToString(DisconnectReason reason) {
@@ -147,9 +183,10 @@ void ConnectionManager::Stop()
     CleanupSocketSubsystem();
 }
 
-PeerId ConnectionManager::Connect(const CService& addr)
+PeerId ConnectionManager::Connect(const CService& addr, ConnectionType connType)
 {
     std::string addrStr = addr.ToString();
+    std::string connTypeStr = ConnectionTypeToString(connType);
 
     if (!m_running.load()) {
         logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:Connect",
@@ -157,37 +194,66 @@ PeerId ConnectionManager::Connect(const CService& addr)
         return -1;
     }
 
-    // Check if banned
-    if (m_banman && m_banman->IsBanned(addr)) {
+    // Check if banned (except for manual connections which bypass bans)
+    if (connType != ConnectionType::MANUAL && m_banman && m_banman->IsBanned(addr)) {
         logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:Connect",
             "Cannot connect to " + addrStr + ": address is banned");
         return -1;
     }
 
-    // Check if already connected
-    if (m_peerManager.IsConnected(addr)) {
+    // Check if already connected (feelers are allowed to duplicate temporarily)
+    if (connType != ConnectionType::FEELER && m_peerManager.IsConnected(addr)) {
         logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:Connect",
             "Cannot connect to " + addrStr + ": already connected");
         return -1;
     }
 
-    // Check connection limits
-    if (m_peerManager.GetOutboundCount() >= static_cast<size_t>(m_options.nMaxOutbound)) {
-        logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:Connect",
-            "Cannot connect to " + addrStr + ": outbound connection limit reached (" +
-            std::to_string(m_options.nMaxOutbound) + ")");
-        return -1;
+    // Check connection limits based on type
+    size_t fullRelayCount = GetConnectionCount(ConnectionType::OUTBOUND_FULL_RELAY);
+    size_t blockRelayCount = GetConnectionCount(ConnectionType::BLOCK_RELAY);
+    size_t feelerCount = GetConnectionCount(ConnectionType::FEELER);
+
+    switch (connType) {
+        case ConnectionType::OUTBOUND_FULL_RELAY:
+            if (fullRelayCount >= static_cast<size_t>(m_options.nMaxOutbound - m_options.nMaxBlockRelayOnly)) {
+                logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:Connect",
+                    "Cannot connect to " + addrStr + ": full-relay outbound limit reached");
+                return -1;
+            }
+            break;
+        case ConnectionType::BLOCK_RELAY:
+        case ConnectionType::ANCHOR:
+            if (blockRelayCount >= static_cast<size_t>(m_options.nMaxBlockRelayOnly)) {
+                logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:Connect",
+                    "Cannot connect to " + addrStr + ": block-relay-only limit reached");
+                return -1;
+            }
+            break;
+        case ConnectionType::FEELER:
+            if (feelerCount >= static_cast<size_t>(m_options.nMaxFeeler)) {
+                logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:Connect",
+                    "Cannot connect to " + addrStr + ": feeler limit reached");
+                return -1;
+            }
+            break;
+        case ConnectionType::MANUAL:
+            // Manual connections don't have a limit
+            break;
+        default:
+            break;
     }
 
-    // Check NETGROUP limits (eclipse attack prevention)
-    if (!m_netGroupManager.AllowConnection(addr, false /* outbound */)) {
-        logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:Connect",
-            "Cannot connect to " + addrStr + ": netgroup connection limit reached (eclipse protection)");
-        return -1;
+    // Check NETGROUP limits (eclipse attack prevention) - skip for feelers and manual
+    if (connType != ConnectionType::FEELER && connType != ConnectionType::MANUAL) {
+        if (!m_netGroupManager.AllowConnection(addr, false /* outbound */)) {
+            logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:Connect",
+                "Cannot connect to " + addrStr + ": netgroup limit reached (eclipse protection)");
+            return -1;
+        }
     }
 
     logging::GetLogger().Info(logging::Category::NET, "connman.cpp:Connect",
-        "Initiating outbound connection to " + addrStr);
+        "Initiating " + connTypeStr + " connection to " + addrStr);
 
     // Create socket
     auto socket = std::make_unique<Socket>();
@@ -233,8 +299,16 @@ PeerId ConnectionManager::Connect(const CService& addr)
         return -1;
     }
 
-    // Record outbound connection in netgroup manager
-    m_netGroupManager.RecordConnection(addr, false /* outbound */);
+    // Track connection type
+    {
+        std::lock_guard<std::mutex> lock(m_connTypeMutex);
+        m_connectionTypes[id] = connType;
+    }
+
+    // Record outbound connection in netgroup manager (skip for feelers)
+    if (connType != ConnectionType::FEELER) {
+        m_netGroupManager.RecordConnection(addr, false /* outbound */);
+    }
 
     // If connection completed immediately (local connections)
     if (err == SocketError::SUCCESS) {
@@ -260,6 +334,12 @@ void ConnectionManager::Disconnect(PeerId id, DisconnectReason reason)
     if (peer) {
         // Remove from netgroup tracking
         m_netGroupManager.RemoveConnection(peer->GetAddress(), peer->IsInbound());
+
+        // Remove connection type tracking
+        {
+            std::lock_guard<std::mutex> lock(m_connTypeMutex);
+            m_connectionTypes.erase(id);
+        }
 
         peer->RequestDisconnect(reason);
 
@@ -311,6 +391,42 @@ ConnmanStats ConnectionManager::GetStats() const
     stats.nTotalBytesSent = m_totalBytesSent.load();
     stats.nTotalBytesRecv = m_totalBytesRecv.load();
     stats.nStartTime = m_startTime;
+
+    // Connection type breakdown
+    stats.nOutboundFullRelay = GetConnectionCount(ConnectionType::OUTBOUND_FULL_RELAY);
+    stats.nOutboundBlockRelay = GetConnectionCount(ConnectionType::BLOCK_RELAY);
+    stats.nManual = GetConnectionCount(ConnectionType::MANUAL);
+    stats.nFeeler = GetConnectionCount(ConnectionType::FEELER);
+    stats.nAnchor = GetConnectionCount(ConnectionType::ANCHOR);
+
+    // Network diversity
+    stats.nNetworkGroups = GetNetworkGroupCount();
+
+    // Count peers by network type
+    auto peerIds = m_peerManager.GetPeerIds();
+    for (PeerId id : peerIds) {
+        auto peer = m_peerManager.GetPeer(id);
+        if (!peer) continue;
+
+        const auto& addr = peer->GetAddress();
+        switch (addr.GetNetwork()) {
+            case Network::IPV4: ++stats.nIPv4Peers; break;
+            case Network::IPV6: ++stats.nIPv6Peers; break;
+            case Network::ONION: ++stats.nOnionPeers; break;
+            case Network::I2P: ++stats.nI2PPeers; break;
+            default: break;
+        }
+    }
+
+    // Memory usage
+    {
+        std::lock_guard<std::mutex> lock(m_addrMutex);
+        stats.nAddressBookSize = m_addressBook.size();
+    }
+
+    // Upload rate
+    stats.nUploadBytesPerSec = m_currentUploadRate.load();
+
     return stats;
 }
 
@@ -696,6 +812,12 @@ void ConnectionManager::CleanupDisconnectedPeers()
             // Remove from netgroup tracking BEFORE removing peer
             m_netGroupManager.RemoveConnection(peer->GetAddress(), peer->IsInbound());
 
+            // Remove connection type tracking
+            {
+                std::lock_guard<std::mutex> lock(m_connTypeMutex);
+                m_connectionTypes.erase(id);
+            }
+
             // Close and remove socket
             {
                 std::lock_guard<std::mutex> lock(m_socketMutex);
@@ -1012,10 +1134,10 @@ bool ConnectionManager::AddNode(const std::string& addr)
 
     m_addedNodes.insert(addr);
 
-    // Try to connect immediately (non-blocking)
+    // Try to connect immediately (non-blocking) with MANUAL type
     CService service(addr, m_listenPort);
     if (service.IsValid()) {
-        Connect(service);
+        Connect(service, ConnectionType::MANUAL);
     }
 
     return true;
@@ -1291,6 +1413,1296 @@ bool ConnectionManager::CheckAcceptRateLimit()
     // Check if we've exceeded the rate limit
     int count = m_acceptCount.fetch_add(1) + 1;
     return count <= MAX_ACCEPT_CONNECTIONS_PER_SECOND;
+}
+
+// ============================================================================
+// Connection Type Management
+// ============================================================================
+
+size_t ConnectionManager::GetConnectionCount(ConnectionType type) const
+{
+    std::lock_guard<std::mutex> lock(m_connTypeMutex);
+    size_t count = 0;
+    for (const auto& [id, connType] : m_connectionTypes) {
+        if (connType == type) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+ConnectionType ConnectionManager::GetConnectionType(PeerId id) const
+{
+    std::lock_guard<std::mutex> lock(m_connTypeMutex);
+    auto it = m_connectionTypes.find(id);
+    if (it != m_connectionTypes.end()) {
+        return it->second;
+    }
+    // Check if inbound
+    auto peer = m_peerManager.GetPeer(id);
+    if (peer && peer->IsInbound()) {
+        return ConnectionType::INBOUND;
+    }
+    return ConnectionType::OUTBOUND_FULL_RELAY;  // Default
+}
+
+bool ConnectionManager::SupportsTransactionRelay(ConnectionType type)
+{
+    switch (type) {
+        case ConnectionType::OUTBOUND_FULL_RELAY:
+        case ConnectionType::MANUAL:
+        case ConnectionType::INBOUND:
+            return true;
+        case ConnectionType::BLOCK_RELAY:
+        case ConnectionType::FEELER:
+        case ConnectionType::ANCHOR:
+            return false;
+        default:
+            return false;
+    }
+}
+
+bool ConnectionManager::SupportsAddressRelay(ConnectionType type)
+{
+    switch (type) {
+        case ConnectionType::OUTBOUND_FULL_RELAY:
+        case ConnectionType::INBOUND:
+        case ConnectionType::ADDR_FETCH:
+            return true;
+        case ConnectionType::BLOCK_RELAY:
+        case ConnectionType::MANUAL:
+        case ConnectionType::FEELER:
+        case ConnectionType::ANCHOR:
+        case ConnectionType::PRIVATE_BROADCAST:
+            return false;
+        default:
+            return false;
+    }
+}
+
+// ============================================================================
+// Feeler Connections
+// ============================================================================
+
+PeerId ConnectionManager::StartFeelerConnection()
+{
+    if (!CanStartFeeler()) {
+        return -1;
+    }
+
+    // Select a random address to test
+    CAddress addr = SelectAddressToTry();
+    if (!addr.IsValid()) {
+        return -1;
+    }
+
+    PeerId id = Connect(addr, ConnectionType::FEELER);
+    if (id != -1) {
+        m_currentFeeler.store(id);
+        m_lastFeelerTime.store(GetTime());
+    }
+
+    return id;
+}
+
+bool ConnectionManager::CanStartFeeler() const
+{
+    // Check if enough time has passed since last feeler
+    int64_t now = GetTime();
+    if (now - m_lastFeelerTime.load() < FEELER_INTERVAL) {
+        return false;
+    }
+
+    // Check if we already have an active feeler
+    PeerId current = m_currentFeeler.load();
+    if (current != -1) {
+        auto peer = m_peerManager.GetPeer(current);
+        if (peer && peer->IsConnected()) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+void ConnectionManager::OnFeelerComplete(PeerId id, bool success)
+{
+    if (m_currentFeeler.load() == id) {
+        m_currentFeeler.store(-1);
+    }
+
+    // Mark address as good or bad based on success
+    auto peer = m_peerManager.GetPeer(id);
+    if (peer) {
+        const CAddress& addr = peer->GetAddress();
+        if (success) {
+            // Address is reachable - could update AddrMan here
+            logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:OnFeelerComplete",
+                "Feeler to " + addr.ToString() + " succeeded");
+        }
+    }
+
+    // Disconnect the feeler
+    Disconnect(id, DisconnectReason::REQUESTED);
+}
+
+void ConnectionManager::ScheduleFeeler()
+{
+    if (CanStartFeeler()) {
+        StartFeelerConnection();
+    }
+}
+
+void ConnectionManager::ProcessFeelerResult(PeerId id, bool reachable)
+{
+    OnFeelerComplete(id, reachable);
+}
+
+// ============================================================================
+// Anchor Connections (Eclipse Attack Protection)
+// ============================================================================
+
+size_t ConnectionManager::LoadAnchors()
+{
+    if (m_options.dataDir.empty()) {
+        return 0;
+    }
+
+    std::filesystem::path anchorsPath = m_options.dataDir / ANCHORS_FILENAME;
+    if (!std::filesystem::exists(anchorsPath)) {
+        return 0;
+    }
+
+    std::ifstream file(anchorsPath, std::ios::binary);
+    if (!file) {
+        return 0;
+    }
+
+    std::lock_guard<std::mutex> lock(m_anchorMutex);
+    m_anchors.clear();
+
+    size_t count = 0;
+    std::string line;
+    while (std::getline(file, line)) {
+        // Trim whitespace
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) {
+            line.pop_back();
+        }
+        if (line.empty()) continue;
+
+        CService service(line, m_chainParams.nDefaultPort);
+        if (service.IsValid()) {
+            m_anchors.emplace_back(service, NODE_NETWORK, GetTime());
+            ++count;
+        }
+    }
+
+    return count;
+}
+
+bool ConnectionManager::SaveAnchors() const
+{
+    if (m_options.dataDir.empty()) {
+        return false;
+    }
+
+    std::filesystem::path anchorsPath = m_options.dataDir / ANCHORS_FILENAME;
+
+    // Collect current anchor candidates
+    auto candidates = SelectAnchorCandidates();
+    if (candidates.empty()) {
+        return true;  // Nothing to save
+    }
+
+    std::ofstream file(anchorsPath);
+    if (!file) {
+        return false;
+    }
+
+    for (const auto& addr : candidates) {
+        file << addr.ToString() << '\n';
+    }
+
+    return file.good();
+}
+
+std::vector<CAddress> ConnectionManager::GetAnchors() const
+{
+    std::lock_guard<std::mutex> lock(m_anchorMutex);
+    return m_anchors;
+}
+
+void ConnectionManager::ClearAnchors()
+{
+    std::lock_guard<std::mutex> lock(m_anchorMutex);
+    m_anchors.clear();
+
+    // Also delete the file
+    if (!m_options.dataDir.empty()) {
+        std::filesystem::path anchorsPath = m_options.dataDir / ANCHORS_FILENAME;
+        std::filesystem::remove(anchorsPath);
+    }
+}
+
+void ConnectionManager::UpdateAnchors()
+{
+    // Save anchors periodically
+    int64_t now = GetTime();
+    if (now - m_lastAnchorSave > 60 * 60) {  // Every hour
+        SaveAnchors();
+        m_lastAnchorSave = now;
+    }
+}
+
+std::vector<CAddress> ConnectionManager::SelectAnchorCandidates() const
+{
+    std::vector<CAddress> candidates;
+
+    // Select block-relay-only connections as anchor candidates
+    std::lock_guard<std::mutex> lock(m_connTypeMutex);
+    for (const auto& [id, connType] : m_connectionTypes) {
+        if (connType == ConnectionType::BLOCK_RELAY || connType == ConnectionType::ANCHOR) {
+            auto peer = m_peerManager.GetPeer(id);
+            if (peer && peer->IsReady()) {
+                candidates.push_back(peer->GetAddress());
+                if (candidates.size() >= static_cast<size_t>(m_options.nMaxAnchor)) {
+                    break;
+                }
+            }
+        }
+    }
+
+    return candidates;
+}
+
+// ============================================================================
+// Local Address Discovery
+// ============================================================================
+
+bool ConnectionManager::AddLocalAddress(const CService& addr, LocalAddressScore score)
+{
+    if (!addr.IsValid() || addr.IsLocal()) {
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(m_localAddrMutex);
+
+    // Check if already present
+    for (auto& local : m_localAddresses) {
+        if (local.address == addr) {
+            // Update score if better
+            if (static_cast<int>(score) > static_cast<int>(local.score)) {
+                local.score = score;
+            }
+            local.nLastSeen = GetTime();
+            return true;
+        }
+    }
+
+    // Add new
+    LocalAddress local;
+    local.address = addr;
+    local.score = score;
+    local.nLastSeen = GetTime();
+    local.nPort = addr.GetPort();
+    m_localAddresses.push_back(local);
+
+    return true;
+}
+
+void ConnectionManager::RemoveLocalAddress(const CService& addr)
+{
+    std::lock_guard<std::mutex> lock(m_localAddrMutex);
+    m_localAddresses.erase(
+        std::remove_if(m_localAddresses.begin(), m_localAddresses.end(),
+            [&addr](const LocalAddress& local) {
+                return local.address == addr;
+            }),
+        m_localAddresses.end());
+}
+
+CService ConnectionManager::GetLocalAddress(const CNetAddr& peerAddr) const
+{
+    std::lock_guard<std::mutex> lock(m_localAddrMutex);
+
+    if (m_localAddresses.empty()) {
+        return CService();
+    }
+
+    // Find best matching address
+    // Prefer addresses that are reachable from the peer's network
+    const LocalAddress* best = nullptr;
+    int bestScore = -1;
+
+    for (const auto& local : m_localAddresses) {
+        int score = static_cast<int>(local.score);
+
+        // Prefer same network type
+        if (local.address.GetNetwork() == peerAddr.GetNetwork()) {
+            score += 10;
+        }
+
+        // Prefer routable addresses
+        if (local.address.IsRoutable()) {
+            score += 5;
+        }
+
+        if (score > bestScore) {
+            bestScore = score;
+            best = &local;
+        }
+    }
+
+    return best ? best->address : CService();
+}
+
+std::vector<LocalAddress> ConnectionManager::GetLocalAddresses() const
+{
+    std::lock_guard<std::mutex> lock(m_localAddrMutex);
+    return m_localAddresses;
+}
+
+bool ConnectionManager::IsLocalAddress(const CService& addr) const
+{
+    std::lock_guard<std::mutex> lock(m_localAddrMutex);
+    for (const auto& local : m_localAddresses) {
+        if (local.address == addr) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void ConnectionManager::DiscoverLocalAddresses()
+{
+    // 1. Add explicitly bound addresses
+    for (const auto& bind : m_options.vBindAddrs) {
+        if (bind.IsRoutable()) {
+            AddLocalAddress(bind, LocalAddressScore::BIND);
+        }
+    }
+
+    // 2. Enumerate network interfaces using getifaddrs()
+#if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)
+    struct ifaddrs* ifap = nullptr;
+    if (getifaddrs(&ifap) == 0) {
+        for (struct ifaddrs* ifa = ifap; ifa != nullptr; ifa = ifa->ifa_next) {
+            if (ifa->ifa_addr == nullptr) continue;
+
+            // Skip loopback and down interfaces
+            if ((ifa->ifa_flags & IFF_LOOPBACK) || !(ifa->ifa_flags & IFF_UP)) {
+                continue;
+            }
+
+            CService addr;
+            if (ifa->ifa_addr->sa_family == AF_INET) {
+                struct sockaddr_in* sin = reinterpret_cast<struct sockaddr_in*>(ifa->ifa_addr);
+                addr = CService(*sin);
+                addr.SetPort(m_listenPort);
+            } else if (ifa->ifa_addr->sa_family == AF_INET6) {
+                struct sockaddr_in6* sin6 = reinterpret_cast<struct sockaddr_in6*>(ifa->ifa_addr);
+                addr = CService(*sin6);
+                addr.SetPort(m_listenPort);
+            } else {
+                continue;
+            }
+
+            if (addr.IsRoutable()) {
+                AddLocalAddress(addr, LocalAddressScore::IF);
+            }
+        }
+        freeifaddrs(ifap);
+    }
+#endif
+
+    // Note: NAT-PMP and UPnP external address discovery is handled separately
+    // by the port mapping modules when they initialize. Those modules should call
+    // AddLocalAddress() and m_selfConnDetector.AddExternalAddress() when they
+    // discover external IPs.
+}
+
+void ConnectionManager::RecordPeerReportedAddress(const CService& addr, PeerId fromPeer)
+{
+    if (!addr.IsValid() || !addr.IsRoutable()) {
+        return;
+    }
+
+    std::lock_guard<std::mutex> lock(m_localAddrMutex);
+    m_peerReportedAddresses[addr]++;
+
+    // If multiple peers report the same address, it's likely our external IP
+    if (m_peerReportedAddresses[addr] >= 3) {
+        // Check if already in local addresses
+        bool found = false;
+        for (const auto& local : m_localAddresses) {
+            if (local.address == addr) {
+                found = true;
+                break;
+            }
+        }
+
+        if (!found) {
+            LocalAddress local;
+            local.address = addr;
+            local.score = LocalAddressScore::IF;  // Learned from peers
+            local.nLastSeen = GetTime();
+            local.nPort = addr.GetPort();
+            m_localAddresses.push_back(local);
+
+            logging::GetLogger().Info(logging::Category::NET, "connman.cpp:RecordPeerReportedAddress",
+                "Discovered external address: " + addr.ToString());
+        }
+    }
+}
+
+void ConnectionManager::UpdateLocalAddressTimestamps()
+{
+    int64_t now = GetTime();
+    std::lock_guard<std::mutex> lock(m_localAddrMutex);
+
+    // Remove stale addresses
+    m_localAddresses.erase(
+        std::remove_if(m_localAddresses.begin(), m_localAddresses.end(),
+            [now](const LocalAddress& local) {
+                // Keep addresses seen in the last 24 hours
+                return (now - local.nLastSeen) > LOCAL_ADDRESS_REFRESH_INTERVAL;
+            }),
+        m_localAddresses.end());
+}
+
+bool ConnectionManager::IsReachableFromPeer(const CService& addr, const CNetAddr& peerAddr) const
+{
+    // Same network type is generally reachable
+    if (addr.GetNetwork() == peerAddr.GetNetwork()) {
+        return true;
+    }
+
+    // IPv4 can reach IPv4-compatible IPv6
+    if (peerAddr.IsIPv4() && addr.IsIPv4MappedIPv6()) {
+        return true;
+    }
+
+    return false;
+}
+
+// ============================================================================
+// Proxy Support
+// ============================================================================
+
+PeerId ConnectionManager::ConnectThroughProxy(const CService& target, const ProxySettings& proxy,
+                                              ConnectionType connType)
+{
+    // For now, just connect directly
+    // Full proxy implementation would:
+    // 1. Connect to proxy
+    // 2. Send SOCKS5 handshake
+    // 3. Request connection to target
+    return Connect(target, connType);
+}
+
+std::optional<ProxySettings> ConnectionManager::GetProxy(Network netType) const
+{
+    switch (netType) {
+        case Network::ONION:
+            return m_options.onionProxy;
+        case Network::I2P:
+            return m_options.i2pProxy;
+        default:
+            return m_options.proxy;
+    }
+}
+
+bool ConnectionManager::HasProxy(Network netType) const
+{
+    return GetProxy(netType).has_value();
+}
+
+// ============================================================================
+// Upload Rate Limiting
+// ============================================================================
+
+bool ConnectionManager::CanSend() const
+{
+    return m_currentUploadRate.load() < m_options.nMaxUploadBytesPerSec;
+}
+
+uint64_t ConnectionManager::GetUploadRate() const
+{
+    return m_currentUploadRate.load();
+}
+
+void ConnectionManager::RecordBytesSent(size_t bytes)
+{
+    int64_t now = GetTime();
+
+    std::lock_guard<std::mutex> lock(m_uploadMutex);
+    m_uploadHistory.emplace_back(now, bytes);
+
+    // Prune old entries and calculate rate
+    PruneUploadHistory();
+}
+
+void ConnectionManager::UpdateUploadRate()
+{
+    std::lock_guard<std::mutex> lock(m_uploadMutex);
+    PruneUploadHistory();
+}
+
+void ConnectionManager::PruneUploadHistory()
+{
+    // Remove entries older than 1 second
+    int64_t cutoff = GetTime() - 1;
+
+    while (!m_uploadHistory.empty() && m_uploadHistory.front().first < cutoff) {
+        m_uploadHistory.pop_front();
+    }
+
+    // Calculate current rate
+    uint64_t totalBytes = 0;
+    for (const auto& entry : m_uploadHistory) {
+        totalBytes += entry.second;
+    }
+    m_currentUploadRate.store(totalBytes);
+}
+
+// ============================================================================
+// Peer Persistence (peers.dat)
+// ============================================================================
+
+bool ConnectionManager::SavePeers() const
+{
+    if (m_options.dataDir.empty()) {
+        return false;
+    }
+
+    std::filesystem::path peersPath = m_options.dataDir / PEERS_FILENAME;
+
+    std::lock_guard<std::mutex> lock(m_addrMutex);
+
+    std::ofstream file(peersPath);
+    if (!file) {
+        return false;
+    }
+
+    // Simple format: one address per line with timestamp
+    for (const auto& addr : m_addressBook) {
+        file << addr.ToString() << " " << addr.nTime << '\n';
+    }
+
+    return file.good();
+}
+
+size_t ConnectionManager::LoadPeers()
+{
+    if (m_options.dataDir.empty()) {
+        return 0;
+    }
+
+    std::filesystem::path peersPath = m_options.dataDir / PEERS_FILENAME;
+    if (!std::filesystem::exists(peersPath)) {
+        return 0;
+    }
+
+    std::ifstream file(peersPath);
+    if (!file) {
+        return 0;
+    }
+
+    std::lock_guard<std::mutex> lock(m_addrMutex);
+
+    size_t count = 0;
+    std::string line;
+    while (std::getline(file, line)) {
+        // Parse "address timestamp"
+        std::istringstream iss(line);
+        std::string addrStr;
+        int64_t timestamp = 0;
+        iss >> addrStr >> timestamp;
+
+        if (addrStr.empty()) continue;
+
+        CService service(addrStr, m_chainParams.nDefaultPort);
+        if (service.IsValid() && service.IsRoutable()) {
+            CAddress addr(service, NODE_NETWORK, timestamp > 0 ? timestamp : GetTime());
+            m_addressBook.push_back(addr);
+            ++count;
+        }
+    }
+
+    return count;
+}
+
+std::filesystem::path ConnectionManager::GetPeersPath() const
+{
+    if (m_options.dataDir.empty()) {
+        return {};
+    }
+    return m_options.dataDir / PEERS_FILENAME;
+}
+
+void ConnectionManager::SchedulePeersDump()
+{
+    int64_t now = GetTime();
+    if (now - m_lastPeersDump.load() >= PEERS_DUMP_INTERVAL) {
+        m_lastPeersDump.store(now);
+        SavePeers();
+    }
+}
+
+void ConnectionManager::DumpPeersIfNeeded()
+{
+    SchedulePeersDump();
+}
+
+// ============================================================================
+// Network Diversity
+// ============================================================================
+
+size_t ConnectionManager::GetNetworkGroupCount() const
+{
+    return m_netGroupManager.GetGroupCount();
+}
+
+bool ConnectionManager::WouldImproveDiversity(const CNetAddr& addr) const
+{
+    // Check if this address is in a network group we don't have
+    std::vector<uint8_t> group = addr.GetGroup();
+    // In a full implementation, check against current connection groups
+    return true;  // Conservative default
+}
+
+int ConnectionManager::GetDiversityScore() const
+{
+    // Calculate diversity based on:
+    // 1. Number of unique network groups
+    // 2. Distribution across IPv4/IPv6/Tor/I2P
+    // 3. Geographic distribution (if available)
+
+    size_t totalPeers = m_peerManager.GetPeerCount();
+    if (totalPeers == 0) {
+        return 0;
+    }
+
+    size_t groups = GetNetworkGroupCount();
+    size_t ipv4 = 0, ipv6 = 0, onion = 0, i2p = 0;
+
+    auto peerIds = m_peerManager.GetPeerIds();
+    for (PeerId id : peerIds) {
+        auto peer = m_peerManager.GetPeer(id);
+        if (!peer) continue;
+
+        const auto& addr = peer->GetAddress();
+        switch (addr.GetNetwork()) {
+            case Network::IPV4: ++ipv4; break;
+            case Network::IPV6: ++ipv6; break;
+            case Network::ONION: ++onion; break;
+            case Network::I2P: ++i2p; break;
+            default: break;
+        }
+    }
+
+    // Score calculation (simplified)
+    int score = 0;
+
+    // Network groups (max 50 points)
+    score += std::min(50, static_cast<int>(groups * 5));
+
+    // Network type diversity (max 50 points)
+    int networkTypes = (ipv4 > 0 ? 1 : 0) + (ipv6 > 0 ? 1 : 0) +
+                       (onion > 0 ? 1 : 0) + (i2p > 0 ? 1 : 0);
+    score += networkTypes * 12;
+
+    return std::min(100, score);
+}
+
+// ============================================================================
+// DNS Seeding
+// ============================================================================
+
+void ConnectionManager::ThrottledDNSSeed()
+{
+    if (!ShouldQueryDNSSeeds()) {
+        return;
+    }
+
+    m_lastDNSSeedTime.store(GetTime());
+    SeedFromDNS();
+    m_dnsSeedDone.store(true);
+}
+
+bool ConnectionManager::ShouldQueryDNSSeeds() const
+{
+    // Don't query if we already did
+    if (m_dnsSeedDone.load()) {
+        return false;
+    }
+
+    int64_t now = GetTime();
+    int64_t startTime = m_startTime;
+
+    // Wait initial delay
+    if (now - startTime < DNS_SEED_DELAY_INITIAL) {
+        return false;
+    }
+
+    // If we have many addresses, delay longer
+    {
+        std::lock_guard<std::mutex> lock(m_addrMutex);
+        if (m_addressBook.size() >= DNS_SEED_DELAY_PEER_THRESHOLD) {
+            // Wait longer if we have many addresses
+            if (now - startTime < 60) {  // Wait 60 seconds if many addresses
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+// ============================================================================
+// Address Response Caching (Privacy)
+// ============================================================================
+
+std::vector<CAddress> ConnectionManager::GetCachedAddrResponse(const Peer& peer)
+{
+    // Generate cache key from network type + local socket
+    // This prevents cross-network address scraping attacks
+    uint64_t cacheKey = static_cast<uint64_t>(peer.GetAddress().GetNetwork());
+    cacheKey ^= static_cast<uint64_t>(peer.GetId()) << 16;  // Include peer-specific info
+
+    std::lock_guard<std::mutex> lock(m_addrCacheMutex);
+
+    auto it = m_addrResponseCaches.find(cacheKey);
+    int64_t now = GetTime();
+
+    // Check if cache exists and is not expired
+    if (it != m_addrResponseCaches.end() && it->second.m_cache_entry_expiration > now) {
+        return it->second.m_addrs_response_cache;
+    }
+
+    // Build new cache entry
+    CachedAddrResponse cache;
+    cache.m_cache_entry_expiration = now + ADDR_RESPONSE_CACHE_EXPIRY;
+
+    // Get addresses from address book, limiting to max cache size
+    {
+        std::lock_guard<std::mutex> addrLock(m_addrMutex);
+        size_t count = std::min(m_addressBook.size(), MAX_ADDR_RESPONSE_CACHE_SIZE);
+        cache.m_addrs_response_cache.reserve(count);
+
+        for (size_t i = 0; i < count; i++) {
+            cache.m_addrs_response_cache.push_back(m_addressBook[i]);
+        }
+    }
+
+    // Store in cache
+    m_addrResponseCaches[cacheKey] = std::move(cache);
+
+    return m_addrResponseCaches[cacheKey].m_addrs_response_cache;
+}
+
+void ConnectionManager::ClearAddrResponseCaches()
+{
+    std::lock_guard<std::mutex> lock(m_addrCacheMutex);
+    m_addrResponseCaches.clear();
+}
+
+// ============================================================================
+// Per-Network Connection Counts
+// ============================================================================
+
+size_t ConnectionManager::GetNetworkConnectionCount(Network network) const
+{
+    std::lock_guard<std::mutex> lock(m_networkCountsMutex);
+    size_t idx = static_cast<size_t>(network);
+    if (idx >= m_networkConnCounts.size()) {
+        return 0;
+    }
+    return m_networkConnCounts[idx];
+}
+
+void ConnectionManager::UpdateNetworkConnectionCount(Network network, int delta)
+{
+    std::lock_guard<std::mutex> lock(m_networkCountsMutex);
+    size_t idx = static_cast<size_t>(network);
+    if (idx >= m_networkConnCounts.size()) {
+        return;
+    }
+
+    if (delta > 0) {
+        m_networkConnCounts[idx] += static_cast<size_t>(delta);
+    } else if (delta < 0 && m_networkConnCounts[idx] >= static_cast<size_t>(-delta)) {
+        m_networkConnCounts[idx] -= static_cast<size_t>(-delta);
+    } else {
+        m_networkConnCounts[idx] = 0;
+    }
+}
+
+// ============================================================================
+// Reconnection Queue
+// ============================================================================
+
+void ConnectionManager::QueueReconnection(const CAddress& addr, ConnectionType connType, bool useV2)
+{
+    std::lock_guard<std::mutex> lock(m_reconnectionsMutex);
+    m_reconnections.push_back({addr, connType, useV2});
+}
+
+void ConnectionManager::ProcessReconnections()
+{
+    std::list<ReconnectionInfo> toProcess;
+
+    {
+        std::lock_guard<std::mutex> lock(m_reconnectionsMutex);
+        std::swap(toProcess, m_reconnections);
+    }
+
+    for (const auto& recon : toProcess) {
+        // Attempt reconnection
+        Connect(recon.addr, recon.connType);
+    }
+}
+
+// ============================================================================
+// NodesSnapshot Implementation
+// ============================================================================
+
+ConnectionManager::NodesSnapshot::NodesSnapshot(const ConnectionManager& connman, bool shuffle)
+{
+    m_peerIds = connman.GetPeerIds();
+
+    if (shuffle && m_peerIds.size() > 1) {
+        // Simple Fisher-Yates shuffle
+        for (size_t i = m_peerIds.size() - 1; i > 0; --i) {
+            size_t j = static_cast<size_t>(GetRandNonce()) % (i + 1);
+            std::swap(m_peerIds[i], m_peerIds[j]);
+        }
+    }
+}
+
+// ============================================================================
+// Node Count and Stats
+// ============================================================================
+
+size_t ConnectionManager::GetNodeCount(ConnectionDirection direction) const
+{
+    size_t count = 0;
+    auto peerIds = m_peerManager.GetPeerIds();
+
+    std::lock_guard<std::mutex> lock(m_connTypeMutex);
+    for (PeerId id : peerIds) {
+        auto it = m_connectionTypes.find(id);
+        if (it == m_connectionTypes.end()) continue;
+
+        bool isInbound = (it->second == ConnectionType::INBOUND);
+        switch (direction) {
+            case ConnectionDirection::IN:
+                if (isInbound) ++count;
+                break;
+            case ConnectionDirection::OUT:
+                if (!isInbound) ++count;
+                break;
+            case ConnectionDirection::BOTH:
+                ++count;
+                break;
+        }
+    }
+    return count;
+}
+
+void ConnectionManager::GetNodeStats(std::vector<CNodeStats>& vstats) const
+{
+    vstats.clear();
+    auto peerIds = m_peerManager.GetPeerIds();
+
+    std::lock_guard<std::mutex> lock(m_connTypeMutex);
+    for (PeerId id : peerIds) {
+        auto peer = m_peerManager.GetPeer(id);
+        if (!peer) continue;
+
+        const PeerStats& peerStats = peer->GetStats();
+
+        CNodeStats stats;
+        stats.nodeid = id;
+        stats.addr = peer->GetAddress();
+        stats.network = peer->GetAddress().GetNetwork();
+        stats.nTimeConnected = peer->GetConnectTime();
+        stats.addrName = peer->GetAddress().ToString();
+        stats.nVersion = peerStats.nVersion;
+        stats.strSubVer = peerStats.strSubVer;
+        stats.nSendBytes = peerStats.nBytesSent;
+        stats.nRecvBytes = peerStats.nBytesRecv;
+        stats.nServices = peerStats.nServices;
+        stats.nStartingHeight = peerStats.nStartingHeight;
+        stats.nLastSend = peerStats.nLastSend;
+        stats.nLastRecv = peerStats.nLastRecv;
+        stats.dPingTime = static_cast<double>(peerStats.nPingTime) / 1e6;
+        stats.dMinPing = static_cast<double>(peerStats.nMinPingTime) / 1e6;
+
+        auto it = m_connectionTypes.find(id);
+        if (it != m_connectionTypes.end()) {
+            stats.connType = it->second;
+            stats.fInbound = (it->second == ConnectionType::INBOUND);
+        }
+
+        vstats.push_back(stats);
+    }
+}
+
+// ============================================================================
+// Disconnect Overloads
+// ============================================================================
+
+bool ConnectionManager::DisconnectNode(const std::string& node)
+{
+    CService service(node, m_chainParams.nDefaultPort);
+    if (!service.IsValid()) return false;
+
+    auto peerIds = m_peerManager.GetPeerIds();
+    for (PeerId id : peerIds) {
+        auto peer = m_peerManager.GetPeer(id);
+        if (peer && peer->GetAddress() == service) {
+            Disconnect(id, DisconnectReason::REQUESTED);
+            return true;
+        }
+    }
+    return false;
+}
+
+size_t ConnectionManager::DisconnectNode(const CSubNet& subnet)
+{
+    size_t count = 0;
+    auto peerIds = m_peerManager.GetPeerIds();
+
+    for (PeerId id : peerIds) {
+        auto peer = m_peerManager.GetPeer(id);
+        if (peer && subnet.Match(peer->GetAddress())) {
+            Disconnect(id, DisconnectReason::REQUESTED);
+            ++count;
+        }
+    }
+    return count;
+}
+
+size_t ConnectionManager::DisconnectNode(const CNetAddr& addr)
+{
+    size_t count = 0;
+    auto peerIds = m_peerManager.GetPeerIds();
+
+    for (PeerId id : peerIds) {
+        auto peer = m_peerManager.GetPeer(id);
+        if (peer) {
+            CNetAddr peerAddr = peer->GetAddress();
+            if (peerAddr == addr) {
+                Disconnect(id, DisconnectReason::REQUESTED);
+                ++count;
+            }
+        }
+    }
+    return count;
+}
+
+// ============================================================================
+// Self-Connection Detection
+// ============================================================================
+
+bool ConnectionManager::CheckIncomingNonce(uint64_t nonce) const
+{
+    if (nonce == 0) return false;
+    if (nonce == m_localNonce) return true;
+
+    std::lock_guard<std::mutex> lock(m_outboundNoncesMutex);
+    return m_outboundNonces.count(nonce) > 0;
+}
+
+// ============================================================================
+// Deterministic Randomization
+// ============================================================================
+
+std::pair<uint64_t, uint64_t> ConnectionManager::GetDeterministicRandomizer(uint64_t id) const
+{
+    // Mix our local nonce with the provided id to create deterministic but unpredictable keys
+    uint64_t k0 = m_localNonce ^ (id * 0x9e3779b97f4a7c15ULL);
+    uint64_t k1 = m_localNonce ^ ((id + 1) * 0x9e3779b97f4a7c15ULL);
+    return {k0, k1};
+}
+
+// ============================================================================
+// Peer Iteration
+// ============================================================================
+
+bool ConnectionManager::ForNode(PeerId id, std::function<bool(Peer*)> func)
+{
+    auto peer = m_peerManager.GetPeer(id);
+    if (!peer) return false;
+    return func(peer);
+}
+
+bool ConnectionManager::ForNode(PeerId id, std::function<bool(const Peer*)> func) const
+{
+    auto peer = m_peerManager.GetPeer(id);
+    if (!peer) return false;
+    return func(peer);
+}
+
+void ConnectionManager::ForEachNode(std::function<void(Peer*)> func)
+{
+    auto peerIds = m_peerManager.GetPeerIds();
+    for (PeerId id : peerIds) {
+        auto peer = m_peerManager.GetPeer(id);
+        if (peer && peer->IsReady()) {
+            func(peer);
+        }
+    }
+}
+
+void ConnectionManager::ForEachNode(std::function<void(const Peer*)> func) const
+{
+    auto peerIds = m_peerManager.GetPeerIds();
+    for (PeerId id : peerIds) {
+        auto peer = m_peerManager.GetPeer(id);
+        if (peer && peer->IsReady()) {
+            func(peer);
+        }
+    }
+}
+
+// ============================================================================
+// Upload Target Management
+// ============================================================================
+
+bool ConnectionManager::OutboundTargetReached(bool historicalBlockServingLimit) const
+{
+    if (m_maxOutboundTarget == 0) return false;  // Unlimited
+
+    uint64_t cycleStart = m_outboundCycleStartTime.load();
+    uint64_t now = static_cast<uint64_t>(GetTime());
+
+    // Check if we're in a new cycle
+    if (now - cycleStart >= UPLOAD_TARGET_CYCLE_SECONDS) {
+        return false;  // New cycle starts
+    }
+
+    uint64_t bytesSent = m_outboundCycleBytesSent.load();
+
+    if (historicalBlockServingLimit) {
+        // Allow 50% more for serving historical blocks
+        return bytesSent >= (m_maxOutboundTarget * 3 / 2);
+    }
+
+    return bytesSent >= m_maxOutboundTarget;
+}
+
+uint64_t ConnectionManager::GetOutboundTargetBytesLeft() const
+{
+    if (m_maxOutboundTarget == 0) return UINT64_MAX;  // Unlimited
+
+    uint64_t bytesSent = m_outboundCycleBytesSent.load();
+    if (bytesSent >= m_maxOutboundTarget) return 0;
+
+    return m_maxOutboundTarget - bytesSent;
+}
+
+int64_t ConnectionManager::GetMaxOutboundTimeLeftInCycle() const
+{
+    uint64_t cycleStart = m_outboundCycleStartTime.load();
+    int64_t now = GetTime();
+    int64_t elapsed = now - static_cast<int64_t>(cycleStart);
+
+    if (elapsed >= UPLOAD_TARGET_CYCLE_SECONDS) {
+        return 0;
+    }
+
+    return UPLOAD_TARGET_CYCLE_SECONDS - elapsed;
+}
+
+// ============================================================================
+// Message Handler
+// ============================================================================
+
+void ConnectionManager::WakeMessageHandler()
+{
+    std::lock_guard<std::mutex> lock(m_msgHandlerMutex);
+    m_msgHandlerCondVar.notify_one();
+}
+
+// ============================================================================
+// Inactivity Checks
+// ============================================================================
+
+bool ConnectionManager::ShouldRunInactivityChecks(PeerId id) const
+{
+    std::lock_guard<std::mutex> lock(m_connTypeMutex);
+    auto it = m_connectionTypes.find(id);
+    if (it == m_connectionTypes.end()) return true;
+
+    // Don't run inactivity checks on block-relay-only peers during sync
+    // They may be idle but still valuable for block propagation
+    if (it->second == ConnectionType::BLOCK_RELAY ||
+        it->second == ConnectionType::ANCHOR) {
+        // Could check IBD state here
+        return true;  // Run checks anyway for now
+    }
+
+    return true;
+}
+
+bool ConnectionManager::MultipleManualOrFullOutboundConns(Network net) const
+{
+    int count = 0;
+    auto peerIds = m_peerManager.GetPeerIds();
+
+    std::lock_guard<std::mutex> lock(m_connTypeMutex);
+    for (PeerId id : peerIds) {
+        auto it = m_connectionTypes.find(id);
+        if (it == m_connectionTypes.end()) continue;
+
+        if (it->second == ConnectionType::MANUAL ||
+            it->second == ConnectionType::OUTBOUND_FULL_RELAY) {
+            auto peer = m_peerManager.GetPeer(id);
+            if (peer && peer->GetAddress().GetNetwork() == net) {
+                ++count;
+                if (count >= 2) return true;
+            }
+        }
+    }
+    return false;
+}
+
+// ============================================================================
+// Added Node Management (Extended)
+// ============================================================================
+
+bool ConnectionManager::AddNode(const AddedNodeParams& params)
+{
+    return AddNode(params.strAddedNode);
+}
+
+bool ConnectionManager::AddedNodesContain(const CAddress& addr) const
+{
+    std::string addrStr = addr.ToString();
+
+    std::lock_guard<std::mutex> lock(m_addedNodesMutex);
+    for (const auto& node : m_addedNodes) {
+        CService service(node, m_chainParams.nDefaultPort);
+        if (service == addr) return true;
+    }
+    return false;
+}
+
+std::vector<AddedNodeInfo> ConnectionManager::GetAddedNodeInfo(bool include_connected) const
+{
+    std::vector<AddedNodeInfo> result;
+
+    std::lock_guard<std::mutex> lock(m_addedNodesMutex);
+    for (const auto& node : m_addedNodes) {
+        AddedNodeInfo info;
+        info.strAddedNode = node;
+
+        CService service(node, m_chainParams.nDefaultPort);
+        info.resolvedAddress = service;
+
+        // Check if connected
+        auto peerIds = m_peerManager.GetPeerIds();
+        for (PeerId id : peerIds) {
+            auto peer = m_peerManager.GetPeer(id);
+            if (peer && peer->GetAddress() == service) {
+                info.fConnected = true;
+                std::lock_guard<std::mutex> ctLock(m_connTypeMutex);
+                auto it = m_connectionTypes.find(id);
+                info.fInbound = (it != m_connectionTypes.end() &&
+                                 it->second == ConnectionType::INBOUND);
+                break;
+            }
+        }
+
+        if (include_connected || !info.fConnected) {
+            result.push_back(info);
+        }
+    }
+
+    return result;
+}
+
+bool ConnectionManager::AddConnection(const std::string& address, ConnectionType conn_type, bool use_v2transport)
+{
+    CService service(address, m_chainParams.nDefaultPort);
+    if (!service.IsValid()) return false;
+
+    PeerId id = Connect(service, conn_type);
+    return id != -1;
+}
+
+// ============================================================================
+// Extra Outbound Connection Counting
+// ============================================================================
+
+size_t ConnectionManager::GetFullOutboundConnCount() const
+{
+    return GetConnectionCount(ConnectionType::OUTBOUND_FULL_RELAY);
+}
+
+size_t ConnectionManager::GetExtraFullOutboundCount() const
+{
+    size_t current = GetFullOutboundConnCount();
+    size_t target = static_cast<size_t>(m_options.nMaxOutbound);
+    return current > target ? current - target : 0;
+}
+
+size_t ConnectionManager::GetExtraBlockRelayCount() const
+{
+    size_t current = GetConnectionCount(ConnectionType::BLOCK_RELAY);
+    size_t target = static_cast<size_t>(m_options.nMaxBlockRelayOnly);
+    return current > target ? current - target : 0;
+}
+
+// ============================================================================
+// Global Helper Functions
+// ============================================================================
+
+void Discover(ConnectionManager& connman)
+{
+    connman.DiscoverLocalAddresses();
+}
+
+uint16_t GetListenPort(ChainType chainType)
+{
+    const ChainParams& params = GetChainParams(chainType);
+    return params.nDefaultPort;
+}
+
+void ClearLocal(ConnectionManager& connman)
+{
+    auto addrs = connman.GetLocalAddresses();
+    for (const auto& addr : addrs) {
+        connman.RemoveLocalAddress(addr.address);
+    }
+}
+
+bool AddLocal(ConnectionManager& connman, const CService& addr, LocalAddressScore score)
+{
+    return connman.AddLocalAddress(addr, score);
+}
+
+bool AddLocal(ConnectionManager& connman, const CNetAddr& addr, uint16_t port, LocalAddressScore score)
+{
+    CService service(addr, port);
+    return connman.AddLocalAddress(service, score);
+}
+
+void RemoveLocal(ConnectionManager& connman, const CService& addr)
+{
+    connman.RemoveLocalAddress(addr);
+}
+
+bool SeenLocal(const ConnectionManager& connman, const CService& addr)
+{
+    return connman.IsLocalAddress(addr);
+}
+
+CService GetLocalAddress(const ConnectionManager& connman, const CNetAddr& peerAddr)
+{
+    return connman.GetLocalAddress(peerAddr);
 }
 
 } // namespace net

@@ -68,6 +68,9 @@ void SyncManager::RegisterPeer(uint64_t peerId, int height, const uint256& bestH
 
     m_peers[peerId] = state;
 
+    // Register with peer scorer
+    m_peerScorer.RegisterPeer(peerId);
+
     // Check if we need to start syncing
     if (m_state == SyncState::IDLE || m_state == SyncState::COMPLETE) {
         if (height > m_headerChain.GetHeight()) {
@@ -81,6 +84,9 @@ void SyncManager::UnregisterPeer(uint64_t peerId) {
     std::lock_guard<std::mutex> lock(m_mutex);
 
     m_peers.erase(peerId);
+
+    // Unregister from peer scorer
+    m_peerScorer.UnregisterPeer(peerId);
 
     // Cancel any blocks in flight from this peer
     std::vector<uint256> toCancel;
@@ -390,13 +396,35 @@ void SyncManager::RequestBlocks() {
 }
 
 uint64_t SyncManager::FindBestPeerForHeaders() const {
-    uint64_t bestPeer = 0;
-    int bestHeight = m_headerChain.GetHeight();
+    // Use peer scoring to find best peer
+    auto bestPeers = m_peerScorer.GetBestHeaderPeers(5);
 
-    for (const auto& [id, peer] : m_peers) {
-        if (!peer.headersSync && peer.bestHeight > bestHeight) {
+    int bestHeight = m_headerChain.GetHeight();
+    uint64_t bestPeer = 0;
+    int bestScore = -1;
+
+    for (uint64_t id : bestPeers) {
+        auto it = m_peers.find(id);
+        if (it == m_peers.end()) continue;
+
+        const auto& peer = it->second;
+        if (peer.headersSync) continue;  // Already syncing from this peer
+        if (peer.bestHeight <= bestHeight) continue;  // Doesn't have more headers
+
+        int score = m_peerScorer.GetScore(id);
+        if (score > bestScore) {
+            bestScore = score;
             bestPeer = id;
-            bestHeight = peer.bestHeight;
+        }
+    }
+
+    // Fallback to original logic if no scored peer found
+    if (bestPeer == 0) {
+        for (const auto& [id, peer] : m_peers) {
+            if (!peer.headersSync && peer.bestHeight > bestHeight) {
+                bestPeer = id;
+                bestHeight = peer.bestHeight;
+            }
         }
     }
 
@@ -424,8 +452,110 @@ void SyncManager::UpdateState() {
         // Check if blocks are caught up
         if (m_lastBlockHeight >= headerHeight) {
             m_state = SyncState::COMPLETE;
+
+            // Notify IBD end
+            bool wasIBD = m_inIBD.exchange(false);
+            if (wasIBD && m_ibdCallback) {
+                m_ibdCallback(false);
+            }
         }
     }
+}
+
+// ============================================================================
+// Announcement Mode Management
+// ============================================================================
+
+void SyncManager::RecordPeerPrefersHeaders(uint64_t peerId) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto it = m_peers.find(peerId);
+    if (it != m_peers.end()) {
+        it->second.peerWantsHeaders = true;
+        it->second.announcementMode = AnnouncementMode::HEADERS;
+    }
+
+    m_peerScorer.RecordPeerPrefersHeaders(peerId);
+}
+
+void SyncManager::RecordSentSendHeaders(uint64_t peerId) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto it = m_peers.find(peerId);
+    if (it != m_peers.end()) {
+        it->second.sentSendHeaders = true;
+    }
+
+    m_peerScorer.RecordSendHeadersSent(peerId);
+}
+
+void SyncManager::SetPeerSupportsCompactBlocks(uint64_t peerId, bool supports) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto it = m_peers.find(peerId);
+    if (it != m_peers.end()) {
+        it->second.supportsCompactBlocks = supports;
+    }
+
+    m_peerScorer.SetSupportsCompactBlocks(peerId, supports);
+}
+
+void SyncManager::SetPeerHighBandwidth(uint64_t peerId, bool enabled) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto it = m_peers.find(peerId);
+    if (it != m_peers.end()) {
+        it->second.isHighBandwidth = enabled;
+    }
+
+    m_peerScorer.SetHighBandwidthMode(peerId, enabled);
+}
+
+AnnouncementMode SyncManager::GetPeerAnnouncementMode(uint64_t peerId) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto it = m_peers.find(peerId);
+    if (it != m_peers.end()) {
+        return it->second.announcementMode;
+    }
+    return AnnouncementMode::HEADERS;  // Default
+}
+
+std::vector<uint64_t> SyncManager::GetHeaderAnnouncementPeers() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    std::vector<uint64_t> result;
+    for (const auto& [id, peer] : m_peers) {
+        if (peer.peerWantsHeaders || peer.announcementMode == AnnouncementMode::HEADERS) {
+            result.push_back(id);
+        }
+    }
+    return result;
+}
+
+std::vector<uint64_t> SyncManager::GetHighBandwidthPeers() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    std::vector<uint64_t> result;
+    for (const auto& [id, peer] : m_peers) {
+        if (peer.isHighBandwidth) {
+            result.push_back(id);
+        }
+    }
+    return result;
+}
+
+bool SyncManager::ShouldAnnounceViaHeaders(uint64_t peerId) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto it = m_peers.find(peerId);
+    if (it == m_peers.end()) return false;
+
+    // Announce via headers if:
+    // 1. Peer explicitly prefers headers (sent SENDHEADERS)
+    // 2. Or we're in headers announcement mode
+    return it->second.peerWantsHeaders ||
+           it->second.announcementMode == AnnouncementMode::HEADERS;
 }
 
 } // namespace blocksync

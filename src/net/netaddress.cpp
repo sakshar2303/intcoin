@@ -7,8 +7,18 @@
 
 #include <algorithm>
 #include <cstring>
+#include <random>
 #include <sstream>
 #include <stdexcept>
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#endif
 
 namespace net {
 
@@ -46,6 +56,21 @@ CNetAddr::CNetAddr(const std::array<uint8_t, 4>& ipv4)
 CNetAddr::CNetAddr(const std::array<uint8_t, 16>& ipv6)
     : m_net{Network::IPV6}, m_addr(ipv6.begin(), ipv6.end()) {}
 
+CNetAddr::CNetAddr(const struct in_addr& ipv4Addr) {
+    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&ipv4Addr);
+    std::array<uint8_t, 4> ipv4;
+    std::memcpy(ipv4.data(), bytes, 4);
+    SetIPv4(ipv4);
+}
+
+CNetAddr::CNetAddr(const struct in6_addr& ipv6Addr, uint32_t scope) {
+    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&ipv6Addr);
+    std::array<uint8_t, 16> ipv6;
+    std::memcpy(ipv6.data(), bytes, 16);
+    SetIPv6(ipv6);
+    m_scope_id = scope;
+}
+
 void CNetAddr::SetIPv4(const std::array<uint8_t, 4>& ipv4) {
     m_net = Network::IPV4;
     m_addr.assign(ipv4.begin(), ipv4.end());
@@ -69,6 +94,85 @@ void CNetAddr::SetTorV3(const std::array<uint8_t, 32>& pubkey) {
 void CNetAddr::SetI2P(const std::array<uint8_t, 32>& hash) {
     m_net = Network::I2P;
     m_addr.assign(hash.begin(), hash.end());
+}
+
+void CNetAddr::SetIP(const CNetAddr& ip) {
+    m_net = ip.m_net;
+    m_addr = ip.m_addr;
+    m_scope_id = ip.m_scope_id;
+}
+
+void CNetAddr::SetLegacyIPv6(const std::array<uint8_t, 16>& ipv6) {
+    // Check for IPv4-mapped IPv6 (::ffff:x.x.x.x)
+    if (std::memcmp(ipv6.data(), IPV4_IN_IPV6_PREFIX.data(), 12) == 0) {
+        m_net = Network::IPV4;
+        m_addr.resize(4);
+        m_addr[0] = ipv6[12];
+        m_addr[1] = ipv6[13];
+        m_addr[2] = ipv6[14];
+        m_addr[3] = ipv6[15];
+        return;
+    }
+
+    // Check for CJDNS (fc00::/8)
+    if (ipv6[0] == CJDNS_PREFIX) {
+        m_net = Network::CJDNS;
+        m_addr.assign(ipv6.begin(), ipv6.end());
+        return;
+    }
+
+    // Check for deprecated Tor v2 prefix (for compatibility)
+    if (std::memcmp(ipv6.data(), TORV2_IN_IPV6_PREFIX.data(), 6) == 0) {
+        // Tor v2 is deprecated - treat as unroutable
+        m_net = Network::UNROUTABLE;
+        m_addr.assign(ipv6.begin(), ipv6.end());
+        return;
+    }
+
+    // Regular IPv6
+    m_net = Network::IPV6;
+    m_addr.assign(ipv6.begin(), ipv6.end());
+}
+
+bool CNetAddr::GetInAddr(struct in_addr* pipv4Addr) const {
+    if (pipv4Addr == nullptr) return false;
+    if (m_net != Network::IPV4 || m_addr.size() != 4) return false;
+    std::memcpy(pipv4Addr, m_addr.data(), 4);
+    return true;
+}
+
+bool CNetAddr::GetIn6Addr(struct in6_addr* pipv6Addr) const {
+    if (pipv6Addr == nullptr) return false;
+    if ((m_net != Network::IPV6 && m_net != Network::CJDNS) || m_addr.size() != 16) return false;
+    std::memcpy(pipv6Addr, m_addr.data(), 16);
+    return true;
+}
+
+bool CNetAddr::SetInternal(const std::string& name) {
+    if (name.empty()) {
+        return false;
+    }
+
+    m_net = Network::INTERNAL;
+
+    // Create internal address: hash of name truncated to ADDR_INTERNAL_SIZE bytes
+    // Uses a simple hash for now - SHA3 would be better but adds dependency
+    m_addr.resize(ADDR_INTERNAL_SIZE);
+
+    uint32_t hash = 0;
+    for (char c : name) {
+        hash = hash * 31 + static_cast<uint8_t>(c);
+    }
+
+    // Fill with hash bytes, cycling through
+    for (size_t i = 0; i < ADDR_INTERNAL_SIZE; i++) {
+        m_addr[i] = static_cast<uint8_t>((hash >> ((i % 4) * 8)) & 0xff);
+        if (i % 4 == 3) {
+            hash = hash * 31 + static_cast<uint8_t>(name[i % name.size()]);
+        }
+    }
+
+    return true;
 }
 
 bool CNetAddr::IsValid() const {
@@ -163,6 +267,398 @@ bool CNetAddr::IsMulticast() const {
         return m_addr[0] == 0xff;
     }
     return false;
+}
+
+// ============================================================================
+// RFC Address Classifications
+// ============================================================================
+
+bool CNetAddr::IsBindAny() const {
+    if (m_net == Network::IPV4 && m_addr.size() == 4) {
+        return m_addr[0] == 0 && m_addr[1] == 0 && m_addr[2] == 0 && m_addr[3] == 0;
+    }
+    if (m_net == Network::IPV6 && m_addr.size() == 16) {
+        for (size_t i = 0; i < 16; i++) {
+            if (m_addr[i] != 0) return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+bool CNetAddr::IsRFC2544() const {
+    // 198.18.0.0/15 - Benchmark testing
+    if (m_net != Network::IPV4 || m_addr.size() != 4) return false;
+    return m_addr[0] == 198 && (m_addr[1] == 18 || m_addr[1] == 19);
+}
+
+bool CNetAddr::IsRFC3927() const {
+    // 169.254.0.0/16 - Link-local (APIPA)
+    if (m_net != Network::IPV4 || m_addr.size() != 4) return false;
+    return m_addr[0] == 169 && m_addr[1] == 254;
+}
+
+bool CNetAddr::IsRFC6598() const {
+    // 100.64.0.0/10 - Carrier-grade NAT (CGNAT)
+    if (m_net != Network::IPV4 || m_addr.size() != 4) return false;
+    return m_addr[0] == 100 && (m_addr[1] >= 64 && m_addr[1] <= 127);
+}
+
+bool CNetAddr::IsRFC5737() const {
+    // Documentation addresses:
+    // 192.0.2.0/24 (TEST-NET-1)
+    // 198.51.100.0/24 (TEST-NET-2)
+    // 203.0.113.0/24 (TEST-NET-3)
+    if (m_net != Network::IPV4 || m_addr.size() != 4) return false;
+    if (m_addr[0] == 192 && m_addr[1] == 0 && m_addr[2] == 2) return true;
+    if (m_addr[0] == 198 && m_addr[1] == 51 && m_addr[2] == 100) return true;
+    if (m_addr[0] == 203 && m_addr[1] == 0 && m_addr[2] == 113) return true;
+    return false;
+}
+
+bool CNetAddr::IsRFC3849() const {
+    // 2001:db8::/32 - Documentation IPv6
+    if (m_net != Network::IPV6 || m_addr.size() != 16) return false;
+    return m_addr[0] == 0x20 && m_addr[1] == 0x01 &&
+           m_addr[2] == 0x0d && m_addr[3] == 0xb8;
+}
+
+bool CNetAddr::IsRFC3964() const {
+    // 2002::/16 - 6to4 tunneling
+    if (m_net != Network::IPV6 || m_addr.size() != 16) return false;
+    return m_addr[0] == 0x20 && m_addr[1] == 0x02;
+}
+
+bool CNetAddr::IsRFC6052() const {
+    // 64:ff9b::/96 - NAT64 well-known prefix
+    if (m_net != Network::IPV6 || m_addr.size() != 16) return false;
+    static const uint8_t prefix[12] = {0x00, 0x64, 0xff, 0x9b, 0x00, 0x00,
+                                       0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    return std::memcmp(m_addr.data(), prefix, 12) == 0;
+}
+
+bool CNetAddr::IsRFC4380() const {
+    // 2001::/32 - Teredo tunneling
+    if (m_net != Network::IPV6 || m_addr.size() != 16) return false;
+    return m_addr[0] == 0x20 && m_addr[1] == 0x01 &&
+           m_addr[2] == 0x00 && m_addr[3] == 0x00;
+}
+
+bool CNetAddr::IsRFC4862() const {
+    // fe80::/10 - Link-local IPv6
+    if (m_net != Network::IPV6 || m_addr.size() != 16) return false;
+    return m_addr[0] == 0xfe && (m_addr[1] & 0xc0) == 0x80;
+}
+
+bool CNetAddr::IsRFC6145() const {
+    // ::ffff:0:0:0/96 - IPv4-translated address
+    if (m_net != Network::IPV6 || m_addr.size() != 16) return false;
+    static const uint8_t prefix[12] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                       0x00, 0x00, 0xff, 0xff, 0x00, 0x00};
+    return std::memcmp(m_addr.data(), prefix, 12) == 0;
+}
+
+bool CNetAddr::IsRFC4843() const {
+    // 2001:10::/28 - ORCHID v1 (deprecated)
+    if (m_net != Network::IPV6 || m_addr.size() != 16) return false;
+    return m_addr[0] == 0x20 && m_addr[1] == 0x01 &&
+           m_addr[2] == 0x00 && (m_addr[3] & 0xf0) == 0x10;
+}
+
+bool CNetAddr::IsRFC7343() const {
+    // 2001:20::/28 - ORCHID v2
+    if (m_net != Network::IPV6 || m_addr.size() != 16) return false;
+    return m_addr[0] == 0x20 && m_addr[1] == 0x01 &&
+           m_addr[2] == 0x00 && (m_addr[3] & 0xf0) == 0x20;
+}
+
+bool CNetAddr::IsIPv4MappedIPv6() const {
+    // ::ffff:x.x.x.x (bytes 10-11 are 0xff)
+    if (m_net != Network::IPV6 || m_addr.size() != 16) return false;
+    for (int i = 0; i < 10; i++) {
+        if (m_addr[i] != 0) return false;
+    }
+    return m_addr[10] == 0xff && m_addr[11] == 0xff;
+}
+
+bool CNetAddr::IsHeNet() const {
+    // Hurricane Electric IPv6 tunnel broker: 2001:470::/32
+    if (m_net != Network::IPV6 || m_addr.size() != 16) return false;
+    return m_addr[0] == 0x20 && m_addr[1] == 0x01 &&
+           m_addr[2] == 0x04 && m_addr[3] == 0x70;
+}
+
+// ============================================================================
+// Tunneling Detection
+// ============================================================================
+
+std::array<uint8_t, 4> CNetAddr::GetTunneledIPv4() const {
+    std::array<uint8_t, 4> result{};
+
+    if (m_net != Network::IPV6 || m_addr.size() != 16) {
+        return result;
+    }
+
+    // 6to4 (RFC3964): 2002:XXXX:XXXX::/48 where XXXX:XXXX is the IPv4
+    if (IsRFC3964()) {
+        result[0] = m_addr[2];
+        result[1] = m_addr[3];
+        result[2] = m_addr[4];
+        result[3] = m_addr[5];
+        return result;
+    }
+
+    // Teredo (RFC4380): 2001:0000:XXXX:XXXX:XXXX:XXXX:YYYY:YYYY
+    // The client IPv4 is XOR'd with 0xFFFFFFFF at bytes 12-15
+    if (IsRFC4380()) {
+        result[0] = m_addr[12] ^ 0xff;
+        result[1] = m_addr[13] ^ 0xff;
+        result[2] = m_addr[14] ^ 0xff;
+        result[3] = m_addr[15] ^ 0xff;
+        return result;
+    }
+
+    // NAT64 (RFC6052): 64:ff9b::x.x.x.x
+    if (IsRFC6052()) {
+        result[0] = m_addr[12];
+        result[1] = m_addr[13];
+        result[2] = m_addr[14];
+        result[3] = m_addr[15];
+        return result;
+    }
+
+    return result;
+}
+
+bool CNetAddr::HasLinkedIPv4() const {
+    return IsRFC3964() || IsRFC4380() || IsRFC6052() || IsIPv4MappedIPv6();
+}
+
+std::array<uint8_t, 4> CNetAddr::GetLinkedIPv4() const {
+    if (IsIPv4MappedIPv6() && m_addr.size() == 16) {
+        return {m_addr[12], m_addr[13], m_addr[14], m_addr[15]};
+    }
+    return GetTunneledIPv4();
+}
+
+uint32_t CNetAddr::GetLinkedIPv4Raw() const {
+    auto ipv4 = GetLinkedIPv4();
+    // Return in network byte order
+    return (static_cast<uint32_t>(ipv4[0]) << 24) |
+           (static_cast<uint32_t>(ipv4[1]) << 16) |
+           (static_cast<uint32_t>(ipv4[2]) << 8) |
+           static_cast<uint32_t>(ipv4[3]);
+}
+
+// ============================================================================
+// Routing and Reachability
+// ============================================================================
+
+Reachability CNetAddr::GetReachabilityFrom(const CNetAddr& source) const {
+    // Special cases
+    if (!IsValid()) return Reachability::UNREACHABLE;
+    if (!IsRoutable()) return Reachability::UNREACHABLE;
+
+    // Prefer same network type
+    if (source.GetNetwork() == GetNetwork()) {
+        if (m_net == Network::IPV4) return Reachability::IPV4;
+        if (m_net == Network::ONION || m_net == Network::I2P) return Reachability::PRIVATE;
+        if (m_net == Network::IPV6 || m_net == Network::CJDNS) return Reachability::IPV6_STRONG;
+    }
+
+    // IPv4 to IPv6 tunneled
+    if (source.IsIPv4() && IsRFC4380()) return Reachability::TEREDO;
+    if (source.IsIPv4() && (IsRFC3964() || IsRFC6052())) return Reachability::IPV6_WEAK;
+
+    // Default routing
+    if (m_net == Network::IPV4) return Reachability::IPV4;
+    if (m_net == Network::IPV6) return Reachability::IPV6_STRONG;
+    if (m_net == Network::ONION || m_net == Network::I2P) return Reachability::PRIVATE;
+
+    return Reachability::DEFAULT;
+}
+
+uint32_t CNetAddr::GetNetClass() const {
+    // Same class = not diverse for eclipse protection
+    switch (m_net) {
+        case Network::IPV4:
+            return 1;
+        case Network::IPV6:
+            if (IsRFC4380() || IsRFC3964() || IsRFC6052()) {
+                // Tunneled IPv6 groups with IPv4
+                return 1;
+            }
+            return 2;
+        case Network::ONION:
+            return 3;
+        case Network::I2P:
+            return 4;
+        case Network::CJDNS:
+            return 5;
+        default:
+            return 0;
+    }
+}
+
+std::vector<uint8_t> CNetAddr::GetKey() const {
+    std::vector<uint8_t> key;
+    key.push_back(static_cast<uint8_t>(m_net));
+    key.insert(key.end(), m_addr.begin(), m_addr.end());
+    return key;
+}
+
+std::vector<uint8_t> CNetAddr::GetGroup() const {
+    std::vector<uint8_t> group;
+
+    switch (m_net) {
+        case Network::IPV4:
+            // /16 prefix for IPv4
+            group.push_back(static_cast<uint8_t>(Network::IPV4));
+            if (m_addr.size() >= 2) {
+                group.push_back(m_addr[0]);
+                group.push_back(m_addr[1]);
+            }
+            break;
+
+        case Network::IPV6:
+            if (IsRFC3964() || IsRFC6052()) {
+                // Group by embedded IPv4 /16
+                auto ipv4 = GetTunneledIPv4();
+                group.push_back(static_cast<uint8_t>(Network::IPV4));
+                group.push_back(ipv4[0]);
+                group.push_back(ipv4[1]);
+            } else if (IsRFC4380()) {
+                // Teredo: group by embedded IPv4 /16
+                auto ipv4 = GetTunneledIPv4();
+                group.push_back(static_cast<uint8_t>(Network::IPV4));
+                group.push_back(ipv4[0]);
+                group.push_back(ipv4[1]);
+            } else if (IsHeNet()) {
+                // HE.net tunnel broker: group separately
+                group.push_back(static_cast<uint8_t>(Network::IPV6));
+                group.push_back(m_addr[0]);
+                group.push_back(m_addr[1]);
+                group.push_back(m_addr[2]);
+                group.push_back(m_addr[3]);
+            } else {
+                // Native IPv6: /32 prefix
+                group.push_back(static_cast<uint8_t>(Network::IPV6));
+                if (m_addr.size() >= 4) {
+                    group.push_back(m_addr[0]);
+                    group.push_back(m_addr[1]);
+                    group.push_back(m_addr[2]);
+                    group.push_back(m_addr[3]);
+                }
+            }
+            break;
+
+        case Network::ONION:
+        case Network::I2P:
+        case Network::CJDNS:
+            // Each privacy network is its own group
+            group.push_back(static_cast<uint8_t>(m_net));
+            break;
+
+        default:
+            group.push_back(static_cast<uint8_t>(Network::UNROUTABLE));
+            break;
+    }
+
+    return group;
+}
+
+// ============================================================================
+// sockaddr Interoperability
+// ============================================================================
+
+bool CNetAddr::SetSockAddr(const struct sockaddr* paddr) {
+    if (paddr == nullptr) return false;
+
+    if (paddr->sa_family == AF_INET) {
+        const struct sockaddr_in* s4 = reinterpret_cast<const struct sockaddr_in*>(paddr);
+        const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&s4->sin_addr);
+        std::array<uint8_t, 4> ipv4;
+        std::memcpy(ipv4.data(), bytes, 4);
+        SetIPv4(ipv4);
+        return true;
+    }
+
+    if (paddr->sa_family == AF_INET6) {
+        const struct sockaddr_in6* s6 = reinterpret_cast<const struct sockaddr_in6*>(paddr);
+        const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&s6->sin6_addr);
+        std::array<uint8_t, 16> ipv6;
+        std::memcpy(ipv6.data(), bytes, 16);
+        SetIPv6(ipv6);
+        m_scope_id = s6->sin6_scope_id;
+        return true;
+    }
+
+    return false;
+}
+
+bool CNetAddr::GetSockAddr(struct sockaddr* paddr, socklen_t* addrlen) const {
+    if (paddr == nullptr || addrlen == nullptr) return false;
+
+    if (m_net == Network::IPV4 && m_addr.size() == 4) {
+        if (*addrlen < static_cast<socklen_t>(sizeof(struct sockaddr_in))) return false;
+        struct sockaddr_in* s4 = reinterpret_cast<struct sockaddr_in*>(paddr);
+        std::memset(s4, 0, sizeof(*s4));
+        s4->sin_family = AF_INET;
+        std::memcpy(&s4->sin_addr, m_addr.data(), 4);
+        *addrlen = sizeof(struct sockaddr_in);
+        return true;
+    }
+
+    if ((m_net == Network::IPV6 || m_net == Network::CJDNS) && m_addr.size() == 16) {
+        if (*addrlen < static_cast<socklen_t>(sizeof(struct sockaddr_in6))) return false;
+        struct sockaddr_in6* s6 = reinterpret_cast<struct sockaddr_in6*>(paddr);
+        std::memset(s6, 0, sizeof(*s6));
+        s6->sin6_family = AF_INET6;
+        std::memcpy(&s6->sin6_addr, m_addr.data(), 16);
+        s6->sin6_scope_id = m_scope_id;
+        *addrlen = sizeof(struct sockaddr_in6);
+        return true;
+    }
+
+    return false;
+}
+
+sa_family_t CNetAddr::GetSAFamily() const {
+    switch (m_net) {
+        case Network::IPV4:
+            return AF_INET;
+        case Network::IPV6:
+        case Network::CJDNS:
+            return AF_INET6;
+        default:
+            return AF_UNSPEC;
+    }
+}
+
+// ============================================================================
+// BIP155 Support
+// ============================================================================
+
+BIP155Network CNetAddr::GetBIP155Network() const {
+    switch (m_net) {
+        case Network::IPV4:
+            return BIP155Network::IPV4;
+        case Network::IPV6:
+            return BIP155Network::IPV6;
+        case Network::ONION:
+            return BIP155Network::TORV3;
+        case Network::I2P:
+            return BIP155Network::I2P;
+        case Network::CJDNS:
+            return BIP155Network::CJDNS;
+        default:
+            return BIP155Network::IPV4;  // Fallback
+    }
+}
+
+bool CNetAddr::IsAddrV1Compatible() const {
+    // Only IPv4 and IPv6 can be serialized in v1 format
+    return m_net == Network::IPV4 || m_net == Network::IPV6 || m_net == Network::CJDNS;
 }
 
 std::string CNetAddr::ToString() const {
@@ -275,6 +771,52 @@ CService::CService(const std::string& strAddr, uint16_t defaultPort) {
     SetFromString(strAddr, defaultPort);
 }
 
+CService::CService(const struct sockaddr_in& addr) {
+    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&addr.sin_addr);
+    std::array<uint8_t, 4> ipv4;
+    std::memcpy(ipv4.data(), bytes, 4);
+    SetIPv4(ipv4);
+    m_port = ntohs(addr.sin_port);
+}
+
+CService::CService(const struct sockaddr_in6& addr) {
+    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&addr.sin6_addr);
+    std::array<uint8_t, 16> ipv6;
+    std::memcpy(ipv6.data(), bytes, 16);
+    SetIPv6(ipv6);
+    m_scope_id = addr.sin6_scope_id;
+    m_port = ntohs(addr.sin6_port);
+}
+
+bool CService::SetSockAddr(const struct sockaddr* paddr, socklen_t addrlen) {
+    if (paddr == nullptr) return false;
+
+    if (paddr->sa_family == AF_INET) {
+        if (addrlen < static_cast<socklen_t>(sizeof(struct sockaddr_in))) return false;
+        const struct sockaddr_in* s4 = reinterpret_cast<const struct sockaddr_in*>(paddr);
+        const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&s4->sin_addr);
+        std::array<uint8_t, 4> ipv4;
+        std::memcpy(ipv4.data(), bytes, 4);
+        SetIPv4(ipv4);
+        m_port = ntohs(s4->sin_port);
+        return true;
+    }
+
+    if (paddr->sa_family == AF_INET6) {
+        if (addrlen < static_cast<socklen_t>(sizeof(struct sockaddr_in6))) return false;
+        const struct sockaddr_in6* s6 = reinterpret_cast<const struct sockaddr_in6*>(paddr);
+        const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&s6->sin6_addr);
+        std::array<uint8_t, 16> ipv6;
+        std::memcpy(ipv6.data(), bytes, 16);
+        SetIPv6(ipv6);
+        m_scope_id = s6->sin6_scope_id;
+        m_port = ntohs(s6->sin6_port);
+        return true;
+    }
+
+    return false;
+}
+
 std::string CService::ToString() const {
     std::string addr = CNetAddr::ToString();
     if (addr.empty()) return "";
@@ -335,6 +877,63 @@ bool CService::operator<(const CService& other) const {
     if (CNetAddr::operator<(other)) return true;
     if (other.CNetAddr::operator<(*this)) return false;
     return m_port < other.m_port;
+}
+
+std::vector<uint8_t> CService::GetKey() const {
+    std::vector<uint8_t> key = CNetAddr::GetKey();
+    // Append port in big-endian format
+    key.push_back(static_cast<uint8_t>(m_port >> 8));
+    key.push_back(static_cast<uint8_t>(m_port & 0xff));
+    return key;
+}
+
+bool CService::SetSockAddr(const struct sockaddr* paddr) {
+    if (paddr == nullptr) return false;
+
+    if (paddr->sa_family == AF_INET) {
+        const struct sockaddr_in* s4 = reinterpret_cast<const struct sockaddr_in*>(paddr);
+        if (!CNetAddr::SetSockAddr(paddr)) return false;
+        m_port = ntohs(s4->sin_port);
+        return true;
+    }
+
+    if (paddr->sa_family == AF_INET6) {
+        const struct sockaddr_in6* s6 = reinterpret_cast<const struct sockaddr_in6*>(paddr);
+        if (!CNetAddr::SetSockAddr(paddr)) return false;
+        m_port = ntohs(s6->sin6_port);
+        return true;
+    }
+
+    return false;
+}
+
+bool CService::GetSockAddr(struct sockaddr* paddr, socklen_t* addrlen) const {
+    if (paddr == nullptr || addrlen == nullptr) return false;
+
+    if (m_net == Network::IPV4 && m_addr.size() == 4) {
+        if (*addrlen < static_cast<socklen_t>(sizeof(struct sockaddr_in))) return false;
+        struct sockaddr_in* s4 = reinterpret_cast<struct sockaddr_in*>(paddr);
+        std::memset(s4, 0, sizeof(*s4));
+        s4->sin_family = AF_INET;
+        std::memcpy(&s4->sin_addr, m_addr.data(), 4);
+        s4->sin_port = htons(m_port);
+        *addrlen = sizeof(struct sockaddr_in);
+        return true;
+    }
+
+    if ((m_net == Network::IPV6 || m_net == Network::CJDNS) && m_addr.size() == 16) {
+        if (*addrlen < static_cast<socklen_t>(sizeof(struct sockaddr_in6))) return false;
+        struct sockaddr_in6* s6 = reinterpret_cast<struct sockaddr_in6*>(paddr);
+        std::memset(s6, 0, sizeof(*s6));
+        s6->sin6_family = AF_INET6;
+        std::memcpy(&s6->sin6_addr, m_addr.data(), 16);
+        s6->sin6_port = htons(m_port);
+        s6->sin6_scope_id = m_scope_id;
+        *addrlen = sizeof(struct sockaddr_in6);
+        return true;
+    }
+
+    return false;
 }
 
 // ============================================================================
@@ -621,6 +1220,100 @@ std::string FormatIPv6(const std::array<uint8_t, 16>& addr) {
     }
 
     return ss.str();
+}
+
+// ============================================================================
+// CServiceHash
+// ============================================================================
+
+// Simple random number generation for salt initialization
+static uint64_t GetRandomSalt() {
+    static std::random_device rd;
+    static std::mt19937_64 gen(rd());
+    return gen();
+}
+
+CServiceHash::CServiceHash()
+    : m_salt_k0{GetRandomSalt()}, m_salt_k1{GetRandomSalt()} {}
+
+CServiceHash::CServiceHash(uint64_t salt_k0, uint64_t salt_k1)
+    : m_salt_k0{salt_k0}, m_salt_k1{salt_k1} {}
+
+std::string OnionToString(const std::array<uint8_t, 32>& addr) {
+    return EncodeTorV3Address(addr) + ".onion";
+}
+
+bool MaybeFlipIPv6toCJDNS(CService& service) {
+    if (service.IsIPv6() && !service.GetAddrBytes().empty()) {
+        const auto& bytes = service.GetAddrBytes();
+        if (bytes[0] == CJDNS_PREFIX) {
+            // This is actually a CJDNS address masquerading as IPv6
+            // Re-set it with proper network type detection
+            std::array<uint8_t, 16> addr;
+            std::copy_n(bytes.begin(), 16, addr.begin());
+            service.SetIPv6(addr);  // SetIPv6 detects CJDNS prefix
+            return true;
+        }
+    }
+    return false;
+}
+
+size_t CServiceHash::operator()(const CService& addr) const noexcept {
+    // SipHash-2-4 style hashing
+    uint64_t v0 = m_salt_k0 ^ 0x736f6d6570736575ULL;
+    uint64_t v1 = m_salt_k1 ^ 0x646f72616e646f6dULL;
+    uint64_t v2 = m_salt_k0 ^ 0x6c7967656e657261ULL;
+    uint64_t v3 = m_salt_k1 ^ 0x7465646279746573ULL;
+
+    // Hash the network type
+    v3 ^= static_cast<uint64_t>(addr.GetNetwork());
+    v0 += v1; v1 = (v1 << 13) | (v1 >> 51); v1 ^= v0;
+    v0 = (v0 << 32) | (v0 >> 32);
+    v2 += v3; v3 = (v3 << 16) | (v3 >> 48); v3 ^= v2;
+    v0 += v3; v3 = (v3 << 21) | (v3 >> 43); v3 ^= v0;
+    v2 += v1; v1 = (v1 << 17) | (v1 >> 47); v1 ^= v2;
+    v2 = (v2 << 32) | (v2 >> 32);
+    v0 ^= static_cast<uint64_t>(addr.GetNetwork());
+
+    // Hash the port
+    v3 ^= static_cast<uint64_t>(addr.GetPort());
+    v0 += v1; v1 = (v1 << 13) | (v1 >> 51); v1 ^= v0;
+    v0 = (v0 << 32) | (v0 >> 32);
+    v2 += v3; v3 = (v3 << 16) | (v3 >> 48); v3 ^= v2;
+    v0 += v3; v3 = (v3 << 21) | (v3 >> 43); v3 ^= v0;
+    v2 += v1; v1 = (v1 << 17) | (v1 >> 47); v1 ^= v2;
+    v2 = (v2 << 32) | (v2 >> 32);
+    v0 ^= static_cast<uint64_t>(addr.GetPort());
+
+    // Hash the address bytes
+    const auto& addrBytes = addr.GetAddrBytes();
+    for (size_t i = 0; i < addrBytes.size(); i += 8) {
+        uint64_t chunk = 0;
+        for (size_t j = 0; j < 8 && i + j < addrBytes.size(); ++j) {
+            chunk |= static_cast<uint64_t>(addrBytes[i + j]) << (j * 8);
+        }
+        v3 ^= chunk;
+        v0 += v1; v1 = (v1 << 13) | (v1 >> 51); v1 ^= v0;
+        v0 = (v0 << 32) | (v0 >> 32);
+        v2 += v3; v3 = (v3 << 16) | (v3 >> 48); v3 ^= v2;
+        v0 += v3; v3 = (v3 << 21) | (v3 >> 43); v3 ^= v0;
+        v2 += v1; v1 = (v1 << 17) | (v1 >> 47); v1 ^= v2;
+        v2 = (v2 << 32) | (v2 >> 32);
+        v0 ^= chunk;
+    }
+
+    // Finalize
+    v2 ^= 0xff;
+    for (int i = 0; i < 4; i++) {
+        v0 += v1; v1 = (v1 << 13) | (v1 >> 51); v1 ^= v0;
+        v0 = (v0 << 32) | (v0 >> 32);
+        v2 += v3; v3 = (v3 << 16) | (v3 >> 48); v3 ^= v2;
+        v0 += v3; v3 = (v3 << 21) | (v3 >> 43); v3 ^= v0;
+        v2 += v1; v1 = (v1 << 17) | (v1 >> 47); v1 ^= v2;
+        v2 = (v2 << 32) | (v2 >> 32);
+    }
+
+    return static_cast<size_t>(v0 ^ v1 ^ v2 ^ v3);
 }
 
 } // namespace net

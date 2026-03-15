@@ -65,6 +65,9 @@ set(TEST_SOURCES
     # Logging tests
     logging_tests.cpp
 
+    # Util tests (config, etc.)
+    util_tests.cpp
+
     # Security tests
     security_tests.cpp
 
@@ -105,6 +108,7 @@ target_link_libraries(test_intcoin
         intcoin_crypto
         intcoin_primitives
         intcoin_script
+        intcoin_util
         Boost::unit_test_framework
 )
 
@@ -356,6 +360,14 @@ add_test(NAME logging_tests COMMAND test_intcoin --run_test=logging_tests)
 
 set_tests_properties(logging_tests PROPERTIES
     LABELS "util;logging"
+)
+
+# Config tests
+add_test(NAME config_tests COMMAND test_intcoin --run_test=config_tests)
+add_test(NAME mempool_persistence_tests COMMAND test_intcoin --run_test=mempool_persistence_tests)
+
+set_tests_properties(config_tests mempool_persistence_tests PROPERTIES
+    LABELS "util;node"
 )
 
 # Security tests

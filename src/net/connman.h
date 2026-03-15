@@ -13,9 +13,14 @@
 #include <net/socket.h>
 #include <net/transport.h>
 
+#include <array>
 #include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <filesystem>
 #include <functional>
+#include <list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -31,6 +36,171 @@ static constexpr size_t MAX_MESSAGES_PER_SOCKET_WRITE = 100;  // Limit messages 
 static constexpr int MAX_ACCEPT_CONNECTIONS_PER_SECOND = 10;  // Rate limit accept()
 static constexpr int64_t HANDSHAKE_TIMEOUT_SECONDS = 60;      // Handshake timeout
 
+// Connection type constants
+static constexpr int MAX_BLOCK_RELAY_ONLY_CONNECTIONS = 2;    // Block-relay-only outbound
+static constexpr int MAX_FEELER_CONNECTIONS = 1;              // Feeler connections
+static constexpr int MAX_ANCHOR_CONNECTIONS = 2;              // Anchor connections (persistent block-relay)
+
+// Feeler connection interval
+static constexpr int64_t FEELER_INTERVAL = 120;               // 2 minutes between feeler attempts
+
+// DNS seed throttling
+static constexpr int64_t DNS_SEED_DELAY_INITIAL = 11;         // Seconds before first DNS lookup
+static constexpr int64_t DNS_SEED_DELAY_PEER_THRESHOLD = 1000; // Wait longer if many addresses known
+
+// Upload rate limiting
+static constexpr uint64_t MAX_UPLOAD_BYTES_PER_SEC = 1024 * 1024;  // 1 MB/s upload limit
+static constexpr size_t MAX_SEND_BUFFER_SIZE = 1024 * 1024;        // 1 MB send buffer per peer
+
+// Local address discovery
+static constexpr int64_t LOCAL_ADDRESS_REFRESH_INTERVAL = 24 * 60 * 60;  // 24 hours
+
+// ASMap health check interval
+static constexpr int64_t ASMAP_HEALTH_CHECK_INTERVAL = 24 * 60 * 60;  // 24 hours
+
+// Number of file descriptors for message capture
+static constexpr int NUM_FDS_MESSAGE_CAPTURE = 1;
+
+// Default whitelist settings
+static constexpr bool DEFAULT_WHITELISTRELAY = true;
+static constexpr bool DEFAULT_WHITELISTFORCERELAY = false;
+
+// Upload target cycle duration
+static constexpr int64_t UPLOAD_TARGET_CYCLE_SECONDS = 24 * 60 * 60;  // 24 hours
+
+// Peers.dat persistence
+static constexpr int64_t PEERS_DUMP_INTERVAL = 15 * 60;  // 15 minutes
+
+// Address response caching (privacy protection)
+static constexpr int64_t ADDR_RESPONSE_CACHE_EXPIRY = 24 * 60 * 60;  // 24 hours
+static constexpr size_t MAX_ADDR_RESPONSE_CACHE_SIZE = 1000;  // Max addresses per cache
+
+// I2P session pool
+static constexpr size_t MAX_UNUSED_I2P_SESSIONS = 10;
+
+// Private broadcast connections
+static constexpr size_t MAX_PRIVATE_BROADCAST_CONNECTIONS = 64;
+
+// Extra block-relay peer interval
+static constexpr int64_t EXTRA_BLOCK_RELAY_ONLY_PEER_INTERVAL = 300;  // 5 minutes
+
+/**
+ * Connection type classification.
+ *
+ * Different connection types have different behaviors and priorities.
+ */
+enum class ConnectionType {
+    /**
+     * Full outbound connection: tx relay, block relay, addr relay.
+     * These are our main connections for normal operation.
+     */
+    OUTBOUND_FULL_RELAY,
+
+    /**
+     * Block-relay-only: no tx relay, no addr relay.
+     * Protects against eclipse attacks by having connections that
+     * attackers can't identify through tx/addr relay timing.
+     */
+    BLOCK_RELAY,
+
+    /**
+     * Manual connection: user-specified via addnode RPC.
+     * Never automatically disconnected.
+     */
+    MANUAL,
+
+    /**
+     * Feeler connection: short-lived to test if address is reachable.
+     * Disconnected immediately after version handshake.
+     */
+    FEELER,
+
+    /**
+     * Anchor connection: persistent block-relay connection.
+     * Survives restarts via anchors.dat to prevent eclipse on startup.
+     */
+    ANCHOR,
+
+    /**
+     * Inbound connection: peer connected to us.
+     */
+    INBOUND,
+
+    /**
+     * Address fetch: short-lived connection to get addresses.
+     * Used for seed nodes and when address book is empty.
+     */
+    ADDR_FETCH,
+
+    /**
+     * Private broadcast: short-lived privacy network connection.
+     * Used to relay our own transactions through Tor/I2P without
+     * revealing our IP address.
+     */
+    PRIVATE_BROADCAST,
+};
+
+/**
+ * Convert connection type to string.
+ */
+std::string ConnectionTypeToString(ConnectionType type);
+
+/**
+ * Transport protocol type for peer connections.
+ */
+enum class TransportProtocolType : uint8_t {
+    DETECTING,  // Initial state, protocol not yet determined
+    V1,         // Plaintext protocol (unencrypted)
+    V2,         // Encrypted protocol (Kyber1024 handshake + ChaCha20)
+};
+
+/**
+ * Convert transport protocol type to string.
+ */
+std::string TransportTypeToString(TransportProtocolType type);
+
+/**
+ * Cached address response for privacy protection.
+ * Caching prevents timing attacks that could reveal network topology.
+ */
+struct CachedAddrResponse {
+    std::vector<CAddress> m_addrs_response_cache;
+    int64_t m_cache_entry_expiration{0};  // Unix timestamp
+};
+
+/**
+ * Local address score for advertising.
+ * Higher scores indicate more reliable addresses.
+ */
+enum class LocalAddressScore : int {
+    NONE = 0,          // Not a local address
+    IF = 1,            // Learned from network interface
+    BIND = 2,          // Address we're bound to
+    UPNP = 3,          // Discovered via UPnP
+    NATPMP = 4,        // Discovered via NAT-PMP
+    MANUAL = 5,        // Manually configured
+};
+
+/**
+ * Local address entry.
+ */
+struct LocalAddress {
+    CService address;
+    LocalAddressScore score{LocalAddressScore::NONE};
+    int64_t nLastSeen{0};
+    int nPort{0};
+};
+
+/**
+ * Proxy settings for connections.
+ */
+struct ProxySettings {
+    CService proxy;
+    bool randomizeCredentials{false};  // Use random user/pass per connection
+    std::string username;
+    std::string password;
+};
+
 /**
  * Connection manager options.
  */
@@ -41,6 +211,9 @@ struct ConnmanOptions {
     // Connection limits
     int nMaxOutbound{MAX_OUTBOUND_CONNECTIONS};
     int nMaxInbound{MAX_INBOUND_CONNECTIONS};
+    int nMaxBlockRelayOnly{MAX_BLOCK_RELAY_ONLY_CONNECTIONS};
+    int nMaxAnchor{MAX_ANCHOR_CONNECTIONS};
+    int nMaxFeeler{MAX_FEELER_CONNECTIONS};
 
     // Transport settings
     bool fV2Transport{true};  // Prefer V2 (encrypted) transport
@@ -61,6 +234,22 @@ struct ConnmanOptions {
 
     // Whitelist (never ban)
     std::vector<CSubNet> vWhitelist;
+
+    // Proxy settings
+    std::optional<ProxySettings> proxy;
+    std::optional<ProxySettings> onionProxy;  // Separate proxy for Tor
+    std::optional<ProxySettings> i2pProxy;    // I2P SAM proxy
+
+    // Privacy settings
+    bool fRelayAddresses{true};    // Relay addr messages
+    bool fRelayTxes{true};         // Relay transaction inv
+    bool fDiscoverLocalAddress{true};  // Auto-discover our external IP
+
+    // Upload throttling
+    uint64_t nMaxUploadBytesPerSec{MAX_UPLOAD_BYTES_PER_SEC};
+
+    // Data directory for peers.dat, anchors.dat
+    std::filesystem::path dataDir;
 };
 
 /**
@@ -70,9 +259,80 @@ struct ConnmanStats {
     size_t nPeers{0};
     size_t nInbound{0};
     size_t nOutbound{0};
+    size_t nOutboundFullRelay{0};
+    size_t nOutboundBlockRelay{0};
+    size_t nManual{0};
+    size_t nFeeler{0};
+    size_t nAnchor{0};
     uint64_t nTotalBytesSent{0};
     uint64_t nTotalBytesRecv{0};
     int64_t nStartTime{0};
+
+    // Network diversity
+    size_t nNetworkGroups{0};
+    size_t nIPv4Peers{0};
+    size_t nIPv6Peers{0};
+    size_t nOnionPeers{0};
+    size_t nI2PPeers{0};
+
+    // Memory usage
+    size_t nSendBufferBytes{0};
+    size_t nRecvBufferBytes{0};
+    size_t nAddressBookSize{0};
+
+    // Upload rate
+    uint64_t nUploadBytesPerSec{0};
+};
+
+/**
+ * Per-node statistics for RPC and GUI.
+ */
+struct CNodeStats {
+    PeerId nodeid{-1};
+    CService addr;
+    Network network{Network::UNROUTABLE};
+    bool fInbound{false};
+    bool fRelayTxes{false};
+    int64_t nLastSend{0};
+    int64_t nLastRecv{0};
+    int64_t nLastTXTime{0};
+    int64_t nLastBlockTime{0};
+    int64_t nTimeConnected{0};
+    int64_t nTimeOffset{0};
+    std::string addrName;
+    int nVersion{0};
+    std::string strSubVer;
+    bool fWhitelisted{false};
+    uint64_t nSendBytes{0};
+    uint64_t nRecvBytes{0};
+    ConnectionType connType{ConnectionType::INBOUND};
+    TransportProtocolType transportType{TransportProtocolType::DETECTING};
+    int nMisbehavior{0};
+    double dPingTime{0.0};
+    double dPingWait{0.0};
+    double dMinPing{0.0};
+    int nStartingHeight{0};
+    int nSyncHeight{0};
+    uint64_t nServices{0};
+    bool fPreferEvict{false};
+};
+
+/**
+ * Added node parameters for manual connections.
+ */
+struct AddedNodeParams {
+    std::string strAddedNode;
+    bool m_use_v2transport{true};
+};
+
+/**
+ * Added node info for getaddednodeinfo RPC.
+ */
+struct AddedNodeInfo {
+    std::string strAddedNode;
+    bool fConnected{false};
+    bool fInbound{false};
+    CService resolvedAddress;
 };
 
 /**
@@ -149,9 +409,10 @@ public:
      * Connect to a peer.
      *
      * @param addr  Address to connect to
+     * @param connType  Connection type
      * @return Peer ID, or -1 on failure
      */
-    PeerId Connect(const CService& addr);
+    PeerId Connect(const CService& addr, ConnectionType connType = ConnectionType::OUTBOUND_FULL_RELAY);
 
     /**
      * Disconnect a peer.
@@ -165,6 +426,27 @@ public:
      * Disconnect all peers.
      */
     void DisconnectAll();
+
+    /**
+     * Disconnect a peer by address string.
+     * @param node Address string (host:port)
+     * @return true if peer was found and disconnected
+     */
+    bool DisconnectNode(const std::string& node);
+
+    /**
+     * Disconnect all peers in a subnet.
+     * @param subnet Subnet to disconnect
+     * @return Number of peers disconnected
+     */
+    size_t DisconnectNode(const CSubNet& subnet);
+
+    /**
+     * Disconnect all peers with a given address.
+     * @param addr Address to disconnect
+     * @return Number of peers disconnected
+     */
+    size_t DisconnectNode(const CNetAddr& addr);
 
     /**
      * Get a peer by ID.
@@ -181,6 +463,19 @@ public:
      * Get peer count.
      */
     size_t GetPeerCount() const;
+
+    /**
+     * Get peer count by connection direction.
+     * @param direction IN, OUT, or BOTH
+     * @return Number of connections matching direction
+     */
+    size_t GetNodeCount(ConnectionDirection direction) const;
+
+    /**
+     * Fill vector with stats for all connected peers.
+     * @param vstats Output vector
+     */
+    void GetNodeStats(std::vector<CNodeStats>& vstats) const;
 
     /**
      * Get connection statistics.
@@ -303,6 +598,144 @@ public:
     SocketEventLoop& GetEventLoop() { return m_eventLoop; }
 
     // =========================================================================
+    // Service Flags
+    // =========================================================================
+
+    /**
+     * Get services this node advertises.
+     */
+    uint64_t GetLocalServices() const { return m_localServices.load(); }
+
+    /**
+     * Add service flags to advertised services.
+     */
+    void AddLocalServices(uint64_t services) {
+        m_localServices.fetch_or(services);
+    }
+
+    /**
+     * Remove service flags from advertised services.
+     */
+    void RemoveLocalServices(uint64_t services) {
+        m_localServices.fetch_and(~services);
+    }
+
+    // =========================================================================
+    // Self-Connection Detection
+    // =========================================================================
+
+    /**
+     * Check if nonce matches our outbound connection nonce.
+     * Used during VERSION handshake to detect self-connections.
+     * @param nonce Nonce received from peer
+     * @return true if this nonce belongs to one of our outbound connections
+     */
+    bool CheckIncomingNonce(uint64_t nonce) const;
+
+    // =========================================================================
+    // Deterministic Randomization
+    // =========================================================================
+
+    /**
+     * Get a deterministic randomizer seeded with our nonce.
+     * Used for peer selection to prevent predictable ordering.
+     * @param id Identifier to mix into the seed
+     * @return SipHash key pair
+     */
+    std::pair<uint64_t, uint64_t> GetDeterministicRandomizer(uint64_t id) const;
+
+    // =========================================================================
+    // Peer Iteration
+    // =========================================================================
+
+    /**
+     * Execute callback on a specific peer if connected.
+     * @param id Peer ID
+     * @param func Callback function (returns true to continue)
+     * @return true if peer was found and callback executed
+     */
+    bool ForNode(PeerId id, std::function<bool(Peer*)> func);
+    bool ForNode(PeerId id, std::function<bool(const Peer*)> func) const;
+
+    /**
+     * Execute callback on all fully-connected peers.
+     * @param func Callback function
+     */
+    void ForEachNode(std::function<void(Peer*)> func);
+    void ForEachNode(std::function<void(const Peer*)> func) const;
+
+    // =========================================================================
+    // Upload Target Management
+    // =========================================================================
+
+    /**
+     * Get configured maximum outbound bytes per cycle.
+     */
+    uint64_t GetMaxOutboundTarget() const { return m_maxOutboundTarget; }
+
+    /**
+     * Set maximum outbound target.
+     * @param limit Maximum bytes per 24-hour cycle (0 = unlimited)
+     */
+    void SetMaxOutboundTarget(uint64_t limit) { m_maxOutboundTarget = limit; }
+
+    /**
+     * Check if upload limit reached.
+     * @param historicalBlockServingLimit Allow serving old blocks even at limit
+     * @return true if limit reached
+     */
+    bool OutboundTargetReached(bool historicalBlockServingLimit) const;
+
+    /**
+     * Get remaining upload budget for current cycle.
+     */
+    uint64_t GetOutboundTargetBytesLeft() const;
+
+    /**
+     * Get time remaining in current upload limit cycle.
+     * @return Seconds until cycle reset
+     */
+    int64_t GetMaxOutboundTimeLeftInCycle() const;
+
+    // =========================================================================
+    // Byte Counters
+    // =========================================================================
+
+    /**
+     * Get total bytes received from all peers.
+     */
+    uint64_t GetTotalBytesRecv() const { return m_totalBytesRecv.load(); }
+
+    /**
+     * Get total bytes sent to all peers.
+     */
+    uint64_t GetTotalBytesSent() const { return m_totalBytesSent.load(); }
+
+    // =========================================================================
+    // Message Handler
+    // =========================================================================
+
+    /**
+     * Signal message processing thread to wake up.
+     */
+    void WakeMessageHandler();
+
+    // =========================================================================
+    // Inactivity Checks
+    // =========================================================================
+
+    /**
+     * Determine if inactivity checks should apply to a peer.
+     * Some peers are exempt (e.g., block-relay-only during IBD).
+     */
+    bool ShouldRunInactivityChecks(PeerId id) const;
+
+    /**
+     * Check if multiple manual or full-relay connections exist on a network.
+     */
+    bool MultipleManualOrFullOutboundConns(Network net) const;
+
+    // =========================================================================
     // Mesh Network Maintenance
     // =========================================================================
 
@@ -347,6 +780,196 @@ public:
     void SeedFromDNS();
 
     // =========================================================================
+    // Connection Type Management
+    // =========================================================================
+
+    /**
+     * Get count of connections by type.
+     */
+    size_t GetConnectionCount(ConnectionType type) const;
+
+    /**
+     * Get connection type for a peer.
+     */
+    ConnectionType GetConnectionType(PeerId id) const;
+
+    /**
+     * Check if a connection type supports transaction relay.
+     */
+    static bool SupportsTransactionRelay(ConnectionType type);
+
+    /**
+     * Check if a connection type supports address relay.
+     */
+    static bool SupportsAddressRelay(ConnectionType type);
+
+    // =========================================================================
+    // Feeler Connections
+    // =========================================================================
+
+    /**
+     * Start a feeler connection to test if an address is reachable.
+     * The connection is disconnected after the version handshake.
+     * @return Peer ID, or -1 if no feeler slot available
+     */
+    PeerId StartFeelerConnection();
+
+    /**
+     * Check if we can start a feeler connection.
+     */
+    bool CanStartFeeler() const;
+
+    /**
+     * Called when feeler connection completes handshake.
+     */
+    void OnFeelerComplete(PeerId id, bool success);
+
+    // =========================================================================
+    // Anchor Connections (Eclipse Attack Protection)
+    // =========================================================================
+
+    /**
+     * Load anchor addresses from anchors.dat.
+     * Called on startup to reconnect to known-good block-relay peers.
+     */
+    size_t LoadAnchors();
+
+    /**
+     * Save anchor addresses to anchors.dat.
+     * Called periodically and on shutdown.
+     */
+    bool SaveAnchors() const;
+
+    /**
+     * Get current anchor addresses.
+     */
+    std::vector<CAddress> GetAnchors() const;
+
+    /**
+     * Clear anchor addresses (used on shutdown after clean sync).
+     */
+    void ClearAnchors();
+
+    // =========================================================================
+    // Local Address Discovery
+    // =========================================================================
+
+    /**
+     * Add a local address we can be reached at.
+     */
+    bool AddLocalAddress(const CService& addr, LocalAddressScore score);
+
+    /**
+     * Remove a local address.
+     */
+    void RemoveLocalAddress(const CService& addr);
+
+    /**
+     * Get our best local address for a given peer.
+     * Prefers addresses reachable from the peer's network.
+     */
+    CService GetLocalAddress(const CNetAddr& peerAddr) const;
+
+    /**
+     * Get all known local addresses.
+     */
+    std::vector<LocalAddress> GetLocalAddresses() const;
+
+    /**
+     * Check if an address is one of our local addresses.
+     */
+    bool IsLocalAddress(const CService& addr) const;
+
+    /**
+     * Discover local addresses from network interfaces.
+     */
+    void DiscoverLocalAddresses();
+
+    /**
+     * Record that a peer told us our address.
+     * Used for consensus on external IP.
+     */
+    void RecordPeerReportedAddress(const CService& addr, PeerId fromPeer);
+
+    // =========================================================================
+    // Proxy Support
+    // =========================================================================
+
+    /**
+     * Connect through a proxy.
+     */
+    PeerId ConnectThroughProxy(const CService& target, const ProxySettings& proxy,
+                               ConnectionType connType = ConnectionType::OUTBOUND_FULL_RELAY);
+
+    /**
+     * Get proxy for a network type.
+     */
+    std::optional<ProxySettings> GetProxy(Network netType) const;
+
+    /**
+     * Check if proxy is set for a network type.
+     */
+    bool HasProxy(Network netType) const;
+
+    // =========================================================================
+    // Upload Rate Limiting
+    // =========================================================================
+
+    /**
+     * Check if we can send more data (upload throttling).
+     */
+    bool CanSend() const;
+
+    /**
+     * Get current upload rate (bytes/sec).
+     */
+    uint64_t GetUploadRate() const;
+
+    /**
+     * Record bytes sent for rate limiting.
+     */
+    void RecordBytesSent(size_t bytes);
+
+    // =========================================================================
+    // Peer Persistence (peers.dat)
+    // =========================================================================
+
+    /**
+     * Save peer addresses to peers.dat.
+     */
+    bool SavePeers() const;
+
+    /**
+     * Load peer addresses from peers.dat.
+     */
+    size_t LoadPeers();
+
+    /**
+     * Get path to peers.dat file.
+     */
+    std::filesystem::path GetPeersPath() const;
+
+    // =========================================================================
+    // Network Diversity
+    // =========================================================================
+
+    /**
+     * Get number of unique network groups connected.
+     */
+    size_t GetNetworkGroupCount() const;
+
+    /**
+     * Check if connecting to an address would improve diversity.
+     */
+    bool WouldImproveDiversity(const CNetAddr& addr) const;
+
+    /**
+     * Get diversity score (0-100).
+     * Higher means better network diversity.
+     */
+    int GetDiversityScore() const;
+
+    // =========================================================================
     // Added Node Management (persistent manual connections)
     // =========================================================================
 
@@ -360,6 +983,20 @@ public:
      * @return true if added successfully (false if already present)
      */
     bool AddNode(const std::string& addr);
+
+    /**
+     * Add a node with transport options.
+     * @param params Node parameters including V2 transport preference
+     * @return true if added successfully
+     */
+    bool AddNode(const AddedNodeParams& params);
+
+    /**
+     * Check if an address is in the added nodes list.
+     * @param addr Address to check
+     * @return true if present
+     */
+    bool AddedNodesContain(const CAddress& addr) const;
 
     /**
      * Remove a node from the persistent connection list.
@@ -377,6 +1014,23 @@ public:
     std::vector<std::string> GetAddedNodes() const;
 
     /**
+     * Get info about all added nodes and their connection status.
+     * @param include_connected Include currently connected added nodes
+     * @return Vector of added node info
+     */
+    std::vector<AddedNodeInfo> GetAddedNodeInfo(bool include_connected = true) const;
+
+    /**
+     * Add an outbound connection to a specific address.
+     * Public interface for programmatic connection.
+     * @param address Address to connect to
+     * @param conn_type Connection type
+     * @param use_v2transport Use V2 encrypted transport
+     * @return true if connection initiated
+     */
+    bool AddConnection(const std::string& address, ConnectionType conn_type, bool use_v2transport = true);
+
+    /**
      * Save added nodes to disk.
      *
      * @param path  File path to save to
@@ -392,6 +1046,148 @@ public:
      */
     size_t LoadAddedNodes(const std::filesystem::path& path);
 
+    // =========================================================================
+    // Address Response Caching (Privacy)
+    // =========================================================================
+
+    /**
+     * Get cached address response for a peer.
+     * Creates new cache entry if none exists or expired.
+     * @param peer The requesting peer
+     * @return Vector of addresses to respond with
+     */
+    std::vector<CAddress> GetCachedAddrResponse(const Peer& peer);
+
+    /**
+     * Clear all address response caches.
+     */
+    void ClearAddrResponseCaches();
+
+    // =========================================================================
+    // Per-Network Statistics
+    // =========================================================================
+
+    /**
+     * Get connection count by network type.
+     * @param network The network type
+     * @return Number of connections on that network
+     */
+    size_t GetNetworkConnectionCount(Network network) const;
+
+    /**
+     * Update per-network connection count.
+     * @param network The network type
+     * @param delta Change amount (+1 for connect, -1 for disconnect)
+     */
+    void UpdateNetworkConnectionCount(Network network, int delta);
+
+    // =========================================================================
+    // Reconnection Queue
+    // =========================================================================
+
+    /**
+     * Queue a reconnection attempt (e.g., V1 fallback after V2 failure).
+     */
+    void QueueReconnection(const CAddress& addr, ConnectionType connType, bool useV2);
+
+    /**
+     * Process queued reconnections.
+     */
+    void ProcessReconnections();
+
+    // =========================================================================
+    // Extra Block-Relay Peers
+    // =========================================================================
+
+    /**
+     * Check if we should try to connect to an extra block-relay peer.
+     */
+    bool ShouldTryAnotherOutboundPeer() const { return m_tryAnotherOutboundPeer.load(); }
+
+    /**
+     * Set flag to try another outbound peer.
+     */
+    void SetTryAnotherOutboundPeer(bool flag) { m_tryAnotherOutboundPeer.store(flag); }
+
+    /**
+     * Check if we should start extra block-relay-only connections.
+     */
+    bool ShouldStartExtraBlockRelayPeers() const { return m_startExtraBlockRelayPeers.load(); }
+
+    /**
+     * Enable extra block-relay-only peer connections.
+     * Should be called after initial block sync completes.
+     */
+    void EnableExtraBlockRelayPeers() { m_startExtraBlockRelayPeers.store(true); }
+
+    /**
+     * Get count of full-relay outbound connections.
+     */
+    size_t GetFullOutboundConnCount() const;
+
+    /**
+     * Get count of full-relay connections exceeding target.
+     */
+    size_t GetExtraFullOutboundCount() const;
+
+    /**
+     * Get count of block-relay connections exceeding limit.
+     */
+    size_t GetExtraBlockRelayCount() const;
+
+    // =========================================================================
+    // Message Capture
+    // =========================================================================
+
+    /**
+     * Enable/disable message capture mode for debugging.
+     */
+    void SetCaptureMessages(bool capture) { m_captureMessages.store(capture); }
+
+    /**
+     * Check if message capture is enabled.
+     */
+    bool IsCaptureMessages() const { return m_captureMessages.load(); }
+
+    // =========================================================================
+    // NodesSnapshot RAII Helper
+    // =========================================================================
+
+    /**
+     * RAII helper to safely iterate over connected peers.
+     * Creates a snapshot of current peer IDs and holds references
+     * to prevent premature cleanup during iteration.
+     */
+    class NodesSnapshot {
+    public:
+        explicit NodesSnapshot(const ConnectionManager& connman, bool shuffle = false);
+        ~NodesSnapshot() = default;
+
+        // Non-copyable but movable
+        NodesSnapshot(const NodesSnapshot&) = delete;
+        NodesSnapshot& operator=(const NodesSnapshot&) = delete;
+        NodesSnapshot(NodesSnapshot&&) = default;
+        NodesSnapshot& operator=(NodesSnapshot&&) = default;
+
+        /**
+         * Get the list of peer IDs in this snapshot.
+         */
+        const std::vector<PeerId>& Nodes() const { return m_peerIds; }
+
+        /**
+         * Get number of peers in snapshot.
+         */
+        size_t size() const { return m_peerIds.size(); }
+
+        /**
+         * Check if snapshot is empty.
+         */
+        bool empty() const { return m_peerIds.empty(); }
+
+    private:
+        std::vector<PeerId> m_peerIds;
+    };
+
 private:
     ConnmanOptions m_options;
     ChainParams m_chainParams;
@@ -404,6 +1200,10 @@ private:
 
     // Peer management
     PeerManager m_peerManager;
+
+    // Connection type tracking
+    mutable std::mutex m_connTypeMutex;
+    std::map<PeerId, ConnectionType> m_connectionTypes;
 
     // Socket management
     SocketEventLoop m_eventLoop;
@@ -422,6 +1222,32 @@ private:
     // Added nodes (persistent manual connections)
     mutable std::mutex m_addedNodesMutex;
     std::set<std::string> m_addedNodes;
+
+    // Anchor addresses (eclipse protection)
+    mutable std::mutex m_anchorMutex;
+    std::vector<CAddress> m_anchors;
+    int64_t m_lastAnchorSave{0};
+
+    // Local addresses we can be reached at
+    mutable std::mutex m_localAddrMutex;
+    std::vector<LocalAddress> m_localAddresses;
+    std::map<CService, int> m_peerReportedAddresses;  // Count of peers reporting each address
+
+    // Feeler connection tracking
+    std::atomic<int64_t> m_lastFeelerTime{0};
+    std::atomic<PeerId> m_currentFeeler{-1};
+
+    // Upload rate limiting
+    mutable std::mutex m_uploadMutex;
+    std::deque<std::pair<int64_t, size_t>> m_uploadHistory;  // timestamp -> bytes sent
+    std::atomic<uint64_t> m_currentUploadRate{0};
+
+    // DNS seed throttling
+    std::atomic<int64_t> m_lastDNSSeedTime{0};
+    std::atomic<bool> m_dnsSeedDone{false};
+
+    // Peer persistence
+    std::atomic<int64_t> m_lastPeersDump{0};
 
     // Callbacks
     ConnectionCallback m_connectionCallback;
@@ -444,6 +1270,58 @@ private:
     std::atomic<uint64_t> m_totalBytesSent{0};
     std::atomic<uint64_t> m_totalBytesRecv{0};
 
+    // Per-network connection counts (indexed by Network enum)
+    mutable std::mutex m_networkCountsMutex;
+    std::array<size_t, 7> m_networkConnCounts{};  // IPV4, IPV6, ONION, I2P, CJDNS, INTERNAL, UNROUTABLE
+
+    // Address response caching (keyed by network + local socket for privacy)
+    mutable std::mutex m_addrCacheMutex;
+    std::map<uint64_t, CachedAddrResponse> m_addrResponseCaches;
+
+    // I2P session pooling (reuse sessions to reduce I2P network load)
+    // Note: Requires I2P SAM session type when I2P support is added
+    mutable std::mutex m_i2pSessionsMutex;
+    size_t m_unusedI2PSessionCount{0};  // Placeholder for session pool
+
+    // Reconnection queue for V1 fallback after V2 failure
+    struct ReconnectionInfo {
+        CAddress addr;
+        ConnectionType connType;
+        bool useV2Transport;
+    };
+    mutable std::mutex m_reconnectionsMutex;
+    std::list<ReconnectionInfo> m_reconnections;
+
+    // Extra block-relay peer flag (triggers extra connection attempt)
+    std::atomic<bool> m_tryAnotherOutboundPeer{false};
+    std::atomic<bool> m_startExtraBlockRelayPeers{false};
+
+    // Onion-specific listening binds
+    std::vector<CService> m_onionBinds;
+
+    // Message capture mode for debugging
+    std::atomic<bool> m_captureMessages{false};
+
+    // Whitelist permission flags
+    bool m_whitelistForceRelay{false};
+    bool m_whitelistRelay{true};
+
+    // Service flags we advertise
+    std::atomic<uint64_t> m_localServices{0};
+
+    // Upload target management
+    uint64_t m_maxOutboundTarget{0};  // 0 = unlimited
+    std::atomic<uint64_t> m_outboundCycleStartTime{0};
+    std::atomic<uint64_t> m_outboundCycleBytesSent{0};
+
+    // Message handler semaphore
+    mutable std::mutex m_msgHandlerMutex;
+    std::condition_variable m_msgHandlerCondVar;
+
+    // Outbound nonces for self-connection detection
+    mutable std::mutex m_outboundNoncesMutex;
+    std::set<uint64_t> m_outboundNonces;
+
     // Internal methods
     std::unique_ptr<ITransport> CreateTransport(bool initiator);
     void ProcessInboundHandshake(Peer& peer);
@@ -463,6 +1341,30 @@ private:
     // Security methods
     void CheckHandshakeTimeouts();
     bool CheckAcceptRateLimit();
+
+    // Feeler management
+    void ScheduleFeeler();
+    void ProcessFeelerResult(PeerId id, bool reachable);
+
+    // Anchor management
+    void UpdateAnchors();
+    std::vector<CAddress> SelectAnchorCandidates() const;
+
+    // Local address management
+    void UpdateLocalAddressTimestamps();
+    bool IsReachableFromPeer(const CService& addr, const CNetAddr& peerAddr) const;
+
+    // Upload rate calculation
+    void UpdateUploadRate();
+    void PruneUploadHistory();
+
+    // Peer persistence
+    void SchedulePeersDump();
+    void DumpPeersIfNeeded();
+
+    // DNS seeding
+    void ThrottledDNSSeed();
+    bool ShouldQueryDNSSeeds() const;
 };
 
 // Template implementation
@@ -477,6 +1379,72 @@ bool ConnectionManager::SendTypedMessage(PeerId id, std::string_view command, co
     CNetMessage msg = MakeMessage(m_chainParams.pchMessageStart, command, payload);
     return SendMessage(id, std::move(msg));
 }
+
+// ============================================================================
+// Global Helper Functions
+// ============================================================================
+
+/**
+ * Discover local addresses from network interfaces.
+ * Populates local address map with interface addresses.
+ * @param connman Connection manager to add addresses to
+ */
+void Discover(ConnectionManager& connman);
+
+/**
+ * Get the default listening port for the current chain.
+ * @param chainType Chain type
+ * @return Default port
+ */
+uint16_t GetListenPort(ChainType chainType);
+
+/**
+ * Clear all known local addresses.
+ * @param connman Connection manager
+ */
+void ClearLocal(ConnectionManager& connman);
+
+/**
+ * Add a local address with reliability score.
+ * @param connman Connection manager
+ * @param addr Address to add
+ * @param score Reliability score
+ * @return true if added
+ */
+bool AddLocal(ConnectionManager& connman, const CService& addr, LocalAddressScore score);
+
+/**
+ * Add a local address (without port).
+ * @param connman Connection manager
+ * @param addr Address to add
+ * @param port Port to use
+ * @param score Reliability score
+ * @return true if added
+ */
+bool AddLocal(ConnectionManager& connman, const CNetAddr& addr, uint16_t port, LocalAddressScore score);
+
+/**
+ * Remove a known local address.
+ * @param connman Connection manager
+ * @param addr Address to remove
+ */
+void RemoveLocal(ConnectionManager& connman, const CService& addr);
+
+/**
+ * Check if address has been seen locally.
+ * @param connman Connection manager
+ * @param addr Address to check
+ * @return true if seen
+ */
+bool SeenLocal(const ConnectionManager& connman, const CService& addr);
+
+/**
+ * Get best local address to advertise to a peer.
+ * @param connman Connection manager
+ * @param peerAddr Peer address
+ * @return Best local address
+ */
+CService GetLocalAddress(const ConnectionManager& connman, const CNetAddr& peerAddr);
 
 } // namespace net
 

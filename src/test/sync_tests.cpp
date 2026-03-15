@@ -1552,3 +1552,216 @@ BOOST_AUTO_TEST_CASE(stale_tip_detector_time_consistency) {
 }
 
 BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// Peer Sync Scoring Tests
+// ============================================================================
+
+#include <sync/peerscore.h>
+
+BOOST_AUTO_TEST_SUITE(peer_sync_scoring_tests)
+
+BOOST_AUTO_TEST_CASE(peer_scorer_register_unregister) {
+    blocksync::PeerSyncScorer scorer;
+
+    scorer.RegisterPeer(1);
+    scorer.RegisterPeer(2);
+
+    auto metrics1 = scorer.GetMetrics(1);
+    BOOST_CHECK(metrics1.has_value());
+    BOOST_CHECK_EQUAL(metrics1->peerId, 1u);
+    BOOST_CHECK_EQUAL(metrics1->score, 500);  // Base score
+
+    scorer.UnregisterPeer(1);
+    BOOST_CHECK(!scorer.GetMetrics(1).has_value());
+    BOOST_CHECK(scorer.GetMetrics(2).has_value());
+}
+
+BOOST_AUTO_TEST_CASE(peer_scorer_record_headers) {
+    blocksync::PeerSyncScorer scorer;
+    scorer.RegisterPeer(1);
+
+    // Record good headers
+    scorer.RecordHeadersReceived(1, 2000, std::chrono::microseconds(100000), true);
+
+    auto metrics = scorer.GetMetrics(1);
+    BOOST_CHECK(metrics.has_value());
+    BOOST_CHECK_EQUAL(metrics->headersReceived, 2000u);
+    BOOST_CHECK_EQUAL(metrics->invalidHeaders, 0u);
+}
+
+BOOST_AUTO_TEST_CASE(peer_scorer_invalid_penalty) {
+    blocksync::PeerSyncScorer scorer;
+    scorer.RegisterPeer(1);
+    scorer.RegisterPeer(2);
+
+    // Peer 1: good headers
+    scorer.RecordHeadersReceived(1, 1000, std::chrono::microseconds(50000), true);
+
+    // Peer 2: invalid headers
+    scorer.RecordHeadersReceived(2, 1000, std::chrono::microseconds(50000), false);
+
+    int score1 = scorer.GetScore(1);
+    int score2 = scorer.GetScore(2);
+
+    // Peer 2 should have lower score due to invalid header
+    BOOST_CHECK(score2 < score1);
+}
+
+BOOST_AUTO_TEST_CASE(peer_scorer_stall_penalty) {
+    blocksync::PeerSyncScorer scorer;
+    scorer.RegisterPeer(1);
+
+    int initial = scorer.GetScore(1);
+
+    scorer.RecordStall(1);
+    int afterStall = scorer.GetScore(1);
+
+    BOOST_CHECK(afterStall < initial);
+}
+
+BOOST_AUTO_TEST_CASE(peer_scorer_compact_block_bonus) {
+    blocksync::PeerSyncScorer scorer;
+    scorer.RegisterPeer(1);
+    scorer.RegisterPeer(2);
+
+    scorer.SetSupportsCompactBlocks(1, true);
+    scorer.SetSupportsCompactBlocks(2, false);
+
+    int score1 = scorer.GetScore(1);
+    int score2 = scorer.GetScore(2);
+
+    // Peer 1 should have higher score due to compact block support
+    BOOST_CHECK(score1 > score2);
+}
+
+BOOST_AUTO_TEST_CASE(peer_scorer_best_peers) {
+    blocksync::PeerSyncScorer scorer;
+
+    for (uint64_t i = 1; i <= 5; ++i) {
+        scorer.RegisterPeer(i);
+    }
+
+    // Make peer 3 the best
+    scorer.SetSupportsCompactBlocks(3, true);
+    scorer.RecordHeadersReceived(3, 5000, std::chrono::microseconds(10000), true);
+
+    auto best = scorer.GetBestHeaderPeers(3);
+    BOOST_CHECK(!best.empty());
+    BOOST_CHECK_EQUAL(best[0], 3u);  // Peer 3 should be first
+}
+
+BOOST_AUTO_TEST_SUITE_END() // peer_sync_scoring_tests
+
+// ============================================================================
+// Block Announcement Mode Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(announcement_mode_tests)
+
+BOOST_AUTO_TEST_CASE(announcement_default_headers) {
+    blocksync::PeerSyncScorer scorer;
+    scorer.RegisterPeer(1);
+
+    // Default should be headers
+    auto mode = scorer.GetAnnouncementMode(1);
+    BOOST_CHECK(mode == blocksync::AnnouncementMode::HEADERS);
+}
+
+BOOST_AUTO_TEST_CASE(announcement_peer_prefers_headers) {
+    blocksync::PeerSyncScorer scorer;
+    scorer.RegisterPeer(1);
+
+    scorer.RecordPeerPrefersHeaders(1);
+
+    auto state = scorer.GetAnnouncementState(1);
+    BOOST_CHECK(state.has_value());
+    BOOST_CHECK(state->peerPreferHeaders);
+    BOOST_CHECK(state->preferredMode == blocksync::AnnouncementMode::HEADERS);
+}
+
+BOOST_AUTO_TEST_CASE(announcement_sent_sendheaders) {
+    blocksync::PeerSyncScorer scorer;
+    scorer.RegisterPeer(1);
+
+    scorer.RecordSendHeadersSent(1);
+
+    auto state = scorer.GetAnnouncementState(1);
+    BOOST_CHECK(state.has_value());
+    BOOST_CHECK(state->sentSendHeaders);
+}
+
+BOOST_AUTO_TEST_CASE(announcement_high_bandwidth) {
+    blocksync::PeerSyncScorer scorer;
+    scorer.RegisterPeer(1);
+    scorer.RegisterPeer(2);
+
+    scorer.SetHighBandwidthMode(1, true);
+    scorer.SetHighBandwidthMode(2, false);
+
+    auto hbPeers = scorer.GetHighBandwidthPeers();
+    BOOST_CHECK_EQUAL(hbPeers.size(), 1u);
+    BOOST_CHECK_EQUAL(hbPeers[0], 1u);
+}
+
+BOOST_AUTO_TEST_CASE(announcement_header_peers) {
+    blocksync::PeerSyncScorer scorer;
+    scorer.RegisterPeer(1);
+    scorer.RegisterPeer(2);
+    scorer.RegisterPeer(3);
+
+    scorer.RecordPeerPrefersHeaders(1);
+    scorer.RecordPeerPrefersHeaders(3);
+
+    auto headerPeers = scorer.GetHeaderAnnouncementPeers();
+    BOOST_CHECK_GE(headerPeers.size(), 2u);
+}
+
+BOOST_AUTO_TEST_SUITE_END() // announcement_mode_tests
+
+// ============================================================================
+// Checkpoint Validation Integration Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(sync_checkpoint_tests)
+
+BOOST_AUTO_TEST_CASE(checkpoint_validator_default_pass) {
+    blocksync::SyncCheckpointValidator validator;
+
+    // Without callback, should always pass
+    uint256 hash;
+    BOOST_CHECK(validator.ValidateHeader(hash, 1000));
+}
+
+BOOST_AUTO_TEST_CASE(checkpoint_validator_callback) {
+    blocksync::SyncCheckpointValidator validator;
+
+    // Set callback that rejects height 500
+    validator.SetCheckpointCallback([](const uint256&, int height) {
+        return height != 500;
+    });
+
+    uint256 hash;
+    BOOST_CHECK(validator.ValidateHeader(hash, 100));
+    BOOST_CHECK(!validator.ValidateHeader(hash, 500));
+    BOOST_CHECK(validator.ValidateHeader(hash, 1000));
+}
+
+BOOST_AUTO_TEST_CASE(checkpoint_highest_callback) {
+    blocksync::SyncCheckpointValidator validator;
+
+    // Default - no checkpoint
+    BOOST_CHECK_EQUAL(validator.GetHighestCheckpointHeight(), 0);
+
+    // Set highest checkpoint
+    validator.SetHighestCheckpointCallback([]() {
+        return 50000;
+    });
+
+    BOOST_CHECK_EQUAL(validator.GetHighestCheckpointHeight(), 50000);
+    BOOST_CHECK(validator.IsBeforeHighestCheckpoint(10000));
+    BOOST_CHECK(validator.IsBeforeHighestCheckpoint(50000));
+    BOOST_CHECK(!validator.IsBeforeHighestCheckpoint(50001));
+}
+
+BOOST_AUTO_TEST_SUITE_END() // sync_checkpoint_tests
