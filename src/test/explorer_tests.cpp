@@ -138,7 +138,7 @@ BOOST_AUTO_TEST_CASE(address_validation_empty) {
 BOOST_AUTO_TEST_CASE(address_validation_invalid_prefix) {
     explorer::Explorer exp;
 
-    // Bitcoin addresses should be rejected
+    // Other chain addresses should be rejected
     BOOST_CHECK(!exp.IsValidAddress("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"));
     BOOST_CHECK(!exp.IsValidAddress("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"));
     BOOST_CHECK(!exp.IsValidAddress("3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy"));

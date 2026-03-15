@@ -16,7 +16,7 @@ Post-quantum cryptocurrency using ML-DSA-87 signatures, Kyber1024 key exchange, 
 - **HD Wallets**: BIP44-style hierarchical deterministic wallets
 - **Block Explorer**: Built-in web-based block explorer
 - **Lightning Network**: Layer 2 payment channels (experimental)
-- **Cross-Chain**: Atomic swaps with Bitcoin and Litecoin
+- **Cross-Chain**: Atomic swaps with other chains
 
 ## Network
 

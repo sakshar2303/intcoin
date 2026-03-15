@@ -344,18 +344,18 @@ bool CheckCoinbaseValue(const CBlock& block,
 /**
  * Maximum block time ahead of current time.
  *
- * Bitcoin uses 2 hours (7200 seconds) for 10-minute blocks, allowing blocks
- * up to 12 block-times into the future. For INTcoin's 2-minute blocks, we use
+ * For 10-minute block chains, 2 hours (7200 seconds) allows blocks up to
+ * 12 block-times into the future. For INTcoin's 2-minute blocks, we use
  * a proportionally tighter limit of 30 minutes (1800 seconds), which is:
  *
- * - 15 block-times into the future (slightly more generous than Bitcoin's 12)
+ * - 15 block-times into the future (slightly more generous than the 12× ratio)
  * - Tight enough to prevent timestamp manipulation for difficulty gaming
  * - Loose enough to tolerate network time synchronization drift
  *
  * Rationale for not using 24 minutes (exact 12× ratio):
  * - Network clock drift affects all chains equally regardless of block time
  * - NTP sync issues can cause transient errors of several minutes
- * - 30 minutes provides margin while still being 4× tighter than Bitcoin
+ * - 30 minutes provides margin while still being 4× tighter than 10-minute chains
  *
  * Attack mitigation:
  * - Prevents miners from timestamping blocks far into future to manipulate difficulty

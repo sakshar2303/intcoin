@@ -352,7 +352,7 @@ uint256 sighash = SignatureHash(
 
 ## Extended Keys (ixpub/ixprv)
 
-INTcoin uses extended key encoding for HD wallet support, similar to Bitcoin's xpub/xprv but adapted for post-quantum keys.
+INTcoin uses extended key encoding for HD wallet support, similar to traditional xpub/xprv but adapted for post-quantum keys.
 
 ### Key Encoding Format
 

@@ -576,7 +576,7 @@ if (downloaded) {
 
 ## References
 
-- **Bitcoin Core AssumeUTXO**: https://github.com/bitcoin/bitcoin/pull/19055
+- **AssumeUTXO PR**: https://github.com/bitcoin/bitcoin/pull/19055
 - **Dilithium5 (FIPS 204)**: https://csrc.nist.gov/pubs/fips/204/final
 - **SHA3-256 (FIPS 202)**: https://csrc.nist.gov/pubs/fips/202/final
 - **liboqs Documentation**: https://openquantumsafe.org/

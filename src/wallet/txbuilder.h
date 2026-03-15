@@ -58,7 +58,7 @@ struct CoinSelectionResult {
  * Coin selection algorithms.
  */
 enum class CoinSelectionAlgorithm {
-    KNAPSACK,           // Bitcoin-style knapsack solver
+    KNAPSACK,           // Standard knapsack solver
     BRANCH_AND_BOUND,   // Optimal selection (slower)
     FIFO,               // First-in-first-out (oldest coins first)
     LARGEST_FIRST,      // Largest UTXOs first

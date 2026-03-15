@@ -418,7 +418,7 @@ if (!sanitize::IsValidHex(user_hex)) {
 - Signature: 4627 bytes
 - Quantum-resistant: ✅ Yes
 
-**Alternative**: SECP256k1 (Bitcoin's curve)
+**Alternative**: SECP256k1 (traditional ECDSA curve)
 - Public key: 33 bytes
 - Signature: 72 bytes
 - Quantum-resistant: ❌ No

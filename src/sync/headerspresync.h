@@ -77,7 +77,7 @@ struct PresyncHeader {
  * we transition to full header storage mode. The presync headers are
  * then discarded and re-requested for full validation.
  *
- * This is similar to Bitcoin Core's "headers presync" introduced in
+ * This is similar to the "headers presync" technique introduced in
  * version 24.0 to mitigate header spam attacks.
  *
  * Thread Safety: All public methods are thread-safe.

@@ -318,7 +318,7 @@ assert(AddressEncoder::ValidateAddress(valid_testnet) == true);
 std::string valid_lightning = "lint1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqdj2mnl";
 assert(AddressEncoder::ValidateAddress(valid_lightning) == true);
 
-// Invalid: wrong HRP (Bitcoin address)
+// Invalid: wrong HRP (other chain address)
 std::string wrong_hrp = "bc1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq6sqhdx";
 assert(AddressEncoder::ValidateAddress(wrong_hrp) == false);
 
@@ -489,7 +489,7 @@ cd build
 
 ### Bech32 vs Base58Check
 
-| Feature | Bech32 (INTcoin) | Base58Check (Bitcoin Legacy) |
+| Feature | Bech32 (INTcoin) | Base58Check (Legacy) |
 |---------|------------------|------------------------------|
 | **Example** | `int1qrzw0r5k...` | `1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa` |
 | **Charset** | 32 chars (no 0, O, I, l, 1, b, i, o) | 58 chars (all alphanumeric) |
@@ -520,8 +520,8 @@ INTcoin **does not support** legacy address formats (Base58Check). This is inten
 
 ### Implementation
 
-- [Bitcoin Core Bech32 Implementation](https://github.com/bitcoin/bitcoin/blob/master/src/bech32.cpp)
-- [Rust Bitcoin Bech32](https://github.com/rust-bitcoin/rust-bech32)
+- [Reference Bech32 Implementation](https://github.com/bitcoin/bitcoin/blob/master/src/bech32.cpp)
+- [Rust Bech32](https://github.com/rust-bitcoin/rust-bech32)
 
 ### Papers
 

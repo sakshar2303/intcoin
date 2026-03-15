@@ -826,7 +826,7 @@ uint64_t GetBlockReward(uint64_t height) {
 
 ### Post-Quantum Script System
 
-INTcoin uses a modified Bitcoin-style script system optimized for post-quantum signatures.
+INTcoin uses a modified UTXO-style script system optimized for post-quantum signatures.
 
 #### Signature Verification
 
@@ -878,7 +878,7 @@ Implements BOLT (Basis of Lightning Technology) specifications:
 
 - BOLT #1: Base Protocol
 - BOLT #2: Peer Protocol for Channel Management
-- BOLT #3: Bitcoin Transaction and Script Formats
+- BOLT #3: Transaction and Script Formats
 - BOLT #4: Onion Routing Protocol
 - BOLT #5: Recommendations for On-chain Transaction Handling
 - BOLT #7: P2P Node and Channel Discovery
@@ -1795,7 +1795,7 @@ public:
 ### Atomic Swap Flow
 
 ```
-Chain A (INTcoin)                    Chain B (Bitcoin)
+Chain A (INTcoin)                    Chain B (External)
      │                                      │
      │  1. Generate secret S                │
      │  2. Create HTLC: hash(S), locktime   │
@@ -1856,7 +1856,7 @@ Chain A (INTcoin)                    Chain B (Bitcoin)
 
 **Supported Networks**:
 - Ethereum (ERC-20 wINT)
-- Bitcoin (HTLC-based)
+- BTC (HTLC-based)
 - Binance Smart Chain (BEP-20 wINT)
 
 **Files**: `src/bridge/`, `src/atomic_swap/`
@@ -1885,7 +1885,7 @@ Chain A (INTcoin)                    Chain B (Bitcoin)
 
 ### Implemented in v1.2.0-beta ✅
 - ✅ **Cross-Chain Atomic Swaps**: HTLC-based trustless swaps
-- ✅ **Cross-Chain Bridges**: Ethereum, Bitcoin, BSC integration
+- ✅ **Cross-Chain Bridges**: Ethereum, BTC, BSC integration
 - ✅ **Mobile Wallets**: iOS and Android SPV clients
 - ✅ **Enterprise Monitoring**: Prometheus + Grafana
 

@@ -274,7 +274,7 @@ JSONValue getaddednodeinfo(const JSONRPCRequest& request)
 
         nodeObj.emplace_back("connected", JSONValue{connected});
 
-        // Addresses array (for compatibility with Bitcoin Core RPC format)
+        // Addresses array (for compatibility with standard RPC format)
         JSONArray addresses;
         if (connected) {
             JSONObject addrInfo;

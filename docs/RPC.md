@@ -4162,7 +4162,7 @@ intcoin-cli bridge_deposit <amount> <destination_chain> <destination_address>
 
 **Parameters**:
 - `amount` (numeric, required): Amount to bridge
-- `destination_chain` (string, required): ethereum, bitcoin, bsc
+- `destination_chain` (string, required): ethereum, btc, bsc
 - `destination_address` (string, required): Address on destination chain
 
 **Response**:

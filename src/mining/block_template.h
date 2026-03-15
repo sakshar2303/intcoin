@@ -34,7 +34,7 @@ class Mempool;
 namespace mining {
 
 // ============================================================================
-// Weight Constants (Bitcoin Core compatible)
+// Weight Constants
 // ============================================================================
 
 /** Witness scale factor for weight calculation */
@@ -59,7 +59,7 @@ static constexpr double DEFAULT_BLOCK_MIN_TX_FEE_RATE = 1.0;
 static constexpr size_t DEFAULT_COINBASE_OUTPUT_MAX_ADDITIONAL_SIGOPS = 400;
 
 // ============================================================================
-// Fee Rate Types (Bitcoin Core compatible)
+// Fee Rate Types
 // ============================================================================
 
 /**

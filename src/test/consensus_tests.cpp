@@ -1785,7 +1785,7 @@ BOOST_AUTO_TEST_SUITE(critical_consensus_tests)
 // Test nBits encoding validation
 BOOST_AUTO_TEST_CASE(nbits_valid_encoding) {
     // Valid encodings
-    BOOST_CHECK(IsValidBits(0x1d00ffff));  // Standard Bitcoin-style
+    BOOST_CHECK(IsValidBits(0x1d00ffff));  // Standard difficulty 1
     BOOST_CHECK(IsValidBits(0x1f00ffff));  // Higher exponent
     BOOST_CHECK(IsValidBits(0x03123456));  // Low exponent
     BOOST_CHECK(IsValidBits(0x01000001));  // Minimal
@@ -2770,7 +2770,7 @@ BOOST_AUTO_TEST_CASE(negative_timespan_not_silent) {
 BOOST_AUTO_TEST_CASE(timestamp_tolerance_proportional_to_block_time) {
     // MAX_FUTURE_BLOCK_TIME should be proportional to block time
     //
-    // Bitcoin: 2 hours (7200 sec) for 10-minute blocks = 12 block-times
+    // 10-min chains: 2 hours (7200 sec) for 10-minute blocks = 12 block-times
     // INTcoin: 30 minutes (1800 sec) for 2-minute blocks = 15 block-times
     //
     // We use slightly more generous ratio to account for network time sync
@@ -2870,7 +2870,7 @@ BOOST_AUTO_TEST_CASE(get_difficulty_valid_bits) {
     // Should be a positive value
     BOOST_CHECK(difficulty > 0.0);
 
-    // Difficulty 1 target (0x1d00ffff for Bitcoin-style encoding)
+    // Difficulty 1 target (0x1d00ffff - standard encoding)
     uint32_t diff1Bits = 0x1d00ffff;
     double diff1 = mining::GetDifficulty(diff1Bits);
     BOOST_CHECK(diff1 > 0.0);
@@ -3057,12 +3057,12 @@ BOOST_AUTO_TEST_CASE(target_from_bits_basic) {
     BOOST_CHECK_EQUAL(target[27], 0);
 }
 
-BOOST_AUTO_TEST_CASE(target_from_bits_bitcoin_mainnet) {
-    // Bitcoin mainnet genesis: 0x1d00ffff
+BOOST_AUTO_TEST_CASE(target_from_bits_difficulty_one) {
+    // Standard difficulty 1 encoding: 0x1d00ffff
     // exponent = 0x1d = 29, mantissa = 0x00ffff
     // target = 0x00ffff * 256^26 = mantissa placed at byte offset 26 (little-endian)
-    uint32_t bitcoinBits = 0x1d00ffff;
-    uint256 target = GetTargetFromBits(bitcoinBits);
+    uint32_t diff1Bits = 0x1d00ffff;
+    uint256 target = GetTargetFromBits(diff1Bits);
 
     BOOST_CHECK(!target.IsNull());
 
@@ -3141,7 +3141,7 @@ BOOST_AUTO_TEST_CASE(target_bits_roundtrip) {
     // but should represent the same target value.
     std::vector<uint32_t> testBits = {
         0x1f007fff,  // Genesis
-        0x1d00ffff,  // Bitcoin genesis
+        0x1d00ffff,  // Difficulty 1
         0x1b0404cb,  // Common difficulty
         0x18009645,  // Higher difficulty
         0x03123456,  // Small exponent
@@ -3432,7 +3432,7 @@ BOOST_AUTO_TEST_CASE(get_difficulty_edge_cases) {
     BOOST_CHECK_EQUAL(mining::GetDifficulty(0x1d800000), 0.0);
 
     // Valid difficulty should be positive
-    double diff = mining::GetDifficulty(0x1d00ffff);  // Bitcoin difficulty 1
+    double diff = mining::GetDifficulty(0x1d00ffff);  // Difficulty 1
     BOOST_CHECK(diff > 0.0);
     BOOST_CHECK(diff < 2.0);  // Should be approximately 1
 }

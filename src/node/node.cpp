@@ -384,7 +384,7 @@ bool Node::WriteCookieFile() {
     }
 
     // Security: RPC cookie authentication uses filesystem permissions (0600) for protection,
-    // not encryption. This is the standard model for cryptocurrency nodes (Bitcoin Core, etc).
+    // not encryption. This is the standard model for cryptocurrency nodes.
     // The cookie is a random session token, not user credentials - encrypting it would require
     // storing a key somewhere, providing no additional security benefit.
     // codeql[cpp/cleartext-storage-file] - False positive: protected by filesystem permissions

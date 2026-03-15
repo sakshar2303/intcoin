@@ -30,9 +30,9 @@ The mempool temporarily stores unconfirmed transactions before they are included
 
 INTcoin implements an RBF policy compatible with BIP 125 principles, with some enhancements for usability.
 
-### Key Differences from Bitcoin's BIP 125
+### Key Differences from BIP 125
 
-| Feature | Bitcoin (BIP 125) | INTcoin |
+| Feature | BIP 125 (Traditional) | INTcoin |
 |---------|-------------------|---------|
 | Opt-in signaling | Required (nSequence < 0xFFFFFFFE) | Not required - all transactions replaceable |
 | Minimum fee increment | Incremental relay fee | max(1 INTS, existing_fee / 10) |
@@ -91,7 +91,7 @@ When RBF succeeds:
 5. The new transaction is marked as a replacement (for Rule 4)
 
 #### Rule 6: No Opt-In Required
-Unlike Bitcoin's BIP 125, INTcoin allows RBF for **all transactions** by default:
+Unlike BIP 125, INTcoin allows RBF for **all transactions** by default:
 - Simplifies wallet implementation
 - Improves user experience (stuck transactions can always be bumped)
 - No complex nSequence signaling required

@@ -126,7 +126,7 @@ bool IsValidBits(uint32_t nBits) {
 }
 
 uint256 GetTargetFromBits(uint32_t nBits) {
-    // Compact bits format (same as Bitcoin's "nBits"):
+    // Compact bits format (standard "nBits" encoding):
     //   Bits 24-31: exponent (nSize) - number of bytes in the full target
     //   Bits 0-22:  mantissa (nWord) - the significant 3 bytes
     //   Bit 23:     sign bit (must be 0 for valid targets)
@@ -483,7 +483,7 @@ int64_t GetTransactionSigOpCount(const CTransaction& tx) {
     // Count sigops in inputs (scriptSig)
     // Note: For standard transactions, scriptSig should only contain push operations.
     // However, malformed/malicious scripts might include sigops, so we count them
-    // for DoS protection. This follows Bitcoin Core's approach.
+    // for DoS protection. This follows standard practice.
     for (const auto& txin : tx.vin) {
         nSigOps += CountScriptSigOps(txin.scriptSig);
     }
@@ -720,7 +720,7 @@ bool ContextualCheckBlock(const CBlock& block,
             // MSB is at scriptSig[nHeightSize] - the last byte of the little-endian encoded height
             uint8_t msb = scriptSig[nHeightSize];
             if (msb & 0x80) {
-                // Sign bit is set - this encodes a negative number in Bitcoin script semantics
+                // Sign bit is set - this encodes a negative number in script semantics
                 return stateMachine.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
                                              "bad-cb-height-negative",
                                              "Coinbase height is negative");

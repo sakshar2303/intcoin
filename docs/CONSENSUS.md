@@ -224,7 +224,7 @@ Digishield V5 is INTcoin's per-block difficulty adjustment algorithm, an enhance
 2. **Asymmetric Damping**: Difficulty up 16% max, down 8% max per block
 3. **Better Stability**: Reduced oscillation through improved weighting
 4. **Attack Resistant**: Asymmetric limits protect against hashrate dumps
-5. **Fast Response**: Adjusts every block (vs. Bitcoin's 2016 blocks)
+5. **Fast Response**: Adjusts every block (vs. 2016-block intervals on 10-minute chains)
 
 ### V5 Improvements Over V3
 
@@ -442,7 +442,7 @@ The difficulty calculation includes several safety checks to prevent crashes and
 
 **12. Future Block Timestamp Tolerance:**
 - `MAX_FUTURE_BLOCK_TIME` reduced from 2 hours to 30 minutes
-- Bitcoin uses 2 hours for 10-minute blocks (12 block-times)
+- Traditional 10-minute chains use 2 hours (12 block-times)
 - INTcoin now uses 30 minutes for 2-minute blocks (15 block-times)
 - Proportionally tighter limit prevents timestamp manipulation
 - Still allows for reasonable NTP synchronization drift
@@ -1118,7 +1118,7 @@ Bit 23:     Sign bit (must be 0 for valid targets)
 Target = mantissa × 256^(exponent-3)
 ```
 
-**Example**: `0x1d00ffff` (Bitcoin genesis)
+**Example**: `0x1d00ffff` (genesis difficulty)
 - Exponent: 0x1d = 29
 - Mantissa: 0x00ffff
 - Target: 0x00ffff × 256^26 = 0x00ffff followed by 26 zero bytes

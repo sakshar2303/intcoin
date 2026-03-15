@@ -11,7 +11,7 @@
 /**
  * Amount in base units (1 INT = 10000 base units).
  *
- * INTcoin uses 4 decimal places (not 8 like Bitcoin).
+ * INTcoin uses 4 decimal places (unlike traditional 8 decimal places).
  * This allows for larger total supply while maintaining
  * reasonable precision for everyday transactions.
  */

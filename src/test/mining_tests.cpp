@@ -1265,7 +1265,7 @@ BOOST_AUTO_TEST_CASE(weighted_timespan_determinism)
 BOOST_AUTO_TEST_SUITE_END() // difficulty_security_tests
 
 // ============================================================================
-// Mining Enhancement Tests (Bitcoin Core Compatible Features)
+// Mining Enhancement Tests
 // ============================================================================
 
 BOOST_AUTO_TEST_SUITE(mining_enhancement_tests)
@@ -1451,7 +1451,7 @@ BOOST_AUTO_TEST_CASE(block_template_options_defaults)
 {
     mining::BlockTemplateOptions options;
 
-    // Check defaults match Bitcoin Core values
+    // Check defaults match standard values
     BOOST_CHECK_EQUAL(options.nBlockMaxWeight, mining::DEFAULT_BLOCK_MAX_WEIGHT);
     BOOST_CHECK_CLOSE(options.blockMinFeeRate, mining::DEFAULT_BLOCK_MIN_TX_FEE_RATE, 0.001);
     BOOST_CHECK_EQUAL(options.use_mempool, true);

@@ -4,7 +4,7 @@ Welcome to INTcoin, the post-quantum cryptocurrency.
 
 ## What is INTcoin?
 
-INTcoin is a cryptocurrency designed to be secure against both classical computers and future quantum computers. Unlike Bitcoin which uses ECDSA signatures (vulnerable to quantum attacks), INTcoin uses Dilithium5 signatures which remain secure even against quantum computers.
+INTcoin is a cryptocurrency designed to be secure against both classical computers and future quantum computers. Unlike traditional chains which use ECDSA signatures (vulnerable to quantum attacks), INTcoin uses Dilithium5 signatures which remain secure even against quantum computers.
 
 ## Key Features
 

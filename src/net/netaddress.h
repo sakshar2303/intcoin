@@ -295,7 +295,7 @@ public:
     bool IsMulticast() const;
 
     // =========================================================================
-    // RFC Address Classifications (Bitcoin Core compatibility)
+    // RFC Address Classifications
     // =========================================================================
 
     /**

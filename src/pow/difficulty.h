@@ -18,7 +18,7 @@ namespace mining {
  * Digishield v3 difficulty adjustment algorithm.
  *
  * Digishield is designed to be resistant to time-warp attacks and provides
- * faster difficulty adjustment than Bitcoin's 2016-block retarget.
+ * faster difficulty adjustment than traditional 2016-block retarget algorithms.
  *
  * Key parameters:
  * - Averaging window: 17 blocks
