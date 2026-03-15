@@ -50,6 +50,7 @@ void PrintUsage(const char* progname) {
     std::cout << "  -rpcuser=<user>     RPC username\n";
     std::cout << "  -rpcpassword=<pass> RPC password\n";
     std::cout << "  -maxconnections=<n> Maximum total connections (default: 125)\n";
+    std::cout << "  -externalip=<ip>    Specify external IP for NAT (can be used multiple times)\n";
     std::cout << "  -debug              Enable debug output\n";
     std::cout << "  -help               Print this help message and exit\n";
     std::cout << "  -version            Print version and exit\n";
@@ -135,6 +136,11 @@ int main(int argc, char* argv[]) {
 
         if (ParseArg(arg, "-maxconnections", value)) {
             config.maxConnections = std::stoi(value);
+            continue;
+        }
+
+        if (ParseArg(arg, "-externalip", value)) {
+            config.externalIP.push_back(value);
             continue;
         }
 

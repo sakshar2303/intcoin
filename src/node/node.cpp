@@ -171,6 +171,14 @@ bool Node::InitNetwork() {
     options.fListen = true;
     options.nListenPort = m_config.port;
 
+    // Parse external IPs for NAT self-connection detection
+    for (const auto& ipStr : m_config.externalIP) {
+        net::CNetAddr addr;
+        if (addr.SetFromString(ipStr)) {
+            options.vExternalIP.push_back(addr);
+        }
+    }
+
     m_connman = std::make_unique<net::ConnectionManager>(options);
 
     // Create NetProcessing with dependencies

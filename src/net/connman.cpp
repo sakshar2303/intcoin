@@ -4,6 +4,7 @@
 
 #include <net/connman.h>
 #include <net/dnsseeds.h>
+#include <net/selfconn.h>
 #include <net/upnp.h>
 #include <util/logging.h>
 
@@ -133,6 +134,13 @@ bool ConnectionManager::Start()
         } else {
             m_listenSocket.reset();
         }
+    }
+
+    // Register external IPs for self-connection detection (for NAT traversal)
+    for (const auto& addr : m_options.vExternalIP) {
+        GetSelfConnectionDetector().AddExternalAddress(addr, ExternalIPSource::MANUAL);
+        logging::GetLogger().Info(logging::Category::NET, "connman.cpp:Start",
+            "Registered external IP for self-connection detection: " + addr.ToString());
     }
 
     // Start I/O thread

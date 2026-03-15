@@ -53,6 +53,7 @@ struct NodeConfig {
     uint16_t port{2210};
     int maxConnections{125};
     int maxOutbound{8};
+    std::vector<std::string> externalIP;  // External IPs for self-connection detection (NAT)
 
     // Mempool
     size_t maxMempoolSize{300'000'000};  // 300 MB

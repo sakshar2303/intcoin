@@ -235,6 +235,9 @@ struct ConnmanOptions {
     // Whitelist (never ban)
     std::vector<CSubNet> vWhitelist;
 
+    // External IP addresses (for self-connection detection behind NAT)
+    std::vector<CNetAddr> vExternalIP;
+
     // Proxy settings
     std::optional<ProxySettings> proxy;
     std::optional<ProxySettings> onionProxy;  // Separate proxy for Tor
