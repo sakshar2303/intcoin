@@ -156,6 +156,47 @@ bool Node::InitNetwork() {
     options.nListenPort = m_config.port;
 
     m_connman = std::make_unique<net::ConnectionManager>(options);
+
+    // Create NetProcessing with dependencies
+    // Note: Some dependencies will be set later after all components initialize
+    NetProcessing::Dependencies deps;
+    deps.chainState = m_chainState.get();
+    deps.mempool = m_mempool.get();
+    deps.connman = m_connman.get();
+    deps.syncManager = nullptr;  // Set later in InitSync
+    deps.params = &m_params;
+
+    m_netProcessing = std::make_unique<NetProcessing>(deps);
+
+    // Wire up message callback from connman to netprocessing
+    m_connman->SetMessageCallback([this](net::PeerId peerId, const net::CNetMessage& msg) {
+        if (m_netProcessing) {
+            m_netProcessing->ProcessMessage(peerId, msg.GetCommand(), msg.payload);
+        }
+    });
+
+    // Wire up connection/disconnection callbacks
+    m_connman->SetConnectionCallback([this](net::PeerId peerId, bool inbound) {
+        if (m_netProcessing && m_chainState) {
+            // Initialize peer state with current chain height
+            auto* tip = m_chainState->ActiveTip();
+            int height = tip ? tip->nHeight : 0;
+            uint256 bestBlock = tip ? tip->GetBlockHash() : uint256();
+            m_netProcessing->InitializePeer(peerId, height, bestBlock);
+
+            // Start outbound handshake (sends VERSION)
+            if (!inbound) {
+                m_netProcessing->StartOutboundHandshake(peerId);
+            }
+        }
+    });
+
+    m_connman->SetDisconnectionCallback([this](net::PeerId peerId, net::DisconnectReason reason) {
+        if (m_netProcessing) {
+            m_netProcessing->FinalizeNode(peerId);
+        }
+    });
+
     return true;
 }
 
@@ -165,7 +206,16 @@ bool Node::InitSync() {
     // Get genesis block
     CBlockHeader genesis = m_params.genesisBlock.GetBlockHeader();
 
-    return m_syncManager->Initialize(m_params, genesis);
+    if (!m_syncManager->Initialize(m_params, genesis)) {
+        return false;
+    }
+
+    // Update NetProcessing with sync manager reference
+    if (m_netProcessing) {
+        m_netProcessing->SetSyncManager(m_syncManager.get());
+    }
+
+    return true;
 }
 
 bool Node::InitForkProtection() {
@@ -328,6 +378,12 @@ bool Node::Start() {
         return false;
     }
 
+    // Initialize net processing
+    if (m_netProcessing && !m_netProcessing->Initialize()) {
+        m_state.store(NodeState::SHUTDOWN);
+        return false;
+    }
+
     // Start connection manager
     if (!m_connman || !m_connman->Start()) {
         m_state.store(NodeState::SHUTDOWN);
@@ -337,6 +393,12 @@ bool Node::Start() {
     // Start message processing thread
     m_stopRequested.store(false);
     m_messageThread = std::thread(&Node::MessageProcessingLoop, this);
+
+    // Start message worker threads (2 additional threads for parallel processing)
+    constexpr size_t NUM_MESSAGE_WORKERS = 2;
+    for (size_t i = 0; i < NUM_MESSAGE_WORKERS; ++i) {
+        m_messageWorkers.emplace_back(&Node::MessageWorkerLoop, this);
+    }
 
     m_state.store(NodeState::RUNNING);
     return true;
@@ -355,9 +417,22 @@ void Node::Stop() {
         m_connman->Stop();
     }
 
+    // Wait for message worker threads
+    for (auto& worker : m_messageWorkers) {
+        if (worker.joinable()) {
+            worker.join();
+        }
+    }
+    m_messageWorkers.clear();
+
     // Wait for message thread
     if (m_messageThread.joinable()) {
         m_messageThread.join();
+    }
+
+    // Shutdown net processing
+    if (m_netProcessing) {
+        m_netProcessing->Shutdown();
     }
 }
 
@@ -386,6 +461,7 @@ void Node::Shutdown() {
 
     m_chainState.reset();
     m_mempool.reset();
+    m_netProcessing.reset();
     m_connman.reset();
     m_syncManager.reset();
 
@@ -1113,6 +1189,25 @@ void Node::MessageProcessingLoop() {
     while (!m_stopRequested) {
         ProcessMessages();
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+}
+
+void Node::MessageWorkerLoop() {
+    // Worker thread for parallel message processing
+    // These threads help handle high-volume message periods (IBD, many peers)
+    while (!m_stopRequested) {
+        // Periodic maintenance tasks that can be done in parallel
+        if (m_netProcessing) {
+            // Run periodic orphan expiration and peer state maintenance
+            m_netProcessing->PeriodicMaintenance();
+        }
+
+        // Process outgoing messages
+        if (m_netProcessing) {
+            m_netProcessing->SendMessages();
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
 }
 

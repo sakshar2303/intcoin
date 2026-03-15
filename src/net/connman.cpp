@@ -638,6 +638,9 @@ void ConnectionManager::CleanupDisconnectedPeers()
             logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:CleanupDisconnectedPeers",
                 "Cleaning up peer " + std::to_string(id) + " (" + peerAddr + "): " + DisconnectReasonToString(reason));
 
+            // Remove from netgroup tracking BEFORE removing peer
+            m_netGroupManager.RemoveConnection(peer->GetAddress(), peer->IsInbound());
+
             // Close and remove socket
             {
                 std::lock_guard<std::mutex> lock(m_socketMutex);

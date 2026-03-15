@@ -5,6 +5,7 @@
 #include <net/netgroup.h>
 
 #include <crypto/crypto.h>
+#include <util/logging.h>
 
 #include <random>
 #include <sstream>
@@ -154,6 +155,18 @@ bool NetGroupManager::AllowConnection(const CNetAddr& addr, bool inbound) const
 
     if (inbound) {
         auto it = m_inbound_per_group.find(group);
+        size_t current_count = (it != m_inbound_per_group.end()) ? it->second : 0;
+
+        logging::GetLogger().Debug(logging::Category::NET, "netgroup.cpp:AllowConnection",
+            "Inbound check for " + addr.ToString() + ": group=0x" +
+            ([](uint64_t g) {
+                char buf[17];
+                snprintf(buf, sizeof(buf), "%016llx", (unsigned long long)g);
+                return std::string(buf);
+            })(group) +
+            " count=" + std::to_string(current_count) +
+            " limit=" + std::to_string(m_limits.maxInboundPerGroup));
+
         if (it != m_inbound_per_group.end()) {
             if (it->second >= m_limits.maxInboundPerGroup) {
                 return false;
@@ -161,6 +174,18 @@ bool NetGroupManager::AllowConnection(const CNetAddr& addr, bool inbound) const
         }
     } else {
         auto it = m_outbound_per_group.find(group);
+        size_t current_count = (it != m_outbound_per_group.end()) ? it->second : 0;
+
+        logging::GetLogger().Debug(logging::Category::NET, "netgroup.cpp:AllowConnection",
+            "Outbound check for " + addr.ToString() + ": group=0x" +
+            ([](uint64_t g) {
+                char buf[17];
+                snprintf(buf, sizeof(buf), "%016llx", (unsigned long long)g);
+                return std::string(buf);
+            })(group) +
+            " count=" + std::to_string(current_count) +
+            " limit=" + std::to_string(m_limits.maxOutboundPerGroup));
+
         if (it != m_outbound_per_group.end()) {
             if (it->second >= m_limits.maxOutboundPerGroup) {
                 return false;

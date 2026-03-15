@@ -337,6 +337,11 @@ void NetProcessing::FinalizeNode(uint64_t peerId) {
     m_blockOrphans.RemoveOrphansForPeer(peerId);
 }
 
+void NetProcessing::StartOutboundHandshake(uint64_t peerId) {
+    // Send VERSION message to initiate handshake
+    SendVersion(peerId);
+}
+
 void NetProcessing::RelayTransaction(const uint256& txid, uint64_t excludePeer) {
     // Add to relay set for batch processing in SendMessages()
     {

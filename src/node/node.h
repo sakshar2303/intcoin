@@ -10,6 +10,7 @@
 #include <mempool/mempool.h>
 #include <net/connman.h>
 #include <net/params.h>
+#include <node/netprocessing.h>
 #include <rpc/httpserver.h>
 #include <rpc/server.h>
 #include <storage/chainstate.h>
@@ -319,6 +320,7 @@ private:
     // Message processing
     void ProcessMessages();
     void MessageProcessingLoop();
+    void MessageWorkerLoop();  // Worker thread for parallel message processing
 
     // Callbacks
     void OnBlockConnected(const CBlock& block, int height);
@@ -342,6 +344,7 @@ private:
     std::unique_ptr<storage::ChainStateManager> m_chainState;
     std::unique_ptr<mempool::Mempool> m_mempool;
     std::unique_ptr<net::ConnectionManager> m_connman;
+    std::unique_ptr<NetProcessing> m_netProcessing;
     std::unique_ptr<blocksync::SyncManager> m_syncManager;
     consensus::ForkProtection m_forkProtection;
 
@@ -359,6 +362,7 @@ private:
 
     // Threads
     std::thread m_messageThread;
+    std::vector<std::thread> m_messageWorkers;  // Worker threads for parallel message processing
     std::atomic<bool> m_stopRequested{false};
 
     // RPC

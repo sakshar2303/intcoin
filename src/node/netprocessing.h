@@ -390,6 +390,12 @@ public:
     bool Initialize();
 
     /**
+     * Set sync manager after construction.
+     * Required because sync manager is initialized after network.
+     */
+    void SetSyncManager(blocksync::SyncManager* syncManager) { m_syncManager = syncManager; }
+
+    /**
      * Shutdown net processing.
      */
     void Shutdown();
@@ -424,6 +430,12 @@ public:
      * Register a new peer.
      */
     void InitializePeer(uint64_t peerId, int height, const uint256& bestBlock);
+
+    /**
+     * Start outbound handshake by sending VERSION message.
+     * Called when an outbound connection is established.
+     */
+    void StartOutboundHandshake(uint64_t peerId);
 
     /**
      * Remove a peer.
