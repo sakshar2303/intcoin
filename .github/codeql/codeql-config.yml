@@ -7,9 +7,15 @@ name: "INTcoin CodeQL Config"
 queries:
   - uses: security-and-quality
 
+# Only scan C++ source files
+paths:
+  - src/**/*.cpp
+  - src/**/*.h
+  - include/**/*.h
+
 # Path filters - exclude test files and generated code
 paths-ignore:
-  - tests/**
+  - src/test/**
   - '**/test_*.cpp'
   - build/**
 
