@@ -38,7 +38,7 @@ std::string P2PStateToString(P2PState state) {
         case P2PState::CONNECTED: return "CONNECTED";
         case P2PState::SYNCING_HEADERS: return "SYNCING_HEADERS";
         case P2PState::READY: return "READY";
-        case P2PState::ERROR: return "ERROR";
+        case P2PState::FAILED: return "FAILED";
         default: return "UNKNOWN";
     }
 }
@@ -81,7 +81,7 @@ bool P2PClient::Connect()
     m_state = P2PState::CONNECTING;
 
     if (!CreateSocket()) {
-        m_state = P2PState::ERROR;
+        m_state = P2PState::FAILED;
         return false;
     }
 
@@ -96,7 +96,7 @@ bool P2PClient::Connect()
         if (result != net::TransportResult::SUCCESS) {
             SetError("Failed to initiate V2 handshake");
             CloseSocket();
-            m_state = P2PState::ERROR;
+            m_state = P2PState::FAILED;
             return false;
         }
 
@@ -104,7 +104,7 @@ bool P2PClient::Connect()
         if (!SendRaw(handshakeData)) {
             SetError("Failed to send V2 handshake data");
             CloseSocket();
-            m_state = P2PState::ERROR;
+            m_state = P2PState::FAILED;
             return false;
         }
 
@@ -119,7 +119,7 @@ bool P2PClient::Connect()
             if (!RecvRaw(recvData)) {
                 SetError("Failed to receive V2 handshake data");
                 CloseSocket();
-                m_state = P2PState::ERROR;
+                m_state = P2PState::FAILED;
                 return false;
             }
 
@@ -133,7 +133,7 @@ bool P2PClient::Connect()
                 result == net::TransportResult::PROTOCOL_ERROR) {
                 SetError("V2 handshake failed");
                 CloseSocket();
-                m_state = P2PState::ERROR;
+                m_state = P2PState::FAILED;
                 return false;
             }
 
@@ -142,7 +142,7 @@ bool P2PClient::Connect()
                 if (!SendRaw(response)) {
                     SetError("Failed to send V2 handshake response");
                     CloseSocket();
-                    m_state = P2PState::ERROR;
+                    m_state = P2PState::FAILED;
                     return false;
                 }
             }
@@ -384,7 +384,7 @@ bool P2PClient::RecvRaw(std::vector<uint8_t>& data)
     return true;
 }
 
-bool P2PClient::SendMessage(const net::CNetMessage& msg)
+bool P2PClient::SendNetMessage(const net::CNetMessage& msg)
 {
     if (!m_transport) {
         return false;
@@ -465,13 +465,13 @@ void P2PClient::SendVersion()
     version.fRelay = false;  // We don't want TX relay
 
     auto msg = net::MakeMessage(m_magic, net::msg::VERSION, version);
-    SendMessage(msg);
+    SendNetMessage(msg);
 }
 
 void P2PClient::SendVerack()
 {
     net::CNetMessage msg(m_magic, net::msg::VERACK, {});
-    SendMessage(msg);
+    SendNetMessage(msg);
 }
 
 void P2PClient::SendGetHeaders(const std::vector<uint256>& locator, const uint256& hashStop)
@@ -481,7 +481,7 @@ void P2PClient::SendGetHeaders(const std::vector<uint256>& locator, const uint25
     getHeaders.hashStop = hashStop;
 
     auto msg = net::MakeMessage(m_magic, net::msg::GETHEADERS, getHeaders);
-    SendMessage(msg);
+    SendNetMessage(msg);
 }
 
 void P2PClient::SendInv(const std::vector<net::CInv>& inv)
@@ -490,20 +490,20 @@ void P2PClient::SendInv(const std::vector<net::CInv>& inv)
     invMsg.vInv = inv;
 
     auto msg = net::MakeMessage(m_magic, net::msg::INV, invMsg);
-    SendMessage(msg);
+    SendNetMessage(msg);
 }
 
 void P2PClient::SendBlock(const CBlock& block)
 {
     auto msg = net::MakeMessage(m_magic, net::msg::BLOCK, block);
-    SendMessage(msg);
+    SendNetMessage(msg);
 }
 
 void P2PClient::SendPong(uint64_t nonce)
 {
     net::CPongMessage pong(nonce);
     auto msg = net::MakeMessage(m_magic, net::msg::PONG, pong);
-    SendMessage(msg);
+    SendNetMessage(msg);
 }
 
 // ============================================================================
@@ -539,7 +539,7 @@ void P2PClient::HandleVersion(const std::vector<uint8_t>& payload)
     // Check for self-connection
     if (version.nNonce == m_localNonce) {
         SetError("Self-connection detected");
-        m_state = P2PState::ERROR;
+        m_state = P2PState::FAILED;
         return;
     }
 

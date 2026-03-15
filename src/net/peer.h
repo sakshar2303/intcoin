@@ -58,7 +58,7 @@ enum class DisconnectReason {
     PROTOCOL_ERROR,     // Protocol violation
     HANDSHAKE_FAILED,   // Handshake failed
     MISBEHAVING,        // Peer misbehaved
-    DUPLICATE,          // Duplicate connection
+    DUPLICATE_CONN,     // Duplicate connection (Note: DUPLICATE conflicts with Windows macro)
     TOO_MANY_CONNECTIONS,
     BANNED,
     SOCKET_ERROR,

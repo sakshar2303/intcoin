@@ -395,7 +395,7 @@ bool NetProcessing::ProcessVersionMessage(uint64_t peerId, const std::vector<uin
 
         // Check for self-connection using nonce
         if (versionMsg.nNonce == m_connman->GetLocalNonce()) {
-            peer->RequestDisconnect(net::DisconnectReason::DUPLICATE);
+            peer->RequestDisconnect(net::DisconnectReason::DUPLICATE_CONN);
             return false;
         }
 

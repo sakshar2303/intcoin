@@ -546,7 +546,7 @@ BOOST_AUTO_TEST_CASE(p2p_state_to_string)
     BOOST_CHECK_EQUAL(mining::P2PStateToString(mining::P2PState::CONNECTED), "CONNECTED");
     BOOST_CHECK_EQUAL(mining::P2PStateToString(mining::P2PState::SYNCING_HEADERS), "SYNCING_HEADERS");
     BOOST_CHECK_EQUAL(mining::P2PStateToString(mining::P2PState::READY), "READY");
-    BOOST_CHECK_EQUAL(mining::P2PStateToString(mining::P2PState::ERROR), "ERROR");
+    BOOST_CHECK_EQUAL(mining::P2PStateToString(mining::P2PState::FAILED), "FAILED");
 }
 
 BOOST_AUTO_TEST_CASE(p2p_client_config_defaults)
@@ -629,7 +629,7 @@ BOOST_AUTO_TEST_CASE(p2p_client_connect_failure)
     bool connected = client.Connect();
 
     BOOST_CHECK(!connected);
-    BOOST_CHECK(client.GetState() == mining::P2PState::ERROR);
+    BOOST_CHECK(client.GetState() == mining::P2PState::FAILED);
     BOOST_CHECK(!client.GetLastError().empty());
 }
 

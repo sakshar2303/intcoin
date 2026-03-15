@@ -36,7 +36,7 @@ enum class P2PState {
     CONNECTED,
     SYNCING_HEADERS,
     READY,
-    ERROR
+    FAILED  // Note: Can't use ERROR - conflicts with Windows macro
 };
 
 /**
@@ -229,7 +229,7 @@ private:
     bool SendRaw(const std::vector<uint8_t>& data);
     bool RecvRaw(std::vector<uint8_t>& data);
 
-    bool SendMessage(const net::CNetMessage& msg);
+    bool SendNetMessage(const net::CNetMessage& msg);
     std::optional<net::CNetMessage> RecvMessage();
 
     void SendVersion();
