@@ -216,6 +216,13 @@ PeerId ConnectionManager::Connect(const CService& addr, ConnectionType connType)
         return -1;
     }
 
+    // Check for self-connection (outbound uses IP-only check since we connect to their port)
+    if (GetSelfConnectionDetector().ShouldRejectOutbound(static_cast<const CNetAddr&>(addr))) {
+        logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:Connect",
+            "Cannot connect to " + addrStr + ": self-connection detected");
+        return -1;
+    }
+
     // Check connection limits based on type
     size_t fullRelayCount = GetConnectionCount(ConnectionType::OUTBOUND_FULL_RELAY);
     size_t blockRelayCount = GetConnectionCount(ConnectionType::BLOCK_RELAY);
