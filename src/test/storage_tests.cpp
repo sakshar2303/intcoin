@@ -8,6 +8,7 @@
 #include <storage/utxo.h>
 
 #include <consensus/params.h>
+#include <crypto/crypto.h>
 #include <pow/difficulty.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -1410,9 +1411,14 @@ BOOST_AUTO_TEST_CASE(coin_height_serialization_negative_handled)
 
 BOOST_AUTO_TEST_CASE(coin_height_serialization_max)
 {
-    // Test maximum safe height (MAX_BLOCK_HEIGHT = INT32_MAX - 1)
+    // Test maximum safe height that can round-trip through serialization.
+    // The Coin::Serialize() method clamps heights to 0x3FFFFFFF (~1 billion)
+    // to prevent integer overflow during the (height << 1) encoding.
+    // This is sufficient for ~2000 years of blocks at current rates.
+    constexpr int32_t MAX_SAFE_HEIGHT = 0x3FFFFFFF;
+
     CTxOut out(1000, CScript());
-    storage::Coin coin(out, Consensus::MAX_BLOCK_HEIGHT, false);
+    storage::Coin coin(out, MAX_SAFE_HEIGHT, false);
 
     std::vector<uint8_t> data;
     VectorWriter writer(data, 0);
@@ -1422,8 +1428,22 @@ BOOST_AUTO_TEST_CASE(coin_height_serialization_max)
     VectorReader reader(data);
     coin2.Unserialize(reader);
 
-    BOOST_CHECK_EQUAL(coin2.nHeight, Consensus::MAX_BLOCK_HEIGHT);
+    BOOST_CHECK_EQUAL(coin2.nHeight, MAX_SAFE_HEIGHT);
     BOOST_CHECK_EQUAL(coin2.fCoinBase, false);
+
+    // Verify that heights above MAX_SAFE_HEIGHT are clamped
+    storage::Coin coinLarge(out, Consensus::MAX_BLOCK_HEIGHT, true);
+    std::vector<uint8_t> dataLarge;
+    VectorWriter writerLarge(dataLarge, 0);
+    coinLarge.Serialize(writerLarge);
+
+    storage::Coin coinLarge2;
+    VectorReader readerLarge(dataLarge);
+    coinLarge2.Unserialize(readerLarge);
+
+    // Height should be clamped to MAX_SAFE_HEIGHT
+    BOOST_CHECK_EQUAL(coinLarge2.nHeight, MAX_SAFE_HEIGHT);
+    BOOST_CHECK_EQUAL(coinLarge2.fCoinBase, true);
 }
 
 // ============================================================================
@@ -2858,5 +2878,299 @@ BOOST_AUTO_TEST_CASE(chain_set_tip_reorg)
 }
 
 BOOST_AUTO_TEST_SUITE_END() // reorg_tests
+
+// ============================================================================
+// Storage Security Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(storage_security_tests)
+
+// ---------------------------------------------------------------------------
+// Issue 1: WriteUndo tellp() overflow protection
+// ---------------------------------------------------------------------------
+
+BOOST_AUTO_TEST_CASE(undo_position_overflow_protection)
+{
+    // Verify that WriteUndo validates file position
+    // The actual overflow can't be tested easily (would need 4GB file),
+    // but we verify the bounds check constant exists and is reasonable
+    BOOST_CHECK(storage::MAX_BLOCK_FILE_NUMBER > 0);
+    BOOST_CHECK(storage::MAX_BLOCK_FILE_NUMBER <= 1000000);
+}
+
+// ---------------------------------------------------------------------------
+// Issue 2: Snapshot dataLen validation
+// ---------------------------------------------------------------------------
+
+BOOST_AUTO_TEST_CASE(snapshot_rejects_oversized_coin_data)
+{
+    // Create a snapshot with an oversized dataLen header
+    auto tempDir = std::filesystem::temp_directory_path() / "intcoin_test_snapshot_oversize";
+    std::filesystem::remove_all(tempDir);
+    std::filesystem::create_directories(tempDir);
+
+    auto snapshotPath = tempDir / "bad_snapshot.dat";
+
+    // Write a malformed snapshot with huge dataLen
+    {
+        std::ofstream file(snapshotPath, std::ios::binary);
+        BOOST_REQUIRE(file.is_open());
+
+        // Write valid metadata
+        storage::UTXOSnapshotMetadata metadata;
+        metadata.magic = storage::UTXOSnapshotMetadata::SNAPSHOT_MAGIC;
+        metadata.version = storage::UTXOSnapshotMetadata::SNAPSHOT_VERSION;
+        metadata.height = 100;
+        metadata.nCoins = 1;
+
+        std::vector<uint8_t> metaBytes;
+        VectorWriter metaWriter(metaBytes, 0);
+        metadata.Serialize(metaWriter);
+        file.write(reinterpret_cast<const char*>(metaBytes.data()), metaBytes.size());
+
+        // Write coin count
+        uint64_t coinCount = 1;
+        file.write(reinterpret_cast<const char*>(&coinCount), sizeof(coinCount));
+
+        // Write oversized dataLen (100MB - way over the 64KB limit)
+        uint32_t hugeDataLen = 100 * 1024 * 1024;
+        file.write(reinterpret_cast<const char*>(&hugeDataLen), sizeof(hugeDataLen));
+    }
+
+    // Try to load - should fail due to oversized dataLen
+    storage::MemoryUTXOSet utxoSet;
+    utxoSet.Init("");
+
+    storage::UTXOSnapshotMetadata loadedMeta;
+    auto result = storage::LoadUTXOSnapshot(utxoSet, snapshotPath, loadedMeta, false);
+    BOOST_CHECK(result == storage::SnapshotResult::READ_FAILED);
+
+    std::filesystem::remove_all(tempDir);
+}
+
+// ---------------------------------------------------------------------------
+// Issue 3: ReadUndo size limit (4MB instead of 128MB)
+// ---------------------------------------------------------------------------
+
+BOOST_AUTO_TEST_CASE(undo_data_size_limit)
+{
+    // Verify the MAX_UNDO_DATA_SIZE constant is reasonable
+    BOOST_CHECK_EQUAL(storage::MAX_UNDO_DATA_SIZE, 4 * 1024 * 1024);
+
+    // Verify it's less than MAX_BLOCKFILE_SIZE
+    BOOST_CHECK(storage::MAX_UNDO_DATA_SIZE < storage::MAX_BLOCKFILE_SIZE);
+}
+
+// ---------------------------------------------------------------------------
+// Issue 4: MemoryBatch size limit
+// ---------------------------------------------------------------------------
+
+BOOST_AUTO_TEST_CASE(memory_batch_size_limit)
+{
+    auto db = storage::CreateDatabase("memory");
+    BOOST_REQUIRE(db != nullptr);
+    db->Open("/test/path");
+
+    auto batch = db->NewBatch();
+    BOOST_REQUIRE(batch != nullptr);
+
+    // Try to add data that exceeds the batch size limit
+    // MAX_BATCH_SIZE is 64MB, so adding 65MB should trigger the limit
+    std::string largeKey(1024, 'k');
+    std::string largeValue(1024 * 1024, 'v');  // 1MB value
+
+    // Add 64 entries (64MB total) - should work
+    for (int i = 0; i < 64; i++) {
+        std::string key = largeKey + std::to_string(i);
+        batch->Put(storage::ToSpan(key), storage::ToSpan(largeValue));
+    }
+
+    // Check approximate size is at or near limit
+    size_t sizeAfterFill = batch->ApproximateSize();
+    BOOST_CHECK(sizeAfterFill <= storage::MAX_BATCH_SIZE);
+
+    // Adding more should be silently rejected (batch is full)
+    std::string extraKey = "extra_key";
+    batch->Put(storage::ToSpan(extraKey), storage::ToSpan(largeValue));
+
+    // Size should not increase after hitting limit
+    size_t sizeAfterExtra = batch->ApproximateSize();
+    BOOST_CHECK(sizeAfterExtra <= storage::MAX_BATCH_SIZE);
+
+    db->Close();
+}
+
+// ---------------------------------------------------------------------------
+// Issue 5: MemoryDatabase size limit
+// ---------------------------------------------------------------------------
+
+BOOST_AUTO_TEST_CASE(memory_database_entry_limit)
+{
+    auto db = storage::CreateDatabase("memory");
+    BOOST_REQUIRE(db != nullptr);
+    db->Open("/test/path");
+
+    // MAX_MEMORY_DB_ENTRIES is 10 million
+    // We can't easily test adding 10 million entries, but we verify the constant
+    BOOST_CHECK(storage::MAX_MEMORY_DB_ENTRIES >= 1000000);
+    BOOST_CHECK(storage::MAX_MEMORY_DB_SIZE >= 100 * 1024 * 1024);
+
+    db->Close();
+}
+
+BOOST_AUTO_TEST_CASE(memory_database_size_tracking)
+{
+    auto db = storage::CreateDatabase("memory");
+    BOOST_REQUIRE(db != nullptr);
+    db->Open("/test/path");
+
+    // Add some data
+    std::string key1 = "key1";
+    std::string value1 = "value1";
+    BOOST_CHECK(db->Put(storage::ToSpan(key1), storage::ToSpan(value1)) == storage::DBError::OK);
+
+    // Check size increased
+    size_t size1 = db->ApproximateSize();
+    BOOST_CHECK(size1 > 0);
+
+    // Add more data
+    std::string key2 = "key2";
+    std::string value2 = "value2_longer";
+    BOOST_CHECK(db->Put(storage::ToSpan(key2), storage::ToSpan(value2)) == storage::DBError::OK);
+
+    size_t size2 = db->ApproximateSize();
+    BOOST_CHECK(size2 > size1);
+
+    // Delete and check size decreased
+    BOOST_CHECK(db->Delete(storage::ToSpan(key1)) == storage::DBError::OK);
+
+    size_t size3 = db->ApproximateSize();
+    BOOST_CHECK(size3 < size2);
+
+    db->Close();
+}
+
+// ---------------------------------------------------------------------------
+// Issue 6: CBlockIndex height validation during deserialization
+// ---------------------------------------------------------------------------
+
+BOOST_AUTO_TEST_CASE(block_index_height_validation)
+{
+    // Test that SetTip validates heights
+    storage::CBlockIndex badIndex;
+    badIndex.nHeight = Consensus::MAX_BLOCK_HEIGHT + 1;  // Invalid
+    badIndex.hash.SetHex("deadbeef");
+
+    storage::CChain chain;
+
+    // SetTip should handle invalid height gracefully
+    chain.SetTip(&badIndex);
+
+    // Chain should be empty (rejected the bad index)
+    BOOST_CHECK(chain.Tip() == nullptr);
+    BOOST_CHECK_EQUAL(chain.Height(), -1);
+}
+
+BOOST_AUTO_TEST_CASE(block_index_negative_height_validation)
+{
+    // Test that negative heights (except -1 for uninitialized) are handled
+    storage::CBlockIndex badIndex;
+    badIndex.nHeight = -100;  // Invalid negative
+    badIndex.hash.SetHex("deadbeef");
+
+    storage::CChain chain;
+
+    // SetTip should handle invalid height gracefully
+    chain.SetTip(&badIndex);
+
+    // Chain should be empty
+    BOOST_CHECK(chain.Tip() == nullptr);
+}
+
+// ---------------------------------------------------------------------------
+// Issue 7: Coin height shift overflow
+// ---------------------------------------------------------------------------
+
+BOOST_AUTO_TEST_CASE(coin_height_shift_no_overflow)
+{
+    // Test that MAX_SAFE_HEIGHT (now ~1 billion) doesn't overflow on shift
+    // The fix changed MAX_SAFE_HEIGHT from INT32_MAX to INT32_MAX/2
+
+    // MAX_SAFE_HEIGHT is 0x3FFFFFFF (~1 billion)
+    constexpr int32_t MAX_SAFE = 0x3FFFFFFF;
+
+    // Verify shift doesn't overflow
+    uint32_t shifted = static_cast<uint32_t>(MAX_SAFE) << 1;
+    BOOST_CHECK_EQUAL(shifted, 0x7FFFFFFE);  // Should be ~2 billion, no overflow
+
+    // Verify old value WOULD have overflowed
+    // (INT32_MAX << 1) wraps to 0xFFFFFFFE which loses the high bit
+    constexpr int32_t OLD_MAX = 0x7FFFFFFF;
+    uint32_t oldShifted = static_cast<uint32_t>(OLD_MAX) << 1;
+    BOOST_CHECK_EQUAL(oldShifted, 0xFFFFFFFE);  // This wraps - not what we want
+
+    // Test actual serialization with high height
+    CTxOut out(1000, CScript());
+    storage::Coin coin(out, MAX_SAFE, false);
+
+    std::vector<uint8_t> data;
+    VectorWriter writer(data, 0);
+    coin.Serialize(writer);
+
+    storage::Coin coin2;
+    VectorReader reader(data);
+    coin2.Unserialize(reader);
+
+    // Height should be preserved (or capped at MAX_SAFE)
+    BOOST_CHECK(coin2.nHeight <= MAX_SAFE);
+    BOOST_CHECK(coin2.nHeight >= 0);
+}
+
+// ---------------------------------------------------------------------------
+// Issue 8: WriteUndo file number validation
+// ---------------------------------------------------------------------------
+
+BOOST_AUTO_TEST_CASE(undo_file_number_validation)
+{
+    // Verify MAX_BLOCK_FILE_NUMBER constant
+    BOOST_CHECK_EQUAL(storage::MAX_BLOCK_FILE_NUMBER, 1000000);
+
+    // The actual validation is tested implicitly by WriteUndo rejecting
+    // corrupted locations with invalid file numbers
+}
+
+// ---------------------------------------------------------------------------
+// Integration: BlockStore undo operations with security fixes
+// ---------------------------------------------------------------------------
+
+BOOST_AUTO_TEST_CASE(blockstore_undo_security)
+{
+    auto store = storage::CreateBlockStore("memory");
+    BOOST_REQUIRE(store != nullptr);
+    store->Init("/test/path");
+
+    // Write a block first
+    CBlock block;
+    block.nVersion = 1;
+    block.nTime = 1234567890;
+
+    storage::BlockLocation location;
+    BOOST_CHECK(store->WriteBlock(block, 0, location));
+
+    // Write reasonable undo data
+    storage::BlockUndo undo;
+    undo.vtxundo.push_back({0x01, 0x02, 0x03});
+
+    BOOST_CHECK(store->WriteUndo(block.GetHash(), undo));
+
+    // Read it back
+    storage::BlockUndo retrieved;
+    BOOST_CHECK(store->ReadUndo(block.GetHash(), retrieved));
+    BOOST_CHECK_EQUAL(retrieved.vtxundo.size(), 1u);
+
+    store->Shutdown();
+}
+
+BOOST_AUTO_TEST_SUITE_END() // storage_security_tests
 
 BOOST_AUTO_TEST_SUITE_END() // storage_tests

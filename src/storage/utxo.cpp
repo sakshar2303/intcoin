@@ -12,6 +12,7 @@
 #include <fstream>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 
 namespace storage {
 
@@ -118,7 +119,12 @@ void UTXOSet::Shutdown()
         return;
     }
 
-    Flush();
+    // Compact directly instead of calling Flush() to avoid deadlock.
+    // Flush() also acquires m_mutex which would deadlock since std::shared_mutex
+    // is not recursive.
+    if (m_db) {
+        m_db->Compact();
+    }
 
     if (m_db) {
         m_db->Close();
@@ -161,7 +167,11 @@ std::optional<Coin> UTXOSet::GetCoin(const COutPoint& outpoint) const
         Coin coin;
         ss >> coin;
         return coin;
-    } catch (...) {
+    } catch (const std::ios_base::failure&) {
+        // Deserialization failed - corrupted or invalid data
+        return std::nullopt;
+    } catch (const std::exception&) {
+        // Other standard exceptions (e.g., std::length_error, std::out_of_range)
         return std::nullopt;
     }
 }
@@ -228,7 +238,11 @@ bool UTXOSet::SpendCoin(const COutPoint& outpoint, Coin& coin)
     try {
         DataStream ss(value);
         ss >> coin;
-    } catch (...) {
+    } catch (const std::ios_base::failure&) {
+        // Deserialization failed - corrupted coin data
+        return false;
+    } catch (const std::exception&) {
+        // Other standard exceptions
         return false;
     }
 
@@ -332,7 +346,10 @@ UTXOStats UTXOSet::GetStats() const
                 hasher->Update(crypto::ByteSpan{key.data(), key.size()});
                 hasher->Update(crypto::ByteSpan{value.data(), value.size()});
             }
-        } catch (...) {
+        } catch (const std::ios_base::failure&) {
+            // Skip malformed coin entries during stats calculation
+        } catch (const std::exception&) {
+            // Skip entries that cause other parsing errors
         }
 
         iter->Next();
@@ -483,8 +500,10 @@ uint64_t UTXOSet::ForEachCoin(
                         break;  // Caller requested early termination
                     }
                 }
-            } catch (...) {
-                // Skip invalid entries
+            } catch (const std::ios_base::failure&) {
+                // Skip invalid entries - corrupted coin data
+            } catch (const std::exception&) {
+                // Skip entries that cause other parsing errors
             }
         }
 
@@ -1285,6 +1304,12 @@ SnapshotResult LoadUTXOSnapshot(
     uint64_t loadedCoins = 0;
     std::unordered_map<COutPoint, Coin, OutPointHasher> coinsToWrite;
 
+    // SECURITY: Maximum reasonable size for a single serialized outpoint+coin entry.
+    // Outpoint: 32 bytes (txid) + 4 bytes (index) = 36 bytes
+    // Coin: 4 bytes (height+coinbase) + 8 bytes (value) + script (max ~10KB for P2SH)
+    // Total: ~11KB max, use 64KB as generous upper bound
+    constexpr uint32_t MAX_SNAPSHOT_COIN_SIZE = 64 * 1024;
+
     while (true) {
         // Read length prefix
         uint32_t dataLen = 0;
@@ -1296,6 +1321,11 @@ SnapshotResult LoadUTXOSnapshot(
         // End marker (zero length)
         if (dataLen == 0) {
             break;
+        }
+
+        // SECURITY: Validate data length to prevent OOM from malicious snapshots
+        if (dataLen > MAX_SNAPSHOT_COIN_SIZE) {
+            return SnapshotResult::READ_FAILED;
         }
 
         // Read coin data
@@ -1315,7 +1345,11 @@ SnapshotResult LoadUTXOSnapshot(
 
             coinsToWrite[outpoint] = std::move(coin);
             ++loadedCoins;
-        } catch (...) {
+        } catch (const std::ios_base::failure&) {
+            // Snapshot contains malformed coin data
+            return SnapshotResult::READ_FAILED;
+        } catch (const std::exception&) {
+            // Other deserialization errors
             return SnapshotResult::READ_FAILED;
         }
     }
