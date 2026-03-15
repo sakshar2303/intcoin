@@ -84,6 +84,9 @@ else()
     set(RANDOMX_FOUND OFF)
 endif()
 
+# Threading (required by LevelDB and other components)
+find_package(Threads REQUIRED)
+
 # LevelDB (for persistent storage)
 find_package(leveldb QUIET)
 if(NOT leveldb_FOUND)
