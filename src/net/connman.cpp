@@ -1349,11 +1349,14 @@ size_t ConnectionManager::MaintainOutboundConnections()
     }
 
     size_t connectionsMade = 0;
+    size_t attempts = 0;
+    constexpr size_t maxAttempts = 10;  // Prevent infinite loops on self-connections
     size_t outbound = GetOutboundCount();
     size_t target = static_cast<size_t>(m_options.nMaxOutbound);
 
     // If we're below target, try to make more connections
-    while (outbound < target) {
+    while (outbound < target && attempts < maxAttempts) {
+        ++attempts;
         // First, try to select from address book
         CAddress addr = SelectAddressToTry();
 
@@ -1385,8 +1388,11 @@ size_t ConnectionManager::MaintainOutboundConnections()
 
         // Skip self-connections (check IP only - we connect to their port, not ours)
         if (GetSelfConnectionDetector().ShouldRejectOutbound(static_cast<const CNetAddr&>(addr))) {
-            logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:MaintainOutboundConnections",
-                "Skipping self-connection to " + addr.ToString());
+            // Only log first self-connection skip to avoid spam
+            if (attempts == 1) {
+                logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:MaintainOutboundConnections",
+                    "Skipping self-connection to " + addr.ToString());
+            }
             continue;
         }
 
