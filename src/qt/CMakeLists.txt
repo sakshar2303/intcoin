@@ -21,6 +21,8 @@ set(GUI_UTIL_SOURCES
     intcoinamount.cpp
     platformstyle.h
     platformstyle.cpp
+    networkstyle.h
+    networkstyle.cpp
 )
 
 # Model sources
@@ -45,6 +47,12 @@ set(PAGE_SOURCES
     receivepage.cpp
     miningpage.h
     miningpage.cpp
+    qrimagewidget.h
+    qrimagewidget.cpp
+    modaloverlay.h
+    modaloverlay.cpp
+    splashscreen.h
+    splashscreen.cpp
 )
 
 # Dialog sources
@@ -87,7 +95,21 @@ target_link_libraries(intcoin_qt PUBLIC
     intcoin_consensus
     intcoin_primitives
     intcoin_util
+    intcoin_net
 )
+
+# Optional QR code support (libqrencode)
+find_library(QRENCODE_LIBRARY NAMES qrencode)
+find_path(QRENCODE_INCLUDE_DIR qrencode.h)
+
+if(QRENCODE_LIBRARY AND QRENCODE_INCLUDE_DIR)
+    message(STATUS "Found libqrencode: ${QRENCODE_LIBRARY}")
+    target_compile_definitions(intcoin_qt PRIVATE USE_QRCODE)
+    target_include_directories(intcoin_qt PRIVATE ${QRENCODE_INCLUDE_DIR})
+    target_link_libraries(intcoin_qt PRIVATE ${QRENCODE_LIBRARY})
+else()
+    message(STATUS "libqrencode not found - QR code support disabled")
+endif()
 
 # Application executable (optional)
 if(BUILD_GUI)
