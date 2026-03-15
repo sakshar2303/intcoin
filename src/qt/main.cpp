@@ -9,12 +9,18 @@
 #include <qt/transactiontablemodel.h>
 
 #include <QApplication>
+#include <QIcon>
 #include <QMessageBox>
 #include <QSettings>
 #include <QTranslator>
 
 #include <exception>
 #include <iostream>
+
+// Initialize Qt resources (compiled from intcoin.qrc)
+void InitResources() {
+    Q_INIT_RESOURCE(intcoin);
+}
 
 /**
  * INTcoin Qt GUI application entry point.
@@ -27,11 +33,17 @@ int main(int argc, char* argv[])
 
     QApplication app(argc, argv);
 
+    // Initialize Qt resources
+    InitResources();
+
     // Set application metadata
     app.setApplicationName(gui::APP_NAME);
     app.setApplicationVersion(gui::APP_VERSION);
     app.setOrganizationName(gui::ORG_NAME);
     app.setOrganizationDomain(gui::ORG_DOMAIN);
+
+    // Set application icon
+    app.setWindowIcon(QIcon(":/icons/icons/intcoin.png"));
 
     // Set application style
     app.setStyle("Fusion");

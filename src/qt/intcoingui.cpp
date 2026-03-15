@@ -19,6 +19,7 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
+#include <QIcon>
 #include <QCloseEvent>
 #include <QLabel>
 #include <QMenu>
@@ -53,6 +54,7 @@ void INTcoinGUI::SetupUI()
 
     // Window properties
     setWindowTitle(QString("%1").arg(APP_NAME));
+    setWindowIcon(QIcon(":/icons/icons/intcoin.png"));
     setMinimumSize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
     resize(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT);
 
@@ -176,27 +178,27 @@ void INTcoinGUI::CreateToolBar()
     // Navigation action group
     QActionGroup* navGroup = new QActionGroup(this);
 
-    overviewAction_ = toolbar->addAction(tr("Overview"));
+    overviewAction_ = toolbar->addAction(QIcon(":/icons/icons/sidebar/overview.svg"), tr("Overview"));
     overviewAction_->setCheckable(true);
     overviewAction_->setActionGroup(navGroup);
     connect(overviewAction_, &QAction::triggered, this, &INTcoinGUI::GotoOverviewPage);
 
-    sendAction_ = toolbar->addAction(tr("Send"));
+    sendAction_ = toolbar->addAction(QIcon(":/icons/icons/sidebar/send.svg"), tr("Send"));
     sendAction_->setCheckable(true);
     sendAction_->setActionGroup(navGroup);
     connect(sendAction_, &QAction::triggered, this, &INTcoinGUI::GotoSendCoinsPage);
 
-    receiveAction_ = toolbar->addAction(tr("Receive"));
+    receiveAction_ = toolbar->addAction(QIcon(":/icons/icons/sidebar/receive.svg"), tr("Receive"));
     receiveAction_->setCheckable(true);
     receiveAction_->setActionGroup(navGroup);
     connect(receiveAction_, &QAction::triggered, this, &INTcoinGUI::GotoReceivePage);
 
-    miningPageAction_ = toolbar->addAction(tr("Mining"));
+    miningPageAction_ = toolbar->addAction(QIcon(":/icons/icons/mining/start.svg"), tr("Mining"));
     miningPageAction_->setCheckable(true);
     miningPageAction_->setActionGroup(navGroup);
     connect(miningPageAction_, &QAction::triggered, this, &INTcoinGUI::GotoMiningPage);
 
-    transactionsAction_ = toolbar->addAction(tr("Transactions"));
+    transactionsAction_ = toolbar->addAction(QIcon(":/icons/icons/sidebar/transactions.svg"), tr("Transactions"));
     transactionsAction_->setCheckable(true);
     transactionsAction_->setActionGroup(navGroup);
     connect(transactionsAction_, &QAction::triggered, this, &INTcoinGUI::GotoTransactionsPage);
@@ -239,6 +241,7 @@ void INTcoinGUI::CreateTrayIcon()
     }
 
     trayIcon_ = new QSystemTrayIcon(this);
+    trayIcon_->setIcon(QIcon(":/icons/icons/intcoin.png"));
     trayIcon_->setToolTip(APP_NAME);
 
     // Create tray menu

@@ -61,6 +61,11 @@ set(MAIN_SOURCES
     intcoingui.cpp
 )
 
+# Qt resources (icons, themes, branding)
+set(QT_RESOURCES
+    res/intcoin.qrc
+)
+
 # Create the GUI library
 add_library(intcoin_qt STATIC
     ${GUI_UTIL_SOURCES}
@@ -68,6 +73,7 @@ add_library(intcoin_qt STATIC
     ${PAGE_SOURCES}
     ${DIALOG_SOURCES}
     ${MAIN_SOURCES}
+    ${QT_RESOURCES}
 )
 
 target_include_directories(intcoin_qt PUBLIC

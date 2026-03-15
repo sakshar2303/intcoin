@@ -8,6 +8,7 @@
 
 #include <QDialogButtonBox>
 #include <QLabel>
+#include <QPixmap>
 #include <QPushButton>
 #include <QVBoxLayout>
 
@@ -33,19 +34,25 @@ void AboutDialog::SetupUI()
     layout->setSpacing(style->Spacing() * 2);
     layout->setAlignment(Qt::AlignCenter);
 
-    // Logo placeholder
+    // Logo - load from Qt resources
     logoLabel_ = new QLabel(this);
     logoLabel_->setFixedSize(96, 96);
     logoLabel_->setAlignment(Qt::AlignCenter);
-    logoLabel_->setStyleSheet(QString(
-        "background: qlineargradient(x1:0, y1:0, x2:1, y2:1, "
-        "stop:0 %1, stop:1 %2); "
-        "border-radius: 16px; "
-        "font-size: 36pt; "
-        "font-weight: bold; "
-        "color: white;"
-    ).arg(colors::CYAN).arg(colors::PURPLE));
-    logoLabel_->setText("INT");
+    QPixmap logo(":/icons/icons/intcoin.png");
+    if (!logo.isNull()) {
+        logoLabel_->setPixmap(logo.scaled(96, 96, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    } else {
+        // Fallback to styled text if image not found
+        logoLabel_->setStyleSheet(QString(
+            "background: qlineargradient(x1:0, y1:0, x2:1, y2:1, "
+            "stop:0 %1, stop:1 %2); "
+            "border-radius: 16px; "
+            "font-size: 36pt; "
+            "font-weight: bold; "
+            "color: white;"
+        ).arg(colors::CYAN).arg(colors::PURPLE));
+        logoLabel_->setText("INT");
+    }
     layout->addWidget(logoLabel_, 0, Qt::AlignCenter);
 
     // Title

@@ -16,6 +16,7 @@
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QLabel>
 #include <QProgressBar>
 #include <QPushButton>
@@ -114,9 +115,10 @@ void MiningPage::SetupUI()
     // === Control Section ===
     QHBoxLayout* controlLayout = new QHBoxLayout();
 
-    startStopBtn_ = new QPushButton(tr("Start Mining"), this);
+    startStopBtn_ = new QPushButton(QIcon(":/icons/icons/mining/start.svg"), tr("Start Mining"), this);
     startStopBtn_->setMinimumHeight(50);
     startStopBtn_->setMinimumWidth(200);
+    startStopBtn_->setIconSize(QSize(24, 24));
     QFont btnFont = startStopBtn_->font();
     btnFont.setPointSize(fonts::SIZE_LARGE);
     btnFont.setBold(true);
@@ -342,6 +344,7 @@ void MiningPage::UpdateUI()
 {
     // Update start/stop button
     if (isMining_) {
+        startStopBtn_->setIcon(QIcon(":/icons/icons/mining/stop.svg"));
         startStopBtn_->setText(tr("Stop Mining"));
         startStopBtn_->setStyleSheet(QString(
             "QPushButton { background-color: %1; color: white; border-radius: 8px; }"
@@ -356,6 +359,7 @@ void MiningPage::UpdateUI()
         generateAddressBtn_->setEnabled(false);
         threadSpinBox_->setEnabled(false);
     } else {
+        startStopBtn_->setIcon(QIcon(":/icons/icons/mining/start.svg"));
         startStopBtn_->setText(tr("Start Mining"));
         startStopBtn_->setStyleSheet(QString(
             "QPushButton { background-color: %1; color: white; border-radius: 8px; }"

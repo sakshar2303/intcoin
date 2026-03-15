@@ -237,13 +237,14 @@ HttpRequest ParseHttpRequest(const char* data, size_t len) {
     return req;
 }
 
-// HTML template components
+// HTML template components with INTcoin branding
 const char* HTML_HEADER = R"(<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>%TITLE% - INTcoin Explorer</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%2300d4ff'/%3E%3Cstop offset='100%25' stop-color='%237c3aed'/%3E%3C/linearGradient%3E%3C/defs%3E%3Ccircle cx='32' cy='32' r='30' fill='url(%23g)'/%3E%3Ctext x='32' y='42' text-anchor='middle' fill='white' font-family='Arial,sans-serif' font-size='24' font-weight='bold'%3EINT%3C/text%3E%3C/svg%3E">
     <style>
         :root {
             --bg-primary: #0f0f23;
@@ -254,15 +255,21 @@ const char* HTML_HEADER = R"(<!DOCTYPE html>
             --accent-cyan: #00d4ff;
             --accent-blue: #0084ff;
             --accent-purple: #7c3aed;
+            --accent-purple-dark: #4c1d95;
             --border-color: #27272a;
+            --success: #10b981;
+            --warning: #f59e0b;
+            --error: #ef4444;
         }
         * { box-sizing: border-box; margin: 0; padding: 0; }
         body {
-            font-family: 'SF Mono', 'Fira Code', monospace;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'SF Mono', monospace;
             background: var(--bg-primary);
             color: var(--text-primary);
             line-height: 1.6;
         }
+        a { color: var(--accent-cyan); text-decoration: none; }
+        a:hover { text-decoration: underline; }
         .container { max-width: 1400px; margin: 0 auto; padding: 20px; }
         header {
             background: linear-gradient(135deg, var(--bg-secondary) 0%, var(--bg-card) 100%);
@@ -274,26 +281,56 @@ const char* HTML_HEADER = R"(<!DOCTYPE html>
             max-width: 1400px; margin: 0 auto; padding: 0 20px;
         }
         .logo {
-            font-size: 1.5em; font-weight: bold;
+            display: flex; align-items: center; gap: 12px;
+            font-size: 1.5em; font-weight: bold; text-decoration: none;
+        }
+        .logo-icon {
+            width: 40px; height: 40px;
+            background: linear-gradient(135deg, var(--accent-cyan), var(--accent-purple));
+            border-radius: 10px;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 16px; font-weight: bold; color: white;
+        }
+        .logo-text {
             background: linear-gradient(135deg, var(--accent-cyan), var(--accent-purple));
             -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+            background-clip: text;
         }
+        nav { display: flex; gap: 20px; }
+        nav a { color: var(--text-secondary); font-size: 0.9em; }
+        nav a:hover { color: var(--accent-cyan); }
         .card {
             background: var(--bg-card); border-radius: 12px;
             border: 1px solid var(--border-color); padding: 20px; margin: 15px 0;
-            text-align: center;
         }
-        .stat-value { font-size: 2em; color: var(--accent-cyan); }
+        .card-centered { text-align: center; }
+        .stat-value { font-size: 2em; color: var(--accent-cyan); font-weight: bold; }
+        .stat-label { color: var(--text-secondary); font-size: 0.9em; margin-top: 5px; }
+        .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 15px; }
+        .mono { font-family: 'SF Mono', 'Fira Code', monospace; }
+        .hash { word-break: break-all; font-size: 0.85em; }
+        .badge { padding: 4px 8px; border-radius: 4px; font-size: 0.8em; }
+        .badge-success { background: var(--success); color: white; }
+        .badge-warning { background: var(--warning); color: black; }
         footer {
             text-align: center; padding: 30px; color: var(--text-secondary);
             border-top: 1px solid var(--border-color); margin-top: 40px;
         }
+        footer a { color: var(--accent-cyan); }
     </style>
 </head>
 <body>
     <header>
         <div class="header-content">
-            <a href="/" class="logo">INTcoin Explorer</a>
+            <a href="/" class="logo">
+                <div class="logo-icon">INT</div>
+                <span class="logo-text">INTcoin Explorer</span>
+            </a>
+            <nav>
+                <a href="/">Blocks</a>
+                <a href="/api/v1/stats">API</a>
+                <a href="https://international-coin.org">Website</a>
+            </nav>
         </div>
     </header>
     <main class="container">
@@ -619,10 +656,66 @@ std::string Explorer::RenderHomePage() const {
     header = ReplaceAll(header, "%TITLE%", "Home");
     html << header;
 
+    // Get current stats
+    auto stats = GetNetworkStats();
+
+    // Hero section
+    html << R"(<div class="card card-centered" style="background: linear-gradient(135deg, var(--bg-secondary) 0%, var(--accent-purple-dark) 100%); margin-bottom: 30px;">)";
+    html << R"(<h1 style="font-size: 2.5em; margin-bottom: 10px;">)";
+    html << R"(<span style="background: linear-gradient(135deg, var(--accent-cyan), var(--accent-purple)); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">INTcoin</span> Explorer</h1>)";
+    html << R"(<p style="color: var(--text-secondary); font-size: 1.1em;">Post-Quantum Blockchain Explorer</p>)";
+    html << R"(</div>)";
+
+    // Stats grid
+    html << R"(<div class="grid">)";
+
+    // Block height
+    html << R"(<div class="card card-centered">)";
+    html << R"(<div class="stat-value">)" << stats.block_height << R"(</div>)";
+    html << R"(<div class="stat-label">Block Height</div>)";
+    html << R"(</div>)";
+
+    // Difficulty
+    html << R"(<div class="card card-centered">)";
+    html << R"(<div class="stat-value" style="font-size: 1.5em;">)" << std::fixed << std::setprecision(4) << stats.difficulty << R"(</div>)";
+    html << R"(<div class="stat-label">Network Difficulty</div>)";
+    html << R"(</div>)";
+
+    // Mempool
+    html << R"(<div class="card card-centered">)";
+    html << R"(<div class="stat-value">)" << stats.mempool_size << R"(</div>)";
+    html << R"(<div class="stat-label">Mempool Transactions</div>)";
+    html << R"(</div>)";
+
+    // Mempool size
+    html << R"(<div class="card card-centered">)";
+    double mempoolKB = static_cast<double>(stats.mempool_bytes) / 1024.0;
+    html << R"(<div class="stat-value" style="font-size: 1.5em;">)" << std::fixed << std::setprecision(2) << mempoolKB << R"( KB</div>)";
+    html << R"(<div class="stat-label">Mempool Size</div>)";
+    html << R"(</div>)";
+
+    html << R"(</div>)"; // End grid
+
+    // Latest block info
+    if (stats.block_height >= 0) {
+        html << R"(<div class="card">)";
+        html << R"(<h2 style="margin-bottom: 15px; color: var(--accent-cyan);">Latest Block</h2>)";
+        html << R"(<p><strong>Hash:</strong> <span class="mono hash">)" << stats.best_block_hash.ToString() << R"(</span></p>)";
+        html << R"(<p style="margin-top: 10px;"><strong>Height:</strong> )" << stats.block_height << R"(</p>)";
+        html << R"(</div>)";
+    }
+
+    // API info
     html << R"(<div class="card">)";
-    html << R"(<div class="stat-value">INTcoin Explorer</div>)";
-    html << R"(<p style="margin-top: 20px; color: var(--text-secondary);">)";
-    html << "Block explorer is initializing...</p>";
+    html << R"(<h2 style="margin-bottom: 15px; color: var(--accent-cyan);">REST API</h2>)";
+    html << R"(<p style="color: var(--text-secondary);">Access blockchain data programmatically:</p>)";
+    html << R"(<ul style="margin-top: 15px; margin-left: 20px; color: var(--text-secondary);">)";
+    html << R"(<li><code class="mono">/api/v1/status</code> - Explorer status</li>)";
+    html << R"(<li><code class="mono">/api/v1/stats</code> - Network statistics</li>)";
+    html << R"(<li><code class="mono">/api/v1/block/{hash|height}</code> - Block details</li>)";
+    html << R"(<li><code class="mono">/api/v1/tx/{txid}</code> - Transaction details</li>)";
+    html << R"(<li><code class="mono">/api/v1/address/{address}</code> - Address balance</li>)";
+    html << R"(</ul>)";
     html << R"(</div>)";
 
     html << HTML_FOOTER;
