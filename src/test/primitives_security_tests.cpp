@@ -114,6 +114,41 @@ BOOST_AUTO_TEST_CASE(address_decode_rejects_invalid_chars)
     BOOST_CHECK(!DecodeHash160("int1qb000000000000000000000000000000", hash, isPubkeyHash));
 }
 
+BOOST_AUTO_TEST_CASE(address_checksum_detects_errors)
+{
+    // Create a valid address
+    uint160 original;
+    for (int i = 0; i < 20; ++i) {
+        original.begin()[i] = static_cast<uint8_t>(i * 7);
+    }
+
+    std::string encoded = EncodeHash160(original, "int1q");
+
+    // Verify original decodes correctly
+    uint160 decoded;
+    bool isPubkeyHash = false;
+    BOOST_CHECK(DecodeHash160(encoded, decoded, isPubkeyHash));
+    BOOST_CHECK(decoded == original);
+
+    // Modify one character - should fail checksum
+    if (encoded.length() > 10) {
+        std::string corrupted = encoded;
+        // Change a character in the data portion (not HRP)
+        size_t pos = 6;  // After "int1q"
+        char orig = corrupted[pos];
+        corrupted[pos] = (orig == 'q') ? 'p' : 'q';
+        BOOST_CHECK(!DecodeHash160(corrupted, decoded, isPubkeyHash));
+    }
+
+    // Modify last character (in checksum) - should fail
+    {
+        std::string corrupted = encoded;
+        char last = corrupted.back();
+        corrupted.back() = (last == 'q') ? 'p' : 'q';
+        BOOST_CHECK(!DecodeHash160(corrupted, decoded, isPubkeyHash));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(address_roundtrip_testnet)
 {
     uint160 original;

@@ -111,6 +111,60 @@ struct AddrRateLimiter {
 };
 
 /**
+ * Per-peer header rate limiter using token bucket algorithm.
+ *
+ * SECURITY: Prevents CPU exhaustion from header spam attacks.
+ * Even valid headers trigger eviction processing (O(n)) when the chain
+ * exceeds MAX_HEADER_CHAIN_SIZE, so we limit headers per peer per second.
+ *
+ * Legitimate sync: ~2000 headers/message, several messages during IBD
+ * Attack scenario: Continuous valid headers causing eviction overhead
+ *
+ * Allow ~10000 headers/second burst (5 getheaders responses), then
+ * refill at 2000 headers/second (one getheaders response per second).
+ */
+struct HeaderRateLimiter {
+    static constexpr double MAX_HEADERS_PER_SECOND = 2000.0;
+    static constexpr double BUCKET_SIZE = 10000.0;  // Allow burst during IBD
+
+    std::chrono::steady_clock::time_point lastUpdate{std::chrono::steady_clock::now()};
+    double tokens{BUCKET_SIZE};
+
+    /**
+     * Try to consume tokens for receiving headers.
+     * @param count Number of headers received
+     * @return true if allowed, false if rate limited
+     */
+    bool TryConsume(size_t count) {
+        auto now = std::chrono::steady_clock::now();
+        double elapsed = std::chrono::duration<double>(now - lastUpdate).count();
+        lastUpdate = now;
+
+        // Refill tokens based on elapsed time
+        tokens = std::min(BUCKET_SIZE, tokens + elapsed * MAX_HEADERS_PER_SECOND);
+
+        double needed = static_cast<double>(count);
+        if (tokens >= needed) {
+            tokens -= needed;
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Check if peer has exceeded rate limit without consuming tokens.
+     */
+    bool WouldExceed(size_t count) const {
+        return static_cast<double>(count) > tokens;
+    }
+
+    void Reset() {
+        lastUpdate = std::chrono::steady_clock::now();
+        tokens = BUCKET_SIZE;
+    }
+};
+
+/**
  * Constants for peer state tracking limits.
  */
 constexpr size_t MAX_KNOWN_TXS_PER_PEER = 10000;
@@ -240,6 +294,9 @@ struct PeerState {
 
     // GETADDR rate limiting using token bucket (prevent address scraping attacks)
     AddrRateLimiter addrRateLimiter;
+
+    // SECURITY: Per-peer header rate limiting (prevent header spam DoS)
+    HeaderRateLimiter headerRateLimiter;
 
     // SECURITY: Inbound ADDR rate limiting (prevent address spam)
     // Track addresses received per minute to limit memory growth

@@ -694,33 +694,11 @@ std::string Explorer::HandleBlockRequest(const std::string& blockId) const {
     // Check if blockId is a height (all digits) or hash (64 hex chars)
     bool isHeight = std::all_of(blockId.begin(), blockId.end(), ::isdigit);
     bool isHash = false;
-
-    if (!isHeight) {
-        if (blockId.length() == 64) {
-            // Validate hex
-            isHash = std::all_of(blockId.begin(), blockId.end(),
-                [](char c) { return std::isxdigit(static_cast<unsigned char>(c)); });
-            if (!isHash) {
-                return R"({"error": "Invalid block hash format", "code": 400})";
-            }
-        } else {
-            return R"({"error": "Invalid block identifier", "code": 400})";
-        }
-    }
-
-    // Now check chainstate
-    if (!m_chainstate) {
-        return R"({"error": "Chainstate not available", "code": 503})";
-    }
-
-    // SECURITY: Hold chainstate lock during entire block lookup to prevent TOCTOU race
-    std::lock_guard<std::mutex> lock(m_chainstate_lock);
-
-    const storage::CBlockIndex* pindex = nullptr;
-    int32_t activeHeight = m_chainstate->ActiveHeight();
+    int32_t parsedHeight = 0;  // Pre-parsed height for use after chainstate check
 
     if (isHeight) {
-        // SECURITY: Parse height with overflow protection
+        // SECURITY: Parse height with overflow protection BEFORE chainstate check
+        // This ensures overflow errors return 400, not 503
         int64_t heightLong = 0;
         try {
             heightLong = std::stoll(blockId);
@@ -734,12 +712,36 @@ std::string Explorer::HandleBlockRequest(const std::string& blockId) const {
         if (heightLong < 0 || heightLong > static_cast<int64_t>(INT32_MAX)) {
             return R"({"error": "Block height out of range", "code": 400})";
         }
+        parsedHeight = static_cast<int32_t>(heightLong);
+    } else {
+        if (blockId.length() == 64) {
+            // Validate hex
+            isHash = std::all_of(blockId.begin(), blockId.end(),
+                [](char c) { return std::isxdigit(static_cast<unsigned char>(c)); });
+            if (!isHash) {
+                return R"({"error": "Invalid block hash format", "code": 400})";
+            }
+        } else {
+            return R"({"error": "Invalid block identifier", "code": 400})";
+        }
+    }
 
-        int32_t height = static_cast<int32_t>(heightLong);
-        if (height > activeHeight) {
+    // Now check chainstate (after format validation)
+    if (!m_chainstate) {
+        return R"({"error": "Chainstate not available", "code": 503})";
+    }
+
+    // SECURITY: Hold chainstate lock during entire block lookup to prevent TOCTOU race
+    std::lock_guard<std::mutex> lock(m_chainstate_lock);
+
+    const storage::CBlockIndex* pindex = nullptr;
+    int32_t activeHeight = m_chainstate->ActiveHeight();
+
+    if (isHeight) {
+        if (parsedHeight > activeHeight) {
             return R"({"error": "Block height out of range", "code": 404})";
         }
-        pindex = m_chainstate->ActiveChain()[height];
+        pindex = m_chainstate->ActiveChain()[parsedHeight];
     } else {
         // Parse hash
         uint256 hash;

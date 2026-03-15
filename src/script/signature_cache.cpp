@@ -123,13 +123,18 @@ SignatureCacheEntry SignatureCache::ComputeEntry(
 
 static std::unique_ptr<SignatureCache> g_signatureCache;
 static std::mutex g_signatureCacheMutex;
+static std::once_flag g_signatureCacheInitFlag;
 
 SignatureCache& GetSignatureCache()
 {
-    std::lock_guard lock(g_signatureCacheMutex);
-    if (!g_signatureCache) {
-        g_signatureCache = std::make_unique<SignatureCache>();
-    }
+    // Fast path: use call_once for lazy initialization without locking
+    // on every call. This improves performance under high contention.
+    std::call_once(g_signatureCacheInitFlag, []() {
+        std::lock_guard lock(g_signatureCacheMutex);
+        if (!g_signatureCache) {
+            g_signatureCache = std::make_unique<SignatureCache>();
+        }
+    });
     return *g_signatureCache;
 }
 

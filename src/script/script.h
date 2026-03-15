@@ -168,6 +168,10 @@ static constexpr int MAX_PUBKEYS_PER_MULTISIG = 20;
 // Maximum number of opcodes per script
 static constexpr int MAX_OPS_PER_SCRIPT = 201;
 
+// Maximum depth of IF/ELSE/ENDIF nesting
+// Prevents memory exhaustion from deeply nested conditionals
+static constexpr size_t MAX_CONDITIONAL_DEPTH = 100;
+
 /**
  * Serialized script, used inside transaction inputs and outputs.
  */

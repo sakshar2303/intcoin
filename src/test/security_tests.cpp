@@ -464,6 +464,8 @@ BOOST_AUTO_TEST_CASE(context_concurrent_set_get)
     futures.push_back(std::async(std::launch::async, [&]() {
         for (int i = 0; i < ITERATIONS; ++i) {
             rpc::SetWalletContext(i % 2 == 0 ? &ctx1 : &ctx2);
+            // Yield to give reader threads a chance to execute
+            std::this_thread::yield();
         }
         running = false;
     }));

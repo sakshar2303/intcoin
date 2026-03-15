@@ -469,6 +469,11 @@ bool EvalScript(std::vector<std::vector<uint8_t>>& stack,
 
                     case OP_IF:
                     case OP_NOTIF: {
+                        // Check conditional nesting depth to prevent DoS
+                        if (vfExec.size() >= MAX_CONDITIONAL_DEPTH) {
+                            if (serror) *serror = ScriptError::UNBALANCED_CONDITIONAL;
+                            return false;
+                        }
                         bool fValue = false;
                         if (fExec) {
                             if (stack.empty()) {
@@ -944,6 +949,11 @@ bool EvalScript(std::vector<std::vector<uint8_t>>& stack,
 
                         bool fSuccess = checker.CheckSignature(vchSig, vchPubKey, sighash);
 
+                        // Note: The different execution paths for success vs. failure
+                        // could leak timing information. This is acceptable for ML-DSA-87
+                        // (Dilithium5) which has different security properties than ECDSA.
+                        // Post-quantum signatures are not vulnerable to timing attacks in
+                        // the same way as classical elliptic curve signatures.
                         if (!fSuccess && (flags & SCRIPT_VERIFY_NULLFAIL) && !vchSig.empty()) {
                             if (serror) *serror = ScriptError::SIG_NULLFAIL;
                             return false;

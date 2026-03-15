@@ -12,6 +12,7 @@
 #include <net/peer.h>
 #include <net/protocol.h>
 #include <net/transport.h>
+#include <node/netprocessing.h>
 #include <util/serialize.h>
 
 #include <chrono>
@@ -550,6 +551,79 @@ BOOST_AUTO_TEST_CASE(security_constants)
     BOOST_CHECK_EQUAL(net::MAX_MESSAGES_PER_SOCKET_WRITE, 100);
     BOOST_CHECK_EQUAL(net::MAX_ACCEPT_CONNECTIONS_PER_SECOND, 10);
     BOOST_CHECK_EQUAL(net::HANDSHAKE_TIMEOUT_SECONDS, 60);
+}
+
+// ----------------------------------------------------------------------------
+// Issue: Per-peer header rate limiting (prevent header spam DoS)
+// ----------------------------------------------------------------------------
+
+BOOST_AUTO_TEST_CASE(header_rate_limiter_allows_burst)
+{
+    // HeaderRateLimiter should allow initial burst during IBD
+    node::HeaderRateLimiter limiter;
+
+    // Should allow burst of up to BUCKET_SIZE (10000) headers
+    BOOST_CHECK(limiter.TryConsume(5000));  // First batch
+    BOOST_CHECK(limiter.TryConsume(4000));  // Second batch
+    BOOST_CHECK(limiter.TryConsume(1000));  // Third batch (at limit)
+
+    // Next batch should fail (bucket empty)
+    BOOST_CHECK(!limiter.TryConsume(2000));
+}
+
+BOOST_AUTO_TEST_CASE(header_rate_limiter_refills)
+{
+    node::HeaderRateLimiter limiter;
+
+    // Consume all tokens
+    BOOST_CHECK(limiter.TryConsume(10000));
+    BOOST_CHECK(!limiter.TryConsume(1000));
+
+    // Wait for refill (1 second = 2000 headers at MAX_HEADERS_PER_SECOND)
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+
+    // Should now be able to consume some
+    BOOST_CHECK(limiter.TryConsume(1500));  // Within refilled amount
+}
+
+BOOST_AUTO_TEST_CASE(header_rate_limiter_would_exceed)
+{
+    node::HeaderRateLimiter limiter;
+
+    // Initially should not exceed for reasonable amounts
+    BOOST_CHECK(!limiter.WouldExceed(5000));
+    BOOST_CHECK(!limiter.WouldExceed(10000));
+
+    // Would exceed for more than bucket size
+    BOOST_CHECK(limiter.WouldExceed(10001));
+
+    // After consuming, should change
+    limiter.TryConsume(8000);
+    BOOST_CHECK(limiter.WouldExceed(3000));  // Only ~2000 left
+    BOOST_CHECK(!limiter.WouldExceed(1000));
+}
+
+BOOST_AUTO_TEST_CASE(header_rate_limiter_reset)
+{
+    node::HeaderRateLimiter limiter;
+
+    // Consume all tokens
+    BOOST_CHECK(limiter.TryConsume(10000));
+    BOOST_CHECK(!limiter.TryConsume(1000));
+
+    // Reset should restore full bucket
+    limiter.Reset();
+    BOOST_CHECK(limiter.TryConsume(10000));
+}
+
+BOOST_AUTO_TEST_CASE(header_rate_limiter_constants)
+{
+    // Verify rate limiter constants are reasonable for legitimate use
+    // Allow ~2000 headers/second (one getheaders response per second)
+    BOOST_CHECK_EQUAL(node::HeaderRateLimiter::MAX_HEADERS_PER_SECOND, 2000.0);
+
+    // Burst of 10000 (5 getheaders responses for IBD)
+    BOOST_CHECK_EQUAL(node::HeaderRateLimiter::BUCKET_SIZE, 10000.0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

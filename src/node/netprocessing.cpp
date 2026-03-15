@@ -946,6 +946,21 @@ bool NetProcessing::ProcessHeadersMessage(uint64_t peerId, const std::vector<uin
             return false;
         }
 
+        // SECURITY: Per-peer header rate limiting to prevent CPU exhaustion.
+        // Even valid headers can cause DoS via eviction processing overhead.
+        {
+            std::lock_guard<std::mutex> lock(m_peersMutex);
+            auto it = m_peers.find(peerId);
+            if (it != m_peers.end()) {
+                if (!it->second.headerRateLimiter.TryConsume(static_cast<size_t>(count))) {
+                    // Rate limit exceeded - misbehave but don't disconnect immediately
+                    // to allow recovery for legitimate peers during network issues
+                    Misbehaving(peerId, PENALTY_RATE_LIMIT);
+                    return false;
+                }
+            }
+        }
+
         std::vector<CBlockHeader> headers;
         headers.reserve(count);
 

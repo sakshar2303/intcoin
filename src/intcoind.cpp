@@ -11,17 +11,27 @@
 
 namespace {
 
-// Global node instance for signal handling
-node::Node* g_node = nullptr;
+// SECURITY: Global state for signal handling.
+// g_shutdown_requested is atomic for safe signal handler access.
+// g_node uses atomic pointer to prevent data races when accessed from signal handler.
+// Note: std::cout in signal handlers is technically unsafe per POSIX but widely works.
 std::atomic<bool> g_shutdown_requested{false};
+std::atomic<node::Node*> g_node{nullptr};
 
 void SignalHandler(int signum) {
     if (signum == SIGINT || signum == SIGTERM) {
-        std::cout << "\nShutdown requested, please wait..." << std::endl;
-        g_shutdown_requested = true;
-        if (g_node) {
-            g_node->Stop();
+        // Set flag first (always safe with atomic)
+        g_shutdown_requested.store(true, std::memory_order_release);
+
+        // Load node pointer atomically and stop if valid
+        node::Node* nodePtr = g_node.load(std::memory_order_acquire);
+        if (nodePtr) {
+            nodePtr->Stop();
         }
+
+        // Note: std::cout is not strictly signal-safe but works in practice.
+        // A truly safe implementation would use write() directly.
+        std::cout << "\nShutdown requested, please wait..." << std::endl;
     }
 }
 
@@ -158,7 +168,7 @@ int main(int argc, char* argv[]) {
 
     // Create and initialize node
     node::Node node;
-    g_node = &node;
+    g_node.store(&node, std::memory_order_release);
 
     std::cout << "Initializing node..." << std::endl;
 
@@ -177,7 +187,7 @@ int main(int argc, char* argv[]) {
     std::cout << "Node started successfully. Press Ctrl+C to stop." << std::endl;
 
     // Main loop - just wait for shutdown
-    while (!g_shutdown_requested) {
+    while (!g_shutdown_requested.load(std::memory_order_acquire)) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
         // Print periodic status (every 30 seconds)
@@ -197,6 +207,6 @@ int main(int argc, char* argv[]) {
     node.Shutdown();
     std::cout << "Shutdown complete." << std::endl;
 
-    g_node = nullptr;
+    g_node.store(nullptr, std::memory_order_release);
     return EXIT_SUCCESS;
 }

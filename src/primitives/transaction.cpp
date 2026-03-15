@@ -63,6 +63,12 @@ CTransaction::CTransaction(const CTransaction& other)
     std::call_once(m_hash_flag, [](){});
 }
 
+// Note: The const_cast here is safe because:
+// 1. Move constructors are only called with non-const rvalue references
+// 2. The source object (other) is non-const, it just has const members
+// 3. After the move, 'other' is in a valid but unspecified state
+// The const members are a design choice to make CTransaction immutable after
+// construction, but the move constructor is part of construction itself.
 CTransaction::CTransaction(CTransaction&& other) noexcept
     : vin(std::move(const_cast<std::vector<CTxIn>&>(other.vin))),
       vout(std::move(const_cast<std::vector<CTxOut>&>(other.vout))),

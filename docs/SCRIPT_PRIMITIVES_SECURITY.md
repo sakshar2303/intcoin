@@ -159,17 +159,66 @@ while (toEvict > 0 && !m_cache.empty()) {
 }
 ```
 
-### 7. Bech32 Address Encoding Missing Checksum (address.h)
+### 7. Bech32 Address Encoding Now Implements BIP173 Checksum (address.h)
 
-**Issue**: The address encoding uses simplified Bech32 without the BIP173 checksum. Typos in addresses cannot be detected.
+**Issue**: The original address encoding used simplified Bech32 without the BIP173 checksum. Typos in addresses could not be detected.
 
 **Risk**: Users could lose funds by sending to mistyped addresses.
 
-**Mitigation**: Added documentation warning. Applications MUST implement additional validation (address confirmation dialogs, copy-paste only, QR codes). Full BIP173 checksum implementation is planned for a future version.
+**Fix**: Implemented full BIP173 Bech32 with BCH error-detecting code:
+
+```cpp
+namespace bech32 {
+    // BCH code polymod for 6-character checksum
+    uint32_t Polymod(const std::vector<uint8_t>& values);
+
+    // Expand HRP for checksum computation
+    std::vector<uint8_t> HrpExpand(const std::string& hrp);
+
+    // Verify checksum (returns true if valid)
+    bool VerifyChecksum(const std::string& hrp, const std::vector<uint8_t>& data);
+
+    // Create 6-character checksum
+    std::vector<uint8_t> CreateChecksum(const std::string& hrp, const std::vector<uint8_t>& data);
+
+    // Convert between 8-bit and 5-bit encoding
+    std::vector<uint8_t> ConvertTo5Bit(const std::vector<uint8_t>& data);
+    bool ConvertFrom5Bit(const std::vector<uint8_t>& data, std::vector<uint8_t>& output);
+}
+```
+
+The checksum:
+- Uses generator polynomial from BIP173 for BCH code
+- Detects up to 4 errors in addresses up to 89 characters
+- Appends 6-character checksum to all encoded addresses
+- Validates checksum on decode and rejects corrupted addresses
+
+**Test coverage**: `primitives_security_tests.cpp` - Tests for checksum error detection with single-character modifications.
+
+### 8. Conditional Nesting Depth Limit (interpreter.cpp)
+
+**Issue**: Deeply nested IF/ELSE/ENDIF could cause stack exhaustion via the vfExec vector.
+
+**Risk**: DoS attack through maliciously crafted scripts with thousands of nested conditionals.
+
+**Fix**: Added MAX_CONDITIONAL_DEPTH limit (100) in script.h and enforced in EvalScript:
+
+```cpp
+// In script.h
+static constexpr size_t MAX_CONDITIONAL_DEPTH = 100;
+
+// In EvalScript (OP_IF/OP_NOTIF handler)
+if (vfExec.size() >= MAX_CONDITIONAL_DEPTH) {
+    if (serror) *serror = ScriptError::UNBALANCED_CONDITIONAL;
+    return false;
+}
+```
+
+**Test coverage**: `script_security_tests.cpp` - Tests for within-limit, at-limit, exceeds-limit, and mixed IF/NOTIF/ELSE scenarios.
 
 ## Medium Priority Issues
 
-### 8-20. Previously Fixed Issues
+### 9-20. Previously Fixed Issues
 
 The following issues were previously addressed or require no code changes:
 
@@ -202,8 +251,11 @@ Tests for primitives layer:
 - `decode_hash160_rejects_extra_bytes` - Extra bytes rejected
 - `decode_hash160_rejects_missing_bytes` - Missing bytes rejected
 - `decode_hash160_rejects_invalid_characters` - Invalid chars rejected
-- `transaction_hash_caching_atomic` - Atomic cache flag works
-- `transaction_copy_preserves_hash_cache` - Copy preserves cache
+- `transaction_hash_deterministic` - Same hash returned on repeated calls
+- `transaction_hash_concurrent` - Thread-safe concurrent access
+- `transaction_copy_preserves_hash` - Copy preserves cached hash
+- `address_checksum_detects_errors` - BIP173 checksum detects corruption
+- `address_roundtrip_testnet` - Testnet address encode/decode
 
 ### script_security_tests.cpp (additions)
 
@@ -224,6 +276,11 @@ Tests for new opcodes:
 - `op_2rot_underflow` - Stack underflow rejected
 - `op_2swap_normal` - Normal 2SWAP operation
 - `op_2swap_underflow` - Stack underflow rejected
+- `conditional_depth_within_limit` - 50 nested IFs work correctly
+- `conditional_depth_at_limit` - Exactly 100 nested IFs work
+- `conditional_depth_exceeds_limit` - 101 nested IFs rejected
+- `conditional_depth_notif_counts` - OP_NOTIF counts toward limit
+- `conditional_depth_mixed_if_else` - ELSE doesn't increase depth
 
 ## Running Tests
 
@@ -244,11 +301,14 @@ ctest -L security
 
 ### Thread Safety
 
-The transaction hash caching fix ensures thread safety using acquire-release memory ordering:
-- `memory_order_acquire` on load ensures visibility of the computed hash
-- `memory_order_release` on store ensures the hash is fully written before the flag
+The transaction hash caching uses `std::call_once` for thread-safe lazy initialization:
+- Guarantees the hash is computed exactly once, even under concurrent access
+- No data races on the hash member variable
+- Eliminates redundant computation that could occur with atomic flags
 
-Note: This provides atomicity but not protection against redundant computation. Multiple threads may compute the hash simultaneously, but the result will be correct.
+The signature cache global initialization also uses `std::call_once`:
+- Fast path avoids locking after initialization
+- Thread-safe first access from any thread
 
 ### Input Validation
 
