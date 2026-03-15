@@ -17,7 +17,8 @@
 namespace rpc {
 
 // Global chain state manager pointer (set during init)
-static storage::ChainStateManager* g_chainman = nullptr;
+// Note: Not static so it can be accessed by rawtransaction.cpp via extern
+storage::ChainStateManager* g_chainman = nullptr;
 
 void SetChainStateManager(storage::ChainStateManager* chainman)
 {

@@ -5,12 +5,28 @@
 #include <node/node.h>
 #include <consensus/validation.h>
 #include <crypto/crypto.h>
+#include <crypto/interface/random.h>
 #include <pow/pow.h>
+#include <rpc/blockchain.h>
+#include <rpc/control.h>
+#include <rpc/httpserver.h>
+#include <rpc/mempool.h>
+#include <rpc/mining.h>
+#include <rpc/net.h>
+#include <rpc/rawtransaction.h>
+#include <rpc/server.h>
 #include <storage/blockstore.h>
 #include <util/serialize.h>
 
 #include <cstdlib>
 #include <algorithm>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
+
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 namespace node {
 
@@ -67,6 +83,11 @@ bool Node::Initialize(const NodeConfig& config) {
     }
 
     if (!InitForkProtection()) {
+        m_state = NodeState::SHUTDOWN;
+        return false;
+    }
+
+    if (m_config.enableRpc && !InitRPC()) {
         m_state = NodeState::SHUTDOWN;
         return false;
     }
@@ -157,6 +178,112 @@ bool Node::InitForkProtection() {
     return true;
 }
 
+bool Node::InitRPC() {
+    // Set up RPC context - connect handlers to node components
+    rpc::SetChainStateManager(m_chainState.get());
+    rpc::SetMempool(m_mempool.get());
+    rpc::SetConnectionManager(m_connman.get());
+
+    // Initialize RPC server options
+    rpc::RPCServerOptions rpcOptions;
+    rpcOptions.bind = m_config.rpcBindAddress;
+    rpcOptions.port = m_config.rpcPort;
+
+    // Generate or use provided credentials
+    if (!m_config.rpcUser.empty() && !m_config.rpcPassword.empty()) {
+        rpcOptions.rpcuser = m_config.rpcUser;
+        rpcOptions.rpcpassword = m_config.rpcPassword;
+        m_rpcCookieUser = m_config.rpcUser;
+        m_rpcCookiePassword = m_config.rpcPassword;
+    } else {
+        // Generate random cookie credentials
+        m_rpcCookieUser = "__cookie__";
+        std::array<uint8_t, 32> randomBytes;
+        crypto::GetStrongRandomBytes(crypto::MutableByteSpan{randomBytes.data(), randomBytes.size()});
+        std::ostringstream hex;
+        for (uint8_t b : randomBytes) {
+            hex << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(b);
+        }
+        m_rpcCookiePassword = hex.str();
+        rpcOptions.rpcuser = m_rpcCookieUser;
+        rpcOptions.rpcpassword = m_rpcCookiePassword;
+    }
+
+    // Write cookie file
+    if (!WriteCookieFile()) {
+        return false;
+    }
+
+    // Initialize RPC server
+    rpc::InitRPCServer(rpcOptions);
+
+    // Register all RPC commands
+    rpc::RegisterBlockchainRPCCommands(rpc::GetRPCServer());
+    rpc::RegisterNetworkRPCCommands(rpc::GetRPCServer());
+    rpc::RegisterControlRPCCommands(rpc::GetRPCServer());
+    rpc::RegisterMempoolRPCCommands(rpc::GetRPCServer());
+    rpc::RegisterRawTransactionRPCCommands(rpc::GetRPCServer());
+    rpc::RegisterMiningRPCCommands(rpc::GetRPCServer());
+
+    // Configure HTTP server
+    rpc::HTTPServerConfig httpConfig;
+    httpConfig.bindAddress = m_config.rpcBindAddress;
+    httpConfig.port = m_config.rpcPort;
+
+    // Start HTTP server with RPC handler
+    auto handler = [](const std::string& method,
+                      const std::string& path,
+                      const std::string& body,
+                      const std::string& authHeader) -> std::string {
+        return rpc::GetRPCServer().ExecuteRequest(body, authHeader);
+    };
+
+    if (!rpc::StartHTTPRPCServer(httpConfig, handler)) {
+        DeleteCookieFile();
+        return false;
+    }
+
+    // Mark warmup complete
+    rpc::GetRPCServer().SetWarmupFinished();
+
+    return true;
+}
+
+void Node::ShutdownRPC() {
+    rpc::StopHTTPRPCServer();
+    DeleteCookieFile();
+
+    // Clear RPC context
+    rpc::SetChainStateManager(nullptr);
+    rpc::SetMempool(nullptr);
+    rpc::SetConnectionManager(nullptr);
+}
+
+bool Node::WriteCookieFile() {
+    m_cookiePath = m_config.datadir / ".cookie";
+
+    std::ofstream cookieFile(m_cookiePath);
+    if (!cookieFile) {
+        return false;
+    }
+
+    cookieFile << m_rpcCookieUser << ":" << m_rpcCookiePassword;
+    cookieFile.close();
+
+    // Set restrictive permissions (owner read/write only)
+#ifndef _WIN32
+    chmod(m_cookiePath.c_str(), 0600);
+#endif
+
+    return true;
+}
+
+void Node::DeleteCookieFile() {
+    if (!m_cookiePath.empty() && std::filesystem::exists(m_cookiePath)) {
+        std::filesystem::remove(m_cookiePath);
+    }
+}
+
 bool Node::Start() {
     if (m_state != NodeState::INITIALIZING) {
         return false;
@@ -196,6 +323,9 @@ void Node::Stop() {
 
 void Node::Shutdown() {
     Stop();
+
+    // Shutdown RPC first (before clearing context pointers)
+    ShutdownRPC();
 
     // Flush chain state
     if (m_chainState) {

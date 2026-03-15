@@ -5,6 +5,7 @@
 # Layer 8: RPC
 
 set(RPC_HEADERS
+    httpserver.h
     request.h
     server.h
     blockchain.h
@@ -17,6 +18,7 @@ set(RPC_HEADERS
 )
 
 set(RPC_SOURCES
+    httpserver.cpp
     request.cpp
     server.cpp
     blockchain.cpp
@@ -48,4 +50,5 @@ target_link_libraries(intcoin_rpc
         intcoin_wallet
         intcoin_mining
         intcoin_pow
+        intcoin_util
 )

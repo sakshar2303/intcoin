@@ -10,6 +10,8 @@
 #include <mempool/mempool.h>
 #include <net/connman.h>
 #include <net/params.h>
+#include <rpc/httpserver.h>
+#include <rpc/server.h>
 #include <storage/chainstate.h>
 #include <sync/syncman.h>
 
@@ -309,6 +311,10 @@ private:
     bool InitNetwork();
     bool InitSync();
     bool InitForkProtection();
+    bool InitRPC();
+    void ShutdownRPC();
+    bool WriteCookieFile();
+    void DeleteCookieFile();
 
     // Message processing
     void ProcessMessages();
@@ -354,6 +360,11 @@ private:
     // Threads
     std::thread m_messageThread;
     std::atomic<bool> m_stopRequested{false};
+
+    // RPC
+    std::string m_rpcCookieUser;
+    std::string m_rpcCookiePassword;
+    std::filesystem::path m_cookiePath;
 
     // Callbacks
     std::vector<BlockConnectedCallback> m_blockConnectedCallbacks;

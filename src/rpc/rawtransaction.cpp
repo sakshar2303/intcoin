@@ -18,13 +18,8 @@
 
 namespace rpc {
 
-// Global chain state manager (shared with other RPC modules)
-storage::ChainStateManager* g_chainman = nullptr;
-
-void SetChainStateManager(storage::ChainStateManager* chainman)
-{
-    g_chainman = chainman;
-}
+// Global chain state manager (defined in blockchain.cpp)
+extern storage::ChainStateManager* g_chainman;
 
 // Global mempool pointer (shared with other RPC modules)
 mempool::Mempool* g_mempool = nullptr;
