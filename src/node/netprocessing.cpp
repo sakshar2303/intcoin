@@ -5,12 +5,14 @@
 #include <node/netprocessing.h>
 #include <consensus/amount.h>
 #include <consensus/validation.h>
+#include <crypto/interface/random.h>
 #include <net/netmessage.h>
+#include <net/selfconn.h>
 #include <script/script.h>
 #include <util/serialize.h>
 
 #include <cstring>
-#include <random>
+#include <set>
 
 namespace {
 // Get current time
@@ -19,10 +21,11 @@ inline int64_t GetTime() {
         std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
-// Generate random nonce
+// SECURITY: Generate cryptographically secure random nonce.
+// Uses the crypto module's CSRNG which is seeded from OS entropy.
+// This prevents nonce prediction attacks on ping/pong validation.
 inline uint64_t GetRandNonce() {
-    static thread_local std::mt19937_64 rng(std::random_device{}());
-    return rng();
+    return crypto::GetRandomUInt64();
 }
 }
 
@@ -220,9 +223,10 @@ void NetProcessing::SendMessages() {
 
                 // Apply rate limiting (max 7 tx/sec per peer)
                 if (!state.txRateLimiter.TryConsume()) {
-                    // Rate limited - defer this tx to next SendMessages() call
-                    std::lock_guard<std::mutex> relayLock(m_relayMutex);
-                    m_txsToRelay.insert(inv.hash);
+                    // Rate limited - defer this tx, collect for batch re-add
+                    // SECURITY: Don't acquire m_relayMutex while holding m_peersMutex
+                    // to avoid deadlock (consistent lock ordering)
+                    txsToRelay.insert(inv.hash);  // Re-use local set
                     continue;
                 }
 
@@ -262,6 +266,13 @@ void NetProcessing::SendMessages() {
                 }
             }
         }
+    }
+
+    // SECURITY: Re-add rate-limited transactions outside of m_peersMutex
+    // to maintain consistent lock ordering and prevent deadlock
+    if (!txsToRelay.empty()) {
+        std::lock_guard<std::mutex> lock(m_relayMutex);
+        m_txsToRelay.insert(txsToRelay.begin(), txsToRelay.end());
     }
 }
 
@@ -320,14 +331,28 @@ bool NetProcessing::ShouldRequestHeaders(uint64_t peerId) const {
 }
 
 bool NetProcessing::Misbehaving(uint64_t peerId, int howmuch) {
-    std::lock_guard<std::mutex> lock(m_peersMutex);
+    bool shouldDisconnect = false;
 
-    auto it = m_peers.find(peerId);
-    if (it == m_peers.end()) return false;
+    {
+        std::lock_guard<std::mutex> lock(m_peersMutex);
 
-    it->second.nMisbehavior += howmuch;
+        auto it = m_peers.find(peerId);
+        if (it == m_peers.end()) return false;
 
-    if (it->second.nMisbehavior >= MISBEHAVIOR_THRESHOLD) {
+        it->second.nMisbehavior += howmuch;
+
+        if (it->second.nMisbehavior >= MISBEHAVIOR_THRESHOLD) {
+            shouldDisconnect = true;
+        }
+    }
+
+    // SECURITY: Auto-disconnect when misbehavior threshold is reached
+    // This is done outside the lock to avoid potential deadlocks
+    if (shouldDisconnect && m_connman) {
+        auto* peer = m_connman->GetPeer(peerId);
+        if (peer) {
+            peer->RequestDisconnect(net::DisconnectReason::MISBEHAVING);
+        }
         return true;
     }
 
@@ -387,6 +412,15 @@ bool NetProcessing::ProcessVersionMessage(uint64_t peerId, const std::vector<uin
                             versionMsg.strSubVer, versionMsg.nStartingHeight,
                             versionMsg.fRelay);
 
+        // Track post-quantum capability in our peer state
+        {
+            std::lock_guard<std::mutex> lock(m_peersMutex);
+            auto it = m_peers.find(peerId);
+            if (it != m_peers.end()) {
+                it->second.fSupportsPostQuantum = (versionMsg.nServices & net::NODE_PQ) != 0;
+            }
+        }
+
         // Mark VERSION as received in handshake state
         peer->MarkVersionReceived();
 
@@ -442,370 +476,549 @@ bool NetProcessing::ProcessVerackMessage(uint64_t peerId) {
 }
 
 bool NetProcessing::ProcessInvMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
-    DataStream ss(payload);
-    std::vector<net::CInv> inv;
-
-    CompactSize cs;
-    ::Unserialize(ss, cs);
-    uint64_t count = cs.n;
-
-    if (count > MAX_INV_ITEMS) {
-        Misbehaving(peerId, 20);
-        return false;
-    }
-
-    inv.resize(count);
-    for (uint64_t i = 0; i < count; i++) {
-        ::Unserialize(ss, inv[i]);
-    }
-
-    std::vector<net::CInv> getData;
-    for (const auto& item : inv) {
-        if (item.type == net::InvType::MSG_TX) {
-            if (!AlreadyHaveTx(item.hash)) {
-                getData.push_back(item);
-            }
-        } else if (item.type == net::InvType::MSG_BLOCK) {
-            if (!AlreadyHaveBlock(item.hash)) {
-                getData.push_back(item);
-            }
-        }
-    }
-
-    if (!getData.empty()) {
-        SendGetData(peerId, getData);
-    }
-
-    return true;
-}
-
-bool NetProcessing::ProcessGetDataMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
-    DataStream ss(payload);
-    std::vector<net::CInv> inv;
-
-    CompactSize cs;
-    ::Unserialize(ss, cs);
-    uint64_t count = cs.n;
-
-    if (count > MAX_INV_ITEMS) {
-        Misbehaving(peerId, 20);
-        return false;
-    }
-
-    inv.resize(count);
-    for (uint64_t i = 0; i < count; i++) {
-        ::Unserialize(ss, inv[i]);
-    }
-
-    for (const auto& item : inv) {
-        if (item.type == net::InvType::MSG_TX) {
-            auto tx = m_mempool->Get(item.hash);
-            if (tx) {
-                SendTx(peerId, *tx);
-            }
-        } else if (item.type == net::InvType::MSG_BLOCK) {
-            auto* pindex = m_chainState->GetBlockIndex(item.hash);
-            if (pindex && pindex->HasData()) {
-                CBlock block;
-                if (m_chainState->GetBlockStore().ReadBlock(pindex->location, block)) {
-                    SendBlock(peerId, block);
-                }
-            }
-        }
-    }
-
-    return true;
-}
-
-bool NetProcessing::ProcessGetBlocksMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
-    DataStream ss(payload);
-
-    int32_t version;
-    ::Unserialize(ss, version);
-
-    std::vector<uint256> locator;
-    CompactSize cs;
-    ::Unserialize(ss, cs);
-    uint64_t count = cs.n;
-    locator.resize(count);
-    for (uint64_t i = 0; i < count; i++) {
-        ::Unserialize(ss, locator[i]);
-    }
-
-    uint256 hashStop;
-    ::Unserialize(ss, hashStop);
-
-    storage::CBlockIndex* pindex = nullptr;
-    for (const uint256& hash : locator) {
-        pindex = m_chainState->GetBlockIndex(hash);
-        if (pindex && m_chainState->ActiveChain().Contains(pindex)) {
-            break;
-        }
-    }
-
-    if (!pindex) {
-        pindex = m_chainState->ActiveChain().Genesis();
-    }
-
-    std::vector<net::CInv> inv;
-    pindex = m_chainState->ActiveChain()[pindex->nHeight + 1];
-
-    while (pindex && inv.size() < 500) {
-        inv.emplace_back(net::InvType::MSG_BLOCK, pindex->GetBlockHash());
-        if (pindex->GetBlockHash() == hashStop) break;
-        pindex = m_chainState->ActiveChain()[pindex->nHeight + 1];
-    }
-
-    if (!inv.empty()) {
-        SendInv(peerId, inv);
-    }
-
-    return true;
-}
-
-bool NetProcessing::ProcessGetHeadersMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
-    DataStream ss(payload);
-
-    int32_t version;
-    ::Unserialize(ss, version);
-
-    std::vector<uint256> locator;
-    CompactSize cs;
-    ::Unserialize(ss, cs);
-    uint64_t count = cs.n;
-    locator.resize(count);
-    for (uint64_t i = 0; i < count; i++) {
-        ::Unserialize(ss, locator[i]);
-    }
-
-    uint256 hashStop;
-    ::Unserialize(ss, hashStop);
-
-    storage::CBlockIndex* pindex = nullptr;
-    for (const uint256& hash : locator) {
-        pindex = m_chainState->GetBlockIndex(hash);
-        if (pindex && m_chainState->ActiveChain().Contains(pindex)) {
-            break;
-        }
-    }
-
-    if (!pindex) {
-        pindex = m_chainState->ActiveChain().Genesis();
-    }
-
-    std::vector<CBlockHeader> headers;
-    pindex = m_chainState->ActiveChain()[pindex->nHeight + 1];
-
-    while (pindex && headers.size() < MAX_HEADERS_RESULTS) {
-        headers.push_back(pindex->GetBlockHeader());
-        if (pindex->GetBlockHash() == hashStop) break;
-        pindex = m_chainState->ActiveChain()[pindex->nHeight + 1];
-    }
-
-    SendHeaders(peerId, headers);
-    return true;
-}
-
-bool NetProcessing::ProcessTxMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
-    DataStream ss(payload);
-    CMutableTransaction mtx;
-    ::Unserialize(ss, mtx);
-
-    CTransactionRef tx = MakeTransactionRef(mtx);
-    uint256 txid = tx->GetHash();
-
-    MarkTxAsReceived(peerId, txid);
-
-    // Already have this transaction
-    if (AlreadyHaveTx(txid)) {
-        return true;
-    }
-
-    // Already in orphan pool
-    if (IsOrphan(txid)) {
-        return true;
-    }
-
-    // Check basic consensus rules
-    TxValidationState state;
-    if (!CheckTransaction(*tx, state)) {
-        Misbehaving(peerId, 10);
-        return false;
-    }
-
-    // Check standardness rules (policy)
-    TxStandardnessResult stdReason;
-    if (!IsStandardTx(*tx, stdReason)) {
-        // Non-standard transactions are rejected but don't penalize peer heavily
-        // (they might have different policy)
-        Misbehaving(peerId, 1);
-        return false;
-    }
-
-    // Try to add to mempool
-    uint32_t height = m_chainState ? m_chainState->ActiveHeight() : 0;
-    if (m_mempool->AddTx(tx, 0, height)) {
-        // Successfully added - relay to other peers
-        RelayTransaction(txid, peerId);
-
-        // Check if any orphans can now be processed
-        ProcessOrphanTx(txid);
-    } else {
-        // Failed to add - might be due to missing inputs (orphan)
-        // Collect missing parent txids
-        std::set<uint256> missingInputs;
-        for (const auto& txin : tx->vin) {
-            // Check if this input's parent is in mempool
-            if (!m_mempool->Exists(txin.prevout.hash)) {
-                missingInputs.insert(txin.prevout.hash);
-            }
-        }
-
-        // If we have missing inputs, treat as orphan
-        if (!missingInputs.empty()) {
-            AddOrphanTx(tx, peerId, missingInputs);
-        }
-    }
-
-    return true;
-}
-
-bool NetProcessing::ProcessBlockMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
-    DataStream ss(payload);
-    auto block = std::make_shared<CBlock>();
-    ::Unserialize(ss, *block);
-
-    uint256 hash = block->GetHash();
-
-    MarkBlockAsReceived(peerId, hash);
-
-    // Already have this block
-    if (AlreadyHaveBlock(hash)) {
-        return true;
-    }
-
-    // Basic validation
-    BlockValidationState state;
-    if (!CheckBlock(*block, state, *m_params)) {
-        Misbehaving(peerId, 100);
-        return false;
-    }
-
-    // Check if parent exists
-    if (!m_chainState->HaveBlock(block->hashPrevBlock)) {
-        // Parent not found - add to orphan pool
-        if (m_blockOrphans.AddOrphan(*block, peerId)) {
-            // Request the missing parent
-            std::vector<net::CInv> inv;
-            inv.emplace_back(net::InvType::MSG_BLOCK, block->hashPrevBlock);
-            SendGetData(peerId, inv);
-        }
-        return true;
-    }
-
-    storage::CBlockIndex* pindex = nullptr;
-    if (m_chainState->AcceptBlock(block, &pindex)) {
-        m_chainState->ActivateBestChain();
-
-        // Update stale tip detector
-        if (pindex) {
-            UpdateStaleTipDetector(pindex->nHeight, pindex->GetBlockTime());
-        }
-
-        if (m_syncManager) {
-            m_syncManager->ProcessBlock(peerId, *block);
-        }
-
-        RelayBlock(hash);
-
-        // Process any orphan blocks waiting for this block
-        ProcessOrphanBlocks(hash);
-    }
-
-    return true;
-}
-
-bool NetProcessing::ProcessHeadersMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
-    DataStream ss(payload);
-
-    CompactSize cs;
-    ::Unserialize(ss, cs);
-    uint64_t count = cs.n;
-
-    if (count > MAX_HEADERS_RESULTS) {
-        Misbehaving(peerId, 20);
-        return false;
-    }
-
-    std::vector<CBlockHeader> headers;
-    headers.reserve(count);
-
-    for (uint64_t i = 0; i < count; i++) {
-        CBlockHeader header;
-        ::Unserialize(ss, header);
-
-        CompactSize txCountCs;
-        ::Unserialize(ss, txCountCs);
-
-        headers.push_back(std::move(header));
-    }
-
-    // During initial sync, use headers presync for DoS protection
-    if (!m_presyncComplete && m_headersPresync.IsInitialized()) {
-        size_t accepted = 0;
-        blocksync::PresyncResult result = m_headersPresync.ProcessHeaders(headers, accepted);
-
-        if (result == blocksync::PresyncResult::INVALID_HEADER) {
-            Misbehaving(peerId, 100);
-            return false;
-        }
-
-        if (result == blocksync::PresyncResult::MEMORY_LIMIT) {
-            // Peer sending too many headers without sufficient work
+    try {
+        DataStream ss(payload);
+
+        CompactSize cs;
+        ::Unserialize(ss, cs);
+        uint64_t count = cs.n;
+
+        // SECURITY: Validate count BEFORE any allocation to prevent OOM
+        if (count > MAX_INV_ITEMS) {
             Misbehaving(peerId, 20);
             return false;
         }
 
-        if (result == blocksync::PresyncResult::PRESYNC_COMPLETE) {
-            m_presyncComplete = true;
-            // Clear presync state and re-request headers for full validation
-            m_headersPresync.Clear();
-            auto locator = m_chainState->ActiveChain().GetLocator();
-            SendGetHeaders(peerId, locator, uint256());
+        // SECURITY: Validate payload has enough bytes for claimed items
+        // Each CInv is 4 bytes (type) + 32 bytes (hash) = 36 bytes minimum
+        constexpr size_t MIN_INV_SIZE = 36;
+        if (count > 0 && ss.size() < count * MIN_INV_SIZE) {
+            Misbehaving(peerId, 20);
+            return false;
+        }
+
+        std::vector<net::CInv> inv;
+        inv.reserve(count);
+        for (uint64_t i = 0; i < count; i++) {
+            net::CInv item;
+            ::Unserialize(ss, item);
+            inv.push_back(std::move(item));
+        }
+
+        std::vector<net::CInv> getData;
+        size_t unknownTypeCount = 0;
+        for (const auto& item : inv) {
+            if (item.type == net::InvType::MSG_TX) {
+                if (!AlreadyHaveTx(item.hash)) {
+                    getData.push_back(item);
+                }
+            } else if (item.type == net::InvType::MSG_BLOCK ||
+                       item.type == net::InvType::MSG_FILTERED_BLOCK) {
+                if (!AlreadyHaveBlock(item.hash)) {
+                    getData.push_back(item);
+                }
+            } else {
+                // SECURITY: Unknown INV type. Could be newer protocol we don't
+                // support, or malformed data. Track and penalize if excessive.
+                ++unknownTypeCount;
+            }
+        }
+
+        // SECURITY: Penalize peers sending too many unknown INV types
+        // Small penalty per unknown item, capped at reasonable maximum
+        if (unknownTypeCount > 10) {
+            Misbehaving(peerId, std::min<int>(static_cast<int>(unknownTypeCount / 10), 10));
+        }
+
+        if (!getData.empty()) {
+            SendGetData(peerId, getData);
+        }
+
+        return true;
+    } catch (const std::exception&) {
+        Misbehaving(peerId, 20);
+        return false;
+    }
+}
+
+bool NetProcessing::ProcessGetDataMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
+    try {
+        DataStream ss(payload);
+
+        CompactSize cs;
+        ::Unserialize(ss, cs);
+        uint64_t count = cs.n;
+
+        // SECURITY: Validate count BEFORE any allocation to prevent OOM
+        if (count > MAX_INV_ITEMS) {
+            Misbehaving(peerId, 20);
+            return false;
+        }
+
+        // SECURITY: Validate payload has enough bytes for claimed items
+        constexpr size_t MIN_INV_SIZE = 36;
+        if (count > 0 && ss.size() < count * MIN_INV_SIZE) {
+            Misbehaving(peerId, 20);
+            return false;
+        }
+
+        std::vector<net::CInv> inv;
+        inv.reserve(count);
+        for (uint64_t i = 0; i < count; i++) {
+            net::CInv item;
+            ::Unserialize(ss, item);
+            inv.push_back(std::move(item));
+        }
+
+        size_t unknownTypeCount = 0;
+        for (const auto& item : inv) {
+            if (item.type == net::InvType::MSG_TX) {
+                auto tx = m_mempool->Get(item.hash);
+                if (tx) {
+                    SendTx(peerId, *tx);
+                }
+            } else if (item.type == net::InvType::MSG_BLOCK ||
+                       item.type == net::InvType::MSG_FILTERED_BLOCK) {
+                auto* pindex = m_chainState->GetBlockIndex(item.hash);
+                if (pindex && pindex->HasData()) {
+                    CBlock block;
+                    if (m_chainState->GetBlockStore().ReadBlock(pindex->location, block)) {
+                        SendBlock(peerId, block);
+                    }
+                }
+            } else {
+                // SECURITY: Unknown INV type in GETDATA
+                ++unknownTypeCount;
+            }
+        }
+
+        // SECURITY: Penalize peers requesting too many unknown types
+        if (unknownTypeCount > 10) {
+            Misbehaving(peerId, std::min<int>(static_cast<int>(unknownTypeCount / 10), 10));
+        }
+
+        return true;
+    } catch (const std::exception&) {
+        Misbehaving(peerId, 20);
+        return false;
+    }
+}
+
+bool NetProcessing::ProcessGetBlocksMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
+    try {
+        DataStream ss(payload);
+
+        int32_t version;
+        ::Unserialize(ss, version);
+
+        std::vector<uint256> locator;
+        CompactSize cs;
+        ::Unserialize(ss, cs);
+        uint64_t count = cs.n;
+
+        // Limit locator size to prevent DoS
+        if (count > 100) {
+            Misbehaving(peerId, 20);
+            return false;
+        }
+
+        locator.resize(count);
+        for (uint64_t i = 0; i < count; i++) {
+            ::Unserialize(ss, locator[i]);
+        }
+
+        // SECURITY: Validate locator entries
+        // Check for null hashes and duplicates which waste resources
+        std::set<uint256> seen;
+        size_t nullCount = 0;
+        for (const auto& hash : locator) {
+            if (hash.IsNull()) {
+                ++nullCount;
+            } else if (!seen.insert(hash).second) {
+                // Duplicate hash - penalize and reject
+                Misbehaving(peerId, 10);
+                return false;
+            }
+        }
+        // More than one null hash is suspicious
+        if (nullCount > 1) {
+            Misbehaving(peerId, 5);
+        }
+
+        uint256 hashStop;
+        ::Unserialize(ss, hashStop);
+
+        storage::CBlockIndex* pindex = nullptr;
+        for (const uint256& hash : locator) {
+            if (hash.IsNull()) continue;  // Skip null hashes
+            pindex = m_chainState->GetBlockIndex(hash);
+            if (pindex && m_chainState->ActiveChain().Contains(pindex)) {
+                break;
+            }
+        }
+
+        if (!pindex) {
+            pindex = m_chainState->ActiveChain().Genesis();
+        }
+
+        std::vector<net::CInv> inv;
+        pindex = m_chainState->ActiveChain()[pindex->nHeight + 1];
+
+        while (pindex && inv.size() < 500) {
+            inv.emplace_back(net::InvType::MSG_BLOCK, pindex->GetBlockHash());
+            if (pindex->GetBlockHash() == hashStop) break;
+            pindex = m_chainState->ActiveChain()[pindex->nHeight + 1];
+        }
+
+        if (!inv.empty()) {
+            SendInv(peerId, inv);
+        }
+
+        return true;
+    } catch (const std::exception&) {
+        Misbehaving(peerId, 20);
+        return false;
+    }
+}
+
+bool NetProcessing::ProcessGetHeadersMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
+    try {
+        DataStream ss(payload);
+
+        int32_t version;
+        ::Unserialize(ss, version);
+
+        std::vector<uint256> locator;
+        CompactSize cs;
+        ::Unserialize(ss, cs);
+        uint64_t count = cs.n;
+
+        // Limit locator size to prevent DoS
+        if (count > 100) {
+            Misbehaving(peerId, 20);
+            return false;
+        }
+
+        locator.resize(count);
+        for (uint64_t i = 0; i < count; i++) {
+            ::Unserialize(ss, locator[i]);
+        }
+
+        // SECURITY: Validate locator entries
+        // Check for null hashes and duplicates which waste resources
+        std::set<uint256> seen;
+        size_t nullCount = 0;
+        for (const auto& hash : locator) {
+            if (hash.IsNull()) {
+                ++nullCount;
+            } else if (!seen.insert(hash).second) {
+                // Duplicate hash - penalize and reject
+                Misbehaving(peerId, 10);
+                return false;
+            }
+        }
+        // More than one null hash is suspicious
+        if (nullCount > 1) {
+            Misbehaving(peerId, 5);
+        }
+
+        uint256 hashStop;
+        ::Unserialize(ss, hashStop);
+
+        storage::CBlockIndex* pindex = nullptr;
+        for (const uint256& hash : locator) {
+            if (hash.IsNull()) continue;  // Skip null hashes
+            pindex = m_chainState->GetBlockIndex(hash);
+            if (pindex && m_chainState->ActiveChain().Contains(pindex)) {
+                break;
+            }
+        }
+
+        if (!pindex) {
+            pindex = m_chainState->ActiveChain().Genesis();
+        }
+
+        std::vector<CBlockHeader> headers;
+        pindex = m_chainState->ActiveChain()[pindex->nHeight + 1];
+
+        while (pindex && headers.size() < MAX_HEADERS_RESULTS) {
+            headers.push_back(pindex->GetBlockHeader());
+            if (pindex->GetBlockHash() == hashStop) break;
+            pindex = m_chainState->ActiveChain()[pindex->nHeight + 1];
+        }
+
+        SendHeaders(peerId, headers);
+        return true;
+    } catch (const std::exception&) {
+        Misbehaving(peerId, 20);
+        return false;
+    }
+}
+
+bool NetProcessing::ProcessTxMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
+    try {
+        DataStream ss(payload);
+        CMutableTransaction mtx;
+        ::Unserialize(ss, mtx);
+
+        CTransactionRef tx = MakeTransactionRef(mtx);
+        uint256 txid = tx->GetHash();
+
+        MarkTxAsReceived(peerId, txid);
+
+        // Already have this transaction
+        if (AlreadyHaveTx(txid)) {
             return true;
         }
 
-        // Still in presync - request more headers
+        // Already in orphan pool
+        if (IsOrphan(txid)) {
+            return true;
+        }
+
+        // Check basic consensus rules
+        TxValidationState state;
+        if (!CheckTransaction(*tx, state)) {
+            Misbehaving(peerId, 10);
+            return false;
+        }
+
+        // Check standardness rules (policy)
+        TxStandardnessResult stdReason;
+        if (!IsStandardTx(*tx, stdReason)) {
+            // Non-standard transactions are rejected but don't penalize peer heavily
+            // (they might have different policy)
+            Misbehaving(peerId, 1);
+            return false;
+        }
+
+        // SECURITY: Check for missing inputs BEFORE calling AddTx to avoid TOCTOU race.
+        // We need to collect missing inputs atomically with the mempool state used for AddTx.
+        // First check which inputs are missing from both UTXO set and mempool.
+        std::set<uint256> missingInputs;
+        bool hasMissingInputs = false;
+
+        if (m_chainState && !tx->IsCoinBase()) {
+            const auto& utxoSet = m_chainState->GetUTXOSet();
+            for (const auto& txin : tx->vin) {
+                // Check UTXO set first
+                if (utxoSet.GetCoin(txin.prevout)) {
+                    continue;  // Input exists in UTXO set
+                }
+                // Check mempool
+                if (m_mempool->Exists(txin.prevout.hash)) {
+                    continue;  // Parent tx in mempool
+                }
+                // Input not found - track as missing
+                missingInputs.insert(txin.prevout.hash);
+                hasMissingInputs = true;
+            }
+        }
+
+        // If missing inputs, treat as orphan immediately (don't waste time on AddTx)
+        if (hasMissingInputs) {
+            AddOrphanTx(tx, peerId, missingInputs);
+            return true;
+        }
+
+        // Try to add to mempool
+        uint32_t height = m_chainState ? m_chainState->ActiveHeight() : 0;
+        if (m_mempool->AddTx(tx, 0, height)) {
+            // Successfully added - relay to other peers
+            RelayTransaction(txid, peerId);
+
+            // Check if any orphans can now be processed
+            ProcessOrphanTx(txid);
+        }
+        // If AddTx failed for other reasons (duplicate, policy, etc.), just ignore
+
+        return true;
+    } catch (const std::exception&) {
+        Misbehaving(peerId, 20);
+        return false;
+    }
+}
+
+bool NetProcessing::ProcessBlockMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
+    // SECURITY: Reject oversized payloads before deserialization
+    // Maximum block size is ~4MB for Dilithium signatures
+    // Add headroom for encoding overhead
+    constexpr size_t MAX_BLOCK_PAYLOAD = 8 * 1024 * 1024;  // 8MB max
+    if (payload.size() > MAX_BLOCK_PAYLOAD) {
+        Misbehaving(peerId, 100);
+        return false;
+    }
+
+    try {
+        DataStream ss(payload);
+
+        // SECURITY: Read transaction count before full deserialization
+        // to prevent OOM from blocks claiming millions of transactions
+        if (payload.size() > 80) {  // Block header size
+            // Peek at transaction count after header (CompactSize encoded)
+            size_t headerEnd = 80;
+            if (headerEnd < payload.size()) {
+                uint64_t txCount = 0;
+                if (payload[headerEnd] < 253) {
+                    txCount = payload[headerEnd];
+                } else if (payload[headerEnd] == 253 && headerEnd + 3 <= payload.size()) {
+                    txCount = payload[headerEnd + 1] | (uint64_t(payload[headerEnd + 2]) << 8);
+                } else if (payload[headerEnd] == 254 && headerEnd + 5 <= payload.size()) {
+                    txCount = payload[headerEnd + 1] | (uint64_t(payload[headerEnd + 2]) << 8) |
+                              (uint64_t(payload[headerEnd + 3]) << 16) | (uint64_t(payload[headerEnd + 4]) << 24);
+                }
+                // Maximum reasonable transaction count (consensus limit ~16k for weight)
+                constexpr uint64_t MAX_BLOCK_TRANSACTIONS = 100000;
+                if (txCount > MAX_BLOCK_TRANSACTIONS) {
+                    Misbehaving(peerId, 100);
+                    return false;
+                }
+            }
+        }
+
+        auto block = std::make_shared<CBlock>();
+        ::Unserialize(ss, *block);
+
+        uint256 hash = block->GetHash();
+
+        MarkBlockAsReceived(peerId, hash);
+
+        // Already have this block
+        if (AlreadyHaveBlock(hash)) {
+            return true;
+        }
+
+        // Basic validation
+        BlockValidationState state;
+        if (!CheckBlock(*block, state, *m_params)) {
+            Misbehaving(peerId, 100);
+            return false;
+        }
+
+        // Check if parent exists
+        if (!m_chainState->HaveBlock(block->hashPrevBlock)) {
+            // Parent not found - add to orphan pool
+            if (m_blockOrphans.AddOrphan(*block, peerId)) {
+                // Request the missing parent
+                std::vector<net::CInv> inv;
+                inv.emplace_back(net::InvType::MSG_BLOCK, block->hashPrevBlock);
+                SendGetData(peerId, inv);
+            }
+            return true;
+        }
+
+        storage::CBlockIndex* pindex = nullptr;
+        if (m_chainState->AcceptBlock(block, &pindex)) {
+            m_chainState->ActivateBestChain();
+
+            // Update stale tip detector
+            if (pindex) {
+                UpdateStaleTipDetector(pindex->nHeight, pindex->GetBlockTime());
+            }
+
+            if (m_syncManager) {
+                m_syncManager->ProcessBlock(peerId, *block);
+            }
+
+            RelayBlock(hash);
+
+            // Process any orphan blocks waiting for this block
+            ProcessOrphanBlocks(hash);
+        }
+
+        return true;
+    } catch (const std::exception&) {
+        Misbehaving(peerId, 100);  // Malformed BLOCK message - severe penalty
+        return false;
+    }
+}
+
+bool NetProcessing::ProcessHeadersMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
+    try {
+        DataStream ss(payload);
+
+        CompactSize cs;
+        ::Unserialize(ss, cs);
+        uint64_t count = cs.n;
+
+        if (count > MAX_HEADERS_RESULTS) {
+            Misbehaving(peerId, 20);
+            return false;
+        }
+
+        std::vector<CBlockHeader> headers;
+        headers.reserve(count);
+
+        for (uint64_t i = 0; i < count; i++) {
+            CBlockHeader header;
+            ::Unserialize(ss, header);
+
+            CompactSize txCountCs;
+            ::Unserialize(ss, txCountCs);
+
+            headers.push_back(std::move(header));
+        }
+
+        // During initial sync, use headers presync for DoS protection
+        if (!m_presyncComplete && m_headersPresync.IsInitialized()) {
+            size_t accepted = 0;
+            blocksync::PresyncResult result = m_headersPresync.ProcessHeaders(headers, accepted);
+
+            if (result == blocksync::PresyncResult::INVALID_HEADER) {
+                Misbehaving(peerId, 100);
+                return false;
+            }
+
+            if (result == blocksync::PresyncResult::MEMORY_LIMIT) {
+                // Peer sending too many headers without sufficient work
+                Misbehaving(peerId, 20);
+                return false;
+            }
+
+            if (result == blocksync::PresyncResult::PRESYNC_COMPLETE) {
+                m_presyncComplete = true;
+                // Clear presync state and re-request headers for full validation
+                m_headersPresync.Clear();
+                auto locator = m_chainState->ActiveChain().GetLocator();
+                SendGetHeaders(peerId, locator, uint256());
+                return true;
+            }
+
+            // Still in presync - request more headers
+            if (headers.size() == MAX_HEADERS_RESULTS) {
+                uint256 tipHash = m_headersPresync.GetTipHash();
+                std::vector<uint256> locator{tipHash};
+                SendGetHeaders(peerId, locator, uint256());
+            }
+            return true;
+        }
+
+        // Full header validation
+        for (const auto& header : headers) {
+            m_chainState->AcceptBlockHeader(header);
+        }
+
+        // Update best peer height for stale tip detection
+        if (!headers.empty()) {
+            // Estimate peer height from header count
+            int peerHeight = m_chainState->ActiveHeight() + static_cast<int>(headers.size());
+            blocksync::GetStaleTipDetector().UpdateBestPeerHeight(peerHeight);
+        }
+
+        if (m_syncManager) {
+            m_syncManager->ProcessHeaders(peerId, headers);
+        }
+
         if (headers.size() == MAX_HEADERS_RESULTS) {
-            uint256 tipHash = m_headersPresync.GetTipHash();
-            std::vector<uint256> locator{tipHash};
+            auto locator = m_chainState->ActiveChain().GetLocator();
             SendGetHeaders(peerId, locator, uint256());
         }
+
         return true;
+    } catch (const std::exception&) {
+        Misbehaving(peerId, 20);  // Malformed HEADERS message
+        return false;
     }
-
-    // Full header validation
-    for (const auto& header : headers) {
-        m_chainState->AcceptBlockHeader(header);
-    }
-
-    // Update best peer height for stale tip detection
-    if (!headers.empty()) {
-        // Estimate peer height from header count
-        int peerHeight = m_chainState->ActiveHeight() + static_cast<int>(headers.size());
-        blocksync::GetStaleTipDetector().UpdateBestPeerHeight(peerHeight);
-    }
-
-    if (m_syncManager) {
-        m_syncManager->ProcessHeaders(peerId, headers);
-    }
-
-    if (headers.size() == MAX_HEADERS_RESULTS) {
-        auto locator = m_chainState->ActiveChain().GetLocator();
-        SendGetHeaders(peerId, locator, uint256());
-    }
-
-    return true;
 }
 
 bool NetProcessing::ProcessPingMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
@@ -818,24 +1031,213 @@ bool NetProcessing::ProcessPingMessage(uint64_t peerId, const std::vector<uint8_
 }
 
 bool NetProcessing::ProcessPongMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
+    // SECURITY: Validate pong nonce matches ping we sent
+    if (payload.size() < 8) {
+        Misbehaving(peerId, 10);
+        return false;
+    }
+
+    uint64_t nonce;
+    std::memcpy(&nonce, payload.data(), 8);
+
     auto now = std::chrono::steady_clock::now();
 
     std::lock_guard<std::mutex> lock(m_peersMutex);
     auto it = m_peers.find(peerId);
     if (it != m_peers.end()) {
+        // SECURITY: Check if we're expecting a pong and nonce matches
+        if (!it->second.fPingQueued) {
+            // Unsolicited pong - peer sent pong without us pinging
+            Misbehaving(peerId, 5);
+            return true;  // Don't update timing with bogus data
+        }
+
+        if (nonce != it->second.nPingNonceSent) {
+            // Wrong nonce - could be stale pong or attack
+            Misbehaving(peerId, 2);
+            return true;  // Don't update timing with mismatched data
+        }
+
+        // Valid pong - update timing
         auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
             now - it->second.lastPing);
         it->second.nPingUsecTime = elapsed.count();
+        it->second.fPingQueued = false;
+        it->second.nPingNonceSent = 0;
     }
 
     return true;
 }
 
 bool NetProcessing::ProcessGetAddrMessage(uint64_t peerId) {
+    if (!m_connman) return false;
+
+    // SECURITY: Rate limit GETADDR requests using token bucket algorithm
+    // Token bucket prevents timing attacks and provides smooth rate limiting.
+    // Each peer gets 1 token per 20 minutes, max 2 tokens (allows bursts of 2).
+    {
+        std::lock_guard<std::mutex> lock(m_peersMutex);
+        auto it = m_peers.find(peerId);
+        if (it != m_peers.end()) {
+            if (!it->second.addrRateLimiter.TryConsume()) {
+                // No tokens available - rate limit exceeded
+                Misbehaving(peerId, 10);
+                return true;  // Don't respond but don't disconnect
+            }
+        }
+    }
+
+    // Get addresses we know about (max 1000 to prevent DoS)
+    constexpr size_t MAX_ADDR_TO_SEND = 1000;
+    std::vector<net::CAddress> addrs = m_connman->GetAddresses(MAX_ADDR_TO_SEND);
+
+    if (addrs.empty()) {
+        return true;  // Nothing to send
+    }
+
+    // Send ADDR message
+    DataStream ss;
+    ::Serialize(ss, static_cast<uint32_t>(addrs.size()));
+    for (const auto& addr : addrs) {
+        addr.Serialize(ss);
+    }
+
+    std::vector<uint8_t> payload(ss.begin(), ss.end());
+    m_connman->SendMessage(peerId, "addr", payload);
+
     return true;
 }
 
 bool NetProcessing::ProcessAddrMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
+    if (!m_connman) return false;
+
+    if (payload.empty()) {
+        return true;
+    }
+
+    // SECURITY: Rate limit inbound addresses to prevent memory exhaustion
+    {
+        std::lock_guard<std::mutex> lock(m_peersMutex);
+        auto it = m_peers.find(peerId);
+        if (it != m_peers.end()) {
+            auto now = std::chrono::steady_clock::now();
+            auto& state = it->second;
+
+            // Reset counter every minute
+            if (now - state.lastAddrReset > std::chrono::minutes{1}) {
+                state.nAddrsReceivedThisMinute = 0;
+                state.lastAddrReset = now;
+            }
+
+            // Check if rate limit exceeded
+            if (state.nAddrsReceivedThisMinute >= PeerState::MAX_ADDRS_PER_MINUTE) {
+                Misbehaving(peerId, 10);
+                return true;  // Silently drop, don't disconnect
+            }
+        }
+    }
+
+    try {
+        DataStream ss(payload);
+
+        // Read count
+        uint32_t count = 0;
+        ::Unserialize(ss, count);
+
+        // Limit to prevent memory exhaustion
+        constexpr size_t MAX_ADDR_COUNT = 1000;
+        if (count > MAX_ADDR_COUNT) {
+            Misbehaving(peerId, 20);  // Too many addresses
+            return false;
+        }
+
+        // Update rate limiter counter
+        {
+            std::lock_guard<std::mutex> lock(m_peersMutex);
+            auto it = m_peers.find(peerId);
+            if (it != m_peers.end()) {
+                it->second.nAddrsReceivedThisMinute += count;
+            }
+        }
+
+        // SECURITY: Validate payload size before deserializing
+        // CAddress is approximately 30 bytes (4 time + 8 services + 16 IP + 2 port)
+        // Add buffer for encoding overhead
+        constexpr size_t MIN_ADDR_SIZE = 26;  // Minimum serialized CAddress size
+        constexpr size_t MAX_ADDR_SIZE = 50;  // Maximum with encoding overhead
+        size_t remaining = ss.size();
+
+        // Check minimum expected payload size
+        if (count > 0 && remaining < count * MIN_ADDR_SIZE) {
+            Misbehaving(peerId, 20);  // Payload too small for claimed count
+            return false;
+        }
+
+        // Check maximum reasonable payload size
+        if (remaining > count * MAX_ADDR_SIZE + 100) {
+            Misbehaving(peerId, 10);  // Payload suspiciously large
+            return false;
+        }
+
+        // Get peer info for source address
+        net::CNetAddr sourceAddr;
+        auto* peer = m_connman->GetPeer(peerId);
+        if (peer) {
+            sourceAddr = peer->GetAddress();
+        }
+
+        // Deserialize and add addresses
+        int64_t now = GetTime();
+
+        for (uint32_t i = 0; i < count; ++i) {
+            // Check remaining data before each address
+            size_t sizeBefore = ss.size();
+            if (sizeBefore < MIN_ADDR_SIZE) {
+                Misbehaving(peerId, 10);  // Truncated payload
+                break;
+            }
+
+            net::CAddress addr;
+            addr.Unserialize(ss);
+
+            // SECURITY: Validate deserialization consumed reasonable bytes
+            size_t sizeAfter = ss.size();
+            size_t bytesConsumed = sizeBefore - sizeAfter;
+            if (bytesConsumed < MIN_ADDR_SIZE || bytesConsumed > MAX_ADDR_SIZE) {
+                // Malformed address encoding
+                Misbehaving(peerId, 10);
+                break;
+            }
+
+            // SECURITY: Validate address has valid port
+            if (addr.GetPort() == 0) {
+                continue;  // Skip invalid port but don't penalize
+            }
+
+            // Validate timestamp (not too far in future, not too old)
+            // Reject if more than 10 minutes in the future
+            if (addr.nTime > now + 600) {
+                continue;
+            }
+            // Reject if older than 30 days
+            if (addr.nTime < now - 30 * 24 * 3600) {
+                continue;
+            }
+
+            // Skip invalid/local addresses
+            if (!addr.IsRoutable() || addr.IsLocal()) {
+                continue;
+            }
+
+            // Add to address book for future connection attempts
+            m_connman->AddAddressToTry(addr);
+        }
+
+    } catch (const std::exception&) {
+        Misbehaving(peerId, 10);  // Malformed ADDR message
+        return false;
+    }
+
     return true;
 }
 
@@ -892,11 +1294,25 @@ void NetProcessing::SendVersion(uint64_t peerId) {
     version.nTime = GetTime();
     version.addrTo = peer->GetAddress();
 
-    // Our address (may not be known yet)
-    std::array<uint8_t, 4> localIp = {127, 0, 0, 1};
-    version.addrFrom.SetIPv4(localIp);
-    version.addrFrom.SetPort(m_connman->GetListenPort());
-    version.addrFrom.nServices = version.nServices;
+    // Our address - try to get from self-connection detector or discovered external address
+    auto localAddresses = net::GetSelfConnectionDetector().GetLocalAddresses();
+    auto externalAddresses = net::GetSelfConnectionDetector().GetExternalAddresses();
+    uint16_t listenPort = m_connman->GetListenPort();
+    int64_t addrTime = GetTime();
+
+    if (!externalAddresses.empty()) {
+        // Prefer discovered external/public IP
+        net::CService externalService(externalAddresses[0], listenPort);
+        version.addrFrom = net::CAddress(externalService, version.nServices, addrTime);
+    } else if (!localAddresses.empty()) {
+        // Use first known local address (CService already has port)
+        version.addrFrom = net::CAddress(localAddresses[0], version.nServices, addrTime);
+    } else {
+        // Fallback to unspecified - don't lie about 127.0.0.1
+        net::CService emptyService;
+        emptyService.SetPort(listenPort);
+        version.addrFrom = net::CAddress(emptyService, version.nServices, addrTime);
+    }
 
     version.nNonce = m_connman->GetLocalNonce();
     version.strSubVer = "/INTcoin:1.0.0/";
@@ -1026,12 +1442,17 @@ void NetProcessing::SendPing(uint64_t peerId) {
     if (!m_connman) return;
 
     uint64_t nonce = GetRandNonce();
+    // Ensure nonce is never 0 (reserved for "no pending ping")
+    if (nonce == 0) nonce = 1;
 
     {
         std::lock_guard<std::mutex> lock(m_peersMutex);
         auto it = m_peers.find(peerId);
         if (it != m_peers.end()) {
             it->second.lastPing = std::chrono::steady_clock::now();
+            // SECURITY: Track nonce for pong validation
+            it->second.nPingNonceSent = nonce;
+            it->second.fPingQueued = true;
         }
     }
 
@@ -1048,6 +1469,43 @@ void NetProcessing::SendPong(uint64_t peerId, uint64_t nonce) {
     m_connman->SendMessage(peerId, "pong", payload);
 }
 
+void NetProcessing::SendGetAddr(uint64_t peerId) {
+    if (!m_connman) return;
+
+    // Mark that we've requested addresses from this peer
+    {
+        std::lock_guard<std::mutex> lock(m_peersMutex);
+        auto it = m_peers.find(peerId);
+        if (it != m_peers.end()) {
+            if (it->second.fGetAddrSent) {
+                return;  // Already requested from this peer
+            }
+            it->second.fGetAddrSent = true;
+        }
+    }
+
+    // GETADDR has no payload
+    std::vector<uint8_t> emptyPayload;
+    m_connman->SendMessage(peerId, "getaddr", emptyPayload);
+}
+
+void NetProcessing::SendAddr(uint64_t peerId, const std::vector<net::CAddress>& addrs) {
+    if (!m_connman || addrs.empty()) return;
+
+    // Limit addresses per message
+    constexpr size_t MAX_ADDR_PER_MSG = 1000;
+    size_t count = std::min(addrs.size(), MAX_ADDR_PER_MSG);
+
+    DataStream ss;
+    ::Serialize(ss, static_cast<uint32_t>(count));
+    for (size_t i = 0; i < count; ++i) {
+        addrs[i].Serialize(ss);
+    }
+
+    std::vector<uint8_t> payload(ss.begin(), ss.end());
+    m_connman->SendMessage(peerId, "addr", payload);
+}
+
 void NetProcessing::SendSendCmpct(uint64_t peerId, bool highBandwidth, uint64_t version) {
     if (!m_connman) return;
 
@@ -1060,27 +1518,35 @@ void NetProcessing::SendSendCmpct(uint64_t peerId, bool highBandwidth, uint64_t 
 void NetProcessing::SendCmpctBlock(uint64_t peerId, const CBlock& block) {
     if (!m_connman) return;
 
-    // TODO: CompactBlock serialization needs fixing in sync module
-    // For now, send full block instead
-    SendBlock(peerId, block);
+    // Generate random nonce for short ID calculation
+    uint64_t nonce = GetRandNonce();
+
+    // Create compact block from full block
+    blocksync::CompactBlock cmpct = blocksync::CreateCompactBlock(block, nonce);
+
+    // Send compact block message
+    m_connman->SendTypedMessage(peerId, "cmpctblock", cmpct);
+
+    // Mark block as known
+    std::lock_guard<std::mutex> lock(m_peersMutex);
+    auto it = m_peers.find(peerId);
+    if (it != m_peers.end()) {
+        it->second.knownBlocks.insert(block.GetHash());
+    }
 }
 
 void NetProcessing::SendGetBlockTxn(uint64_t peerId, const blocksync::BlockTransactionsRequest& req) {
     if (!m_connman) return;
 
-    // TODO: BlockTransactionsRequest serialization needs fixing in sync module
-    // For now, request full block instead
-    std::vector<net::CInv> inv;
-    inv.emplace_back(net::InvType::MSG_BLOCK, req.blockHash);
-    SendGetData(peerId, inv);
+    // Serialize BlockTransactionsRequest
+    m_connman->SendTypedMessage(peerId, "getblocktxn", req);
 }
 
 void NetProcessing::SendBlockTxn(uint64_t peerId, const blocksync::BlockTransactions& txs) {
     if (!m_connman) return;
 
-    // TODO: BlockTransactions serialization needs fixing in sync module
-    // Not implemented yet
-    (void)txs;
+    // Serialize BlockTransactions
+    m_connman->SendTypedMessage(peerId, "blocktxn", txs);
 }
 
 // ============================================================================
@@ -1241,10 +1707,28 @@ bool NetProcessing::AddOrphanTx(const CTransactionRef& tx, uint64_t fromPeer,
 
     // Limit orphan pool size
     if (m_orphanTxs.size() >= MAX_ORPHAN_TXS) {
-        // Evict oldest orphan
+        // First try to expire old orphans
         ExpireOrphans();
-        if (m_orphanTxs.size() >= MAX_ORPHAN_TXS) {
-            return false;
+
+        // If still full, forcibly evict random orphan to make room
+        // This prevents pool from becoming permanently full with non-expiring orphans
+        while (m_orphanTxs.size() >= MAX_ORPHAN_TXS && !m_orphanTxs.empty()) {
+            // Pick first entry (arbitrary selection)
+            auto evictIt = m_orphanTxs.begin();
+            uint256 evictTxid = evictIt->first;
+
+            // Remove from parent index
+            for (const uint256& parentTxid : evictIt->second.missingInputs) {
+                auto parentIt = m_orphansByParent.find(parentTxid);
+                if (parentIt != m_orphansByParent.end()) {
+                    parentIt->second.erase(evictTxid);
+                    if (parentIt->second.empty()) {
+                        m_orphansByParent.erase(parentIt);
+                    }
+                }
+            }
+
+            m_orphanTxs.erase(evictIt);
         }
     }
 
@@ -1257,9 +1741,24 @@ bool NetProcessing::AddOrphanTx(const CTransactionRef& tx, uint64_t fromPeer,
 
     m_orphanTxs[txid] = std::move(entry);
 
+    // SECURITY: Limit orphans per parent to prevent memory exhaustion
+    // An attacker could send many orphans all claiming same missing parent
+    constexpr size_t MAX_ORPHANS_PER_PARENT = 20;
+
     // Index by parent txid for quick lookup
     for (const uint256& parentTxid : missingInputs) {
-        m_orphansByParent[parentTxid].insert(txid);
+        auto& parentSet = m_orphansByParent[parentTxid];
+        if (parentSet.size() >= MAX_ORPHANS_PER_PARENT) {
+            // Too many orphans waiting for this parent - evict oldest
+            // This is a simple eviction; in practice, first entry is arbitrary
+            if (!parentSet.empty()) {
+                uint256 evictTxid = *parentSet.begin();
+                parentSet.erase(parentSet.begin());
+                // Also remove from main orphan map
+                m_orphanTxs.erase(evictTxid);
+            }
+        }
+        parentSet.insert(txid);
     }
 
     return true;
@@ -1329,58 +1828,77 @@ void NetProcessing::ExpireOrphans() {
 }
 
 void NetProcessing::ProcessOrphanTx(const uint256& parentTxid) {
-    std::vector<CTransactionRef> orphansToProcess;
-    std::vector<uint64_t> fromPeers;
+    // SECURITY: Use iterative approach instead of recursion to prevent
+    // stack overflow from deep orphan tx chains
+    std::vector<uint256> workQueue;
+    workQueue.push_back(parentTxid);
 
-    {
-        std::lock_guard<std::mutex> lock(m_orphanMutex);
+    // Limit iterations to prevent DoS from circular orphan chains
+    constexpr size_t MAX_ORPHAN_TX_CHAIN_DEPTH = 100;
+    size_t processed = 0;
 
-        auto it = m_orphansByParent.find(parentTxid);
-        if (it == m_orphansByParent.end()) {
-            return;
-        }
+    while (!workQueue.empty() && processed < MAX_ORPHAN_TX_CHAIN_DEPTH) {
+        uint256 currentParent = workQueue.back();
+        workQueue.pop_back();
 
-        // Collect orphans waiting for this parent
-        for (const uint256& orphanTxid : it->second) {
-            auto orphanIt = m_orphanTxs.find(orphanTxid);
-            if (orphanIt != m_orphanTxs.end()) {
-                orphansToProcess.push_back(orphanIt->second.tx);
-                fromPeers.push_back(orphanIt->second.fromPeer);
+        std::vector<CTransactionRef> orphansToProcess;
+        std::vector<uint64_t> fromPeers;
+
+        {
+            std::lock_guard<std::mutex> lock(m_orphanMutex);
+
+            auto it = m_orphansByParent.find(currentParent);
+            if (it == m_orphansByParent.end()) {
+                continue;
             }
-        }
-    }
 
-    // Process each orphan
-    for (size_t i = 0; i < orphansToProcess.size(); ++i) {
-        const CTransactionRef& tx = orphansToProcess[i];
-        uint64_t fromPeer = fromPeers[i];
-        uint256 txid = tx->GetHash();
-
-        // Remove from orphan pool first
-        EraseOrphanTx(txid);
-
-        // Check if all inputs are now available
-        bool allInputsAvailable = true;
-        std::set<uint256> stillMissing;
-
-        for (const auto& txin : tx->vin) {
-            if (!m_mempool->Exists(txin.prevout.hash)) {
-                allInputsAvailable = false;
-                stillMissing.insert(txin.prevout.hash);
+            // Collect orphans waiting for this parent
+            for (const uint256& orphanTxid : it->second) {
+                auto orphanIt = m_orphanTxs.find(orphanTxid);
+                if (orphanIt != m_orphanTxs.end()) {
+                    orphansToProcess.push_back(orphanIt->second.tx);
+                    fromPeers.push_back(orphanIt->second.fromPeer);
+                }
             }
         }
 
-        if (allInputsAvailable) {
-            // Try to add to mempool
-            uint32_t height = m_chainState ? m_chainState->ActiveHeight() : 0;
-            if (m_mempool->AddTx(tx, 0, height)) {
-                RelayTransaction(txid, fromPeer);
-                // Recursively check if this tx resolves other orphans
-                ProcessOrphanTx(txid);
+        // Process each orphan
+        for (size_t i = 0; i < orphansToProcess.size(); ++i) {
+            if (processed >= MAX_ORPHAN_TX_CHAIN_DEPTH) {
+                break;
             }
-        } else {
-            // Still missing inputs, re-add to orphan pool
-            AddOrphanTx(tx, fromPeer, stillMissing);
+
+            const CTransactionRef& tx = orphansToProcess[i];
+            uint64_t fromPeer = fromPeers[i];
+            uint256 txid = tx->GetHash();
+            ++processed;
+
+            // Remove from orphan pool first
+            EraseOrphanTx(txid);
+
+            // Check if all inputs are now available
+            bool allInputsAvailable = true;
+            std::set<uint256> stillMissing;
+
+            for (const auto& txin : tx->vin) {
+                if (!m_mempool->Exists(txin.prevout.hash)) {
+                    allInputsAvailable = false;
+                    stillMissing.insert(txin.prevout.hash);
+                }
+            }
+
+            if (allInputsAvailable) {
+                // Try to add to mempool
+                uint32_t height = m_chainState ? m_chainState->ActiveHeight() : 0;
+                if (m_mempool->AddTx(tx, 0, height)) {
+                    RelayTransaction(txid, fromPeer);
+                    // Queue this tx to check for orphans waiting on it
+                    workQueue.push_back(txid);
+                }
+            } else {
+                // Still missing inputs, re-add to orphan pool
+                AddOrphanTx(tx, fromPeer, stillMissing);
+            }
         }
     }
 }
@@ -1412,6 +1930,31 @@ void NetProcessing::PeriodicMaintenance() {
             } else {
                 ++it;
             }
+        }
+    }
+
+    // =========================================================================
+    // Mesh Network Maintenance - Request addresses for peer discovery
+    // =========================================================================
+    if (m_connman) {
+        std::vector<uint64_t> peersToRequest;
+
+        // Find peers we haven't requested addresses from yet
+        {
+            std::lock_guard<std::mutex> lock(m_peersMutex);
+            for (auto& [peerId, state] : m_peers) {
+                // Only request from fully connected outbound peers
+                auto* peer = m_connman->GetPeer(peerId);
+                if (peer && peer->IsConnected() && !peer->IsInbound() && !state.fGetAddrSent) {
+                    peersToRequest.push_back(peerId);
+                }
+            }
+        }
+
+        // Send GETADDR to up to 3 peers per maintenance cycle
+        constexpr size_t MAX_GETADDR_PER_CYCLE = 3;
+        for (size_t i = 0; i < std::min(peersToRequest.size(), MAX_GETADDR_PER_CYCLE); ++i) {
+            SendGetAddr(peersToRequest[i]);
         }
     }
 }
@@ -1469,141 +2012,180 @@ bool NetProcessing::ProcessSendCmpctMessage(uint64_t peerId, const std::vector<u
 }
 
 bool NetProcessing::ProcessCmpctBlockMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
-    DataStream ss(payload);
-    blocksync::CompactBlock cmpct;
-    ::Unserialize(ss, cmpct);
+    try {
+        DataStream ss(payload);
+        blocksync::CompactBlock cmpct;
+        ::Unserialize(ss, cmpct);
 
-    uint256 hash = cmpct.GetHash();
+        uint256 hash = cmpct.GetHash();
 
-    // Already have this block
-    if (AlreadyHaveBlock(hash)) {
+        // Already have this block
+        if (AlreadyHaveBlock(hash)) {
+            return true;
+        }
+
+        // Validate compact block structure
+        if (!cmpct.IsValid()) {
+            Misbehaving(peerId, 100);
+            return false;
+        }
+
+        // Check if parent exists
+        if (!m_chainState->HaveBlock(cmpct.header.hashPrevBlock)) {
+            // Parent not found - cannot process compact block
+            // Request full block instead
+            std::vector<net::CInv> inv;
+            inv.emplace_back(net::InvType::MSG_BLOCK, hash);
+            SendGetData(peerId, inv);
+            return true;
+        }
+
+        // Try to reconstruct the block
+        if (TryReconstructBlock(cmpct, peerId)) {
+            // Block fully reconstructed and processed
+            return true;
+        }
+
+        // Need to request missing transactions
+        {
+            std::lock_guard<std::mutex> lock(m_cmpctMutex);
+            auto it = m_cmpctReconstruction.find(hash);
+            if (it != m_cmpctReconstruction.end() && !it->second.IsComplete()) {
+                // Send getblocktxn request
+                blocksync::BlockTransactionsRequest req;
+                req.blockHash = hash;
+                req.indexes = it->second.GetMissingIndexes();
+                SendGetBlockTxn(peerId, req);
+            }
+        }
+
         return true;
-    }
-
-    // Validate compact block structure
-    if (!cmpct.IsValid()) {
-        Misbehaving(peerId, 100);
+    } catch (const std::exception&) {
+        Misbehaving(peerId, 100);  // Malformed CMPCTBLOCK message
         return false;
     }
-
-    // Check if parent exists
-    if (!m_chainState->HaveBlock(cmpct.header.hashPrevBlock)) {
-        // Parent not found - cannot process compact block
-        // Request full block instead
-        std::vector<net::CInv> inv;
-        inv.emplace_back(net::InvType::MSG_BLOCK, hash);
-        SendGetData(peerId, inv);
-        return true;
-    }
-
-    // Try to reconstruct the block
-    if (TryReconstructBlock(cmpct, peerId)) {
-        // Block fully reconstructed and processed
-        return true;
-    }
-
-    // Need to request missing transactions
-    {
-        std::lock_guard<std::mutex> lock(m_cmpctMutex);
-        auto it = m_cmpctReconstruction.find(hash);
-        if (it != m_cmpctReconstruction.end() && !it->second.IsComplete()) {
-            // Send getblocktxn request
-            blocksync::BlockTransactionsRequest req;
-            req.blockHash = hash;
-            req.indexes = it->second.GetMissingIndexes();
-            SendGetBlockTxn(peerId, req);
-        }
-    }
-
-    return true;
 }
 
 bool NetProcessing::ProcessGetBlockTxnMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
-    DataStream ss(payload);
-    blocksync::BlockTransactionsRequest req;
-    ::Unserialize(ss, req);
+    try {
+        DataStream ss(payload);
+        blocksync::BlockTransactionsRequest req;
+        ::Unserialize(ss, req);
 
-    // Find the block
-    auto* pindex = m_chainState->GetBlockIndex(req.blockHash);
-    if (!pindex || !pindex->HasData()) {
-        return true;  // Block not found
-    }
-
-    // Read the full block
-    CBlock block;
-    if (!m_chainState->GetBlockStore().ReadBlock(pindex->location, block)) {
-        return true;  // Read failed
-    }
-
-    // Build response with requested transactions
-    blocksync::BlockTransactions txs;
-    txs.blockHash = req.blockHash;
-    txs.txs.reserve(req.indexes.size());
-
-    for (uint16_t idx : req.indexes) {
-        if (idx >= block.vtx.size()) {
-            Misbehaving(peerId, 10);
+        // SECURITY: Sanity check on number of indexes requested
+        // A block can have at most ~65K transactions (uint16_t max)
+        // But requesting more than the actual block size is suspicious
+        constexpr size_t MAX_BLOCKTXN_INDEXES = 10000;
+        if (req.indexes.size() > MAX_BLOCKTXN_INDEXES) {
+            Misbehaving(peerId, 20);
             return false;
         }
-        txs.txs.push_back(block.vtx[idx]);
-    }
 
-    SendBlockTxn(peerId, txs);
-    return true;
-}
+        // Find the block
+        auto* pindex = m_chainState->GetBlockIndex(req.blockHash);
+        if (!pindex || !pindex->HasData()) {
+            return true;  // Block not found
+        }
 
-bool NetProcessing::ProcessBlockTxnMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
-    DataStream ss(payload);
-    blocksync::BlockTransactions txs;
-    ::Unserialize(ss, txs);
+        // Read the full block
+        CBlock block;
+        if (!m_chainState->GetBlockStore().ReadBlock(pindex->location, block)) {
+            return true;  // Read failed
+        }
 
-    // Find the pending reconstruction
-    std::lock_guard<std::mutex> lock(m_cmpctMutex);
-    auto it = m_cmpctReconstruction.find(txs.blockHash);
-    if (it == m_cmpctReconstruction.end()) {
-        return true;  // No pending reconstruction
-    }
+        // Build response with requested transactions
+        // SECURITY: Limit response size to prevent amplification attacks
+        // With Dilithium5 signatures (~4.6KB each), cap total response
+        constexpr size_t MAX_BLOCKTXN_RESPONSE_SIZE = 4 * 1024 * 1024;  // 4MB max
+        size_t totalSize = 0;
 
-    // Add transactions and try to complete
-    if (!it->second.AddTransactions(txs)) {
-        Misbehaving(peerId, 100);
-        m_cmpctReconstruction.erase(it);
-        return false;
-    }
+        blocksync::BlockTransactions txs;
+        txs.blockHash = req.blockHash;
+        txs.txs.reserve(std::min(req.indexes.size(), static_cast<size_t>(1000)));
 
-    if (it->second.IsComplete()) {
-        // Block reconstructed - process it
-        auto block = it->second.GetBlock();
-        m_cmpctReconstruction.erase(it);
-
-        if (block) {
-            uint256 hash = block->GetHash();
-
-            BlockValidationState state;
-            if (!CheckBlock(*block, state, *m_params)) {
-                Misbehaving(peerId, 100);
+        for (uint16_t idx : req.indexes) {
+            if (idx >= block.vtx.size()) {
+                Misbehaving(peerId, 10);
                 return false;
             }
 
-            storage::CBlockIndex* pindex = nullptr;
-            if (m_chainState->AcceptBlock(std::make_shared<CBlock>(*block), &pindex)) {
-                m_chainState->ActivateBestChain();
+            // Estimate transaction size
+            size_t txSize = ::GetSerializeSize(*block.vtx[idx]);
+            if (totalSize + txSize > MAX_BLOCKTXN_RESPONSE_SIZE) {
+                // Response would be too large - stop here
+                // This is not misbehavior, just a limit
+                break;
+            }
 
-                if (pindex) {
-                    UpdateStaleTipDetector(pindex->nHeight, pindex->GetBlockTime());
+            txs.txs.push_back(block.vtx[idx]);
+            totalSize += txSize;
+        }
+
+        SendBlockTxn(peerId, txs);
+        return true;
+    } catch (const std::exception&) {
+        Misbehaving(peerId, 20);  // Malformed GETBLOCKTXN message
+        return false;
+    }
+}
+
+bool NetProcessing::ProcessBlockTxnMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
+    try {
+        DataStream ss(payload);
+        blocksync::BlockTransactions txs;
+        ::Unserialize(ss, txs);
+
+        // Find the pending reconstruction
+        std::lock_guard<std::mutex> lock(m_cmpctMutex);
+        auto it = m_cmpctReconstruction.find(txs.blockHash);
+        if (it == m_cmpctReconstruction.end()) {
+            return true;  // No pending reconstruction
+        }
+
+        // Add transactions and try to complete
+        if (!it->second.AddTransactions(txs)) {
+            Misbehaving(peerId, 100);
+            m_cmpctReconstruction.erase(it);
+            return false;
+        }
+
+        if (it->second.IsComplete()) {
+            // Block reconstructed - process it
+            auto block = it->second.GetBlock();
+            m_cmpctReconstruction.erase(it);
+
+            if (block) {
+                uint256 hash = block->GetHash();
+
+                BlockValidationState state;
+                if (!CheckBlock(*block, state, *m_params)) {
+                    Misbehaving(peerId, 100);
+                    return false;
                 }
 
-                if (m_syncManager) {
-                    m_syncManager->ProcessBlock(peerId, *block);
-                }
+                storage::CBlockIndex* pindex = nullptr;
+                if (m_chainState->AcceptBlock(std::make_shared<CBlock>(*block), &pindex)) {
+                    m_chainState->ActivateBestChain();
 
-                RelayBlock(hash);
-                ProcessOrphanBlocks(hash);
+                    if (pindex) {
+                        UpdateStaleTipDetector(pindex->nHeight, pindex->GetBlockTime());
+                    }
+
+                    if (m_syncManager) {
+                        m_syncManager->ProcessBlock(peerId, *block);
+                    }
+
+                    RelayBlock(hash);
+                    ProcessOrphanBlocks(hash);
+                }
             }
         }
-    }
 
-    return true;
+        return true;
+    } catch (const std::exception&) {
+        Misbehaving(peerId, 100);  // Malformed BLOCKTXN message
+        return false;
+    }
 }
 
 // ============================================================================
@@ -1611,43 +2193,62 @@ bool NetProcessing::ProcessBlockTxnMessage(uint64_t peerId, const std::vector<ui
 // ============================================================================
 
 void NetProcessing::ProcessOrphanBlocks(const uint256& parentHash) {
-    // Get orphans waiting for this block
-    auto orphans = m_blockOrphans.GetOrphansForParent(parentHash);
-    if (orphans.empty()) {
-        return;
-    }
+    // SECURITY: Use iterative approach instead of recursion to prevent
+    // stack overflow from deep orphan chains (attacker could send A->B->C->...->Z)
+    std::vector<uint256> workQueue;
+    workQueue.push_back(parentHash);
 
-    // Process each orphan
-    for (const auto& orphan : orphans) {
-        uint256 hash = orphan.block.GetHash();
+    // Limit iterations to prevent DoS from circular orphan chains
+    constexpr size_t MAX_ORPHAN_CHAIN_DEPTH = 100;
+    size_t processed = 0;
 
-        // Remove from orphan pool first
-        m_blockOrphans.RemoveOrphan(hash);
+    while (!workQueue.empty() && processed < MAX_ORPHAN_CHAIN_DEPTH) {
+        uint256 currentParent = workQueue.back();
+        workQueue.pop_back();
 
-        // Validate and accept
-        BlockValidationState state;
-        if (!CheckBlock(orphan.block, state, *m_params)) {
-            Misbehaving(orphan.fromPeer, 100);
+        // Get orphans waiting for this block
+        auto orphans = m_blockOrphans.GetOrphansForParent(currentParent);
+        if (orphans.empty()) {
             continue;
         }
 
-        auto blockPtr = std::make_shared<CBlock>(orphan.block);
-        storage::CBlockIndex* pindex = nullptr;
-        if (m_chainState->AcceptBlock(blockPtr, &pindex)) {
-            m_chainState->ActivateBestChain();
-
-            if (pindex) {
-                UpdateStaleTipDetector(pindex->nHeight, pindex->GetBlockTime());
+        // Process each orphan
+        for (const auto& orphan : orphans) {
+            if (processed >= MAX_ORPHAN_CHAIN_DEPTH) {
+                break;
             }
 
-            if (m_syncManager) {
-                m_syncManager->ProcessBlock(orphan.fromPeer, orphan.block);
+            uint256 hash = orphan.block.GetHash();
+            ++processed;
+
+            // Remove from orphan pool first
+            m_blockOrphans.RemoveOrphan(hash);
+
+            // Validate and accept
+            BlockValidationState state;
+            if (!CheckBlock(orphan.block, state, *m_params)) {
+                Misbehaving(orphan.fromPeer, 100);
+                continue;
             }
 
-            RelayBlock(hash);
+            auto blockPtr = std::make_shared<CBlock>(orphan.block);
+            storage::CBlockIndex* pindex = nullptr;
+            if (m_chainState->AcceptBlock(blockPtr, &pindex)) {
+                m_chainState->ActivateBestChain();
 
-            // Recursively process orphans waiting for this block
-            ProcessOrphanBlocks(hash);
+                if (pindex) {
+                    UpdateStaleTipDetector(pindex->nHeight, pindex->GetBlockTime());
+                }
+
+                if (m_syncManager) {
+                    m_syncManager->ProcessBlock(orphan.fromPeer, orphan.block);
+                }
+
+                RelayBlock(hash);
+
+                // Queue this block's hash to check for orphans waiting on it
+                workQueue.push_back(hash);
+            }
         }
     }
 }
@@ -1677,7 +2278,22 @@ void NetProcessing::CheckStaleTip() {
 bool NetProcessing::TryReconstructBlock(const blocksync::CompactBlock& cmpct, uint64_t peerId) {
     uint256 hash = cmpct.GetHash();
 
-    // Limit pending reconstructions
+    // SECURITY: Per-peer limit on compact block reconstructions
+    {
+        std::lock_guard<std::mutex> lock(m_peersMutex);
+        auto it = m_peers.find(peerId);
+        if (it != m_peers.end()) {
+            if (it->second.nPendingCmpctBlocks >= PeerState::MAX_CMPCT_PER_PEER) {
+                // Too many from this peer - request full block instead
+                std::vector<net::CInv> inv;
+                inv.emplace_back(net::InvType::MSG_BLOCK, hash);
+                SendGetData(peerId, inv);
+                return false;
+            }
+        }
+    }
+
+    // Limit total pending reconstructions
     {
         std::lock_guard<std::mutex> lock(m_cmpctMutex);
         if (m_cmpctReconstruction.size() >= MAX_CMPCT_RECONSTRUCTION) {
@@ -1732,6 +2348,15 @@ bool NetProcessing::TryReconstructBlock(const blocksync::CompactBlock& cmpct, ui
         m_cmpctReconstruction[hash] = std::move(reconstructor);
     }
 
+    // SECURITY: Track pending compact blocks per peer
+    {
+        std::lock_guard<std::mutex> lock(m_peersMutex);
+        auto it = m_peers.find(peerId);
+        if (it != m_peers.end()) {
+            it->second.nPendingCmpctBlocks++;
+        }
+    }
+
     return false;
 }
 
@@ -1745,6 +2370,46 @@ void NetProcessing::CleanupCompactBlockState(const uint256& blockHash) {
 // ============================================================================
 
 bool NetProcessing::ProcessFilterLoadMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
+    // SECURITY: Check payload size BEFORE deserializing to prevent memory exhaustion
+    // Bloom filter payload: vData (up to 36KB) + nHashFuncs (4) + nTweak (4) + nFlags (1)
+    // Plus CompactSize overhead for vData length (up to 5 bytes)
+    constexpr size_t MAX_FILTERLOAD_PAYLOAD = net::MAX_BLOOM_FILTER_SIZE + 20;
+    constexpr size_t MIN_FILTERLOAD_PAYLOAD = 1 + 4 + 4 + 1;  // Min 1 byte filter + fields
+
+    if (payload.size() < MIN_FILTERLOAD_PAYLOAD) {
+        Misbehaving(peerId, 100);
+        return false;
+    }
+
+    if (payload.size() > MAX_FILTERLOAD_PAYLOAD) {
+        Misbehaving(peerId, 100);  // Payload exceeds maximum bloom filter size
+        return false;
+    }
+
+    // SECURITY: Pre-validate CompactSize before deserialization to prevent memory exhaustion
+    // Read the CompactSize header without full deserialization
+    uint64_t filterSize = 0;
+    if (payload[0] < 253) {
+        filterSize = payload[0];
+    } else if (payload[0] == 253 && payload.size() >= 3) {
+        filterSize = static_cast<uint64_t>(payload[1]) | (static_cast<uint64_t>(payload[2]) << 8);
+    } else if (payload[0] == 254 && payload.size() >= 5) {
+        filterSize = static_cast<uint64_t>(payload[1]) |
+                     (static_cast<uint64_t>(payload[2]) << 8) |
+                     (static_cast<uint64_t>(payload[3]) << 16) |
+                     (static_cast<uint64_t>(payload[4]) << 24);
+    } else if (payload[0] == 255 && payload.size() >= 9) {
+        // 8-byte size - definitely too large
+        Misbehaving(peerId, 100);
+        return false;
+    }
+
+    // Validate filter size before allocation
+    if (filterSize > net::MAX_BLOOM_FILTER_SIZE) {
+        Misbehaving(peerId, 100);  // Filter size exceeds maximum
+        return false;
+    }
+
     // Deserialize the bloom filter
     DataStream ss(payload);
     net::CBloomFilter filter;
@@ -1755,8 +2420,14 @@ bool NetProcessing::ProcessFilterLoadMessage(uint64_t peerId, const std::vector<
         return false;
     }
 
-    // Validate filter parameters
+    // Validate filter parameters (double-check after deserialization)
     if (!filter.IsValid()) {
+        Misbehaving(peerId, 100);
+        return false;
+    }
+
+    // Additional validation: filter size must match what we pre-validated
+    if (filter.GetSize() > net::MAX_BLOOM_FILTER_SIZE) {
         Misbehaving(peerId, 100);
         return false;
     }
@@ -1849,8 +2520,15 @@ bool NetProcessing::ProcessFeeFilterMessage(uint64_t peerId, const std::vector<u
     int64_t minFeeRate;
     std::memcpy(&minFeeRate, payload.data(), 8);
 
-    // Validate fee rate
-    if (minFeeRate < 0) {
+    // SECURITY: Validate fee rate bounds to prevent integer overflow
+    // Fee rate is per 1000 bytes. When calculating tx_fee = rate * size / 1000,
+    // we need rate * MAX_STANDARD_TX_SIZE to not overflow int64_t.
+    // With MAX_STANDARD_TX_SIZE = 400000 bytes:
+    //   max_safe_rate = INT64_MAX / 400000 ≈ 2.3e13
+    // We use this computed bound rather than MAX_MONEY (which is ~2.2e16)
+    // to guarantee multiplication safety in fee calculations.
+    constexpr int64_t MAX_FEE_RATE = std::numeric_limits<int64_t>::max() / MAX_STANDARD_TX_SIZE;
+    if (minFeeRate < 0 || minFeeRate > MAX_FEE_RATE) {
         Misbehaving(peerId, 10);
         return false;
     }
@@ -1870,123 +2548,46 @@ bool NetProcessing::ProcessFeeFilterMessage(uint64_t peerId, const std::vector<u
 // ============================================================================
 
 bool NetProcessing::ProcessGetCFiltersMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
-    // Parse getcfilters request
-    DataStream ss(payload);
-    net::GetCFiltersMsg msg;
-    try {
-        ::Unserialize(ss, msg);
-    } catch (const std::exception&) {
-        Misbehaving(peerId, 10);
-        return false;
-    }
-
-    // Only support basic filter type (0)
-    if (msg.filterType != 0) {
-        return true;  // Ignore unsupported filter types
-    }
-
-    // Find stop block
-    auto* pindex = m_chainState->GetBlockIndex(msg.stopHash);
-    if (!pindex) {
-        return true;  // Block not found
-    }
-
-    // TODO: Generate and send compact block filters
-    // This requires integration with blockfilter module and block index by height lookup
-    // For now, we acknowledge the request but don't send filters
-    (void)msg;  // Suppress unused variable warning
-
+    // SECURITY: We do not advertise NODE_COMPACT_FILTERS, so receiving this
+    // message indicates peer is either buggy or probing our implementation.
+    // BIP157 requires peers to only request from nodes advertising the service.
+    // Apply small penalty and ignore - repeated requests will disconnect.
+    Misbehaving(peerId, 1);
     return true;
 }
 
 bool NetProcessing::ProcessCFilterMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
-    // Parse compact filter
-    DataStream ss(payload);
-    net::CFilterMsg msg;
-    try {
-        ::Unserialize(ss, msg);
-    } catch (const std::exception&) {
-        Misbehaving(peerId, 10);
-        return false;
-    }
-
-    // As a full node, we typically don't request compact filters
-    // But we should validate them if received
-    // TODO: Integrate with light client mode if implemented
-
+    // SECURITY: We never request compact filters (full node), so receiving
+    // unsolicited CFILTER messages is suspicious. Apply small penalty.
+    Misbehaving(peerId, 1);
     return true;
 }
 
 bool NetProcessing::ProcessGetCFHeadersMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
-    DataStream ss(payload);
-    net::GetCFHeadersMsg msg;
-    try {
-        ::Unserialize(ss, msg);
-    } catch (const std::exception&) {
-        Misbehaving(peerId, 10);
-        return false;
-    }
-
-    // Only support basic filter type (0)
-    if (msg.filterType != 0) {
-        return true;
-    }
-
-    // TODO: Generate and send filter headers
-    // This requires pre-computed filter header chain
-
+    // SECURITY: We do not advertise NODE_COMPACT_FILTERS.
+    // BIP157 requires peers to only request from nodes advertising the service.
+    Misbehaving(peerId, 1);
     return true;
 }
 
 bool NetProcessing::ProcessCFHeadersMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
-    DataStream ss(payload);
-    net::CFHeadersMsg msg;
-    try {
-        ::Unserialize(ss, msg);
-    } catch (const std::exception&) {
-        Misbehaving(peerId, 10);
-        return false;
-    }
-
-    // Validate filter headers
-    // TODO: Integrate with light client mode
-
+    // SECURITY: We never request compact filter headers (full node).
+    // Unsolicited CFHEADERS messages are suspicious.
+    Misbehaving(peerId, 1);
     return true;
 }
 
 bool NetProcessing::ProcessGetCFCheckptMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
-    DataStream ss(payload);
-    net::GetCFCheckptMsg msg;
-    try {
-        ::Unserialize(ss, msg);
-    } catch (const std::exception&) {
-        Misbehaving(peerId, 10);
-        return false;
-    }
-
-    // Only support basic filter type (0)
-    if (msg.filterType != 0) {
-        return true;
-    }
-
-    // TODO: Send filter checkpoints (every 1000 blocks)
-
+    // SECURITY: We do not advertise NODE_COMPACT_FILTERS.
+    // BIP157 requires peers to only request from nodes advertising the service.
+    Misbehaving(peerId, 1);
     return true;
 }
 
 bool NetProcessing::ProcessCFCheckptMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
-    DataStream ss(payload);
-    net::CFCheckptMsg msg;
-    try {
-        ::Unserialize(ss, msg);
-    } catch (const std::exception&) {
-        Misbehaving(peerId, 10);
-        return false;
-    }
-
-    // Validate checkpoints
-    // TODO: Integrate with light client mode
-
+    // SECURITY: We never request compact filter checkpoints (full node).
+    // Unsolicited CFCHECKPT messages are suspicious.
+    Misbehaving(peerId, 1);
     return true;
 }
 
@@ -1995,34 +2596,39 @@ bool NetProcessing::ProcessCFCheckptMessage(uint64_t peerId, const std::vector<u
 // ============================================================================
 
 bool NetProcessing::ProcessNotFoundMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
-    // Parse inventory vector
-    DataStream ss(payload);
-    CompactSize countSize;
-    ::Unserialize(ss, countSize);
-    uint64_t count = countSize.n;
+    try {
+        // Parse inventory vector
+        DataStream ss(payload);
+        CompactSize countSize;
+        ::Unserialize(ss, countSize);
+        uint64_t count = countSize.n;
 
-    if (count > MAX_INV_ITEMS) {
-        Misbehaving(peerId, 20);
-        return false;
-    }
+        if (count > MAX_INV_ITEMS) {
+            Misbehaving(peerId, 20);
+            return false;
+        }
 
-    for (uint64_t i = 0; i < count; ++i) {
-        net::CInv inv;
-        ::Unserialize(ss, inv);
+        for (uint64_t i = 0; i < count; ++i) {
+            net::CInv inv;
+            ::Unserialize(ss, inv);
 
-        // Mark the item as no longer requested from this peer
-        std::lock_guard<std::mutex> lock(m_peersMutex);
-        auto it = m_peers.find(peerId);
-        if (it != m_peers.end()) {
-            if (inv.type == net::InvType::MSG_TX) {
-                it->second.requestedTxs.erase(inv.hash);
-            } else if (inv.type == net::InvType::MSG_BLOCK) {
-                it->second.requestedBlocks.erase(inv.hash);
+            // Mark the item as no longer requested from this peer
+            std::lock_guard<std::mutex> lock(m_peersMutex);
+            auto it = m_peers.find(peerId);
+            if (it != m_peers.end()) {
+                if (inv.type == net::InvType::MSG_TX) {
+                    it->second.requestedTxs.erase(inv.hash);
+                } else if (inv.type == net::InvType::MSG_BLOCK) {
+                    it->second.requestedBlocks.erase(inv.hash);
+                }
             }
         }
-    }
 
-    return true;
+        return true;
+    } catch (const std::exception&) {
+        Misbehaving(peerId, 10);  // Malformed NOTFOUND message
+        return false;
+    }
 }
 
 bool NetProcessing::ProcessRejectMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
@@ -2106,40 +2712,73 @@ void NetProcessing::SendReject(uint64_t peerId, const std::string& message,
 // ============================================================================
 
 bool NetProcessing::PassesBloomFilter(uint64_t peerId, const CTransaction& tx) const {
-    std::lock_guard<std::mutex> lock(m_peersMutex);
-    auto it = m_peers.find(peerId);
-    if (it == m_peers.end()) {
-        return false;
+    // SECURITY: Copy filter state under lock, then check outside lock
+    // This prevents holding m_peersMutex during potentially expensive bloom filter
+    // operations and maintains consistent lock ordering (peersMutex should not be
+    // held when calling into other subsystems).
+    bool fRelayTxes = true;
+    std::unique_ptr<net::CBloomFilter> filterCopy;
+
+    {
+        std::lock_guard<std::mutex> lock(m_peersMutex);
+        auto it = m_peers.find(peerId);
+        if (it == m_peers.end()) {
+            return false;
+        }
+
+        fRelayTxes = it->second.fRelayTxes;
+
+        // If no bloom filter, relay to all (unless fRelayTxes is false)
+        if (!it->second.bloomFilter) {
+            return fRelayTxes;
+        }
+
+        // Copy the bloom filter for checking outside the lock
+        filterCopy = std::make_unique<net::CBloomFilter>(*it->second.bloomFilter);
     }
 
-    // If no bloom filter, relay to all (unless fRelayTxes is false)
-    if (!it->second.bloomFilter) {
-        return it->second.fRelayTxes;
-    }
-
-    // Check if transaction matches the peer's bloom filter
-    // Note: This is a const_cast because IsRelevantAndUpdate modifies the filter
-    // In production, we'd want a separate method for checking without updating
-    return const_cast<net::CBloomFilter*>(it->second.bloomFilter.get())->IsRelevantAndUpdate(tx);
+    // Check if transaction matches the peer's bloom filter (outside lock)
+    // Using IsRelevant() which is const-correct and doesn't modify the filter
+    return filterCopy->IsRelevant(tx);
 }
 
 bool NetProcessing::PassesFeeFilter(uint64_t peerId, const CTransaction& tx) const {
-    std::lock_guard<std::mutex> lock(m_peersMutex);
-    auto it = m_peers.find(peerId);
-    if (it == m_peers.end()) {
-        return false;
+    // SECURITY: Read peer state under lock, then query mempool outside lock.
+    // This maintains consistent lock ordering: never hold m_peersMutex while
+    // calling into other subsystems that may have their own locks.
+    int64_t minFeeFilter = 0;
+
+    {
+        std::lock_guard<std::mutex> lock(m_peersMutex);
+        auto it = m_peers.find(peerId);
+        if (it == m_peers.end()) {
+            return false;
+        }
+
+        minFeeFilter = it->second.minFeeFilter;
     }
 
     // No fee filter means accept all
-    if (it->second.minFeeFilter == 0) {
+    if (minFeeFilter == 0) {
         return true;
     }
 
-    // Calculate fee rate for this transaction
-    // Note: In a real implementation, we'd look up the fee from mempool
-    // For now, we accept all transactions if fee filter is set
-    // TODO: Implement proper fee rate calculation
-    return true;
+    // Look up fee from mempool (outside peer lock)
+    if (!m_mempool) {
+        return true;  // No mempool, can't determine fee
+    }
+
+    const mempool::MempoolEntry* entry = m_mempool->GetEntry(tx.GetHash());
+    if (!entry) {
+        return true;  // Not in mempool, can't determine fee
+    }
+
+    // Calculate fee rate in sat/KB
+    // GetFeeRate() returns sat/byte, convert to sat/KB
+    double feeRateSatPerKB = entry->GetFeeRate() * 1000.0;
+
+    // Compare against peer's minimum fee filter
+    return feeRateSatPerKB >= static_cast<double>(minFeeFilter);
 }
 
 } // namespace node

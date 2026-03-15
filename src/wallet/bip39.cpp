@@ -6,6 +6,7 @@
 #include <crypto/crypto.h>
 #include <crypto/impl/sha3/sha3.h>
 #include <crypto/interface/random.h>
+#include <crypto/interface/types.h>
 
 #include <algorithm>
 #include <cstring>
@@ -75,27 +76,100 @@ std::string EntropyToMnemonic(std::span<const uint8_t> entropy) {
     return result.str();
 }
 
+/**
+ * PBKDF2-HMAC-SHA3-256 implementation.
+ *
+ * INTcoin variant: Uses SHA3-256 instead of SHA512 for post-quantum alignment.
+ * Still provides 2048 iterations as per BIP39.
+ *
+ * SECURITY FIX: Uses SecureArray/SecureVector to ensure key material is zeroed.
+ *
+ * @param password Password (mnemonic)
+ * @param salt Salt ("mnemonic" + passphrase)
+ * @param iterations Number of iterations (2048 for BIP39)
+ * @param dkLen Derived key length in bytes
+ * @return Derived key (as SecureVector to ensure zeroing)
+ */
+static crypto::SecureVector PBKDF2_HMAC_SHA3_256(
+    const std::string& password,
+    const std::string& salt,
+    uint32_t iterations,
+    size_t dkLen)
+{
+    constexpr size_t hLen = 32;  // SHA3-256 output size
+    size_t blockCount = (dkLen + hLen - 1) / hLen;
+
+    crypto::SecureVector dk(dkLen);
+    size_t dkOffset = 0;
+
+    crypto::HMAC_SHA3_256 hmac;
+
+    for (size_t i = 1; i <= blockCount; ++i) {
+        // U_1 = HMAC(password, salt || INT_32_BE(i))
+        std::vector<uint8_t> saltWithIndex(salt.begin(), salt.end());
+        saltWithIndex.push_back(static_cast<uint8_t>((i >> 24) & 0xFF));
+        saltWithIndex.push_back(static_cast<uint8_t>((i >> 16) & 0xFF));
+        saltWithIndex.push_back(static_cast<uint8_t>((i >> 8) & 0xFF));
+        saltWithIndex.push_back(static_cast<uint8_t>(i & 0xFF));
+
+        crypto::ByteSpan passwordSpan{
+            reinterpret_cast<const uint8_t*>(password.data()),
+            password.size()
+        };
+
+        // SECURITY FIX: Use SecureArray for intermediate values
+        crypto::SecureArray<hLen> u;
+        hmac.Compute(
+            passwordSpan,
+            crypto::ByteSpan{saltWithIndex.data(), saltWithIndex.size()},
+            crypto::MutableByteSpan{u.data(), u.size()}
+        );
+
+        crypto::SecureArray<hLen> t;
+        std::memcpy(t.data(), u.data(), hLen);  // T_i = U_1
+
+        // U_2 ... U_c
+        for (uint32_t j = 2; j <= iterations; ++j) {
+            crypto::SecureArray<hLen> u_next;
+            hmac.Compute(
+                passwordSpan,
+                crypto::ByteSpan{u.data(), u.size()},
+                crypto::MutableByteSpan{u_next.data(), u_next.size()}
+            );
+            std::memcpy(u.data(), u_next.data(), hLen);
+
+            // T_i = T_i XOR U_j
+            for (size_t k = 0; k < hLen; ++k) {
+                t[k] ^= u[k];
+            }
+        }
+
+        // Append T_i to derived key
+        for (size_t k = 0; k < hLen && dkOffset < dkLen; ++k) {
+            dk[dkOffset++] = t[k];
+        }
+    }
+
+    return dk;
+}
+
 std::array<uint8_t, 64> MnemonicToSeed(const std::string& mnemonic, const std::string& passphrase) {
-    // SHA3-based key derivation (INTcoin-specific, not standard BIP39)
-    // Standard BIP39 uses PBKDF2-HMAC-SHA512 with 2048 iterations
+    // PBKDF2-HMAC-SHA3-256 with 2048 iterations (BIP39-compatible structure)
+    // INTcoin uses SHA3-256 instead of SHA512 for post-quantum alignment
+    constexpr uint32_t BIP39_ITERATIONS = 2048;
+    constexpr size_t SEED_LENGTH = 64;
+
     std::string salt = "mnemonic" + passphrase;
 
-    crypto::SHA3_256 hasher;
+    // SECURITY FIX: derived is now a SecureVector which zeros on destruction
+    crypto::SecureVector derived = PBKDF2_HMAC_SHA3_256(
+        mnemonic, salt, BIP39_ITERATIONS, SEED_LENGTH
+    );
+
     std::array<uint8_t, 64> seed;
+    std::memcpy(seed.data(), derived.data(), SEED_LENGTH);
 
-    // First 32 bytes
-    hasher.Init();
-    hasher.Update(crypto::ByteSpan{reinterpret_cast<const uint8_t*>(mnemonic.data()), mnemonic.size()});
-    hasher.Update(crypto::ByteSpan{reinterpret_cast<const uint8_t*>(salt.data()), salt.size()});
-    auto h1 = hasher.Finalize();
-    std::memcpy(seed.data(), h1.data(), 32);
-
-    // Second 32 bytes
-    hasher.Init();
-    hasher.Update(crypto::ByteSpan{h1.data(), h1.size()});
-    hasher.Update(crypto::ByteSpan{reinterpret_cast<const uint8_t*>(mnemonic.data()), mnemonic.size()});
-    auto h2 = hasher.Finalize();
-    std::memcpy(seed.data() + 32, h2.data(), 32);
+    // derived will be automatically zeroed when it goes out of scope
 
     return seed;
 }

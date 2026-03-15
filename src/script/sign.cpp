@@ -40,6 +40,23 @@ bool BasicSigningProvider::GetPubKeyByHash(const std::vector<uint8_t>& hash,
     return false;
 }
 
+void BasicSigningProvider::AddRedeemScript(const CScript& redeemscript) {
+    // Store by HASH160 of the redeem script
+    auto hash = crypto::Hash160(crypto::ByteSpan{redeemscript.data(), redeemscript.size()});
+    std::vector<uint8_t> hashVec(hash.begin(), hash.end());
+    m_redeemscripts[hashVec] = redeemscript;
+}
+
+bool BasicSigningProvider::GetRedeemScript(const std::vector<uint8_t>& scripthash,
+                                            CScript& redeemscript) const {
+    auto it = m_redeemscripts.find(scripthash);
+    if (it != m_redeemscripts.end()) {
+        redeemscript = it->second;
+        return true;
+    }
+    return false;
+}
+
 // TransactionSignatureCreator implementation
 TransactionSignatureCreator::TransactionSignatureCreator(const CTransaction* tx,
                                                           unsigned int nIn,
@@ -132,6 +149,34 @@ bool SignP2PKH(const SigningProvider& provider,
     return true;
 }
 
+// Sign P2SH
+bool SignP2SH(const SigningProvider& provider,
+              const BaseSignatureCreator& creator,
+              const std::vector<uint8_t>& scripthash,
+              SignatureData& sigdata) {
+    // Get the redeem script from the provider
+    CScript redeemScript;
+    if (!provider.GetRedeemScript(scripthash, redeemScript)) {
+        return false;
+    }
+
+    // Recursively sign the redeem script
+    SignatureData innerSigdata;
+    if (!SignScript(provider, creator, redeemScript, innerSigdata)) {
+        return false;
+    }
+
+    // P2SH scriptSig = <inner scriptSig> <redeemScript>
+    // The inner scriptSig contains the signatures/data needed to satisfy the redeem script
+    sigdata.scriptSig = innerSigdata.scriptSig;
+
+    // Append the serialized redeem script
+    std::vector<uint8_t> serializedRedeemScript(redeemScript.begin(), redeemScript.end());
+    sigdata.scriptSig << serializedRedeemScript;
+
+    return true;
+}
+
 // Sign a script
 bool SignScript(const SigningProvider& provider,
                 const BaseSignatureCreator& creator,
@@ -147,12 +192,8 @@ bool SignScript(const SigningProvider& provider,
         case TxoutType::PUBKEYHASH:
             return SignP2PKH(provider, creator, solutions[0], sigdata);
 
-        case TxoutType::SCRIPTHASH: {
-            // For P2SH, we need the redeem script
-            // This requires the provider to supply it
-            // For now, return false (not implemented)
-            return false;
-        }
+        case TxoutType::SCRIPTHASH:
+            return SignP2SH(provider, creator, solutions[0], sigdata);
 
         case TxoutType::NULL_DATA:
             // Can't sign OP_RETURN

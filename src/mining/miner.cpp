@@ -25,9 +25,10 @@ Miner::Miner(
     , m_params{params}
     , m_pow{pow}
     , m_config{config}
+    , m_lastHashRateUpdate{std::chrono::steady_clock::now()}
 {
-    m_stats.nStartTime = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
+    m_stats.nStartTime.store(std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count(), std::memory_order_relaxed);
 }
 
 Miner::~Miner()
@@ -108,7 +109,8 @@ void Miner::MiningThread(int threadId)
         for (uint32_t nonce = startNonce; nonce < endNonce && !m_shutdown; ++nonce) {
             header.nNonce = nonce;
 
-            m_stats.nHashesComputed++;
+            // SECURITY: Atomic increment for thread-safe statistics
+            m_stats.nHashesComputed.fetch_add(1, std::memory_order_relaxed);
 
             if (m_pow.CheckProof(header)) {
                 // Found a valid block!
@@ -117,7 +119,8 @@ void Miner::MiningThread(int threadId)
                 CBlock block = tmpl->block;
                 block.nNonce = nonce;
 
-                m_stats.nBlocksFound++;
+                // SECURITY: Atomic increment for thread-safe statistics
+                m_stats.nBlocksFound.fetch_add(1, std::memory_order_relaxed);
 
                 // Notify callback
                 if (m_onBlockFound) {
@@ -126,9 +129,9 @@ void Miner::MiningThread(int threadId)
 
                 // Submit block
                 if (SubmitBlock(block)) {
-                    m_stats.nBlocksAccepted++;
+                    m_stats.nBlocksAccepted.fetch_add(1, std::memory_order_relaxed);
                 }
-                m_stats.nBlocksSubmitted++;
+                m_stats.nBlocksSubmitted.fetch_add(1, std::memory_order_relaxed);
 
                 // Refresh template after finding a block
                 {
@@ -227,16 +230,24 @@ std::vector<uint256> Miner::GenerateBlocks(int nBlocks)
 
 MiningStats Miner::GetStats() const
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    // SECURITY: No mutex needed - all stats are atomic
+    // Use copy constructor which reads atomic values
     return m_stats;
 }
 
 void Miner::ResetStats()
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    // SECURITY: No mutex needed - all stats are atomic
     m_stats.Reset();
-    m_stats.nStartTime = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
+    m_stats.nStartTime.store(std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count(), std::memory_order_relaxed);
+
+    // Reset hash rate tracking state
+    {
+        std::lock_guard<std::mutex> lock(m_hashRateMutex);
+        m_lastHashRateUpdate = std::chrono::steady_clock::now();
+        m_lastHashCount.store(0, std::memory_order_relaxed);
+    }
 }
 
 void Miner::SetBlockFoundCallback(BlockFoundCallback callback)
@@ -301,21 +312,27 @@ bool Miner::SubmitBlock(const CBlock& block)
 
 void Miner::UpdateHashRate()
 {
-    static auto lastUpdate = std::chrono::steady_clock::now();
-    static uint64_t lastHashes = 0;
+    // SECURITY: Use instance members instead of static variables to avoid
+    // data races between multiple Miner instances or threads.
+    // Use a mutex to protect the timestamp update since steady_clock::time_point
+    // is not atomic.
 
     auto now = std::chrono::steady_clock::now();
+
+    std::lock_guard<std::mutex> lock(m_hashRateMutex);
+
     auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
-        now - lastUpdate).count();
+        now - m_lastHashRateUpdate).count();
 
     if (elapsed >= 5) {  // Update every 5 seconds
-        uint64_t currentHashes = m_stats.nHashesComputed;
+        uint64_t currentHashes = m_stats.nHashesComputed.load(std::memory_order_relaxed);
+        uint64_t lastHashes = m_lastHashCount.load(std::memory_order_relaxed);
         uint64_t deltaHashes = currentHashes - lastHashes;
 
-        m_stats.dHashRate = static_cast<double>(deltaHashes) / elapsed;
+        m_stats.dHashRate.store(static_cast<double>(deltaHashes) / elapsed, std::memory_order_relaxed);
 
-        lastUpdate = now;
-        lastHashes = currentHashes;
+        m_lastHashRateUpdate = now;
+        m_lastHashCount.store(currentHashes, std::memory_order_relaxed);
     }
 }
 

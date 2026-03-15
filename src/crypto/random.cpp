@@ -26,6 +26,7 @@ namespace {
 
 std::mutex g_rng_mutex;
 std::atomic<bool> g_rng_seeded{false};
+std::atomic<bool> g_rng_shutdown{false};
 
 // ChaCha20-based CSPRNG state
 struct RNGState {
@@ -72,7 +73,8 @@ bool GetOSEntropy(uint8_t* buf, size_t len) {
 
 #else
     // Fallback: /dev/urandom
-    int fd = open("/dev/urandom", O_RDONLY);
+    // Use O_CLOEXEC to prevent file descriptor leakage to child processes
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
 
     size_t total = 0;
@@ -121,8 +123,26 @@ void SeedRNG() {
 } // anonymous namespace
 
 CryptoError GetRandomBytes(MutableByteSpan output) {
-    if (!g_rng_seeded.load()) {
-        SeedRNG();
+    // Double-checked locking pattern for thread-safe lazy initialization
+    // First check without lock for fast path
+    if (!g_rng_seeded.load(std::memory_order_acquire)) {
+        // Check if shutdown is in progress - must check under lock
+        std::lock_guard<std::mutex> lock(g_rng_mutex);
+        if (g_rng_shutdown.load(std::memory_order_acquire)) {
+            return CryptoError::RNG_FAILURE;  // RNG has been shut down
+        }
+        // Second check with lock held
+        if (!g_rng_seeded.load(std::memory_order_relaxed)) {
+            // Seed under lock (SeedRNG already acquires lock, but we're holding it)
+            uint8_t entropy[32];
+            if (GetOSEntropy(entropy, 32)) {
+                std::memcpy(g_rng_state.state, entropy, 32);
+                g_rng_state.counter = 0;
+                g_rng_state.initialized = true;
+                g_rng_seeded.store(true, std::memory_order_release);
+                SecureZero(entropy, sizeof(entropy));
+            }
+        }
     }
 
     if (!g_rng_state.initialized) {

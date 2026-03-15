@@ -148,20 +148,28 @@ void SHA3_256::Hash(ByteSpan data, MutableByteSpan output) const {
     hasher.Squeeze(output.data());
 }
 
-void SHA3_256::Update(ByteSpan data) {
+bool SHA3_256::Update(ByteSpan data) {
     if (m_finalized) {
-        Init();  // Reset if trying to update after finalize
+        // Attempting to update after finalize is a programming error
+        // Return false to signal the error instead of silently resetting
+        return false;
     }
     Absorb(data.data(), data.size());
+    return true;
 }
 
-void SHA3_256::Finalize(MutableByteSpan output) {
-    if (output.size() < OUTPUT_SIZE) return;
+bool SHA3_256::Finalize(MutableByteSpan output) {
+    if (output.size() < OUTPUT_SIZE) return false;
 
-    if (!m_finalized) {
-        Squeeze(output.data());
-        m_finalized = true;
+    if (m_finalized) {
+        // Already finalized - return false to signal error
+        // Caller should call Init() to reset if they want to hash again
+        return false;
     }
+
+    Squeeze(output.data());
+    m_finalized = true;
+    return true;
 }
 
 std::unique_ptr<IHashFunction> SHA3_256::Clone() const {

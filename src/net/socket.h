@@ -134,6 +134,20 @@ public:
     SocketHandle GetHandle() const { return m_handle; }
 
     /**
+     * Release ownership of the socket handle.
+     *
+     * Returns the handle and sets internal state to invalid.
+     * Caller takes ownership and is responsible for closing.
+     *
+     * @return The socket handle, or INVALID_SOCKET_HANDLE if not valid
+     */
+    SocketHandle Release() {
+        SocketHandle h = m_handle;
+        m_handle = INVALID_SOCKET_HANDLE;
+        return h;
+    }
+
+    /**
      * Get remote address.
      */
     const CService& GetRemote() const { return m_remote; }

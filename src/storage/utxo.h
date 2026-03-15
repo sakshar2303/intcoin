@@ -58,10 +58,16 @@ public:
         // undefined behavior from casting negative int32 to uint32.
         int32_t safeHeight = (nHeight >= 0) ? nHeight : 0;
 
-        // Safety: Check for height overflow before shift.
-        // MAX_SAFE_HEIGHT ensures (height << 1) fits in uint32_t.
-        // This supports heights up to ~2.1 billion blocks (~4000+ years).
-        constexpr int32_t MAX_SAFE_HEIGHT = static_cast<int32_t>(0x7FFFFFFF);  // INT32_MAX
+        // SECURITY: Check for height overflow before left shift.
+        // Since we do (height << 1), the maximum safe height is INT32_MAX / 2
+        // to prevent overflow. This still supports ~1 billion blocks (~2000 years).
+        //
+        // Previous code used INT32_MAX which would overflow on shift:
+        //   INT32_MAX << 1 = 0xFFFFFFFE (wraps, loses high bit meaning)
+        //
+        // With INT32_MAX / 2:
+        //   (INT32_MAX / 2) << 1 = 0x7FFFFFFE (correct, no overflow)
+        constexpr int32_t MAX_SAFE_HEIGHT = static_cast<int32_t>(0x3FFFFFFF);  // ~1 billion
         if (safeHeight > MAX_SAFE_HEIGHT) {
             safeHeight = MAX_SAFE_HEIGHT;
         }

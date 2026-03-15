@@ -4,8 +4,11 @@
 
 #include <rpc/server.h>
 
+#include <util/logging.h>
+
 #include <chrono>
 #include <sstream>
+#include <cstring>
 
 namespace rpc {
 
@@ -255,16 +258,30 @@ JSONRPCResponse RPCServer::ExecuteRequest(const JSONRPCRequest& request)
         ++m_stats.nErrors;
         return JSONRPCResponse::makeError(e.code(), e.what(), request.id);
     } catch (const std::exception& e) {
+        // Security: Log the actual error server-side, return generic message to client
         ++m_stats.nErrors;
+        logging::GetLogger().Error(
+            logging::Category::RPC,
+            "server.cpp:ExecuteRequest",
+            std::string("Internal error in RPC method '") + request.method + "': " + e.what());
         return JSONRPCResponse::makeError(
             RPCErrorCode::INTERNAL_ERROR,
-            std::string("Internal error: ") + e.what(),
+            "Internal server error",
             request.id);
     }
 }
 
 std::string RPCServer::ExecuteRequest(const std::string& requestStr)
 {
+    // Security: Enforce maximum request size to prevent DoS
+    if (requestStr.size() > m_options.maxRequestSize) {
+        auto resp = JSONRPCResponse::makeError(
+            RPCErrorCode::INVALID_REQUEST,
+            "Request exceeds maximum size",
+            nullptr);
+        return resp.write();
+    }
+
     m_stats.nBytesRecv += requestStr.size();
 
     // Parse request
@@ -284,6 +301,25 @@ std::string RPCServer::ExecuteRequest(const std::string& requestStr)
     std::string result = response.write();
     m_stats.nBytesSent += result.size();
     return result;
+}
+
+std::string RPCServer::ExecuteRequest(const std::string& requestStr, const std::string& authHeader)
+{
+    // Security: Check authentication before processing request
+    if (!CheckAuth(authHeader)) {
+        auto resp = JSONRPCResponse::makeError(
+            RPCErrorCode::INVALID_REQUEST,
+            "Authorization required",
+            nullptr);
+        return resp.write();
+    }
+
+    return ExecuteRequest(requestStr);
+}
+
+bool RPCServer::RequiresAuth() const
+{
+    return !m_options.rpcuser.empty() || !m_options.rpcpassword.empty();
 }
 
 RPCServerStats RPCServer::GetStats() const
@@ -326,15 +362,121 @@ void RPCServer::SetWarmupStatus(const std::string& status)
     m_warmupStatus = status;
 }
 
-bool RPCServer::CheckAuth(const std::string& authHeader) const
+// Base64 decoding table for auth header parsing
+static const int8_t BASE64_DECODE_TABLE[256] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 62, -1, -1, -1, 63,
+    52, 53, 54, 55, 56, 57, 58, 59, 60, 61, -1, -1, -1, -1, -1, -1,
+    -1,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14,
+    15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, -1, -1, -1, -1, -1,
+    -1, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+    41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+};
+
+static std::optional<std::string> Base64DecodeAuth(const std::string& encoded)
 {
-    // Basic auth: "Basic base64(user:pass)"
-    if (m_options.rpcuser.empty() && m_options.rpcpassword.empty()) {
-        return true;  // No auth required
+    std::string result;
+    result.reserve((encoded.size() * 3) / 4);
+
+    int val = 0;
+    int valb = -8;
+
+    for (char c : encoded) {
+        if (c == '=') break;  // Padding
+
+        int8_t d = BASE64_DECODE_TABLE[static_cast<uint8_t>(c)];
+        if (d == -1) {
+            // Invalid character - reject entire string
+            return std::nullopt;
+        }
+
+        val = (val << 6) + d;
+        valb += 6;
+        if (valb >= 0) {
+            result.push_back(static_cast<char>((val >> valb) & 0xFF));
+            valb -= 8;
+        }
     }
 
-    // In a real implementation, we would decode and verify the auth header
-    return !authHeader.empty();
+    return result;
+}
+
+bool RPCServer::CheckAuth(const std::string& authHeader) const
+{
+    // If no credentials configured, auth is not required
+    if (m_options.rpcuser.empty() && m_options.rpcpassword.empty()) {
+        return true;
+    }
+
+    // Require auth header when credentials are configured
+    if (authHeader.empty()) {
+        return false;
+    }
+
+    // Must start with "Basic "
+    static const std::string BASIC_PREFIX = "Basic ";
+    if (authHeader.size() < BASIC_PREFIX.size() ||
+        authHeader.compare(0, BASIC_PREFIX.size(), BASIC_PREFIX) != 0) {
+        return false;
+    }
+
+    // Decode Base64 credentials
+    std::string encodedCreds = authHeader.substr(BASIC_PREFIX.size());
+
+    // Trim any whitespace
+    while (!encodedCreds.empty() && (encodedCreds.back() == ' ' || encodedCreds.back() == '\t')) {
+        encodedCreds.pop_back();
+    }
+
+    auto decodedOpt = Base64DecodeAuth(encodedCreds);
+    if (!decodedOpt) {
+        return false;  // Invalid Base64
+    }
+
+    const std::string& decoded = *decodedOpt;
+
+    // Find colon separator between user and password
+    size_t colonPos = decoded.find(':');
+    if (colonPos == std::string::npos) {
+        return false;  // Invalid format
+    }
+
+    std::string user = decoded.substr(0, colonPos);
+    std::string password = decoded.substr(colonPos + 1);
+
+    // Constant-time comparison to prevent timing attacks
+    bool userMatch = (user.size() == m_options.rpcuser.size());
+    bool passMatch = (password.size() == m_options.rpcpassword.size());
+
+    // XOR each byte to avoid timing leaks
+    volatile uint8_t userDiff = 0;
+    for (size_t i = 0; i < m_options.rpcuser.size(); ++i) {
+        if (i < user.size()) {
+            userDiff |= static_cast<uint8_t>(user[i] ^ m_options.rpcuser[i]);
+        } else {
+            userDiff |= 1;
+        }
+    }
+
+    volatile uint8_t passDiff = 0;
+    for (size_t i = 0; i < m_options.rpcpassword.size(); ++i) {
+        if (i < password.size()) {
+            passDiff |= static_cast<uint8_t>(password[i] ^ m_options.rpcpassword[i]);
+        } else {
+            passDiff |= 1;
+        }
+    }
+
+    return userMatch && passMatch && (userDiff == 0) && (passDiff == 0);
 }
 
 // ============================================================================

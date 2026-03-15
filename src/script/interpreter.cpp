@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <limits>
 
 using crypto::SHA3_256;
 
@@ -39,6 +40,9 @@ const char* ScriptErrorString(ScriptError err) {
         case ScriptError::EQUALVERIFY: return "OP_EQUALVERIFY failed";
         case ScriptError::NUMEQUALVERIFY: return "OP_NUMEQUALVERIFY failed";
         case ScriptError::CHECKMULTISIG_UNSUPPORTED: return "OP_CHECKMULTISIG not supported - INTcoin uses post-quantum single signatures only";
+        case ScriptError::NUMERIC_OVERFLOW: return "Numeric overflow in script operation";
+        case ScriptError::INVALID_SIGHASH_TYPE: return "Invalid signature hash type";
+        case ScriptError::SIGHASH_SINGLE_MISMATCH: return "SIGHASH_SINGLE with out-of-range output index";
         default: return "Unknown error";
     }
 }
@@ -73,6 +77,11 @@ CScriptNum::CScriptNum(const std::vector<uint8_t>& vch, bool fRequireMinimal, si
     // the result's msb and return a negative.
     if (vch.back() & 0x80) {
         m_value &= ~(0x80LL << (8 * (vch.size() - 1)));
+        // SECURITY FIX: INT64_MIN negation is undefined behavior
+        // Reject values that would result in INT64_MIN after negation
+        if (m_value == std::numeric_limits<int64_t>::min()) {
+            throw std::runtime_error("script number negation overflow");
+        }
         m_value = -m_value;
     }
 }
@@ -155,8 +164,32 @@ static std::vector<uint8_t> CastToBool(const std::vector<uint8_t>& vch) {
     return {};
 }
 
+// Optimized: check truth value without allocating a temporary vector
 static bool IsTrue(const std::vector<uint8_t>& vch) {
-    return !CastToBool(vch).empty();
+    for (size_t i = 0; i < vch.size(); i++) {
+        if (vch[i] != 0) {
+            // Negative zero is false
+            if (i == vch.size() - 1 && vch[i] == 0x80)
+                return false;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Helper to validate SIGHASH type
+static bool IsValidSigHashType(uint32_t nHashType) {
+    uint32_t baseType = nHashType & 0x1f;
+    // Valid base types: SIGHASH_ALL (1), SIGHASH_NONE (2), SIGHASH_SINGLE (3)
+    if (baseType < SIGHASH_ALL || baseType > SIGHASH_SINGLE) {
+        return false;
+    }
+    // Only SIGHASH_ANYONECANPAY (0x80) is a valid modifier
+    uint32_t modifier = nHashType & ~0x1f;
+    if (modifier != 0 && modifier != SIGHASH_ANYONECANPAY) {
+        return false;
+    }
+    return true;
 }
 
 // Compute signature hash
@@ -164,7 +197,20 @@ uint256 SignatureHash(const CScript& scriptCode,
                       const CTransaction& tx,
                       unsigned int nIn,
                       uint32_t nHashType,
-                      int64_t /* amount */) {
+                      int64_t /* amount */,
+                      ScriptError* serror) {
+    // SECURITY FIX: Validate hash type before proceeding
+    if (!IsValidSigHashType(nHashType)) {
+        if (serror) *serror = ScriptError::INVALID_SIGHASH_TYPE;
+        return uint256::ZERO;
+    }
+
+    // SECURITY FIX: Validate input index bounds
+    if (nIn >= tx.vin.size()) {
+        if (serror) *serror = ScriptError::INVALID_STACK_OPERATION;
+        return uint256::ZERO;
+    }
+
     // Simplified sighash (similar to SIGHASH_ALL)
     SHA3_256 hasher;
     hasher.Init();
@@ -205,9 +251,10 @@ uint256 SignatureHash(const CScript& scriptCode,
     if ((nHashType & 0x1f) == SIGHASH_NONE) {
         ::Serialize(writer, static_cast<uint64_t>(0));
     } else if ((nHashType & 0x1f) == SIGHASH_SINGLE) {
+        // SECURITY FIX: Properly return error for out-of-range SIGHASH_SINGLE
         if (nIn >= tx.vout.size()) {
-            // SIGHASH_SINGLE with out-of-range index
-            return uint256::ONE;
+            if (serror) *serror = ScriptError::SIGHASH_SINGLE_MISMATCH;
+            return uint256::ZERO;
         }
         ::Serialize(writer, static_cast<uint64_t>(nIn + 1));
         for (size_t i = 0; i < nIn; i++) {
@@ -231,6 +278,7 @@ uint256 SignatureHash(const CScript& scriptCode,
     ::Serialize(writer, nHashType);
 
     hasher.Update(crypto::ByteSpan{data.data(), data.size()});
+    if (serror) *serror = ScriptError::OK;
     return uint256(hasher.Finalize());
 }
 
@@ -260,6 +308,11 @@ bool TransactionSignatureChecker::CheckSignature(const std::vector<uint8_t>& sig
 }
 
 bool TransactionSignatureChecker::CheckLockTime(int64_t nLockTime) const {
+    // SECURITY FIX: Bounds check m_nIn before accessing vin
+    if (m_nIn >= m_tx->vin.size()) {
+        return false;
+    }
+
     // There are two kinds of nLockTime: block height and block time.
     // Block height is < 500000000, block time is >= 500000000.
     // We cannot compare the two types.
@@ -282,6 +335,11 @@ bool TransactionSignatureChecker::CheckLockTime(int64_t nLockTime) const {
 }
 
 bool TransactionSignatureChecker::CheckSequence(int64_t nSequence) const {
+    // SECURITY FIX: Bounds check m_nIn before accessing vin
+    if (m_nIn >= m_tx->vin.size()) {
+        return false;
+    }
+
     // Relative locktime is disabled
     if (m_tx->vin[m_nIn].nSequence & CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG) {
         return false;
@@ -304,7 +362,7 @@ bool TransactionSignatureChecker::CheckSequence(int64_t nSequence) const {
 
 uint256 TransactionSignatureChecker::ComputeSigHash(const CScript& scriptCode,
                                                      uint32_t nHashType) const {
-    return SignatureHash(scriptCode, *m_tx, m_nIn, nHashType, m_amount);
+    return SignatureHash(scriptCode, *m_tx, m_nIn, nHashType, m_amount, nullptr);
 }
 
 // Evaluate script
@@ -758,12 +816,9 @@ bool EvalScript(std::vector<std::vector<uint8_t>>& stack,
                             break;
                         }
 
-                        // Extract hash type from signature
-                        uint32_t nHashType = vchSig.back();
-                        vchSig.pop_back();
-
-                        // Validate signature size
-                        if (vchSig.size() != crypto::DILITHIUM5_SIGNATURE_SIZE) {
+                        // SECURITY FIX: Validate signature size BEFORE extracting hash type
+                        // Signature must be DILITHIUM5_SIGNATURE_SIZE + 1 (for hash type byte)
+                        if (vchSig.size() != crypto::DILITHIUM5_SIGNATURE_SIZE + 1) {
                             if (flags & SCRIPT_VERIFY_STRICTENC) {
                                 if (serror) *serror = ScriptError::SIG_BADLENGTH;
                                 return false;
@@ -775,6 +830,10 @@ bool EvalScript(std::vector<std::vector<uint8_t>>& stack,
                             }
                             break;
                         }
+
+                        // Now safe to extract hash type from signature
+                        uint32_t nHashType = vchSig.back();
+                        vchSig.pop_back();
 
                         // Compute scriptCode (from last OP_CODESEPARATOR or script start)
                         CScript scriptCode(pbegincodehash, pend);
@@ -882,8 +941,10 @@ bool EvalScript(std::vector<std::vector<uint8_t>>& stack,
                 }
             }
 
-            // Stack size check
-            if (stack.size() + altstack.size() > MAX_STACK_SIZE) {
+            // SECURITY FIX: Stack size check using subtraction to prevent overflow
+            // Instead of: stack.size() + altstack.size() > MAX_STACK_SIZE (could overflow)
+            // Use: stack.size() > MAX_STACK_SIZE - altstack.size() (safe subtraction)
+            if (stack.size() > MAX_STACK_SIZE - altstack.size()) {
                 if (serror) *serror = ScriptError::STACK_SIZE;
                 return false;
             }

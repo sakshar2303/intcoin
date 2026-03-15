@@ -72,6 +72,45 @@ struct TxRateLimiter {
 };
 
 /**
+ * GETADDR rate limiter using token bucket algorithm.
+ *
+ * Prevents address scraping attacks while allowing legitimate use.
+ * More robust than window-based limiting as it prevents burst at window boundaries.
+ */
+struct AddrRateLimiter {
+    // Allow 1 GETADDR per 20 minutes = 3 per hour, with small burst allowance
+    static constexpr double REFILL_RATE = 1.0 / 1200.0;  // 1 token per 20 minutes
+    static constexpr double MAX_TOKENS = 2.0;  // Allow small burst
+
+    std::chrono::steady_clock::time_point lastUpdate{std::chrono::steady_clock::now()};
+    double tokens{MAX_TOKENS};
+
+    /**
+     * Try to consume a token for processing GETADDR.
+     * Returns true if allowed, false if rate limited.
+     */
+    bool TryConsume() {
+        auto now = std::chrono::steady_clock::now();
+        double elapsed = std::chrono::duration<double>(now - lastUpdate).count();
+        lastUpdate = now;
+
+        // Refill tokens based on elapsed time
+        tokens = std::min(MAX_TOKENS, tokens + elapsed * REFILL_RATE);
+
+        if (tokens >= 1.0) {
+            tokens -= 1.0;
+            return true;
+        }
+        return false;
+    }
+
+    void Reset() {
+        lastUpdate = std::chrono::steady_clock::now();
+        tokens = MAX_TOKENS;
+    }
+};
+
+/**
  * Constants for peer state tracking limits.
  */
 constexpr size_t MAX_KNOWN_TXS_PER_PEER = 10000;
@@ -82,6 +121,10 @@ constexpr size_t MAX_REQUESTED_BLOCKS_PER_PEER = 128;
 /**
  * Bounded set that evicts oldest entries when full.
  * Uses insertion order for eviction (FIFO).
+ *
+ * SECURITY: Uses lazy cleanup for O(log n) erase operations.
+ * The order deque may contain stale entries (not in set), which
+ * are cleaned up during eviction to prevent memory leaks.
  */
 template<typename T>
 class BoundedSet {
@@ -92,9 +135,14 @@ public:
         auto [it, inserted] = m_set.insert(value);
         if (inserted) {
             m_order.push_back(value);
+            // Evict oldest entries, skipping stale ones
             while (m_set.size() > m_maxSize) {
-                m_set.erase(m_order.front());
-                m_order.pop_front();
+                EvictOldest();
+            }
+            // Periodic cleanup: if deque grows much larger than set,
+            // clean up stale entries to bound memory usage
+            if (m_order.size() > m_set.size() * 2 + 100) {
+                CleanupStaleEntries();
             }
         }
         return inserted;
@@ -109,13 +157,9 @@ public:
     }
 
     void erase(const T& value) {
-        if (m_set.erase(value)) {
-            // Remove from order deque to prevent memory leak
-            auto it = std::find(m_order.begin(), m_order.end(), value);
-            if (it != m_order.end()) {
-                m_order.erase(it);
-            }
-        }
+        // SECURITY: O(log n) erase - just remove from set
+        // Stale entry in m_order will be cleaned up during eviction
+        m_set.erase(value);
     }
 
     size_t size() const { return m_set.size(); }
@@ -127,6 +171,35 @@ public:
     auto end() const { return m_set.end(); }
 
 private:
+    /**
+     * Evict oldest entry, skipping stale entries in deque.
+     */
+    void EvictOldest() {
+        while (!m_order.empty()) {
+            T oldest = m_order.front();
+            m_order.pop_front();
+            // Check if this entry is still in the set (not stale)
+            if (m_set.erase(oldest)) {
+                return;  // Successfully evicted one entry
+            }
+            // Entry was stale (already erased), continue to next
+        }
+    }
+
+    /**
+     * Remove all stale entries from order deque.
+     * Called periodically when deque grows too large relative to set.
+     */
+    void CleanupStaleEntries() {
+        std::deque<T> newOrder;
+        for (const auto& value : m_order) {
+            if (m_set.count(value) > 0) {
+                newOrder.push_back(value);
+            }
+        }
+        m_order = std::move(newOrder);
+    }
+
     std::set<T> m_set;
     std::deque<T> m_order;
     size_t m_maxSize;
@@ -153,10 +226,26 @@ struct PeerState {
     std::chrono::steady_clock::time_point lastRecv;
     std::chrono::steady_clock::time_point lastPing;
 
+    // Ping/pong nonce tracking (SECURITY: validates pong responses)
+    uint64_t nPingNonceSent{0};      // Nonce of last ping we sent (0 = none pending)
+    bool fPingQueued{false};         // Do we have a ping waiting for pong?
+
     // State flags
     bool fClient{false};           // Only wants headers
     bool fPreferHeaders{false};    // Prefers headers over inv
     bool fSyncHeaders{false};      // Currently syncing headers from this peer
+    bool fGetAddrSent{false};      // Have we sent GETADDR to this peer?
+    bool fAddrReceived{false};     // Have we received ADDR from this peer?
+    bool fSupportsPostQuantum{false};  // Peer supports post-quantum protocols (NODE_PQ)
+
+    // GETADDR rate limiting using token bucket (prevent address scraping attacks)
+    AddrRateLimiter addrRateLimiter;
+
+    // SECURITY: Inbound ADDR rate limiting (prevent address spam)
+    // Track addresses received per minute to limit memory growth
+    std::chrono::steady_clock::time_point lastAddrReset{std::chrono::steady_clock::now()};
+    size_t nAddrsReceivedThisMinute{0};
+    static constexpr size_t MAX_ADDRS_PER_MINUTE = 1000;
 
     // Compact blocks (BIP152)
     bool fSupportsCompactBlocks{false};  // Peer announced sendcmpct
@@ -177,6 +266,10 @@ struct PeerState {
 
     // Fee filter (BIP133)
     int64_t minFeeFilter{0};  // Minimum fee rate (sat/KB) peer wants
+
+    // SECURITY: Per-peer compact block reconstruction limit
+    size_t nPendingCmpctBlocks{0};
+    static constexpr size_t MAX_CMPCT_PER_PEER = 2;
 };
 
 /**
@@ -442,6 +535,8 @@ private:
     void SendTx(uint64_t peerId, const CTransaction& tx);
     void SendPing(uint64_t peerId);
     void SendPong(uint64_t peerId, uint64_t nonce);
+    void SendGetAddr(uint64_t peerId);
+    void SendAddr(uint64_t peerId, const std::vector<net::CAddress>& addrs);
 
     // Compact block message sending
     void SendSendCmpct(uint64_t peerId, bool highBandwidth, uint64_t version);
@@ -498,10 +593,31 @@ private:
     std::set<uint256> m_txsToRelay;
     std::set<uint256> m_blocksToRelay;
 
-    // Configuration
+public:
+    // ========================================================================
+    // Public Constants (for testing and external validation)
+    // ========================================================================
+
+    // Misbehavior threshold - disconnect peer when cumulative score reaches this
     static constexpr int MISBEHAVIOR_THRESHOLD = 100;
-    static constexpr size_t MAX_INV_ITEMS = 50000;
-    static constexpr size_t MAX_HEADERS_RESULTS = 2000;
+
+    // Misbehavior penalties (semantic constants for clarity)
+    // Penalties are cumulative; peer disconnected at MISBEHAVIOR_THRESHOLD (100)
+    static constexpr int PENALTY_MALFORMED_MESSAGE = 20;    // Unparseable message
+    static constexpr int PENALTY_INVALID_DATA = 20;         // Invalid block/tx/header
+    static constexpr int PENALTY_PROTOCOL_VIOLATION = 10;   // Breaking protocol rules
+    static constexpr int PENALTY_RATE_LIMIT = 10;           // Rate limit exceeded
+    static constexpr int PENALTY_DUPLICATE_DATA = 10;       // Sending duplicates
+    static constexpr int PENALTY_SUSPICIOUS = 5;            // Unusual but not clearly malicious
+    static constexpr int PENALTY_UNSOLICITED = 5;           // Unsolicited response
+    static constexpr int PENALTY_WRONG_NONCE = 2;           // Ping/pong nonce mismatch
+    static constexpr int PENALTY_MINOR = 1;                 // Minor infractions (accumulate)
+
+    // Message size limits
+    static constexpr size_t MAX_INV_ITEMS = 50000;       // Max items in INV/GETDATA
+    static constexpr size_t MAX_HEADERS_RESULTS = 2000;  // Max headers per message
+
+    // GETADDR rate limiting moved to AddrRateLimiter (token bucket in PeerState)
 
     // Transaction standardness limits
     // 400KB for Dilithium5 (large signatures: 4627 bytes each)
@@ -514,6 +630,8 @@ private:
     // Orphan pool limits
     static constexpr size_t MAX_ORPHAN_TXS = 100;
     static constexpr std::chrono::seconds ORPHAN_TX_EXPIRE_TIME{600};  // 10 minutes
+
+private:
 
     // Orphan transaction pool
     mutable std::mutex m_orphanMutex;

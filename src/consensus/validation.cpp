@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <ctime>
+#include <limits>
 #include <set>
 
 // ============================================================================
@@ -87,6 +88,11 @@ bool CheckTransaction(const CTransaction& tx, TxValidationState& state) {
 CAmount GetTransactionOutputValue(const CTransaction& tx) {
     CAmount nTotal = 0;
     for (const auto& txout : tx.vout) {
+        // CRITICAL: Check for overflow before accumulating
+        // If adding would exceed MAX_MONEY, return MAX_MONEY + 1 to indicate overflow
+        if (!MoneyRange(txout.nValue) || !MoneyRange(nTotal + txout.nValue)) {
+            return MAX_MONEY + 1;  // Signal overflow to caller
+        }
         nTotal += txout.nValue;
     }
     return nTotal;
@@ -618,7 +624,12 @@ bool ContextualCheckBlock(const CBlock& block,
         // Allow up to 10 minutes backwards for clock drift tolerance
         static constexpr int64_t MAX_TIMESTAMP_BACKWARDS = 600;  // 10 minutes
         int64_t nParentTime = pindexPrev->GetBlockTime();
-        if (static_cast<int64_t>(block.nTime) < nParentTime - MAX_TIMESTAMP_BACKWARDS) {
+        // Handle edge case: For early blocks where nParentTime could be near epoch (0),
+        // avoid underflow by checking if subtraction would go negative
+        int64_t minAllowedTime = (nParentTime > MAX_TIMESTAMP_BACKWARDS)
+                                     ? (nParentTime - MAX_TIMESTAMP_BACKWARDS)
+                                     : 0;
+        if (static_cast<int64_t>(block.nTime) < minAllowedTime) {
             return stateMachine.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER,
                                          "time-too-old-vs-parent",
                                          "Block timestamp too early relative to parent");
@@ -642,7 +653,18 @@ bool ContextualCheckBlock(const CBlock& block,
     }
 
     // Calculate block height
-    int nHeight = pindexPrev ? (pindexPrev->nHeight + 1) : 0;
+    // HIGH PRIORITY: Check for height overflow before incrementing
+    // INT_MAX height would be ~4 billion blocks at 2-min intervals = millions of years,
+    // but we still guard against it for correctness
+    int nHeight = 0;
+    if (pindexPrev) {
+        if (pindexPrev->nHeight >= std::numeric_limits<int>::max()) {
+            return stateMachine.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                         "bad-height-overflow",
+                                         "Block height would overflow");
+        }
+        nHeight = pindexPrev->nHeight + 1;
+    }
 
     // Check coinbase includes correct block height (BIP34 style)
     // Height must be serialized as the first item in coinbase scriptSig
@@ -738,6 +760,26 @@ bool CheckBlockScripts(const CBlock& block,
                                      "Contextual validation required before script check");
     }
 
+    // BIP30: Check that no transaction outputs already exist in the UTXO set
+    // This prevents duplicate coinbase transactions from overwriting existing UTXOs
+    for (const auto& tx : block.vtx) {
+        uint256 txid = tx->GetHash();
+        for (uint32_t i = 0; i < tx->vout.size(); ++i) {
+            // Skip unspendable outputs (OP_RETURN)
+            if (!tx->vout[i].scriptPubKey.empty() &&
+                tx->vout[i].scriptPubKey[0] == 0x6a) {
+                continue;
+            }
+            COutPoint outpoint(txid, i);
+            CTxOut unused;
+            if (utxoView.GetCoin(outpoint, unused)) {
+                return stateMachine.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                             "bad-txns-BIP30",
+                                             "Transaction output already exists in UTXO set");
+            }
+        }
+    }
+
     // Calculate total fees for coinbase check
     CAmount nFees = 0;
     CAmount nTotalInputValue = 0;
@@ -749,7 +791,19 @@ bool CheckBlockScripts(const CBlock& block,
 
         // Coinbase doesn't have input scripts to verify
         if (tx.IsCoinBase()) {
-            nTotalOutputValue += GetTransactionOutputValue(tx);
+            CAmount coinbaseValue = GetTransactionOutputValue(tx);
+            // CRITICAL: Check for overflow in coinbase output accumulation
+            if (!MoneyRange(coinbaseValue)) {
+                return stateMachine.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                             "bad-cb-value-overflow",
+                                             "Coinbase output value overflow");
+            }
+            if (!MoneyRange(nTotalOutputValue + coinbaseValue)) {
+                return stateMachine.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                             "bad-txns-outputvalues-overflow",
+                                             "Total output values overflow");
+            }
+            nTotalOutputValue += coinbaseValue;
             continue;
         }
 
@@ -1011,6 +1065,14 @@ uint32_t GetNextWorkRequired(const storage::CBlockIndex* pindexPrev,
     if (nMantissa > 0 && nActualTimespan > 0 && nMantissa > INT64_MAX / nActualTimespan) {
         // Would overflow - cap the multiplication
         nMantissa = INT64_MAX / nActualTimespan;
+    }
+
+    // MEDIUM PRIORITY: Guard against division by zero
+    // nTargetTimespan is derived from consensus params (nTargetSpacing * averaging window)
+    // and should always be positive, but we guard against misconfiguration
+    if (nTargetTimespan <= 0) {
+        // Fallback to previous difficulty if params are misconfigured
+        return pindexPrev->nBits;
     }
 
     // Scale the mantissa: newMantissa = oldMantissa * actualTimespan / targetTimespan

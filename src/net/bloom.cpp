@@ -127,8 +127,12 @@ uint32_t CBloomFilter::Hash(unsigned int nHashNum, const std::vector<uint8_t>& d
 void CBloomFilter::insert(const std::vector<uint8_t>& data) {
     if (vData.empty()) return;
 
+    // SECURITY: Prevent overflow in bit count calculation
+    // vData.size() is bounded by MAX_BLOOM_FILTER_SIZE (36000), so * 8 is safe
+    const size_t nFilterBits = vData.size() * 8;
+
     for (uint32_t i = 0; i < nHashFuncs; ++i) {
-        uint32_t index = Hash(i, data) % (vData.size() * 8);
+        uint32_t index = Hash(i, data) % nFilterBits;
         vData[index >> 3] |= (1 << (index & 7));
     }
 }
@@ -148,8 +152,11 @@ void CBloomFilter::insert(const COutPoint& outpoint) {
 bool CBloomFilter::contains(const std::vector<uint8_t>& data) const {
     if (vData.empty()) return true;  // Empty filter matches nothing
 
+    // SECURITY: Prevent overflow in bit count calculation
+    const size_t nFilterBits = vData.size() * 8;
+
     for (uint32_t i = 0; i < nHashFuncs; ++i) {
-        uint32_t index = Hash(i, data) % (vData.size() * 8);
+        uint32_t index = Hash(i, data) % nFilterBits;
         if (!(vData[index >> 3] & (1 << (index & 7)))) {
             return false;
         }
@@ -167,6 +174,46 @@ bool CBloomFilter::contains(const COutPoint& outpoint) const {
     ::Serialize(ss, outpoint);
     std::vector<uint8_t> data(ss.begin(), ss.end());
     return contains(data);
+}
+
+bool CBloomFilter::IsRelevant(const CTransaction& tx) const {
+    uint256 txid = tx.GetHash();
+
+    // Check if txid matches
+    if (contains(txid)) {
+        return true;
+    }
+
+    // Check outputs
+    for (size_t i = 0; i < tx.vout.size(); ++i) {
+        const CTxOut& txout = tx.vout[i];
+
+        // Check the raw scriptPubKey bytes against the filter
+        if (txout.scriptPubKey.size() >= 20) {
+            std::vector<uint8_t> scriptData(txout.scriptPubKey.begin(), txout.scriptPubKey.end());
+            if (contains(scriptData)) {
+                return true;
+            }
+        }
+    }
+
+    // Check inputs
+    for (const auto& txin : tx.vin) {
+        // Check outpoint
+        if (contains(txin.prevout)) {
+            return true;
+        }
+
+        // Check scriptSig data
+        if (txin.scriptSig.size() >= 20) {
+            std::vector<uint8_t> scriptData(txin.scriptSig.begin(), txin.scriptSig.end());
+            if (contains(scriptData)) {
+                return true;
+            }
+        }
+    }
+
+    return false;
 }
 
 bool CBloomFilter::IsRelevantAndUpdate(const CTransaction& tx) {
@@ -226,6 +273,12 @@ bool CBloomFilter::IsValid() const {
         return false;
     }
     if (nHashFuncs == 0 || nHashFuncs > MAX_HASH_FUNCS) {
+        return false;
+    }
+    // SECURITY: Ensure size * 8 won't overflow when computing bit indices
+    // MAX_BLOOM_FILTER_SIZE (36000) * 8 = 288000, well within size_t range
+    constexpr size_t MAX_SAFE_FILTER_SIZE = std::numeric_limits<size_t>::max() / 8;
+    if (vData.size() > MAX_SAFE_FILTER_SIZE) {
         return false;
     }
     return true;
@@ -426,16 +479,36 @@ uint256 CMerkleBlock::ExtractMatches(std::vector<uint256>& vMatch) const {
         return uint256();
     }
 
-    // Calculate height
+    // SECURITY: Limit maximum transactions to prevent integer overflow
+    // A block can have at most ~16k transactions (consensus limit)
+    constexpr size_t MAX_MERKLE_TRANSACTIONS = 100000;
+    if (vTxHashes.size() > MAX_MERKLE_TRANSACTIONS) {
+        return uint256();  // Invalid merkle block
+    }
+
+    // Calculate height with overflow protection
+    // Max height for 100k txs is ceil(log2(100000)) = 17
+    constexpr int MAX_MERKLE_HEIGHT = 20;
     int height = 0;
-    uint32_t nTransactions = 1;  // Approximate
-    while (nTransactions < vTxHashes.size()) {
+    size_t nTransactions = 1;
+    while (nTransactions < vTxHashes.size() && height < MAX_MERKLE_HEIGHT) {
         nTransactions *= 2;
         ++height;
     }
 
+    if (height >= MAX_MERKLE_HEIGHT) {
+        return uint256();  // Too deep - invalid
+    }
+
     uint32_t nBitsUsed = 0, nHashUsed = 0;
     uint256 root = TraverseAndExtract(height, nBitsUsed, nBitsUsed, nHashUsed, vMatch);
+
+    // SECURITY: Verify computed merkle root matches header
+    // This prevents fake transaction proofs from malicious peers
+    if (root != header.hashMerkleRoot) {
+        vMatch.clear();  // Clear matches - proof is invalid
+        return uint256();
+    }
 
     return root;
 }

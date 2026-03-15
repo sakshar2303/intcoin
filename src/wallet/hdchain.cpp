@@ -500,46 +500,54 @@ bool CExtPubKey::operator==(const CExtPubKey& other) const {
 // CExtKey Implementation
 // ============================================================================
 
-std::vector<uint8_t> CExtKey::Serialize(bool mainnet) const {
-    std::vector<uint8_t> data;
-    data.reserve(SERIALIZED_SIZE);
+// SECURITY FIX: Use SecureVector for serialization to ensure key material is zeroed
+crypto::SecureVector CExtKey::SerializeSecure(bool mainnet) const {
+    crypto::SecureVector data(SERIALIZED_SIZE);
+    size_t offset = 0;
 
     // Version (4 bytes, big-endian)
     uint32_t version = mainnet ? MAINNET_VERSION : TESTNET_VERSION;
-    data.push_back((version >> 24) & 0xff);
-    data.push_back((version >> 16) & 0xff);
-    data.push_back((version >> 8) & 0xff);
-    data.push_back(version & 0xff);
+    data[offset++] = (version >> 24) & 0xff;
+    data[offset++] = (version >> 16) & 0xff;
+    data[offset++] = (version >> 8) & 0xff;
+    data[offset++] = version & 0xff;
 
     // Depth (1 byte)
-    data.push_back(nDepth);
+    data[offset++] = nDepth;
 
     // Parent fingerprint (4 bytes)
-    data.push_back((nFingerprint >> 24) & 0xff);
-    data.push_back((nFingerprint >> 16) & 0xff);
-    data.push_back((nFingerprint >> 8) & 0xff);
-    data.push_back(nFingerprint & 0xff);
+    data[offset++] = (nFingerprint >> 24) & 0xff;
+    data[offset++] = (nFingerprint >> 16) & 0xff;
+    data[offset++] = (nFingerprint >> 8) & 0xff;
+    data[offset++] = nFingerprint & 0xff;
 
     // Child index (4 bytes)
-    data.push_back((nChild >> 24) & 0xff);
-    data.push_back((nChild >> 16) & 0xff);
-    data.push_back((nChild >> 8) & 0xff);
-    data.push_back(nChild & 0xff);
+    data[offset++] = (nChild >> 24) & 0xff;
+    data[offset++] = (nChild >> 16) & 0xff;
+    data[offset++] = (nChild >> 8) & 0xff;
+    data[offset++] = nChild & 0xff;
 
     // Chain code (32 bytes)
-    data.insert(data.end(), chaincode.begin(), chaincode.end());
+    std::memcpy(data.data() + offset, chaincode.data(), CHAINCODE_SIZE);
+    offset += CHAINCODE_SIZE;
 
     // Private key (4896 bytes)
     if (key.IsValid()) {
-        data.insert(data.end(), key.begin(), key.end());
-    } else {
-        data.resize(data.size() + KEY_SIZE, 0);
+        std::memcpy(data.data() + offset, key.begin(), KEY_SIZE);
     }
+    offset += KEY_SIZE;
 
     // Public key (2592 bytes) - needed because Dilithium can't derive pubkey
-    data.insert(data.end(), pubkeyData.begin(), pubkeyData.end());
+    std::memcpy(data.data() + offset, pubkeyData.data(), crypto::DILITHIUM5_PUBKEY_SIZE);
 
     return data;
+}
+
+std::vector<uint8_t> CExtKey::Serialize(bool mainnet) const {
+    // Use secure serialization and copy to regular vector
+    // Note: Caller should handle the returned data securely
+    crypto::SecureVector secure = SerializeSecure(mainnet);
+    return std::vector<uint8_t>(secure.begin(), secure.end());
 }
 
 bool CExtKey::Unserialize(std::span<const uint8_t> data, bool& isMainnet) {
@@ -547,9 +555,12 @@ bool CExtKey::Unserialize(std::span<const uint8_t> data, bool& isMainnet) {
         return false;
     }
 
+    // SECURITY FIX: Copy data to SecureVector for safe handling
+    crypto::SecureVector secureData(data.begin(), data.end());
+
     // Version
-    uint32_t version = (uint32_t(data[0]) << 24) | (uint32_t(data[1]) << 16) |
-                       (uint32_t(data[2]) << 8) | uint32_t(data[3]);
+    uint32_t version = (uint32_t(secureData[0]) << 24) | (uint32_t(secureData[1]) << 16) |
+                       (uint32_t(secureData[2]) << 8) | uint32_t(secureData[3]);
 
     if (version == MAINNET_VERSION) {
         isMainnet = true;
@@ -560,28 +571,29 @@ bool CExtKey::Unserialize(std::span<const uint8_t> data, bool& isMainnet) {
     }
 
     // Depth
-    nDepth = data[4];
+    nDepth = secureData[4];
 
     // Parent fingerprint
-    nFingerprint = (uint32_t(data[5]) << 24) | (uint32_t(data[6]) << 16) |
-                   (uint32_t(data[7]) << 8) | uint32_t(data[8]);
+    nFingerprint = (uint32_t(secureData[5]) << 24) | (uint32_t(secureData[6]) << 16) |
+                   (uint32_t(secureData[7]) << 8) | uint32_t(secureData[8]);
 
     // Child index
-    nChild = (uint32_t(data[9]) << 24) | (uint32_t(data[10]) << 16) |
-             (uint32_t(data[11]) << 8) | uint32_t(data[12]);
+    nChild = (uint32_t(secureData[9]) << 24) | (uint32_t(secureData[10]) << 16) |
+             (uint32_t(secureData[11]) << 8) | uint32_t(secureData[12]);
 
     // Chain code
-    std::copy(data.begin() + 13, data.begin() + 13 + CHAINCODE_SIZE, chaincode.begin());
+    std::copy(secureData.begin() + 13, secureData.begin() + 13 + CHAINCODE_SIZE, chaincode.begin());
 
     // Private key
     size_t keyOffset = 13 + CHAINCODE_SIZE;
     size_t pubOffset = keyOffset + KEY_SIZE;
 
     // Copy pubkey data
-    std::copy(data.begin() + pubOffset, data.begin() + pubOffset + crypto::DILITHIUM5_PUBKEY_SIZE, pubkeyData.begin());
+    std::copy(secureData.begin() + pubOffset, secureData.begin() + pubOffset + crypto::DILITHIUM5_PUBKEY_SIZE, pubkeyData.begin());
 
     // Set key with both sk and pk
-    return key.Set(data.data() + keyOffset, KEY_SIZE, pubkeyData.data(), crypto::DILITHIUM5_PUBKEY_SIZE);
+    // secureData will be zeroed when it goes out of scope
+    return key.Set(secureData.data() + keyOffset, KEY_SIZE, pubkeyData.data(), crypto::DILITHIUM5_PUBKEY_SIZE);
 }
 
 std::string CExtKey::Encode(bool mainnet) const {

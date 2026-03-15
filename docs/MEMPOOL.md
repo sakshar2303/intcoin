@@ -1,7 +1,7 @@
 # INTcoin Mempool Documentation
 
-**Version**: 1.5.16
-**Last Updated**: March 3, 2026
+**Version**: 1.6.0
+**Last Updated**: March 14, 2026
 
 This document describes the INTcoin transaction memory pool (mempool) implementation, including the Replace-By-Fee (RBF) policy.
 
@@ -431,6 +431,60 @@ bool NetProcessing::ProcessMemPoolMessage(uint64_t peerId) {
 - Transactions sorted by entry time (oldest first) when limit applies
 - Response is sent as one or more `INV` messages
 - Bloom filter peers receive filtered subset
+
+---
+
+## Performance Optimizations (v1.6.0)
+
+### Cached Transaction Size
+
+Transaction size is now computed once at entry construction and cached:
+
+```cpp
+// Before: O(n) serialization on every call
+size_t GetTxSize() const {
+    return ::GetSerializeSize(*m_tx);  // Expensive!
+}
+
+// After: O(1) cached lookup
+size_t GetTxSize() const { return m_txSize; }  // Computed once in constructor
+```
+
+**Impact**: Block template generation and fee estimation are significantly faster with large mempools.
+
+### Cached Fee Rate
+
+Fee rate is cached and automatically updated when fees change:
+
+```cpp
+// Computed at construction, updated on UpdateFee()
+double GetFeeRate() const { return m_feeRate; }
+```
+
+This benefits comparators used for mempool ordering, which are called O(n log n) times during set operations.
+
+### O(1) Lookups in Block Template
+
+Block template generation now uses `unordered_set` instead of `set`:
+
+```cpp
+// Before: O(log n) per lookup
+std::set<uint256> included;
+
+// After: O(1) per lookup
+std::unordered_set<uint256, Uint256Hasher> included;
+```
+
+For a 2000-transaction block template, this reduces lookup time from O(2000 × log 2000) = O(22000) to O(2000).
+
+### Hash Table Optimization Summary
+
+| Component | Before | After | Impact |
+|-----------|--------|-------|--------|
+| Transaction size | O(n) serialize | O(1) lookup | High |
+| Fee rate | O(n) serialize | O(1) lookup | High |
+| Block template | O(log n) set | O(1) hash | Medium |
+| Ancestor BFS | O(log n) set | O(1) hash | Medium |
 
 ---
 

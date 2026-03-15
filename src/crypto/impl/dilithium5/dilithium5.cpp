@@ -14,6 +14,10 @@
 
 namespace {
 
+// Mutex protecting OQS_randombytes_custom_algorithm registration
+// The global OQS RNG callback is process-wide, so we need to serialize access
+static std::mutex g_oqs_rng_mutex;
+
 // Thread-local storage for deterministic RNG during seeded key generation
 thread_local crypto::SHAKE256* tl_seeded_rng = nullptr;
 thread_local bool tl_use_deterministic_rng = false;
@@ -27,6 +31,37 @@ void DeterministicRandomBytes(uint8_t* random_array, size_t bytes_to_read) {
         crypto::GetStrongRandomBytes(crypto::MutableByteSpan{random_array, bytes_to_read});
     }
 }
+
+// RAII guard for OQS RNG callback registration
+// Ensures RNG is restored even if an exception is thrown
+class OQSRngGuard {
+public:
+    OQSRngGuard(std::mutex& mutex) : m_lock(mutex), m_active(true) {
+        // Install custom RNG callback
+        OQS_randombytes_custom_algorithm(DeterministicRandomBytes);
+    }
+
+    ~OQSRngGuard() {
+        Restore();
+    }
+
+    // Non-copyable
+    OQSRngGuard(const OQSRngGuard&) = delete;
+    OQSRngGuard& operator=(const OQSRngGuard&) = delete;
+
+    // Restore the system RNG (idempotent)
+    void Restore() {
+        if (m_active) {
+            OQS_randombytes_switch_algorithm(OQS_RAND_alg_system);
+            m_active = false;
+        }
+        // Lock is released in destructor when m_lock goes out of scope
+    }
+
+private:
+    std::unique_lock<std::mutex> m_lock;
+    bool m_active;
+};
 
 } // anonymous namespace
 
@@ -214,20 +249,24 @@ CryptoError Dilithium5Signature::GenerateKeyPairFromSeed(ByteSpan seed, SecretKe
     rng.Update(ByteSpan{domain, sizeof(domain) - 1});
     rng.Update(seed);
 
-    // Install the deterministic RNG callback
+    // Install the deterministic RNG callback with thread-safety and exception safety
     tl_seeded_rng = &rng;
     tl_use_deterministic_rng = true;
 
-    // Set up custom RNG (liboqs 0.8+ API)
-    OQS_randombytes_custom_algorithm(DeterministicRandomBytes);
+    OQS_STATUS status;
+    {
+        // RAII guard ensures RNG is restored even if an exception is thrown
+        OQSRngGuard guard(g_oqs_rng_mutex);
 
-    // Generate the key pair using our deterministic RNG
-    OQS_STATUS status = OQS_SIG_keypair(oqs_sig, pk.data(), sk.data());
+        // Generate the key pair using our deterministic RNG
+        status = OQS_SIG_keypair(oqs_sig, pk.data(), sk.data());
 
-    // Restore system RNG
+        // Guard destructor restores system RNG and releases mutex
+    }
+
+    // Clear thread-local state
     tl_use_deterministic_rng = false;
     tl_seeded_rng = nullptr;
-    OQS_randombytes_switch_algorithm(OQS_RAND_alg_system);
 
     if (status != OQS_SUCCESS) {
         SecureZero(sk.data(), sk.size());

@@ -8,6 +8,7 @@
 
 #include <fstream>
 #include <sstream>
+#include <stdexcept>
 
 namespace storage {
 
@@ -252,7 +253,11 @@ bool BlockStore::ReadBlock(const BlockLocation& location, CBlock& block) const
         DataStream ss(data);
         ss >> block;
         return true;
-    } catch (...) {
+    } catch (const std::ios_base::failure&) {
+        // Block data is corrupted or malformed
+        return false;
+    } catch (const std::exception&) {
+        // Other deserialization errors
         return false;
     }
 }
@@ -271,9 +276,19 @@ bool BlockStore::WriteUndo(const uint256& hash, const BlockUndo& undo)
         return false;
     }
 
+    // SECURITY: Validate file number to prevent path traversal and catch corruption
+    if (locOpt->nFile < 0 || locOpt->nFile > MAX_BLOCK_FILE_NUMBER) {
+        return false;
+    }
+
     // Serialize undo data
     DataStream ss;
     ss << undo;
+
+    // SECURITY: Validate undo data size
+    if (ss.size() > MAX_UNDO_DATA_SIZE) {
+        return false;
+    }
 
     auto filepath = GetUndoFilePath(locOpt->nFile);
     std::ofstream file(filepath, std::ios::binary | std::ios::app);
@@ -286,7 +301,18 @@ bool BlockStore::WriteUndo(const uint256& hash, const BlockUndo& undo)
     if (!file) {
         return false;
     }
-    uint32_t undoPos = static_cast<uint32_t>(file.tellp());
+
+    auto tellResult = file.tellp();
+    if (tellResult == std::ofstream::pos_type(-1)) {
+        return false;  // tellp() failed
+    }
+
+    // SECURITY: Check for position overflow before casting to uint32_t
+    // Same protection as WriteBlock to prevent truncated positions
+    if (static_cast<uint64_t>(tellResult) > std::numeric_limits<uint32_t>::max()) {
+        return false;  // File too large for 32-bit position
+    }
+    uint32_t undoPos = static_cast<uint32_t>(tellResult);
 
     // Write with size prefix
     uint32_t size = static_cast<uint32_t>(ss.size());
@@ -344,6 +370,11 @@ bool BlockStore::ReadUndo(const uint256& hash, BlockUndo& undo) const
                    (static_cast<uint32_t>(value[6]) << 16) |
                    (static_cast<uint32_t>(value[7]) << 24);
 
+    // SECURITY: Validate file number to prevent path traversal and catch corruption
+    if (fileNum < 0 || fileNum > MAX_BLOCK_FILE_NUMBER) {
+        return false;
+    }
+
     // Read from undo file
     auto filepath = GetUndoFilePath(fileNum);
     std::ifstream file(filepath, std::ios::binary);
@@ -359,7 +390,9 @@ bool BlockStore::ReadUndo(const uint256& hash, BlockUndo& undo) const
     // Read size prefix
     uint32_t size = 0;
     file.read(reinterpret_cast<char*>(&size), sizeof(size));
-    if (!file || size == 0 || size > MAX_BLOCKFILE_SIZE) {
+    // SECURITY: Use MAX_UNDO_DATA_SIZE (4MB) instead of MAX_BLOCKFILE_SIZE (128MB)
+    // Undo data for a single block should never exceed 4MB even for full blocks
+    if (!file || size == 0 || size > MAX_UNDO_DATA_SIZE) {
         return false;
     }
 
@@ -374,7 +407,11 @@ bool BlockStore::ReadUndo(const uint256& hash, BlockUndo& undo) const
         DataStream ss(data);
         ss >> undo;
         return true;
-    } catch (...) {
+    } catch (const std::ios_base::failure&) {
+        // Undo data is corrupted or malformed
+        return false;
+    } catch (const std::exception&) {
+        // Other deserialization errors
         return false;
     }
 }
@@ -411,7 +448,11 @@ std::optional<BlockLocation> BlockStore::GetBlockLocationUnlocked(const uint256&
         BlockLocation location;
         ss >> location;
         return location;
-    } catch (...) {
+    } catch (const std::ios_base::failure&) {
+        // Block location data is corrupted
+        return std::nullopt;
+    } catch (const std::exception&) {
+        // Other deserialization errors
         return std::nullopt;
     }
 }
@@ -459,7 +500,10 @@ BlockFileInfo BlockStore::GetFileInfo(int32_t fileNumber) const
                 BlockFileInfo info;
                 ss >> info;
                 return info;
-            } catch (...) {
+            } catch (const std::ios_base::failure&) {
+                // File info is corrupted, return default
+            } catch (const std::exception&) {
+                // Other deserialization errors, return default
             }
         }
     }
@@ -572,7 +616,11 @@ bool MemoryBlockStore::ReadBlock(const BlockLocation& location, CBlock& block) c
                     DataStream ss(it->second);
                     ss >> block;
                     return true;
-                } catch (...) {
+                } catch (const std::ios_base::failure&) {
+                    // Stored block data is corrupted
+                    return false;
+                } catch (const std::exception&) {
+                    // Other deserialization errors
                     return false;
                 }
             }

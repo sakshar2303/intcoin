@@ -53,6 +53,13 @@ void SyncManager::Shutdown() {
 void SyncManager::RegisterPeer(uint64_t peerId, int height, const uint256& bestHash) {
     std::lock_guard<std::mutex> lock(m_mutex);
 
+    // SECURITY: Validate peer height to prevent integer overflow and unreasonable claims
+    // Negative heights are invalid, and heights exceeding MAX_REASONABLE_HEIGHT are suspicious
+    if (height < 0 || height > MAX_REASONABLE_HEIGHT) {
+        // Reject peer with invalid height - don't add to peers map
+        return;
+    }
+
     PeerSyncState state;
     state.peerId = peerId;
     state.startHeight = m_headerChain.GetHeight();
@@ -249,8 +256,21 @@ std::vector<uint256> SyncManager::GetBlocksToRequest(uint64_t peerId, size_t max
     }
     std::reverse(chain.begin(), chain.end());
 
+    // SECURITY: Bounds check to prevent integer overflow
+    // m_lastBlockHeight is validated to be reasonable when set
+    if (m_lastBlockHeight < 0) {
+        return toRequest;  // Invalid state
+    }
+
+    // Calculate safe starting index, avoiding overflow
+    size_t startIndex = static_cast<size_t>(m_lastBlockHeight) + 1;
+    if (startIndex > chain.size()) {
+        // Already at or past chain tip
+        return toRequest;
+    }
+
     // Find blocks we need (after last downloaded, not in flight)
-    for (size_t i = m_lastBlockHeight + 1; i < chain.size() && toRequest.size() < maxBlocks; i++) {
+    for (size_t i = startIndex; i < chain.size() && toRequest.size() < maxBlocks; i++) {
         uint256 hash = chain[i]->GetBlockHash();
 
         // Skip if already downloaded or in flight

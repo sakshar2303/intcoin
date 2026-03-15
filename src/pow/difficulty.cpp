@@ -494,7 +494,8 @@ uint256 CalculateDigishieldTargetV5(
 
     // V5 uses weighted average timespan
     // This gives recent blocks more influence, improving responsiveness
-    int64_t actualTimespan = CalculateWeightedTimespan(blockTimes, 0.85);
+    // SECURITY: Use scaled integer (8500 = 0.85) for deterministic cross-platform results
+    int64_t actualTimespan = CalculateWeightedTimespan(blockTimes, 8500);
 
     // Safety clamps
     constexpr int64_t MAX_REASONABLE_TIMESPAN = 365 * 24 * 60 * 60;
@@ -569,17 +570,36 @@ uint256 CalculateDigishieldTargetV5(
 
 int64_t CalculateWeightedTimespan(
     const std::vector<int64_t>& blockTimes,
-    double decayFactor)
+    int64_t decayFactorScaled)
 {
+    // SECURITY: This function uses fixed-point integer arithmetic to ensure
+    // deterministic results across all platforms. Floating-point operations
+    // can produce different results on different CPU architectures (x86 vs ARM,
+    // different FPU rounding modes), potentially causing consensus splits.
+    //
+    // Fixed-point scale: 10000 represents 1.0
+    // decayFactorScaled = 8500 represents 0.85
+
     if (blockTimes.size() < 2) {
         return 0;
     }
 
+    // Clamp decay factor to valid range
+    if (decayFactorScaled <= 0) {
+        decayFactorScaled = 1;  // Minimum decay
+    }
+    if (decayFactorScaled > 10000) {
+        decayFactorScaled = 10000;  // Maximum (no decay)
+    }
+
+    constexpr int64_t SCALE = 10000;
+
     // Compute weighted sum of individual block times
     // Weight decreases exponentially for older blocks
-    double weightedSum = 0.0;
-    double totalWeight = 0.0;
-    double weight = 1.0;
+    // All arithmetic is done with scaled integers
+    int64_t weightedSum = 0;
+    int64_t totalWeight = 0;
+    int64_t weightScaled = SCALE;  // Starts at 1.0 (scaled)
 
     // blockTimes[0] is newest, blockTimes[n-1] is oldest
     // Calculate individual block intervals
@@ -591,17 +611,37 @@ int64_t CalculateWeightedTimespan(
             interval = 0;
         }
 
-        weightedSum += static_cast<double>(interval) * weight;
-        totalWeight += weight;
-        weight *= decayFactor;
+        // Overflow check: interval * weightScaled / SCALE
+        // To prevent overflow, check before multiplication
+        if (interval > 0 && weightScaled > 0) {
+            if (interval > INT64_MAX / weightScaled) {
+                // Would overflow - cap the contribution
+                weightedSum += INT64_MAX / SCALE;
+            } else {
+                weightedSum += (interval * weightScaled) / SCALE;
+            }
+        }
+
+        totalWeight += weightScaled;
+
+        // Apply decay: weightScaled = weightScaled * decayFactorScaled / SCALE
+        // Check for underflow (weight becoming too small to matter)
+        int64_t newWeight = (weightScaled * decayFactorScaled) / SCALE;
+        if (newWeight <= 0) {
+            // Weight has decayed to zero - stop processing older blocks
+            break;
+        }
+        weightScaled = newWeight;
     }
 
-    if (totalWeight <= 0.0) {
-        return blockTimes.front() - blockTimes.back();  // Fallback to simple span
+    if (totalWeight <= 0) {
+        // Fallback to simple span
+        int64_t span = blockTimes.front() - blockTimes.back();
+        return span >= 0 ? span : 0;
     }
 
-    // Return weighted average scaled by window size
-    return static_cast<int64_t>(weightedSum);
+    // Return weighted sum (not average - caller expects sum of weighted intervals)
+    return weightedSum;
 }
 
 int64_t ApplyAsymmetricDamping(

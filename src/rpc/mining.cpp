@@ -13,12 +13,82 @@
 
 #include <chrono>
 #include <iomanip>
+#include <mutex>
 #include <sstream>
 
 namespace rpc {
 
 // Global mining context
 static MiningContext* g_mining_ctx = nullptr;
+
+// =============================================================================
+// Rate Limiter for getblocktemplate
+// =============================================================================
+
+/**
+ * Rate limiter for CPU-intensive RPC calls.
+ *
+ * getblocktemplate is expensive because it:
+ * 1. Reads the entire mempool
+ * 2. Sorts transactions by fee rate
+ * 3. Serializes all transactions for hex encoding
+ *
+ * Without rate limiting, rapid requests could cause DoS.
+ */
+class RPCRateLimiter {
+public:
+    /**
+     * @param requests_per_second Maximum requests per second
+     * @param burst_size Maximum burst size
+     */
+    RPCRateLimiter(double requests_per_second, size_t burst_size)
+        : m_rate(requests_per_second)
+        , m_burst(burst_size)
+        , m_tokens(static_cast<double>(burst_size))
+        , m_lastRefill(std::chrono::steady_clock::now())
+    {}
+
+    /**
+     * Try to acquire a token.
+     * @return true if allowed, false if rate limited
+     */
+    bool TryAcquire() {
+        std::lock_guard lock(m_mutex);
+
+        auto now = std::chrono::steady_clock::now();
+        double elapsed = std::chrono::duration<double>(now - m_lastRefill).count();
+
+        // Refill tokens
+        m_tokens = std::min(static_cast<double>(m_burst), m_tokens + elapsed * m_rate);
+        m_lastRefill = now;
+
+        if (m_tokens >= 1.0) {
+            m_tokens -= 1.0;
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Get estimated wait time in milliseconds.
+     */
+    int64_t GetWaitTimeMs() const {
+        std::lock_guard lock(m_mutex);
+        if (m_tokens >= 1.0) return 0;
+        return static_cast<int64_t>((1.0 - m_tokens) / m_rate * 1000);
+    }
+
+private:
+    double m_rate;
+    size_t m_burst;
+    double m_tokens;
+    std::chrono::steady_clock::time_point m_lastRefill;
+    mutable std::mutex m_mutex;
+};
+
+// Rate limiter: 10 requests/second, burst of 20
+static RPCRateLimiter g_blocktemplate_limiter(10.0, 20);
 
 void SetMiningContext(MiningContext* ctx)
 {
@@ -213,6 +283,13 @@ JSONValue getnetworkhashps(const JSONRPCRequest& request)
 
 JSONValue getblocktemplate(const JSONRPCRequest& request)
 {
+    // Rate limiting to prevent DoS via expensive template generation
+    if (!g_blocktemplate_limiter.TryAcquire()) {
+        int64_t waitMs = g_blocktemplate_limiter.GetWaitTimeMs();
+        throw JSONRPCError(RPCErrorCode::MISC_ERROR,
+            "Rate limited. Try again in " + std::to_string(waitMs) + " ms");
+    }
+
     auto& ctx = EnsureMiningContext();
     const auto* tip = ctx.chainman->ActiveTip();
 
@@ -416,9 +493,19 @@ JSONValue generatetoaddress(const JSONRPCRequest& request)
         dest = wallet::CScriptID(hash);
     }
 
+    // Security: Limit maxTries to prevent excessive CPU usage
+    static constexpr uint64_t MAX_TRIES_LIMIT = 100000000;  // 100 million
     uint64_t maxTries = 1000000;
     if (request.paramCount() >= 3 && request.getParam(2).isInt()) {
-        maxTries = static_cast<uint64_t>(request.getParam(2).getInt());
+        int64_t rawTries = request.getParam(2).getInt();
+        if (rawTries < 0) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "maxtries must be non-negative");
+        }
+        maxTries = static_cast<uint64_t>(rawTries);
+        if (maxTries > MAX_TRIES_LIMIT) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+                "maxtries exceeds maximum of " + std::to_string(MAX_TRIES_LIMIT));
+        }
     }
 
     // Generate blocks

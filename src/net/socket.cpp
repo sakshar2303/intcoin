@@ -504,22 +504,16 @@ SocketError ListenSocket::Listen(const CService& bindAddr, int backlog,
         return GetSocketError();
     }
 
-    // Apply options
-    Socket tempSock(m_handle, CService());
-    if (!tempSock.ApplyOptions(opts)) {
-        tempSock.Close();
-        m_handle = INVALID_SOCKET_HANDLE;
-        return SocketError::UNKNOWN_ERROR;
-    }
-    // Detach from tempSock so it doesn't close our handle
-    (void)tempSock;  // Actually we need to be careful here...
-
-    // Actually re-create since tempSock would close it
-    // Just apply options directly
+    // Apply socket options directly
+    // Note: We apply options inline rather than using a temporary Socket
+    // to avoid ownership transfer complexity
     if (opts.reuseAddr) {
         int opt = 1;
-        setsockopt(m_handle, SOL_SOCKET, SO_REUSEADDR,
-                   reinterpret_cast<const char*>(&opt), sizeof(opt));
+        if (setsockopt(m_handle, SOL_SOCKET, SO_REUSEADDR,
+                       reinterpret_cast<const char*>(&opt), sizeof(opt)) != 0) {
+            Close();
+            return SocketError::UNKNOWN_ERROR;
+        }
     }
 
     // Bind

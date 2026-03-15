@@ -79,16 +79,18 @@ public:
      * Add data to hash computation.
      *
      * @param[in] data  Data to add
+     * @return true on success, false if called after Finalize without Init
      */
-    virtual void Update(ByteSpan data) = 0;
+    virtual bool Update(ByteSpan data) = 0;
 
     /**
      * Finalize hash computation and output result.
-     * The instance is reset after this call.
+     * After finalization, Init() must be called before Update() can be used again.
      *
      * @param[out] output  Hash output (must be OutputSize() bytes)
+     * @return true on success, false if already finalized or output buffer too small
      */
-    virtual void Finalize(MutableByteSpan output) = 0;
+    virtual bool Finalize(MutableByteSpan output) = 0;
 
     /**
      * Convenience method: finalize and return as HashBytes.

@@ -2431,6 +2431,110 @@ BOOST_AUTO_TEST_CASE(coinbase_height_invalid_sign_bit) {
     }
 }
 
+// BIP30: Test duplicate transaction output rejection
+BOOST_AUTO_TEST_CASE(bip30_duplicate_txout_rejection) {
+    Consensus::Params params = Consensus::RegtestParams();
+
+    // Create a mock UTXO set with an existing coin
+    block_validation_state_machine_tests::MockUTXOView mockView;
+
+    // Create a transaction that exists in the UTXO set
+    uint256 existingTxid;
+    existingTxid.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+
+    CTxOut existingOut;
+    existingOut.nValue = 1000;
+    existingOut.scriptPubKey = {0x51};  // OP_1
+    mockView.AddCoin(COutPoint(existingTxid, 0), existingOut, false, 50);
+
+    // Create a block with a coinbase that would create the same txid
+    CBlock block;
+    block.nVersion = 1;
+    block.nTime = static_cast<uint32_t>(std::time(nullptr));
+    block.nBits = 0x207fffff;
+    block.nNonce = 0;
+
+    // Create a transaction with the same txid
+    CMutableTransaction dupTx;
+    dupTx.nVersion = 1;
+    dupTx.vin.emplace_back();
+    dupTx.vin[0].prevout.hash.SetNull();
+    dupTx.vin[0].prevout.n = 0xFFFFFFFF;
+    dupTx.vin[0].scriptSig = {0x01, 0x64};  // Height 100
+
+    CTxOut out;
+    out.nValue = params.nInitialSubsidy;
+    out.scriptPubKey = {0x51};
+    dupTx.vout.push_back(out);
+
+    // Create a transaction that happens to have the same txid as existing
+    auto txRef = MakeTransactionRef(ToTx(dupTx));
+
+    // Manually add to UTXO an output matching this tx's hash
+    uint256 newTxid = txRef->GetHash();
+    mockView.AddCoin(COutPoint(newTxid, 0), out, false, 50);
+
+    block.vtx.push_back(txRef);
+    block.hashMerkleRoot = BlockMerkleRoot(block);
+
+    storage::CBlockIndex prevIndex;
+    prevIndex.nHeight = 99;
+    prevIndex.nTime = block.nTime - 120;
+    prevIndex.nBits = block.nBits;
+    prevIndex.pprev = nullptr;
+
+    BlockValidationStateMachine sm;
+    BOOST_CHECK(CheckBlockHeaderWithPoW(block, sm, params, block.nTime, true));
+    BOOST_CHECK(ContextualCheckBlock(block, sm, params, &prevIndex, 0, block.nTime));
+
+    // Script validation should fail due to BIP30 - output already exists
+    BOOST_CHECK(!CheckBlockScripts(block, sm, mockView, 0, 100, params));
+    BOOST_CHECK(sm.HasFailed());
+    BOOST_CHECK_EQUAL(sm.GetState().GetRejectReason(), "bad-txns-BIP30");
+}
+
+// BIP30: Valid block with no duplicate outputs passes
+BOOST_AUTO_TEST_CASE(bip30_no_duplicate_passes) {
+    Consensus::Params params = Consensus::RegtestParams();
+
+    // Empty UTXO set - no duplicates possible
+    block_validation_state_machine_tests::MockUTXOView mockView;
+
+    CBlock block;
+    block.nVersion = 1;
+    block.nTime = static_cast<uint32_t>(std::time(nullptr));
+    block.nBits = 0x207fffff;
+    block.nNonce = 0;
+
+    CMutableTransaction coinbaseTx;
+    coinbaseTx.nVersion = 1;
+    coinbaseTx.vin.emplace_back();
+    coinbaseTx.vin[0].prevout.hash.SetNull();
+    coinbaseTx.vin[0].prevout.n = 0xFFFFFFFF;
+    coinbaseTx.vin[0].scriptSig = {0x01, 0x64};  // Height 100
+
+    CTxOut out;
+    out.nValue = params.nInitialSubsidy;
+    out.scriptPubKey = {0x51};
+    coinbaseTx.vout.push_back(out);
+
+    block.vtx.push_back(MakeTransactionRef(ToTx(coinbaseTx)));
+    block.hashMerkleRoot = BlockMerkleRoot(block);
+
+    storage::CBlockIndex prevIndex;
+    prevIndex.nHeight = 99;
+    prevIndex.nTime = block.nTime - 120;
+    prevIndex.nBits = block.nBits;
+    prevIndex.pprev = nullptr;
+
+    BlockValidationStateMachine sm;
+    BOOST_CHECK(CheckBlockHeaderWithPoW(block, sm, params, block.nTime, true));
+    BOOST_CHECK(ContextualCheckBlock(block, sm, params, &prevIndex, 0, block.nTime));
+
+    // Should pass - no duplicates
+    BOOST_CHECK(CheckBlockScripts(block, sm, mockView, 0, 100, params));
+}
+
 // Test difficulty adjustment direction
 BOOST_AUTO_TEST_CASE(difficulty_adjustment_concepts) {
     Consensus::Params params = Consensus::MainnetParams();
@@ -3458,15 +3562,17 @@ BOOST_AUTO_TEST_CASE(digishield_v5_weighted_timespan) {
     };
 
     // With decay 1.0 (no decay), should equal simple sum
-    int64_t weighted1 = mining::CalculateWeightedTimespan(blockTimes, 1.0);
+    // Use scaled integer API (10000 = 1.0)
+    int64_t weighted1 = mining::CalculateWeightedTimespan(blockTimes, 10000);
     // Sum of intervals: 100 + 50 + 50 + 100 = 300
     BOOST_CHECK_EQUAL(weighted1, 300);
     // Simple span would be: blockTimes.front() - blockTimes.back() = 300
 
-    // With decay < 1.0, recent intervals should dominate
-    int64_t weighted85 = mining::CalculateWeightedTimespan(blockTimes, 0.85);
+    // With decay < 1.0, recent intervals should dominate (8500 = 0.85)
+    int64_t weighted85 = mining::CalculateWeightedTimespan(blockTimes, 8500);
     // Weights: 1.0, 0.85, 0.7225, 0.614
-    // Weighted intervals: 100*1 + 50*0.85 + 50*0.7225 + 100*0.614 = 100 + 42.5 + 36.125 + 61.4 = 240
+    // Weighted intervals (scaled): 100*10000/10000 + 50*8500/10000 + 50*7225/10000 + 100*6141/10000
+    // = 100 + 42 + 36 + 61 = ~239 (integer rounding)
     BOOST_CHECK(weighted85 < weighted1);  // Should be less due to lower weight on large last interval
 }
 

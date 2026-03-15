@@ -6,13 +6,13 @@
 
 #include <consensus/params.h>
 #include <crypto/crypto.h>
+#include <crypto/interface/random.h>
 #include <mining/coinbase.h>
 #include <net/params.h>
 #include <util/serialize.h>
 
 #include <chrono>
 #include <cstring>
-#include <random>
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -57,10 +57,10 @@ P2PClient::P2PClient(const P2PClientConfig& config)
         m_magic = net::GetChainParams(net::ChainType::MAINNET).pchMessageStart;
     }
 
-    // Generate random nonce for self-connection detection
-    std::random_device rd;
-    std::mt19937_64 gen(rd());
-    m_localNonce = gen();
+    // SECURITY: Generate cryptographically secure random nonce for self-connection
+    // detection. Using a weak PRNG would allow attackers to predict nonces and
+    // potentially forge self-connection detection responses.
+    m_localNonce = crypto::GetRandomUInt64();
 
     m_recvBuffer.reserve(RECV_BUFFER_SIZE);
 }
@@ -569,8 +569,24 @@ void P2PClient::HandleHeaders(const std::vector<uint8_t>& payload)
         return;
     }
 
+    // SECURITY: Check header storage limit to prevent memory exhaustion attacks.
+    // A malicious peer could send unlimited headers to consume memory.
+    if (m_headers.size() + headers.vHeaders.size() > MAX_STORED_HEADERS) {
+        // Evict oldest headers to make room for new ones
+        // Keep the most recent headers as they are more useful for mining
+        size_t toEvict = (m_headers.size() + headers.vHeaders.size()) - MAX_STORED_HEADERS;
+        if (toEvict > 0 && toEvict < m_headers.size()) {
+            m_headers.erase(m_headers.begin(), m_headers.begin() + toEvict);
+        }
+    }
+
     // Append headers
     for (const auto& header : headers.vHeaders) {
+        // Double-check we don't exceed limit
+        if (m_headers.size() >= MAX_STORED_HEADERS) {
+            // Evict oldest header
+            m_headers.erase(m_headers.begin());
+        }
         m_headers.push_back(header);
         m_bestHeight++;
         m_bestBlockHash = header.GetHash();

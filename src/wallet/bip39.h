@@ -11,9 +11,80 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <cstring>
+#include <atomic>
 
 namespace wallet {
 namespace bip39 {
+
+/**
+ * SECURITY FIX: SecureString wrapper that zeros memory on destruction.
+ *
+ * This prevents mnemonic phrases from remaining in memory after use.
+ * Use this class instead of std::string for sensitive string data.
+ */
+class SecureString {
+    std::string m_data;
+
+public:
+    SecureString() = default;
+
+    explicit SecureString(const std::string& str) : m_data(str) {}
+    explicit SecureString(std::string&& str) : m_data(std::move(str)) {}
+    SecureString(const char* str) : m_data(str) {}
+    SecureString(const char* str, size_t len) : m_data(str, len) {}
+
+    ~SecureString() {
+        clear();
+    }
+
+    // Non-copyable to prevent accidental copies of sensitive data
+    SecureString(const SecureString&) = delete;
+    SecureString& operator=(const SecureString&) = delete;
+
+    // Movable
+    SecureString(SecureString&& other) noexcept : m_data(std::move(other.m_data)) {}
+    SecureString& operator=(SecureString&& other) noexcept {
+        if (this != &other) {
+            clear();
+            m_data = std::move(other.m_data);
+        }
+        return *this;
+    }
+
+    // Securely clear the string
+    void clear() {
+        if (!m_data.empty()) {
+            // Use volatile to prevent optimization
+            volatile char* p = &m_data[0];
+            size_t len = m_data.size();
+            while (len--) {
+                *p++ = 0;
+            }
+            // Memory barrier
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+            m_data.clear();
+        }
+    }
+
+    // Accessors
+    const std::string& str() const { return m_data; }
+    const char* c_str() const { return m_data.c_str(); }
+    const char* data() const { return m_data.data(); }
+    size_t size() const { return m_data.size(); }
+    size_t length() const { return m_data.length(); }
+    bool empty() const { return m_data.empty(); }
+
+    // Assignment from string
+    SecureString& assign(const std::string& str) {
+        clear();
+        m_data = str;
+        return *this;
+    }
+
+    // Conversion operator for convenience
+    operator const std::string&() const { return m_data; }
+};
 
 /**
  * BIP39 English wordlist (2048 words).
@@ -35,7 +106,8 @@ std::string EntropyToMnemonic(std::span<const uint8_t> entropy);
 /**
  * Convert BIP39 mnemonic to seed bytes.
  *
- * Uses PBKDF2-HMAC-SHA512 with 2048 iterations per BIP39 spec.
+ * Uses PBKDF2-HMAC-SHA3-256 with 2048 iterations.
+ * INTcoin variant: Uses SHA3-256 instead of SHA512 for post-quantum alignment.
  *
  * @param mnemonic Space-separated mnemonic words
  * @param passphrase Optional passphrase (empty string if none)

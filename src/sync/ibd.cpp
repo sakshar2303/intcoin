@@ -4,7 +4,7 @@
 
 #include <sync/ibd.h>
 
-#include <ctime>
+#include <chrono>
 
 namespace blocksync {
 
@@ -123,9 +123,11 @@ IBDState::Stats IBDState::GetStats() const
     stats.headersSynced = m_headers_synced;
     stats.meetsMinWork = MeetsMinimumWork();
 
-    // Calculate tip age
-    int64_t now = std::time(nullptr);
-    stats.tipAge = (m_tip_time > 0) ? (now - m_tip_time) : 0;
+    // Calculate tip age using system_clock (appropriate for absolute timestamps)
+    auto now = std::chrono::system_clock::now();
+    auto nowSeconds = std::chrono::duration_cast<std::chrono::seconds>(
+        now.time_since_epoch()).count();
+    stats.tipAge = (m_tip_time > 0) ? (nowSeconds - m_tip_time) : 0;
 
     // Progress
     if (m_best_peer_height > 0) {
@@ -146,6 +148,12 @@ void IBDState::Recalculate()
 {
     // Already holding lock from caller
 
+    // SECURITY: Once IBD has completed, never re-enter
+    // This prevents flip-flopping during reorgs or when peers disconnect
+    if (m_ever_completed) {
+        return;  // Already exited IBD permanently
+    }
+
     bool wasInIBD = m_in_ibd.load();
 
     // Conditions to exit IBD:
@@ -162,7 +170,6 @@ void IBDState::Recalculate()
     bool shouldBeInIBD = !(tipRecent && meetsWork && caughtUp);
 
     // Only allow exiting IBD, never re-entering once completed
-    // (prevents flip-flopping during reorgs)
     if (wasInIBD && !shouldBeInIBD) {
         m_in_ibd = false;
         m_ibd_end_time = std::chrono::steady_clock::now();
@@ -186,18 +193,21 @@ bool IBDState::TipIsRecent() const
         return false;
     }
 
-    int64_t now = std::time(nullptr);
-    int64_t tipAge = now - m_tip_time;
+    // Use system_clock for absolute timestamp comparison
+    auto now = std::chrono::system_clock::now();
+    auto nowSeconds = std::chrono::duration_cast<std::chrono::seconds>(
+        now.time_since_epoch()).count();
+    int64_t tipAge = nowSeconds - m_tip_time;
 
     return tipAge < m_max_tip_age;
 }
 
-// Global instance
-static IBDState g_ibd_state;
-
+// SECURITY: Use Meyers' singleton pattern to avoid static initialization order fiasco
+// The static local variable is initialized on first use and is thread-safe in C++11+
 IBDState& GetIBDState()
 {
-    return g_ibd_state;
+    static IBDState instance;
+    return instance;
 }
 
 } // namespace blocksync

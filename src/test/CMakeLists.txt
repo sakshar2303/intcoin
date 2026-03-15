@@ -4,6 +4,7 @@
 set(TEST_SOURCES
     # Layer 1: Crypto tests
     crypto_tests.cpp
+    crypto_security_tests.cpp
 
     # Layer 2: Data structure tests
     primitives_tests.cpp
@@ -50,6 +51,7 @@ set(TEST_SOURCES
 
     # Explorer tests
     explorer_tests.cpp
+    explorer_security_tests.cpp
 
     # Block filter tests (BIP 157/158)
     blockfilter_tests.cpp
@@ -66,11 +68,17 @@ set(TEST_SOURCES
     # Security tests
     security_tests.cpp
 
+    # Script security tests
+    script_security_tests.cpp
+
     # P2P networking tests
     p2p_tests.cpp
 
     # VERSION/VERACK handshake tests
     handshake_tests.cpp
+
+    # Network security tests
+    net_security_tests.cpp
 )
 
 # Create test executable
@@ -120,6 +128,7 @@ add_test(NAME kyber1024_tests COMMAND test_intcoin --run_test=crypto_tests/kyber
 add_test(NAME sha3_256_tests COMMAND test_intcoin --run_test=crypto_tests/sha3_256_tests)
 add_test(NAME chacha20poly1305_tests COMMAND test_intcoin --run_test=crypto_tests/chacha20poly1305_tests)
 add_test(NAME rng_tests COMMAND test_intcoin --run_test=crypto_tests/rng_tests)
+add_test(NAME crypto_security_tests COMMAND test_intcoin --run_test=crypto_security_tests)
 
 # Individual test suites - Layer 2: Data Structures
 add_test(NAME uint256_tests COMMAND test_intcoin --run_test=uint256_tests)
@@ -169,7 +178,7 @@ set_tests_properties(intcoin_tests PROPERTIES
     LABELS "all"
 )
 
-set_tests_properties(crypto_tests dilithium5_tests kyber1024_tests sha3_256_tests chacha20poly1305_tests rng_tests PROPERTIES
+set_tests_properties(crypto_tests dilithium5_tests kyber1024_tests sha3_256_tests chacha20poly1305_tests rng_tests crypto_security_tests PROPERTIES
     LABELS "crypto"
 )
 
@@ -367,6 +376,13 @@ add_test(NAME netaddr_tests COMMAND test_intcoin --run_test=p2p_tests/netaddr_*)
 
 set_tests_properties(p2p_tests base32_tests tor_i2p_tests bloom_filter_tests peer_eviction_tests socket_tests netaddr_tests PROPERTIES
     LABELS "p2p"
+)
+
+# Network security tests
+add_test(NAME net_security_tests COMMAND test_intcoin --run_test=net_security_tests)
+
+set_tests_properties(net_security_tests PROPERTIES
+    LABELS "net;security"
 )
 
 # Layer 10: Qt GUI tests (conditional on Qt6)

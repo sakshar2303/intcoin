@@ -223,6 +223,19 @@ public:
     std::string GetWarmupStatus() const;
     void SetWarmupStatus(const std::string& status);
 
+    /**
+     * Execute a request with authentication check.
+     * @param requestStr The JSON-RPC request string
+     * @param authHeader The HTTP Authorization header (e.g., "Basic dXNlcjpwYXNz")
+     * @return JSON-RPC response string
+     */
+    std::string ExecuteRequest(const std::string& requestStr, const std::string& authHeader);
+
+    /**
+     * Check if authentication is required for this server.
+     */
+    bool RequiresAuth() const;
+
 private:
     bool CheckAuth(const std::string& authHeader) const;
 

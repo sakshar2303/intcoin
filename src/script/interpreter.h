@@ -9,7 +9,9 @@
 #include <primitives/transaction.h>
 
 #include <cstdint>
+#include <limits>
 #include <optional>
+#include <stdexcept>
 #include <vector>
 
 /**
@@ -92,6 +94,11 @@ enum class ScriptError {
     // Post-quantum specific
     CHECKMULTISIG_UNSUPPORTED,      // CHECKMULTISIG not supported (PQ single-sig only)
 
+    // Security errors
+    NUMERIC_OVERFLOW,               // Integer overflow in arithmetic operation
+    INVALID_SIGHASH_TYPE,           // Invalid signature hash type
+    SIGHASH_SINGLE_MISMATCH,        // SIGHASH_SINGLE with out-of-range output index
+
     ERROR_COUNT
 };
 
@@ -133,12 +140,56 @@ public:
     bool operator<=(int64_t rhs) const { return m_value <= rhs; }
     bool operator>=(int64_t rhs) const { return m_value >= rhs; }
 
-    CScriptNum operator+(int64_t rhs) const { return CScriptNum(m_value + rhs); }
-    CScriptNum operator-(int64_t rhs) const { return CScriptNum(m_value - rhs); }
-    CScriptNum operator-() const { return CScriptNum(-m_value); }
+    // SECURITY FIX: Overflow-checked arithmetic operations
+    CScriptNum operator+(int64_t rhs) const {
+        // Check for overflow: if signs are the same and result has different sign, overflow
+        if (rhs > 0 && m_value > std::numeric_limits<int64_t>::max() - rhs) {
+            throw std::runtime_error("script number addition overflow");
+        }
+        if (rhs < 0 && m_value < std::numeric_limits<int64_t>::min() - rhs) {
+            throw std::runtime_error("script number addition underflow");
+        }
+        return CScriptNum(m_value + rhs);
+    }
+    CScriptNum operator-(int64_t rhs) const {
+        // Check for underflow/overflow
+        if (rhs > 0 && m_value < std::numeric_limits<int64_t>::min() + rhs) {
+            throw std::runtime_error("script number subtraction underflow");
+        }
+        if (rhs < 0 && m_value > std::numeric_limits<int64_t>::max() + rhs) {
+            throw std::runtime_error("script number subtraction overflow");
+        }
+        return CScriptNum(m_value - rhs);
+    }
+    // SECURITY FIX: INT64_MIN negation is undefined behavior
+    CScriptNum operator-() const {
+        if (m_value == std::numeric_limits<int64_t>::min()) {
+            throw std::runtime_error("script number negation overflow");
+        }
+        return CScriptNum(-m_value);
+    }
 
-    CScriptNum& operator+=(int64_t rhs) { m_value += rhs; return *this; }
-    CScriptNum& operator-=(int64_t rhs) { m_value -= rhs; return *this; }
+    // SECURITY FIX: Overflow-checked compound assignment operators
+    CScriptNum& operator+=(int64_t rhs) {
+        if (rhs > 0 && m_value > std::numeric_limits<int64_t>::max() - rhs) {
+            throw std::runtime_error("script number addition overflow");
+        }
+        if (rhs < 0 && m_value < std::numeric_limits<int64_t>::min() - rhs) {
+            throw std::runtime_error("script number addition underflow");
+        }
+        m_value += rhs;
+        return *this;
+    }
+    CScriptNum& operator-=(int64_t rhs) {
+        if (rhs > 0 && m_value < std::numeric_limits<int64_t>::min() + rhs) {
+            throw std::runtime_error("script number subtraction underflow");
+        }
+        if (rhs < 0 && m_value > std::numeric_limits<int64_t>::max() + rhs) {
+            throw std::runtime_error("script number subtraction overflow");
+        }
+        m_value -= rhs;
+        return *this;
+    }
 };
 
 /**
@@ -238,13 +289,15 @@ public:
  * @param nIn Input index
  * @param nHashType Hash type flags
  * @param amount Input amount (for witness signatures)
- * @return The signature hash
+ * @param serror Output: error code if computation fails (optional)
+ * @return The signature hash, or uint256::ZERO on error
  */
 uint256 SignatureHash(const CScript& scriptCode,
                       const CTransaction& tx,
                       unsigned int nIn,
                       uint32_t nHashType,
-                      int64_t amount);
+                      int64_t amount,
+                      ScriptError* serror = nullptr);
 
 /**
  * Evaluate a script.

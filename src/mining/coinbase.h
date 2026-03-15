@@ -10,6 +10,7 @@
 #include <script/script.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -30,7 +31,25 @@ struct ExtraNonce {
     uint64_t nonce2{0};     // Worker-incremented
 
     std::vector<uint8_t> Serialize() const;
+
+    /**
+     * Deserialize extra nonce from bytes.
+     *
+     * @deprecated Use TryDeserialize for explicit error handling.
+     * Returns zeroed nonce if data is too small, which may mask errors.
+     */
     static ExtraNonce Deserialize(const std::vector<uint8_t>& data);
+
+    /**
+     * Deserialize extra nonce with explicit error handling.
+     *
+     * SECURITY: Prefer this over Deserialize() to distinguish between
+     * an intentional zero nonce and a deserialization failure.
+     *
+     * @param data Input data (must be at least 16 bytes)
+     * @return ExtraNonce if successful, nullopt if data is invalid
+     */
+    static std::optional<ExtraNonce> TryDeserialize(const std::vector<uint8_t>& data);
 };
 
 /**

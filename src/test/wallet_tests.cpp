@@ -11,6 +11,8 @@
 
 #include <boost/test/unit_test.hpp>
 #include <filesystem>
+#include <set>
+#include <sstream>
 
 namespace fs = std::filesystem;
 
@@ -841,5 +843,94 @@ BOOST_AUTO_TEST_CASE(extkey_invalid_decode) {
 }
 
 BOOST_AUTO_TEST_SUITE_END() // extkey_tests
+
+// ============================================================================
+// BIP39 PBKDF2 Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(bip39_pbkdf2_tests)
+
+BOOST_AUTO_TEST_CASE(mnemonic_to_seed_deterministic) {
+    // Same mnemonic + passphrase should produce same seed
+    std::vector<uint8_t> entropy(16, 0x42);
+    std::string mnemonic = wallet::bip39::EntropyToMnemonic(entropy);
+
+    auto seed1 = wallet::bip39::MnemonicToSeed(mnemonic, "");
+    auto seed2 = wallet::bip39::MnemonicToSeed(mnemonic, "");
+
+    BOOST_CHECK(seed1 == seed2);
+}
+
+BOOST_AUTO_TEST_CASE(mnemonic_to_seed_passphrase_differs) {
+    // Different passphrases should produce different seeds
+    std::vector<uint8_t> entropy(16, 0x42);
+    std::string mnemonic = wallet::bip39::EntropyToMnemonic(entropy);
+
+    auto seed1 = wallet::bip39::MnemonicToSeed(mnemonic, "password1");
+    auto seed2 = wallet::bip39::MnemonicToSeed(mnemonic, "password2");
+
+    BOOST_CHECK(seed1 != seed2);
+}
+
+BOOST_AUTO_TEST_CASE(mnemonic_to_seed_empty_passphrase) {
+    // Empty passphrase is valid and produces deterministic output
+    std::vector<uint8_t> entropy(16, 0xAB);
+    std::string mnemonic = wallet::bip39::EntropyToMnemonic(entropy);
+
+    auto seed = wallet::bip39::MnemonicToSeed(mnemonic, "");
+
+    // Verify seed is 64 bytes
+    BOOST_CHECK_EQUAL(seed.size(), 64u);
+
+    // Verify it's not all zeros (PBKDF2 produces non-trivial output)
+    bool allZeros = std::all_of(seed.begin(), seed.end(), [](uint8_t b) { return b == 0; });
+    BOOST_CHECK(!allZeros);
+}
+
+BOOST_AUTO_TEST_CASE(mnemonic_to_seed_different_mnemonics) {
+    // Different mnemonics should produce different seeds
+    std::vector<uint8_t> entropy1(16, 0x11);
+    std::vector<uint8_t> entropy2(16, 0x22);
+
+    std::string mnemonic1 = wallet::bip39::EntropyToMnemonic(entropy1);
+    std::string mnemonic2 = wallet::bip39::EntropyToMnemonic(entropy2);
+
+    auto seed1 = wallet::bip39::MnemonicToSeed(mnemonic1, "");
+    auto seed2 = wallet::bip39::MnemonicToSeed(mnemonic2, "");
+
+    BOOST_CHECK(seed1 != seed2);
+}
+
+BOOST_AUTO_TEST_CASE(mnemonic_to_seed_24_words) {
+    // 24-word mnemonic (256-bit entropy)
+    std::vector<uint8_t> entropy(32, 0xCD);
+    std::string mnemonic = wallet::bip39::EntropyToMnemonic(entropy);
+
+    // Should have 24 words
+    std::istringstream ss(mnemonic);
+    std::string word;
+    size_t wordCount = 0;
+    while (ss >> word) ++wordCount;
+    BOOST_CHECK_EQUAL(wordCount, 24u);
+
+    // Seed generation should work
+    auto seed = wallet::bip39::MnemonicToSeed(mnemonic, "test passphrase");
+    BOOST_CHECK_EQUAL(seed.size(), 64u);
+}
+
+BOOST_AUTO_TEST_CASE(pbkdf2_strength_different_iterations_effect) {
+    // Verify that PBKDF2 produces complex output (not trivial transform)
+    // by checking entropy distribution of output
+    std::vector<uint8_t> entropy(16, 0x00);
+    std::string mnemonic = wallet::bip39::EntropyToMnemonic(entropy);
+
+    auto seed = wallet::bip39::MnemonicToSeed(mnemonic, "");
+
+    // Count unique bytes (should be high for good PBKDF2 output)
+    std::set<uint8_t> uniqueBytes(seed.begin(), seed.end());
+    BOOST_CHECK(uniqueBytes.size() > 20);  // Should have good entropy
+}
+
+BOOST_AUTO_TEST_SUITE_END() // bip39_pbkdf2_tests
 
 BOOST_AUTO_TEST_SUITE_END() // wallet_tests

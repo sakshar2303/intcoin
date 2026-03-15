@@ -466,6 +466,83 @@ This prevents:
 - Path traversal in address lookups
 - Invalid bech32 prefix/checksum
 
+## Phase 1 Security Fixes (v1.6.0)
+
+### HexDecode Input Validation
+
+**Location:** `src/rpc/wallet.cpp`
+
+**Issue:** The `HexDecode` function silently ignored invalid hex characters, treating them as zero. This could lead to incorrect data being decoded without any error indication.
+
+**Fix:** The function now returns `std::optional<std::vector<uint8_t>>` and returns `std::nullopt` for:
+- Odd-length hex strings
+- Invalid hex characters (not 0-9, a-f, A-F)
+
+**Usage:**
+```cpp
+auto result = HexDecode(hexString);
+if (!result) {
+    throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Invalid hex encoding");
+}
+const std::vector<uint8_t>& data = *result;
+```
+
+### Thread-Safe Wallet Context
+
+**Location:** `src/rpc/wallet.cpp`
+
+**Issue:** Global `g_wallet_ctx` pointer was accessed without synchronization, creating a potential TOCTOU (Time-Of-Check-Time-Of-Use) race condition in multi-threaded RPC handling.
+
+**Fix:** Added mutex protection (`g_wallet_ctx_mutex`) to all accesses:
+- `SetWalletContext()` acquires lock before writing
+- `GetWalletContext()` acquires lock before reading
+- `EnsureWalletContext()` acquires lock for validity check
+
+**Thread Safety:** All wallet context operations are now thread-safe.
+
+### BIP39 PBKDF2 Key Derivation
+
+**Location:** `src/wallet/bip39.cpp`
+
+**Issue:** `MnemonicToSeed()` used only 2 SHA3-256 hash operations instead of proper PBKDF2 with 2048 iterations. This made seed derivation vulnerable to brute-force attacks.
+
+**Fix:** Implemented `PBKDF2_HMAC_SHA3_256` with:
+- 2048 iterations (per BIP39 specification)
+- HMAC-SHA3-256 as the PRF (INTcoin variant for post-quantum alignment)
+- Standard BIP39 salt format: "mnemonic" + passphrase
+- 64-byte output (512 bits)
+
+**Security Improvement:**
+- Old: 2 hash operations (~microseconds to brute-force)
+- New: 2048 HMAC iterations (~2048x more expensive)
+
+**Compatibility Note:** Seeds generated with the old implementation are **not compatible** with the new implementation. Users upgrading should:
+1. Export their private keys before upgrading
+2. Re-import keys after upgrade, or
+3. Generate new wallets from their mnemonics
+
+### Test Coverage
+
+New tests added in `src/test/security_tests.cpp`:
+
+**Wallet Context Tests:**
+- `context_null_by_default` - Verifies safe default state
+- `context_set_get_roundtrip` - Basic functionality
+- `context_concurrent_reads` - Thread safety under concurrent reads
+- `context_concurrent_set_get` - Thread safety under concurrent reads/writes
+
+**BIP39 PBKDF2 Tests:**
+- `pbkdf2_deterministic` - Same input produces same output
+- `pbkdf2_passphrase_sensitivity` - Different passphrases produce different seeds
+- `pbkdf2_not_trivial_hash` - Output differs from simple hash
+- `pbkdf2_produces_64_bytes` - Correct output size
+- `pbkdf2_entropy_in_output` - Good entropy distribution
+- `pbkdf2_24_word_mnemonic` - Works with 256-bit entropy
+- `pbkdf2_unicode_passphrase` - UTF-8 passphrase support
+
+Additional tests in `src/test/wallet_tests.cpp`:
+- `bip39_pbkdf2_tests` suite with comprehensive PBKDF2 validation
+
 ## Changelog
 
 | Version | Changes |
@@ -476,3 +553,4 @@ This prevents:
 | 1.3.0 | Added DoS protection framework |
 | 1.4.0 | Added fuzz testing infrastructure |
 | 1.5.0 | Added HTTP sanitization, proper address validation |
+| 1.6.0 | HexDecode validation, thread-safe wallet context, BIP39 PBKDF2, performance optimizations |

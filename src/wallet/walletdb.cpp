@@ -9,6 +9,9 @@
 
 namespace wallet {
 
+// SECURITY FIX: Maximum label size to prevent DoS via large strings
+static constexpr size_t MAX_LABEL_SIZE = 512;
+
 // ============================================================================
 // Key Construction Helpers
 // ============================================================================
@@ -103,6 +106,16 @@ bool WalletDB::IsOpen() const {
 WalletError WalletDB::WriteKey(const CKeyID& keyID, const std::vector<uint8_t>& key,
                                 const CPubKey& pubkey) {
     if (!IsOpen()) return WalletError::DATABASE_ERROR;
+
+    // SECURITY FIX: Validate that keys should be encrypted when wallet password is set
+    // Check if wallet has a master key (meaning encryption is enabled)
+    std::vector<uint8_t> masterKey;
+    auto masterKeyResult = ReadMasterKey(0, masterKey);
+    if (masterKeyResult == WalletError::OK && !masterKey.empty()) {
+        // Wallet has encryption enabled - unencrypted keys should not be written
+        // This is a critical security violation
+        return WalletError::ENCRYPTION_ERROR;
+    }
 
     auto dbKey = MakeKey(DBKeys::KEY, keyID);
     auto err = m_db->Put(dbKey, key);
@@ -386,6 +399,12 @@ static bool DeserializeDestination(const uint8_t* data, size_t len, CTxDestinati
 WalletError WalletDB::WriteAddressLabel(const CTxDestination& dest, const std::string& label) {
     if (!IsOpen()) return WalletError::DATABASE_ERROR;
 
+    // SECURITY FIX: Sanitize label string to prevent DoS via large strings
+    std::string sanitizedLabel = label;
+    if (sanitizedLabel.size() > MAX_LABEL_SIZE) {
+        sanitizedLabel.resize(MAX_LABEL_SIZE);
+    }
+
     auto destBytes = SerializeDestination(dest);
     std::vector<uint8_t> key;
     size_t prefixLen = std::strlen(DBKeys::NAME);
@@ -393,7 +412,7 @@ WalletError WalletDB::WriteAddressLabel(const CTxDestination& dest, const std::s
     key.insert(key.end(), DBKeys::NAME, DBKeys::NAME + prefixLen);
     key.insert(key.end(), destBytes.begin(), destBytes.end());
 
-    std::vector<uint8_t> value(label.begin(), label.end());
+    std::vector<uint8_t> value(sanitizedLabel.begin(), sanitizedLabel.end());
     auto err = m_db->Put(key, value);
 
     return err == storage::DBError::OK ? WalletError::OK : WalletError::DATABASE_ERROR;
@@ -402,6 +421,12 @@ WalletError WalletDB::WriteAddressLabel(const CTxDestination& dest, const std::s
 WalletError WalletDB::WriteAddressPurpose(const CTxDestination& dest, const std::string& purpose) {
     if (!IsOpen()) return WalletError::DATABASE_ERROR;
 
+    // SECURITY FIX: Sanitize purpose string to prevent DoS via large strings
+    std::string sanitizedPurpose = purpose;
+    if (sanitizedPurpose.size() > MAX_LABEL_SIZE) {
+        sanitizedPurpose.resize(MAX_LABEL_SIZE);
+    }
+
     auto destBytes = SerializeDestination(dest);
     std::vector<uint8_t> key;
     size_t prefixLen = std::strlen(DBKeys::PURPOSE);
@@ -409,7 +434,7 @@ WalletError WalletDB::WriteAddressPurpose(const CTxDestination& dest, const std:
     key.insert(key.end(), DBKeys::PURPOSE, DBKeys::PURPOSE + prefixLen);
     key.insert(key.end(), destBytes.begin(), destBytes.end());
 
-    std::vector<uint8_t> value(purpose.begin(), purpose.end());
+    std::vector<uint8_t> value(sanitizedPurpose.begin(), sanitizedPurpose.end());
     auto err = m_db->Put(key, value);
 
     return err == storage::DBError::OK ? WalletError::OK : WalletError::DATABASE_ERROR;

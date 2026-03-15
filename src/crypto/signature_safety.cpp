@@ -4,6 +4,7 @@
 
 #include <crypto/signature_safety.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <mutex>
@@ -45,12 +46,22 @@ bool ConstantTimeCompare(ByteSpan a, ByteSpan b) {
     }
 
     // XOR all bytes and accumulate - takes same time regardless of content
+    // Use volatile to prevent compiler optimization of the loop
     volatile uint8_t result = 0;
+    volatile const uint8_t* va = a.data();
+    volatile const uint8_t* vb = b.data();
+
     for (size_t i = 0; i < a.size(); ++i) {
-        result |= a[i] ^ b[i];
+        result |= va[i] ^ vb[i];
     }
 
-    return result == 0;
+    // Memory barrier to ensure all reads complete before comparison
+    // This prevents speculative execution from leaking timing information
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+
+    // Convert to bool in constant time: result == 0 -> true, else false
+    // Use bitwise operations to avoid branches
+    return (static_cast<uint8_t>(result) | static_cast<uint8_t>(-static_cast<int8_t>(result))) >> 7 == 0;
 }
 
 bool IsAllZeros(ByteSpan data) {
@@ -59,10 +70,16 @@ bool IsAllZeros(ByteSpan data) {
     }
 
     // Constant-time check - OR all bytes together
+    // Use volatile pointers to prevent loop optimization
     volatile uint8_t acc = 0;
+    volatile const uint8_t* vdata = data.data();
+
     for (size_t i = 0; i < data.size(); ++i) {
-        acc |= data[i];
+        acc |= vdata[i];
     }
+
+    // Memory barrier to ensure all reads complete before comparison
+    std::atomic_thread_fence(std::memory_order_seq_cst);
 
     return acc == 0;
 }

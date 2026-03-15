@@ -42,6 +42,9 @@ INTcoin is a post-quantum cryptocurrency using:
 - [Code Style](CODE_STYLE.md) - Coding standards and conventions
 - [Testing](TESTING.md) - Test framework and writing tests
 - [Security & Sanitization](SECURITY_SANITIZATION.md) - Security testing
+- [Security Fixes](SECURITY_FIXES.md) - Security improvements and fixes
+- [Persistence](PERSISTENCE.md) - Data persistence features
+- [Medium Priority Fixes](MEDIUM_PRIORITY_FIXES.md) - Compact blocks, fee filters, and more
 
 ### API Reference
 

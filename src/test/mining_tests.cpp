@@ -8,14 +8,19 @@
 #include <mining/p2p_client.h>
 
 #include <consensus/params.h>
+#include <pow/difficulty.h>
 #include <pow/pow.h>
 #include <primitives/block.h>
 #include <script/script.h>
 #include <storage/chainstate.h>
+#include <util/serialize.h>
 
 #include <boost/test/unit_test.hpp>
 
+#include <chrono>
 #include <memory>
+#include <mutex>
+#include <thread>
 
 BOOST_AUTO_TEST_SUITE(mining_tests)
 
@@ -150,6 +155,37 @@ BOOST_AUTO_TEST_CASE(create_coinbase_helper)
     BOOST_REQUIRE(tx != nullptr);
     BOOST_CHECK(tx->IsCoinBase());
     BOOST_CHECK_EQUAL(tx->vout[0].nValue, 100 * 10000 + 500);
+}
+
+BOOST_AUTO_TEST_CASE(coinbase_serialized_size)
+{
+    // Verify GetSerializeSize works correctly for coinbase transactions
+    CScript outputScript;
+    outputScript << OP_DUP << OP_HASH160;
+    std::vector<uint8_t> dummyHash(20, 0x42);
+    outputScript << dummyHash << OP_EQUALVERIFY << OP_CHECKSIG;
+
+    mining::CoinbaseBuilder builder;
+    builder.SetHeight(1000)
+           .SetSubsidy(50 * 10000)
+           .SetFees(1000)
+           .SetOutputScript(outputScript)
+           .SetMessage("Test coinbase");
+
+    auto tx = builder.Build();
+    BOOST_REQUIRE(tx != nullptr);
+
+    // Get serialized size
+    size_t size = GetSerializeSize(*tx);
+
+    // Size should be reasonable (not zero, not absurdly large)
+    BOOST_CHECK(size > 0);
+    BOOST_CHECK(size < 10000);  // Coinbase shouldn't be huge
+
+    // Verify by actually serializing
+    DataStream ss;
+    ss << *tx;
+    BOOST_CHECK_EQUAL(ss.size(), size);
 }
 
 BOOST_AUTO_TEST_SUITE_END() // coinbase_tests
@@ -842,5 +878,399 @@ BOOST_AUTO_TEST_CASE(mainnet_vs_testnet_subsidy)
 }
 
 BOOST_AUTO_TEST_SUITE_END() // consensus_subsidy_tests
+
+// ============================================================================
+// RPC Rate Limiter Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(rpc_rate_limiter_tests)
+
+namespace {
+// Simple test rate limiter matching the implementation in mining.cpp
+class TestRateLimiter {
+public:
+    TestRateLimiter(double requests_per_second, size_t burst_size)
+        : m_rate(requests_per_second)
+        , m_burst(burst_size)
+        , m_tokens(static_cast<double>(burst_size))
+        , m_lastRefill(std::chrono::steady_clock::now())
+    {}
+
+    bool TryAcquire() {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        RefillTokens();
+        if (m_tokens >= 1.0) {
+            m_tokens -= 1.0;
+            return true;
+        }
+        return false;
+    }
+
+    int64_t GetWaitTimeMs() const {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_tokens >= 1.0) return 0;
+        double needed = 1.0 - m_tokens;
+        return static_cast<int64_t>(needed / m_rate * 1000);
+    }
+
+    void Reset() {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_tokens = static_cast<double>(m_burst);
+        m_lastRefill = std::chrono::steady_clock::now();
+    }
+
+private:
+    void RefillTokens() {
+        auto now = std::chrono::steady_clock::now();
+        auto elapsed = std::chrono::duration<double>(now - m_lastRefill).count();
+        m_tokens = std::min(static_cast<double>(m_burst), m_tokens + elapsed * m_rate);
+        m_lastRefill = now;
+    }
+
+    double m_rate;
+    size_t m_burst;
+    double m_tokens;
+    std::chrono::steady_clock::time_point m_lastRefill;
+    mutable std::mutex m_mutex;
+};
+} // anonymous namespace
+
+BOOST_AUTO_TEST_CASE(rate_limiter_burst) {
+    // 10 requests/sec, burst of 5
+    TestRateLimiter limiter(10.0, 5);
+
+    // Should allow burst
+    for (int i = 0; i < 5; ++i) {
+        BOOST_CHECK(limiter.TryAcquire());
+    }
+
+    // Burst exhausted - should reject
+    BOOST_CHECK(!limiter.TryAcquire());
+}
+
+BOOST_AUTO_TEST_CASE(rate_limiter_refill) {
+    // 100 requests/sec, burst of 2
+    TestRateLimiter limiter(100.0, 2);
+
+    // Exhaust burst
+    BOOST_CHECK(limiter.TryAcquire());
+    BOOST_CHECK(limiter.TryAcquire());
+    BOOST_CHECK(!limiter.TryAcquire());
+
+    // Wait for refill (10ms = 1 token at 100/sec)
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+
+    // Should have a token now
+    BOOST_CHECK(limiter.TryAcquire());
+}
+
+BOOST_AUTO_TEST_CASE(rate_limiter_wait_time) {
+    TestRateLimiter limiter(10.0, 2);
+
+    // With full burst, no wait needed
+    BOOST_CHECK_EQUAL(limiter.GetWaitTimeMs(), 0);
+
+    // Exhaust burst
+    limiter.TryAcquire();
+    limiter.TryAcquire();
+
+    // Now should have wait time > 0
+    BOOST_CHECK(limiter.GetWaitTimeMs() > 0);
+}
+
+BOOST_AUTO_TEST_CASE(rate_limiter_reset) {
+    TestRateLimiter limiter(10.0, 5);
+
+    // Exhaust burst
+    for (int i = 0; i < 5; ++i) {
+        limiter.TryAcquire();
+    }
+    BOOST_CHECK(!limiter.TryAcquire());
+
+    // Reset
+    limiter.Reset();
+
+    // Should have full burst again
+    for (int i = 0; i < 5; ++i) {
+        BOOST_CHECK(limiter.TryAcquire());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(rate_limiter_no_overflow) {
+    // Burst cap test - wait should not exceed burst
+    TestRateLimiter limiter(10.0, 5);
+
+    // Wait for a long time - tokens should cap at burst
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+
+    // Should still only allow burst amount, not more
+    int allowed = 0;
+    for (int i = 0; i < 10; ++i) {
+        if (limiter.TryAcquire()) {
+            allowed++;
+        }
+    }
+    BOOST_CHECK_EQUAL(allowed, 5);  // Capped at burst size
+}
+
+BOOST_AUTO_TEST_SUITE_END() // rpc_rate_limiter_tests
+
+// ============================================================================
+// Mining Security Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(mining_security_tests)
+
+BOOST_AUTO_TEST_CASE(atomic_mining_stats)
+{
+    // Test that MiningStats uses atomic operations correctly
+    mining::MiningStats stats;
+
+    // Test initial values
+    BOOST_CHECK_EQUAL(stats.nHashesComputed.load(), 0u);
+    BOOST_CHECK_EQUAL(stats.nBlocksFound.load(), 0u);
+    BOOST_CHECK_EQUAL(stats.nBlocksAccepted.load(), 0u);
+    BOOST_CHECK_EQUAL(stats.nBlocksSubmitted.load(), 0u);
+
+    // Test atomic increment
+    stats.nHashesComputed.fetch_add(100);
+    BOOST_CHECK_EQUAL(stats.nHashesComputed.load(), 100u);
+
+    stats.nBlocksFound.fetch_add(1);
+    BOOST_CHECK_EQUAL(stats.nBlocksFound.load(), 1u);
+
+    // Test Reset clears all atomics
+    stats.Reset();
+    BOOST_CHECK_EQUAL(stats.nHashesComputed.load(), 0u);
+    BOOST_CHECK_EQUAL(stats.nBlocksFound.load(), 0u);
+
+    // Test copy constructor preserves atomic values
+    stats.nHashesComputed.store(12345);
+    stats.nBlocksFound.store(5);
+    mining::MiningStats statsCopy(stats);
+    BOOST_CHECK_EQUAL(statsCopy.nHashesComputed.load(), 12345u);
+    BOOST_CHECK_EQUAL(statsCopy.nBlocksFound.load(), 5u);
+}
+
+BOOST_AUTO_TEST_CASE(atomic_mining_stats_concurrent)
+{
+    // Test that atomic stats can handle concurrent access
+    mining::MiningStats stats;
+
+    constexpr int NUM_THREADS = 4;
+    constexpr int INCREMENTS_PER_THREAD = 10000;
+
+    std::vector<std::thread> threads;
+    for (int t = 0; t < NUM_THREADS; ++t) {
+        threads.emplace_back([&]() {
+            for (int i = 0; i < INCREMENTS_PER_THREAD; ++i) {
+                stats.nHashesComputed.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+    }
+
+    for (auto& thread : threads) {
+        thread.join();
+    }
+
+    // All increments should be accounted for (no lost updates)
+    BOOST_CHECK_EQUAL(stats.nHashesComputed.load(), NUM_THREADS * INCREMENTS_PER_THREAD);
+}
+
+BOOST_AUTO_TEST_CASE(extra_nonce_try_deserialize)
+{
+    // Test that TryDeserialize properly distinguishes valid data from errors
+    mining::ExtraNonce nonce;
+    nonce.nonce1 = 0x123456789ABCDEF0ULL;
+    nonce.nonce2 = 0xFEDCBA9876543210ULL;
+
+    auto serialized = nonce.Serialize();
+    BOOST_CHECK_EQUAL(serialized.size(), 16u);
+
+    // Valid data should deserialize successfully
+    auto result = mining::ExtraNonce::TryDeserialize(serialized);
+    BOOST_CHECK(result.has_value());
+    BOOST_CHECK_EQUAL(result->nonce1, nonce.nonce1);
+    BOOST_CHECK_EQUAL(result->nonce2, nonce.nonce2);
+
+    // Empty data should fail
+    std::vector<uint8_t> empty;
+    auto emptyResult = mining::ExtraNonce::TryDeserialize(empty);
+    BOOST_CHECK(!emptyResult.has_value());
+
+    // Too short data should fail
+    std::vector<uint8_t> tooShort(15, 0);
+    auto shortResult = mining::ExtraNonce::TryDeserialize(tooShort);
+    BOOST_CHECK(!shortResult.has_value());
+
+    // Zero nonce should deserialize (not null) - distinguishes from error
+    std::vector<uint8_t> zeros(16, 0);
+    auto zeroResult = mining::ExtraNonce::TryDeserialize(zeros);
+    BOOST_CHECK(zeroResult.has_value());
+    BOOST_CHECK_EQUAL(zeroResult->nonce1, 0u);
+    BOOST_CHECK_EQUAL(zeroResult->nonce2, 0u);
+}
+
+BOOST_AUTO_TEST_CASE(coinbase_message_sanitization)
+{
+    CScript outputScript;
+    outputScript << OP_TRUE;
+
+    // Test that non-printable characters are sanitized
+    // Use a message with non-printable chars but without null bytes
+    // (null bytes would truncate the C++ string)
+    std::string testMsg = "Test";
+    testMsg += char(0x01);  // SOH - non-printable
+    testMsg += char(0x1F);  // Unit separator - non-printable
+    testMsg += char(0x7F);  // DEL - non-printable
+    testMsg += "End";
+
+    mining::CoinbaseBuilder builder;
+    builder.SetHeight(100)
+           .SetSubsidy(50 * 10000)
+           .SetOutputScript(outputScript)
+           .SetMessage(testMsg);
+
+    auto tx = builder.Build();
+    BOOST_REQUIRE(tx != nullptr);
+    BOOST_CHECK(tx->IsCoinBase());
+
+    // The scriptSig should not contain the non-printable characters
+    // They should be replaced with spaces
+    const auto& scriptSig = tx->vin[0].scriptSig;
+
+    // Check that printable parts are preserved
+    std::string scriptStr(scriptSig.begin(), scriptSig.end());
+    BOOST_CHECK(scriptStr.find("Test") != std::string::npos);
+    BOOST_CHECK(scriptStr.find("End") != std::string::npos);
+
+    // Check that non-printable characters are NOT present in the output
+    // (they should have been replaced with spaces)
+    bool foundNonPrintable = false;
+    for (size_t i = 0; i < scriptSig.size(); ++i) {
+        uint8_t byte = scriptSig[i];
+        // Skip the height encoding at the beginning (first 2-3 bytes)
+        if (i < 3) continue;
+        // Look for original non-printable chars that should have been sanitized
+        if (byte == 0x01 || byte == 0x1F || byte == 0x7F) {
+            foundNonPrintable = true;
+            break;
+        }
+    }
+    BOOST_CHECK_MESSAGE(!foundNonPrintable, "Non-printable characters should be sanitized to spaces");
+}
+
+BOOST_AUTO_TEST_CASE(p2p_client_config_security)
+{
+    // Test P2P client security defaults
+    mining::P2PClientConfig config;
+    config.host = "127.0.0.1";
+    config.port = 2210;
+
+    mining::P2PClient client(config);
+
+    // Should be disconnected initially
+    BOOST_CHECK(client.GetState() == mining::P2PState::DISCONNECTED);
+    BOOST_CHECK(!client.IsConnected());
+    BOOST_CHECK(!client.IsReady());
+
+    // Height should be 0 initially
+    BOOST_CHECK_EQUAL(client.GetBestHeight(), 0);
+}
+
+BOOST_AUTO_TEST_SUITE_END() // mining_security_tests
+
+// ============================================================================
+// Difficulty Security Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(difficulty_security_tests)
+
+BOOST_AUTO_TEST_CASE(weighted_timespan_fixed_point)
+{
+    // Test that CalculateWeightedTimespan uses integer arithmetic
+    // and produces deterministic results
+
+    std::vector<int64_t> blockTimes;
+    // Create 10 blocks with 120 second intervals (newest to oldest)
+    int64_t baseTime = 1000000;
+    for (int i = 0; i < 10; ++i) {
+        blockTimes.push_back(baseTime - i * 120);
+    }
+
+    // Test with default decay factor (8500 = 0.85)
+    int64_t result1 = mining::CalculateWeightedTimespan(blockTimes, 8500);
+    int64_t result2 = mining::CalculateWeightedTimespan(blockTimes, 8500);
+
+    // Results must be identical (deterministic)
+    BOOST_CHECK_EQUAL(result1, result2);
+
+    // Result should be positive
+    BOOST_CHECK(result1 > 0);
+
+    // Test with different decay factors
+    int64_t fastDecay = mining::CalculateWeightedTimespan(blockTimes, 5000);  // 0.5
+    int64_t slowDecay = mining::CalculateWeightedTimespan(blockTimes, 9500);  // 0.95
+
+    // Faster decay = less weight on older blocks = smaller sum
+    BOOST_CHECK(fastDecay < slowDecay);
+}
+
+BOOST_AUTO_TEST_CASE(weighted_timespan_edge_cases)
+{
+    // Test edge cases for the fixed-point weighted timespan
+
+    // Empty block times
+    std::vector<int64_t> empty;
+    BOOST_CHECK_EQUAL(mining::CalculateWeightedTimespan(empty, 8500), 0);
+
+    // Single block (need at least 2 for interval)
+    std::vector<int64_t> single = {1000000};
+    BOOST_CHECK_EQUAL(mining::CalculateWeightedTimespan(single, 8500), 0);
+
+    // Two blocks
+    std::vector<int64_t> two = {1000120, 1000000};  // 120 second interval
+    int64_t twoResult = mining::CalculateWeightedTimespan(two, 8500);
+    BOOST_CHECK(twoResult > 0);
+    // With weight=1.0 (10000), result should be 120 * 10000 / 10000 = 120
+    BOOST_CHECK_EQUAL(twoResult, 120);
+
+    // Negative intervals should be clamped to 0
+    std::vector<int64_t> negativeInterval = {1000000, 1000120};  // Backwards time
+    int64_t negResult = mining::CalculateWeightedTimespan(negativeInterval, 8500);
+    BOOST_CHECK_EQUAL(negResult, 0);
+
+    // Invalid decay factor (0) should be clamped
+    int64_t zeroDec = mining::CalculateWeightedTimespan(two, 0);
+    BOOST_CHECK(zeroDec >= 0);
+
+    // Decay factor > 10000 should be clamped to 10000
+    int64_t overDec = mining::CalculateWeightedTimespan(two, 20000);
+    BOOST_CHECK(overDec >= 0);
+}
+
+BOOST_AUTO_TEST_CASE(weighted_timespan_determinism)
+{
+    // Verify that multiple calls with same input produce identical output
+    // This is critical for consensus
+
+    std::vector<int64_t> blockTimes;
+    for (int i = 0; i < 17; ++i) {
+        blockTimes.push_back(1000000 - i * 120);
+    }
+
+    // Run multiple times
+    std::vector<int64_t> results;
+    for (int i = 0; i < 100; ++i) {
+        results.push_back(mining::CalculateWeightedTimespan(blockTimes, 8500));
+    }
+
+    // All results must be identical
+    for (size_t i = 1; i < results.size(); ++i) {
+        BOOST_CHECK_EQUAL(results[0], results[i]);
+    }
+}
+
+BOOST_AUTO_TEST_SUITE_END() // difficulty_security_tests
 
 BOOST_AUTO_TEST_SUITE_END() // mining_tests

@@ -13,6 +13,7 @@
 #include <wallet/wallet.h>
 
 #include <iomanip>
+#include <optional>
 #include <sstream>
 
 namespace rpc {
@@ -51,8 +52,13 @@ static std::string HexEncode(const uint8_t* data, size_t len)
     return ss.str();
 }
 
-static std::vector<uint8_t> HexDecode(const std::string& hex)
+static std::optional<std::vector<uint8_t>> HexDecode(const std::string& hex)
 {
+    // Security: Reject odd-length hex strings
+    if (hex.length() % 2 != 0) {
+        return std::nullopt;
+    }
+
     std::vector<uint8_t> result;
     result.reserve(hex.length() / 2);
 
@@ -61,9 +67,16 @@ static std::vector<uint8_t> HexDecode(const std::string& hex)
         for (int j = 0; j < 2; ++j) {
             char c = hex[i + j];
             byte <<= 4;
-            if (c >= '0' && c <= '9') byte |= (c - '0');
-            else if (c >= 'a' && c <= 'f') byte |= (c - 'a' + 10);
-            else if (c >= 'A' && c <= 'F') byte |= (c - 'A' + 10);
+            if (c >= '0' && c <= '9') {
+                byte |= (c - '0');
+            } else if (c >= 'a' && c <= 'f') {
+                byte |= (c - 'a' + 10);
+            } else if (c >= 'A' && c <= 'F') {
+                byte |= (c - 'A' + 10);
+            } else {
+                // Security: Invalid character - return error
+                return std::nullopt;
+            }
         }
         result.push_back(byte);
     }
@@ -237,7 +250,11 @@ JSONValue decoderawtransaction(const JSONRPCRequest& request)
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing hex string");
     }
 
-    std::vector<uint8_t> txData = HexDecode(request.getParam(0).getString());
+    auto txDataOpt = HexDecode(request.getParam(0).getString());
+    if (!txDataOpt) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid hex encoding");
+    }
+    const std::vector<uint8_t>& txData = *txDataOpt;
 
     CMutableTransaction mtx;
     try {
@@ -262,7 +279,11 @@ JSONValue decodescript(const JSONRPCRequest& request)
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing hex string");
     }
 
-    std::vector<uint8_t> scriptData = HexDecode(request.getParam(0).getString());
+    auto scriptDataOpt = HexDecode(request.getParam(0).getString());
+    if (!scriptDataOpt) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid hex encoding");
+    }
+    const std::vector<uint8_t>& scriptData = *scriptDataOpt;
     CScript script(scriptData.begin(), scriptData.end());
 
     JSONObject result;
@@ -415,7 +436,11 @@ JSONValue signrawtransactionwithkey(const JSONRPCRequest& request)
     }
 
     // Decode transaction
-    std::vector<uint8_t> txData = HexDecode(request.getParam(0).getString());
+    auto txDataOpt = HexDecode(request.getParam(0).getString());
+    if (!txDataOpt) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid hex encoding in transaction");
+    }
+    const std::vector<uint8_t>& txData = *txDataOpt;
     CMutableTransaction mtx;
 
     try {
@@ -443,8 +468,13 @@ JSONValue signrawtransactionwithkey(const JSONRPCRequest& request)
         std::string skHex = keyHex.substr(0, colonPos);
         std::string pkHex = keyHex.substr(colonPos + 1);
 
-        std::vector<uint8_t> skData = HexDecode(skHex);
-        std::vector<uint8_t> pkData = HexDecode(pkHex);
+        auto skDataOpt = HexDecode(skHex);
+        auto pkDataOpt = HexDecode(pkHex);
+        if (!skDataOpt || !pkDataOpt) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid hex encoding in key");
+        }
+        const std::vector<uint8_t>& skData = *skDataOpt;
+        const std::vector<uint8_t>& pkData = *pkDataOpt;
 
         if (skData.size() != wallet::CKey::SIZE || pkData.size() != wallet::CPubKey::SIZE) {
             throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid key size");
@@ -479,7 +509,11 @@ JSONValue signrawtransactionwithkey(const JSONRPCRequest& request)
             if (!txidStr.empty() && !scriptHex.empty()) {
                 uint256 txid;
                 txid.SetHex(txidStr);
-                auto scriptData = HexDecode(scriptHex);
+                auto scriptDataOpt = HexDecode(scriptHex);
+                if (!scriptDataOpt) {
+                    throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid hex encoding in scriptPubKey");
+                }
+                const std::vector<uint8_t>& scriptData = *scriptDataOpt;
                 prevScripts[COutPoint(txid, vout)] = CScript(scriptData.begin(), scriptData.end());
             }
         }
@@ -596,7 +630,11 @@ JSONValue sendrawtransaction(const JSONRPCRequest& request)
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing hex string");
     }
 
-    std::vector<uint8_t> txData = HexDecode(request.getParam(0).getString());
+    auto txDataOpt = HexDecode(request.getParam(0).getString());
+    if (!txDataOpt) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid hex encoding");
+    }
+    const std::vector<uint8_t>& txData = *txDataOpt;
 
     CMutableTransaction mtx;
     try {
@@ -657,7 +695,17 @@ JSONValue testmempoolaccept(const JSONRPCRequest& request)
     for (const auto& rawtx : rawtxs) {
         if (!rawtx.isString()) continue;
 
-        std::vector<uint8_t> txData = HexDecode(rawtx.getString());
+        JSONObject result;
+
+        auto txDataOpt = HexDecode(rawtx.getString());
+        if (!txDataOpt) {
+            result.emplace_back("txid", JSONValue{""});
+            result.emplace_back("allowed", JSONValue{false});
+            result.emplace_back("reject-reason", JSONValue{"invalid-hex"});
+            results.push_back(JSONValue{std::move(result)});
+            continue;
+        }
+        const std::vector<uint8_t>& txData = *txDataOpt;
 
         CMutableTransaction mtx;
         bool decoded = true;
@@ -667,8 +715,6 @@ JSONValue testmempoolaccept(const JSONRPCRequest& request)
         } catch (...) {
             decoded = false;
         }
-
-        JSONObject result;
 
         if (!decoded) {
             result.emplace_back("txid", JSONValue{""});

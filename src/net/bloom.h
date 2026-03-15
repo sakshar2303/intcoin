@@ -99,9 +99,22 @@ public:
     bool contains(const COutPoint& outpoint) const;
 
     /**
-     * Check if a transaction matches the filter.
+     * Check if a transaction matches the filter (const, no update).
+     *
+     * Use this for relay filtering where we only need to check membership
+     * without updating the filter. Thread-safe when filter is not being
+     * modified concurrently.
+     *
+     * @param tx  Transaction to check
+     * @return true if transaction matches filter
+     */
+    bool IsRelevant(const CTransaction& tx) const;
+
+    /**
+     * Check if a transaction matches the filter and update.
      *
      * Updates the filter based on nFlags if there's a match.
+     * Use this for merkle block construction where BIP37 requires updates.
      *
      * @param tx  Transaction to check
      * @return true if transaction matches filter

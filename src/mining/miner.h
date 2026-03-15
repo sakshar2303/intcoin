@@ -10,6 +10,7 @@
 #include <script/script.h>
 
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -29,23 +30,49 @@ namespace mining {
 class IProofOfWork;
 
 /**
- * Mining statistics.
+ * Mining statistics (thread-safe).
+ *
+ * SECURITY: All counters are atomic to prevent data races when accessed
+ * from multiple mining threads. Hash rate uses atomic<double> with relaxed
+ * ordering since exact precision is not critical for display purposes.
  */
 struct MiningStats {
-    uint64_t nHashesComputed{0};    // Total hashes computed
-    uint64_t nBlocksFound{0};       // Blocks found
-    uint64_t nBlocksSubmitted{0};   // Blocks submitted
-    uint64_t nBlocksAccepted{0};    // Blocks accepted
-    int64_t nStartTime{0};          // Mining start time (unix timestamp)
-    double dHashRate{0.0};          // Current hash rate (H/s)
+    std::atomic<uint64_t> nHashesComputed{0};    // Total hashes computed
+    std::atomic<uint64_t> nBlocksFound{0};       // Blocks found
+    std::atomic<uint64_t> nBlocksSubmitted{0};   // Blocks submitted
+    std::atomic<uint64_t> nBlocksAccepted{0};    // Blocks accepted
+    std::atomic<int64_t> nStartTime{0};          // Mining start time (unix timestamp)
+    std::atomic<double> dHashRate{0.0};          // Current hash rate (H/s)
 
     void Reset() {
-        nHashesComputed = 0;
-        nBlocksFound = 0;
-        nBlocksSubmitted = 0;
-        nBlocksAccepted = 0;
-        nStartTime = 0;
-        dHashRate = 0.0;
+        nHashesComputed.store(0, std::memory_order_relaxed);
+        nBlocksFound.store(0, std::memory_order_relaxed);
+        nBlocksSubmitted.store(0, std::memory_order_relaxed);
+        nBlocksAccepted.store(0, std::memory_order_relaxed);
+        nStartTime.store(0, std::memory_order_relaxed);
+        dHashRate.store(0.0, std::memory_order_relaxed);
+    }
+
+    // Copy constructor for GetStats() - copies atomic values
+    MiningStats() = default;
+    MiningStats(const MiningStats& other) {
+        nHashesComputed.store(other.nHashesComputed.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        nBlocksFound.store(other.nBlocksFound.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        nBlocksSubmitted.store(other.nBlocksSubmitted.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        nBlocksAccepted.store(other.nBlocksAccepted.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        nStartTime.store(other.nStartTime.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        dHashRate.store(other.dHashRate.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    }
+    MiningStats& operator=(const MiningStats& other) {
+        if (this != &other) {
+            nHashesComputed.store(other.nHashesComputed.load(std::memory_order_relaxed), std::memory_order_relaxed);
+            nBlocksFound.store(other.nBlocksFound.load(std::memory_order_relaxed), std::memory_order_relaxed);
+            nBlocksSubmitted.store(other.nBlocksSubmitted.load(std::memory_order_relaxed), std::memory_order_relaxed);
+            nBlocksAccepted.store(other.nBlocksAccepted.load(std::memory_order_relaxed), std::memory_order_relaxed);
+            nStartTime.store(other.nStartTime.load(std::memory_order_relaxed), std::memory_order_relaxed);
+            dHashRate.store(other.dHashRate.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        }
+        return *this;
     }
 };
 
@@ -189,6 +216,12 @@ private:
     std::shared_ptr<BlockTemplate> m_currentTemplate;
     MiningStats m_stats;
     BlockFoundCallback m_onBlockFound;
+
+    // SECURITY: Hash rate tracking state - instance members instead of statics
+    // to avoid data races between multiple Miner instances or threads
+    std::chrono::steady_clock::time_point m_lastHashRateUpdate;
+    std::atomic<uint64_t> m_lastHashCount{0};
+    std::mutex m_hashRateMutex;
 
     void MiningThread(int threadId);
     void UpdateTemplate();

@@ -78,10 +78,8 @@ PeerScoreEntry::PeerScoreEntry(int64_t now)
 void PeerScoring::AddPeer(PeerId peer) {
     std::lock_guard<std::mutex> lock(m_mutex);
 
-    // Only add if not already tracked
-    if (m_scores.find(peer) == m_scores.end()) {
-        m_scores[peer] = PeerScoreEntry();
-    }
+    // Use try_emplace to avoid double lookup (insert only if key doesn't exist)
+    m_scores.try_emplace(peer);
 }
 
 void PeerScoring::RemovePeer(PeerId peer) {
@@ -97,12 +95,8 @@ bool PeerScoring::HasPeer(PeerId peer) const {
 void PeerScoring::RecordSuccess(PeerId peer, ScoreCategory category) {
     std::lock_guard<std::mutex> lock(m_mutex);
 
-    auto it = m_scores.find(peer);
-    if (it == m_scores.end()) {
-        // Auto-add peer if not tracked
-        m_scores[peer] = PeerScoreEntry();
-        it = m_scores.find(peer);
-    }
+    // Use try_emplace to get iterator in single lookup (inserts if not present)
+    auto [it, inserted] = m_scores.try_emplace(peer);
 
     CategoryScore cs = GetCategoryScore(category);
     if (cs.delta > 0) {
@@ -114,12 +108,8 @@ void PeerScoring::RecordSuccess(PeerId peer, ScoreCategory category) {
 void PeerScoring::RecordFailure(PeerId peer, ScoreCategory category, int penalty) {
     std::lock_guard<std::mutex> lock(m_mutex);
 
-    auto it = m_scores.find(peer);
-    if (it == m_scores.end()) {
-        // Auto-add peer if not tracked
-        m_scores[peer] = PeerScoreEntry();
-        it = m_scores.find(peer);
-    }
+    // Use try_emplace to get iterator in single lookup (inserts if not present)
+    auto [it, inserted] = m_scores.try_emplace(peer);
 
     CategoryScore cs = GetCategoryScore(category);
 

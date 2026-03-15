@@ -89,6 +89,29 @@ static constexpr const char* BLOCK_FILE_PREFIX = "blk";
 static constexpr const char* UNDO_FILE_PREFIX = "rev";
 
 /**
+ * SECURITY: Maximum undo data size per block.
+ *
+ * Undo data contains serialized spent outputs. Even for a block with
+ * maximum transactions, undo data should not exceed 4MB:
+ * - ~4000 transactions per block (at 1MB block size)
+ * - ~2 inputs per transaction average
+ * - ~500 bytes per serialized Coin
+ * = ~4MB maximum
+ *
+ * This limit prevents memory exhaustion from corrupted/malicious undo files.
+ */
+static constexpr size_t MAX_UNDO_DATA_SIZE = 4 * 1024 * 1024;  // 4 MiB
+
+/**
+ * SECURITY: Maximum reasonable file number.
+ *
+ * At 128MB per file and 2-minute blocks with ~1KB average block size,
+ * we'd need ~100,000 years to reach 1 million files. This limit prevents
+ * path traversal attacks and catches corrupted file numbers.
+ */
+static constexpr int32_t MAX_BLOCK_FILE_NUMBER = 1000000;
+
+/**
  * Block store interface.
  *
  * Stores blocks in flat files (blkNNNNN.dat) with an index database.

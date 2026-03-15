@@ -269,18 +269,21 @@ auto words = Mnemonic::Generate(12);  // Returns vector of 12 words
 
 ### Mnemonic to Seed Derivation
 
+INTcoin uses PBKDF2-HMAC-SHA3-256 (INTcoin variant for post-quantum alignment):
+
 ```cpp
-// BIP39 seed derivation using PBKDF2-HMAC-SHA256
+// BIP39-style seed derivation using PBKDF2-HMAC-SHA3-256
 std::string mnemonic = "abandon ability able about above absent...";
 std::string passphrase = "my_optional_passphrase";
 
+// Uses wallet::bip39::MnemonicToSeed internally
 // Salt = "mnemonic" + passphrase
-std::string salt = "mnemonic" + passphrase;
-
-// PBKDF2 (2048 rounds, 64-byte output)
-auto seed = PBKDF2_HMAC_SHA256(mnemonic, salt, 2048, 64);
+// PBKDF2 with 2048 rounds, 64-byte output
+auto seed = wallet::bip39::MnemonicToSeed(mnemonic, passphrase);
 // seed is now a 512-bit (64-byte) master seed
 ```
+
+**Note:** INTcoin uses HMAC-SHA3-256 instead of HMAC-SHA512 for post-quantum security alignment. Seeds are **not compatible** with standard BIP39 implementations.
 
 ### Supported Word Counts
 

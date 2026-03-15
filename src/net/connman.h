@@ -7,21 +7,29 @@
 
 #include <net/banman.h>
 #include <net/netaddress.h>
+#include <net/netgroup.h>
 #include <net/params.h>
 #include <net/peer.h>
 #include <net/socket.h>
 #include <net/transport.h>
 
 #include <atomic>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
 
 namespace net {
+
+// Security constants
+static constexpr size_t MAX_MESSAGES_PER_SOCKET_WRITE = 100;  // Limit messages per ProcessSocketWrite call
+static constexpr int MAX_ACCEPT_CONNECTIONS_PER_SECOND = 10;  // Rate limit accept()
+static constexpr int64_t HANDSHAKE_TIMEOUT_SECONDS = 60;      // Handshake timeout
 
 /**
  * Connection manager options.
@@ -294,6 +302,96 @@ public:
      */
     SocketEventLoop& GetEventLoop() { return m_eventLoop; }
 
+    // =========================================================================
+    // Mesh Network Maintenance
+    // =========================================================================
+
+    /**
+     * Try to maintain minimum outbound connections.
+     *
+     * If outbound count is below target, attempts to connect to addresses
+     * from the address book or DNS seeds.
+     *
+     * @return Number of new connections attempted
+     */
+    size_t MaintainOutboundConnections();
+
+    /**
+     * Select an address to try to connect to.
+     *
+     * Returns an address from the address book that we're not already
+     * connected to and haven't recently tried.
+     *
+     * @return Selected address, or empty CAddress if none available
+     */
+    CAddress SelectAddressToTry();
+
+    /**
+     * Get outbound connection count.
+     */
+    size_t GetOutboundCount() const;
+
+    /**
+     * Get target outbound connection count.
+     */
+    size_t GetTargetOutbound() const { return m_options.nMaxOutbound; }
+
+    /**
+     * Check if we need more outbound connections.
+     */
+    bool NeedsMoreOutbound() const;
+
+    /**
+     * Seed addresses from DNS if needed.
+     */
+    void SeedFromDNS();
+
+    // =========================================================================
+    // Added Node Management (persistent manual connections)
+    // =========================================================================
+
+    /**
+     * Add a node to the persistent connection list.
+     *
+     * The connection manager will continuously try to maintain connections
+     * to added nodes, reconnecting if they disconnect.
+     *
+     * @param addr  Address to add (host:port)
+     * @return true if added successfully (false if already present)
+     */
+    bool AddNode(const std::string& addr);
+
+    /**
+     * Remove a node from the persistent connection list.
+     *
+     * @param addr  Address to remove
+     * @return true if removed (false if not found)
+     */
+    bool RemoveNode(const std::string& addr);
+
+    /**
+     * Get list of added nodes.
+     *
+     * @return Vector of added node addresses
+     */
+    std::vector<std::string> GetAddedNodes() const;
+
+    /**
+     * Save added nodes to disk.
+     *
+     * @param path  File path to save to
+     * @return true on success
+     */
+    bool SaveAddedNodes(const std::filesystem::path& path) const;
+
+    /**
+     * Load added nodes from disk.
+     *
+     * @param path  File path to load from
+     * @return Number of nodes loaded
+     */
+    size_t LoadAddedNodes(const std::filesystem::path& path);
+
 private:
     ConnmanOptions m_options;
     ChainParams m_chainParams;
@@ -321,6 +419,10 @@ private:
     mutable std::mutex m_addrMutex;
     std::vector<CAddress> m_addressBook;
 
+    // Added nodes (persistent manual connections)
+    mutable std::mutex m_addedNodesMutex;
+    std::set<std::string> m_addedNodes;
+
     // Callbacks
     ConnectionCallback m_connectionCallback;
     DisconnectionCallback m_disconnectionCallback;
@@ -328,6 +430,13 @@ private:
 
     // Misbehavior tracking (if no external banman)
     std::unique_ptr<MisbehaviorTracker> m_misbehaviorTracker;
+
+    // Network group manager for eclipse attack prevention
+    NetGroupManager m_netGroupManager;
+
+    // Accept rate limiting
+    std::atomic<int64_t> m_lastAcceptTime{0};
+    std::atomic<int> m_acceptCount{0};
 
     // Statistics
     mutable std::mutex m_statsMutex;
@@ -350,6 +459,10 @@ private:
     void ProcessSocketRead(PeerId id);
     void ProcessSocketWrite(PeerId id);
     Socket* GetSocket(PeerId id);
+
+    // Security methods
+    void CheckHandshakeTimeouts();
+    bool CheckAcceptRateLimit();
 };
 
 // Template implementation

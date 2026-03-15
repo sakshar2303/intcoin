@@ -23,6 +23,17 @@ namespace blocksync {
 static constexpr size_t MAX_ORPHAN_BLOCKS = 100;
 
 /**
+ * Maximum size of a single orphan block in bytes.
+ *
+ * SECURITY: Prevents memory exhaustion from oversized orphan blocks.
+ * With Dilithium5 signatures (4627 bytes each), blocks with many transactions
+ * can be several MB. Limit to 4MB per block (matches typical block size limits).
+ *
+ * 100 blocks * 4MB = 400MB maximum orphan pool size.
+ */
+static constexpr size_t MAX_ORPHAN_BLOCK_SIZE = 4 * 1024 * 1024;
+
+/**
  * Maximum age for orphan blocks (20 minutes).
  */
 static constexpr auto MAX_ORPHAN_AGE = std::chrono::minutes(20);

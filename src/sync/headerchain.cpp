@@ -3,11 +3,13 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <sync/headerchain.h>
+#include <pow/difficulty.h>
 #include <pow/pow.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
-#include <ctime>
+#include <set>
 
 namespace {
 
@@ -131,9 +133,20 @@ CBlockIndex* HeaderChain::AddHeader(const CBlockHeader& header, std::string& err
 
     CBlockIndex* prev = prevIt->second.get();
 
+    // SECURITY: Validate height is reasonable to prevent integer overflow
+    if (prev->nHeight >= MAX_REASONABLE_HEIGHT - 1) {
+        error = "Block height exceeds maximum reasonable value";
+        return nullptr;
+    }
+
     // Validate header
     if (!CheckHeader(header, error)) {
         return nullptr;
+    }
+
+    // SECURITY: Evict old headers if at capacity
+    if (m_blockIndex.size() >= MAX_HEADER_CHAIN_SIZE) {
+        EvictOldHeaders(MAX_HEADER_CHAIN_SIZE - 1);
     }
 
     // Create new index entry
@@ -308,9 +321,14 @@ bool HeaderChain::CheckHeader(const CBlockHeader& header, std::string& error) co
         }
     }
 
-    // Check timestamp
-    // (simplified - in production, check against median time past)
-    if (header.nTime > static_cast<uint32_t>(time(nullptr) + 2 * 60 * 60)) {
+    // Check timestamp using system_clock (appropriate for absolute time comparison)
+    // Note: For relative duration measurements, use steady_clock instead
+    auto now = std::chrono::system_clock::now();
+    auto nowSeconds = std::chrono::duration_cast<std::chrono::seconds>(
+        now.time_since_epoch()).count();
+    int64_t maxFutureTime = nowSeconds + 2 * 60 * 60;  // 2 hours in future
+
+    if (header.nTime > static_cast<uint32_t>(maxFutureTime)) {
         error = "Block timestamp too far in the future";
         return false;
     }
@@ -319,31 +337,85 @@ bool HeaderChain::CheckHeader(const CBlockHeader& header, std::string& error) co
 }
 
 uint256 HeaderChain::GetBlockProof(const CBlockHeader& header) const {
-    // Calculate work from target
-    // Work = 2^256 / (target + 1)
+    // Delegate to the proper work calculation in pow/difficulty.h
+    // This returns a scaled 64-bit approximation, which we convert to uint256
+    // for chain work accumulation.
+    //
+    // The mining::GetBlockProof function computes:
+    //   work = (2^64 - 1) / (target_top64 + 1)
+    // which preserves relative ordering for fork selection.
 
-    uint256 target;
-    if (!DecodeCompact(header.nBits, target)) {
+    int64_t work64 = mining::GetBlockProof(header.nBits);
+    if (work64 <= 0) {
         return uint256();
     }
 
-    // Simplified calculation
-    // In practice, use arbitrary precision arithmetic
-    // For now, just use inverse of target
-    if (target.IsNull()) {
-        return uint256();
-    }
-
-    // Return ~target (bitwise inverse) as approximation of work
-    // Real implementation would compute 2^256 / (target + 1)
+    // Convert 64-bit work to uint256
     uint256 work;
-    std::array<uint8_t, 32> inverted;
-    for (size_t i = 0; i < 32; i++) {
-        inverted[i] = ~target.begin()[i];
+    uint64_t uwork = static_cast<uint64_t>(work64);
+    for (size_t i = 0; i < 8; i++) {
+        work.begin()[i] = static_cast<uint8_t>((uwork >> (i * 8)) & 0xff);
     }
-    std::memcpy(work.begin(), inverted.data(), 32);
+    // Remaining bytes are already zero-initialized
 
     return work;
+}
+
+void HeaderChain::EvictOldHeaders(size_t targetSize) {
+    // Caller must hold m_mutex
+    // SECURITY: Prevents unbounded memory growth from header spam
+
+    if (m_blockIndex.size() <= targetSize) {
+        return;
+    }
+
+    // Collect all headers not on the best chain path
+    // We keep the best chain intact and evict side chains first
+    std::set<uint256> bestChainHashes;
+    CBlockIndex* current = m_bestHeader;
+    while (current) {
+        bestChainHashes.insert(current->GetBlockHash());
+        current = current->pprev;
+    }
+
+    // Collect candidates for eviction (not on best chain)
+    std::vector<std::pair<int, uint256>> evictionCandidates;
+    for (const auto& [hash, index] : m_blockIndex) {
+        if (bestChainHashes.count(hash) == 0) {
+            evictionCandidates.emplace_back(index->nHeight, hash);
+        }
+    }
+
+    // Sort by height (lowest first - evict oldest)
+    std::sort(evictionCandidates.begin(), evictionCandidates.end());
+
+    // Evict until we reach target size
+    size_t toEvict = m_blockIndex.size() - targetSize;
+    for (size_t i = 0; i < toEvict && i < evictionCandidates.size(); i++) {
+        const uint256& hash = evictionCandidates[i].second;
+        m_blockIndex.erase(hash);
+    }
+
+    // If we still need to evict (only best chain remains), evict oldest best chain headers
+    // but never evict genesis or headers within 1000 blocks of tip
+    if (m_blockIndex.size() > targetSize && m_bestHeader) {
+        int protectedHeight = std::max(0, m_bestHeader->nHeight - 1000);
+
+        std::vector<std::pair<int, uint256>> bestChainEvict;
+        for (const auto& [hash, index] : m_blockIndex) {
+            if (index->nHeight > 0 && index->nHeight < protectedHeight) {
+                bestChainEvict.emplace_back(index->nHeight, hash);
+            }
+        }
+
+        std::sort(bestChainEvict.begin(), bestChainEvict.end());
+
+        toEvict = m_blockIndex.size() - targetSize;
+        for (size_t i = 0; i < toEvict && i < bestChainEvict.size(); i++) {
+            const uint256& hash = bestChainEvict[i].second;
+            m_blockIndex.erase(hash);
+        }
+    }
 }
 
 } // namespace blocksync

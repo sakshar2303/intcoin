@@ -291,6 +291,12 @@ public:
     std::vector<uint8_t> Serialize(bool mainnet = true) const;
 
     /**
+     * Serialize to SecureVector (zeros on destruction).
+     * SECURITY: Use this when handling key material that needs secure cleanup.
+     */
+    crypto::SecureVector SerializeSecure(bool mainnet = true) const;
+
+    /**
      * Deserialize from raw bytes.
      */
     bool Unserialize(std::span<const uint8_t> data, bool& isMainnet);

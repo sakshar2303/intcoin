@@ -47,6 +47,18 @@ public:
                                   std::vector<uint8_t>& pubkey) const {
         return false;
     }
+
+    /**
+     * Get redeem script from its hash (for P2SH).
+     *
+     * @param scripthash The 20-byte script hash (HASH160 of redeem script)
+     * @param redeemscript Output: the full redeem script
+     * @return true if found
+     */
+    virtual bool GetRedeemScript(const std::vector<uint8_t>& scripthash,
+                                  CScript& redeemscript) const {
+        return false;
+    }
 };
 
 /**
@@ -55,12 +67,19 @@ public:
 class BasicSigningProvider : public SigningProvider {
     std::map<std::vector<uint8_t>, std::vector<uint8_t>> m_keys;  // pubkey -> privkey
     std::map<std::vector<uint8_t>, std::vector<uint8_t>> m_pubkey_by_hash;  // hash -> pubkey
+    std::map<std::vector<uint8_t>, CScript> m_redeemscripts;  // scripthash -> redeemscript
 
 public:
     /**
      * Add a key pair.
      */
     void AddKey(const std::vector<uint8_t>& pubkey, const std::vector<uint8_t>& privkey);
+
+    /**
+     * Add a redeem script (for P2SH).
+     * The script is automatically indexed by its HASH160.
+     */
+    void AddRedeemScript(const CScript& redeemscript);
 
     bool GetKey(const std::vector<uint8_t>& pubkey,
                 std::vector<uint8_t>& key) const override;
@@ -69,6 +88,9 @@ public:
 
     bool GetPubKeyByHash(const std::vector<uint8_t>& hash,
                           std::vector<uint8_t>& pubkey) const override;
+
+    bool GetRedeemScript(const std::vector<uint8_t>& scripthash,
+                          CScript& redeemscript) const override;
 };
 
 /**
@@ -166,6 +188,17 @@ bool SignP2PKH(const SigningProvider& provider,
                const BaseSignatureCreator& creator,
                const std::vector<uint8_t>& pubkeyhash,
                SignatureData& sigdata);
+
+/**
+ * Produce a script that can claim a P2SH output.
+ *
+ * The redeem script must be available in the provider.
+ * The redeem script is signed recursively (supports P2SH-P2PK, P2SH-P2PKH, etc.)
+ */
+bool SignP2SH(const SigningProvider& provider,
+              const BaseSignatureCreator& creator,
+              const std::vector<uint8_t>& scripthash,
+              SignatureData& sigdata);
 
 /**
  * Sign a transaction input.

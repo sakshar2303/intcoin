@@ -4,6 +4,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <net/connman.h>
 #include <net/protocol.h>
 #include <net/netaddress.h>
 #include <net/netmessage.h>
@@ -12,6 +13,8 @@
 #include <net/selfconn.h>
 
 #include <chrono>
+#include <filesystem>
+#include <set>
 #include <thread>
 
 // ============================================================================
@@ -2237,3 +2240,128 @@ BOOST_AUTO_TEST_CASE(selfconn_external_stats) {
 }
 
 BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// AddNode Persistence Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(addnode_persistence_tests)
+
+BOOST_AUTO_TEST_CASE(addnode_add_remove) {
+    net::ConnmanOptions options;
+    options.chainType = net::ChainType::MAINNET;
+    net::ConnectionManager connman(options);
+
+    // Add a node
+    BOOST_CHECK(connman.AddNode("192.168.1.100:2210"));
+
+    // Adding same node again should fail
+    BOOST_CHECK(!connman.AddNode("192.168.1.100:2210"));
+
+    // Verify it's in the list
+    auto nodes = connman.GetAddedNodes();
+    BOOST_CHECK_EQUAL(nodes.size(), 1u);
+    BOOST_CHECK_EQUAL(nodes[0], "192.168.1.100:2210");
+
+    // Remove the node
+    BOOST_CHECK(connman.RemoveNode("192.168.1.100:2210"));
+
+    // Removing again should fail
+    BOOST_CHECK(!connman.RemoveNode("192.168.1.100:2210"));
+
+    // Verify list is empty
+    nodes = connman.GetAddedNodes();
+    BOOST_CHECK(nodes.empty());
+}
+
+BOOST_AUTO_TEST_CASE(addnode_multiple_nodes) {
+    net::ConnmanOptions options;
+    options.chainType = net::ChainType::MAINNET;
+    net::ConnectionManager connman(options);
+
+    // Add multiple nodes
+    BOOST_CHECK(connman.AddNode("192.168.1.100:2210"));
+    BOOST_CHECK(connman.AddNode("192.168.1.101:2210"));
+    BOOST_CHECK(connman.AddNode("192.168.1.102:2210"));
+
+    auto nodes = connman.GetAddedNodes();
+    BOOST_CHECK_EQUAL(nodes.size(), 3u);
+
+    // Remove one in the middle
+    BOOST_CHECK(connman.RemoveNode("192.168.1.101:2210"));
+
+    nodes = connman.GetAddedNodes();
+    BOOST_CHECK_EQUAL(nodes.size(), 2u);
+}
+
+BOOST_AUTO_TEST_CASE(addnode_save_load) {
+    std::filesystem::path tempPath = std::filesystem::temp_directory_path() / "addednodes_test.txt";
+
+    // Clean up any existing file
+    std::filesystem::remove(tempPath);
+
+    net::ConnmanOptions options;
+    options.chainType = net::ChainType::MAINNET;
+
+    {
+        net::ConnectionManager connman(options);
+        connman.AddNode("192.168.1.100:2210");
+        connman.AddNode("10.0.0.50:2210");
+        connman.AddNode("node.example.com:2210");
+
+        BOOST_CHECK(connman.SaveAddedNodes(tempPath));
+    }
+
+    // Verify file exists
+    BOOST_CHECK(std::filesystem::exists(tempPath));
+
+    {
+        net::ConnectionManager connman2(options);
+        size_t loaded = connman2.LoadAddedNodes(tempPath);
+        BOOST_CHECK_EQUAL(loaded, 3u);
+
+        auto nodes = connman2.GetAddedNodes();
+        BOOST_CHECK_EQUAL(nodes.size(), 3u);
+
+        // Verify all nodes were loaded
+        std::set<std::string> nodeSet(nodes.begin(), nodes.end());
+        BOOST_CHECK(nodeSet.count("192.168.1.100:2210") > 0);
+        BOOST_CHECK(nodeSet.count("10.0.0.50:2210") > 0);
+        BOOST_CHECK(nodeSet.count("node.example.com:2210") > 0);
+    }
+
+    // Clean up
+    std::filesystem::remove(tempPath);
+}
+
+BOOST_AUTO_TEST_CASE(addnode_load_nonexistent) {
+    net::ConnmanOptions options;
+    options.chainType = net::ChainType::MAINNET;
+    net::ConnectionManager connman(options);
+    std::filesystem::path badPath = "/nonexistent/path/addednodes.txt";
+
+    // Should return 0, not throw
+    size_t loaded = connman.LoadAddedNodes(badPath);
+    BOOST_CHECK_EQUAL(loaded, 0u);
+}
+
+BOOST_AUTO_TEST_CASE(addnode_save_empty) {
+    std::filesystem::path tempPath = std::filesystem::temp_directory_path() / "addednodes_empty.txt";
+    std::filesystem::remove(tempPath);
+
+    net::ConnmanOptions options;
+    options.chainType = net::ChainType::MAINNET;
+    net::ConnectionManager connman(options);
+    // Save empty list
+    BOOST_CHECK(connman.SaveAddedNodes(tempPath));
+
+    // Load it back
+    net::ConnectionManager connman2(options);
+    size_t loaded = connman2.LoadAddedNodes(tempPath);
+    BOOST_CHECK_EQUAL(loaded, 0u);
+    BOOST_CHECK(connman2.GetAddedNodes().empty());
+
+    std::filesystem::remove(tempPath);
+}
+
+BOOST_AUTO_TEST_SUITE_END() // addnode_persistence_tests

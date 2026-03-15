@@ -250,23 +250,27 @@ BOOST_AUTO_TEST_CASE(api_request_stats) {
 BOOST_AUTO_TEST_CASE(api_request_block) {
     explorer::Explorer exp;
 
-    // Block request with hash
+    // Block request with invalid short hash should return 400
     std::string result = exp.HandleApiRequest("GET", "/api/v1/block/abc123", "");
-    BOOST_CHECK(result.find("block") != std::string::npos);
+    BOOST_CHECK(result.find("400") != std::string::npos);
 
-    // Empty block ID should fail
+    // Empty block ID should fail with 400
     result = exp.HandleApiRequest("GET", "/api/v1/block/", "");
     BOOST_CHECK(result.find("400") != std::string::npos);
+
+    // Valid format but no chainstate returns 503
+    result = exp.HandleApiRequest("GET", "/api/v1/block/0000000000000000000000000000000000000000000000000000000000000000", "");
+    BOOST_CHECK(result.find("503") != std::string::npos);
 }
 
 BOOST_AUTO_TEST_CASE(api_request_tx_valid) {
     explorer::Explorer exp;
 
-    // Valid 64-char hex txid
+    // Valid 64-char hex txid but not in mempool - returns 404 with in_mempool=false
     std::string validTxid = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     std::string result = exp.HandleApiRequest("GET", "/api/v1/tx/" + validTxid, "");
-    BOOST_CHECK(result.find("txid") != std::string::npos);
-    BOOST_CHECK(result.find(validTxid) != std::string::npos);
+    BOOST_CHECK(result.find("404") != std::string::npos);
+    BOOST_CHECK(result.find("in_mempool") != std::string::npos);
 }
 
 BOOST_AUTO_TEST_CASE(api_request_tx_invalid) {
@@ -284,13 +288,13 @@ BOOST_AUTO_TEST_CASE(api_request_tx_invalid) {
 BOOST_AUTO_TEST_CASE(api_request_address_valid) {
     explorer::Explorer exp;
 
-    // Valid address
+    // Valid address but no UTXO set - returns 503
     std::string result = exp.HandleApiRequest(
         "GET",
         "/api/v1/address/int1qr7vy6sqrl8y22zl6rzw59v07e6r3k9unuwe3r9v2snz30swzaqw7wwd24y",
         ""
     );
-    BOOST_CHECK(result.find("address") != std::string::npos);
+    BOOST_CHECK(result.find("503") != std::string::npos);
 }
 
 BOOST_AUTO_TEST_CASE(api_request_address_invalid) {
@@ -311,6 +315,96 @@ BOOST_AUTO_TEST_CASE(network_stats_default) {
     BOOST_CHECK_EQUAL(stats.block_height, 0);
     BOOST_CHECK(stats.best_block_hash.IsNull());
     BOOST_CHECK_EQUAL(stats.mempool_size, 0u);
+}
+
+// ============================================================================
+// REST API lookup tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(api_block_request_without_chainstate) {
+    explorer::Explorer exp;
+
+    // Without chainstate, block lookups should return 503
+    std::string result = exp.HandleApiRequest(
+        "GET",
+        "/api/v1/block/0000000000000000000000000000000000000000000000000000000000000000",
+        ""
+    );
+    BOOST_CHECK(result.find("503") != std::string::npos ||
+                result.find("not available") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(api_block_request_by_height_format) {
+    explorer::Explorer exp;
+
+    // Request by numeric height (without chainstate, will fail with 503)
+    std::string result = exp.HandleApiRequest("GET", "/api/v1/block/0", "");
+    // Either 503 (no chainstate) or 404 (height not found)
+    BOOST_CHECK(result.find("50") != std::string::npos ||
+                result.find("40") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(api_block_request_invalid_hash) {
+    explorer::Explorer exp;
+
+    // Invalid block hash (not 64 chars, not numeric)
+    std::string result = exp.HandleApiRequest("GET", "/api/v1/block/not-a-valid-hash", "");
+    BOOST_CHECK(result.find("400") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(api_tx_request_mempool_miss) {
+    explorer::Explorer exp;
+
+    // Valid txid format but not in mempool (no mempool initialized)
+    std::string validTxid = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    std::string result = exp.HandleApiRequest("GET", "/api/v1/tx/" + validTxid, "");
+
+    // Should indicate not in mempool
+    BOOST_CHECK(result.find("404") != std::string::npos ||
+                result.find("in_mempool") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(api_address_request_without_utxo_set) {
+    explorer::Explorer exp;
+
+    // Without UTXO set, address lookups should return 503
+    std::string result = exp.HandleApiRequest(
+        "GET",
+        "/api/v1/address/int1qr7vy6sqrl8y22zl6rzw59v07e6r3k9unuwe3r9v2snz30swzaqw7wwd24y",
+        ""
+    );
+    BOOST_CHECK(result.find("503") != std::string::npos ||
+                result.find("not available") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(api_block_request_missing_id) {
+    explorer::Explorer exp;
+
+    // Empty block ID
+    std::string result = exp.HandleApiRequest("GET", "/api/v1/block/", "");
+    BOOST_CHECK(result.find("400") != std::string::npos);
+    BOOST_CHECK(result.find("Missing") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(api_tx_request_wrong_length) {
+    explorer::Explorer exp;
+
+    // Txid wrong length (63 chars)
+    std::string shortTxid = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde";
+    std::string result = exp.HandleApiRequest("GET", "/api/v1/tx/" + shortTxid, "");
+    BOOST_CHECK(result.find("400") != std::string::npos);
+    BOOST_CHECK(result.find("Invalid") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(api_tx_request_uppercase_hex) {
+    explorer::Explorer exp;
+
+    // Uppercase hex should still be valid
+    std::string upperTxid = "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789";
+    std::string result = exp.HandleApiRequest("GET", "/api/v1/tx/" + upperTxid, "");
+    // Should parse successfully (404 = not found, not 400 = bad request)
+    BOOST_CHECK(result.find("404") != std::string::npos ||
+                result.find("txid") != std::string::npos);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

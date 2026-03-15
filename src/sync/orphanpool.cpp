@@ -3,6 +3,7 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <sync/orphanpool.h>
+#include <util/serialize.h>
 
 #include <algorithm>
 
@@ -16,6 +17,14 @@ bool OrphanPool::AddOrphan(const CBlock& block, uint64_t fromPeer)
 
     // Don't add if already exists
     if (m_orphans.count(blockHash)) {
+        return false;
+    }
+
+    // SECURITY: Check block size to prevent memory exhaustion
+    // Calculate serialized size of the block
+    size_t blockSize = GetSerializeSize(block);
+    if (blockSize > MAX_ORPHAN_BLOCK_SIZE) {
+        // Block too large - reject silently to prevent DoS
         return false;
     }
 

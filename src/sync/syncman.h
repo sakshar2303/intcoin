@@ -84,6 +84,17 @@ struct PeerSyncState {
  * 2. Validate header chain
  * 3. Download blocks in parallel from multiple peers
  * 4. Validate and connect blocks
+ *
+ * LOCK ORDERING:
+ * This class uses nested locking. The lock order must be:
+ *   1. SyncManager::m_mutex (outer lock)
+ *   2. HeaderChain::m_mutex (inner lock, acquired via HeaderChain methods)
+ *
+ * When holding m_mutex and calling HeaderChain methods, the HeaderChain
+ * will acquire its own mutex. This is safe because the order is consistent.
+ * Never acquire m_mutex while holding HeaderChain::m_mutex.
+ *
+ * Thread Safety: All public methods are thread-safe.
  */
 class SyncManager {
 public:

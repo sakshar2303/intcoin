@@ -5,6 +5,7 @@
 #include <crypto/crypto.h>
 #include <mining/p2p_client.h>
 #include <pow/pow.h>
+#include <primitives/address.h>
 #include <primitives/block.h>
 #include <rpc/request.h>
 #include <script/script.h>
@@ -366,14 +367,24 @@ void P2PMiningThread(int threadId, MinerConfig& config, MiningStats& stats,
                      mining::P2PClient& p2pClient, std::mutex& clientMutex) {
     std::cout << "P2P Mining thread " << threadId << " started" << std::endl;
 
-    // Create coinbase script from address
-    // For simplicity, we use a P2PKH-style script
+    // Decode mining address and create coinbase script
     CScript coinbaseScript;
+    uint160 addrHash;
+    bool isPubkeyHash = false;
+
+    if (!DecodeHash160(config.minerAddress, addrHash, isPubkeyHash)) {
+        std::cerr << "Thread " << threadId << ": Invalid mining address: "
+                  << config.minerAddress << std::endl;
+        std::cerr << "  Address must start with 'int1q' (mainnet) or 'tint1q' (testnet)" << std::endl;
+        return;
+    }
+
+    // Create P2PKH-style coinbase script
+    std::vector<uint8_t> hashVec(addrHash.begin(), addrHash.end());
     coinbaseScript << OP_DUP << OP_HASH160;
-    // In production, decode address and extract hash160
-    // For now, use a placeholder
-    std::vector<uint8_t> addrHash(20, 0);
-    coinbaseScript << addrHash << OP_EQUALVERIFY << OP_CHECKSIG;
+    coinbaseScript << hashVec << OP_EQUALVERIFY << OP_CHECKSIG;
+
+    std::cout << "Thread " << threadId << ": Mining to address " << config.minerAddress << std::endl;
 
     while (!g_shutdown) {
         // Wait for P2P client to be ready

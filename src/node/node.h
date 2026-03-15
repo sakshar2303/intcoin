@@ -14,10 +14,12 @@
 #include <sync/syncman.h>
 
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <memory>
 #include <set>
+#include <shared_mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -340,6 +342,14 @@ private:
     // Invalidated blocks
     std::set<uint256> m_invalidatedBlocks;
     mutable std::mutex m_invalidatedMutex;
+
+    // SECURITY: Reorg lock to prevent concurrent access during chain tip changes
+    mutable std::shared_mutex m_reorg_mutex;
+
+    // SECURITY: Rate limiting for InvalidateBlock (DoS protection)
+    std::chrono::steady_clock::time_point m_lastInvalidateTime;
+    mutable std::mutex m_invalidateRateMutex;
+    static constexpr std::chrono::seconds INVALIDATE_RATE_LIMIT{60};  // 1 per minute
 
     // Threads
     std::thread m_messageThread;

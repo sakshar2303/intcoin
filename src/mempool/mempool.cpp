@@ -4,8 +4,11 @@
 
 #include <mempool/mempool.h>
 
+#include <util/serialize.h>
+
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <numeric>
 
 namespace mempool {
@@ -21,35 +24,29 @@ MempoolEntry::MempoolEntry(CTransactionRef tx, CAmount fee, int64_t time, uint32
     , m_time(time)
     , m_height(height)
 {
+    // Cache transaction size once (expensive serialization operation)
+    m_txSize = ::GetSerializeSize(*m_tx);
+
+    // Cache fee rate for fast comparisons
+    m_feeRate = (m_txSize > 0) ?
+        static_cast<double>(m_modified_fee) / static_cast<double>(m_txSize) : 0;
+
     // Initialize self in ancestor/descendant counts
-    m_ancestor_size = GetTxSize();
+    m_ancestor_size = m_txSize;
     m_ancestor_fee = fee;
-    m_descendant_size = GetTxSize();
+    m_descendant_size = m_txSize;
     m_descendant_fee = fee;
 }
 
-size_t MempoolEntry::GetTxSize() const
-{
-    // Serialize and return size
-    return ::GetSerializeSize(*m_tx);
-}
-
-size_t MempoolEntry::GetTxWeight() const
-{
-    // For now, weight = size * 4 (no witness discount in post-quantum)
-    return GetTxSize() * 4;
-}
-
-double MempoolEntry::GetFeeRate() const
-{
-    size_t size = GetTxSize();
-    if (size == 0) return 0;
-    return static_cast<double>(m_modified_fee) / static_cast<double>(size);
-}
+// Note: GetTxSize(), GetTxWeight(), and GetFeeRate() are now inlined in the header
+// for performance - they return cached values computed at construction time.
 
 void MempoolEntry::UpdateFee(CAmount delta)
 {
     m_modified_fee += delta;
+    // Recalculate cached fee rate
+    m_feeRate = (m_txSize > 0) ?
+        static_cast<double>(m_modified_fee) / static_cast<double>(m_txSize) : 0;
 }
 
 void MempoolEntry::AddParent(const MempoolEntry* parent)
@@ -131,6 +128,11 @@ Mempool::~Mempool()
 
 bool Mempool::AddTx(const CTransactionRef& tx, CAmount fee, uint32_t height, bool bypass_limits)
 {
+    // NOTE: The 'fee' parameter is provided by the caller (typically from UTXO lookup).
+    // Caller is responsible for ensuring fee accuracy by computing:
+    //   fee = sum(input_values) - sum(output_values)
+    // This function trusts the caller's fee calculation.
+
     std::lock_guard<std::mutex> lock(m_mutex);
 
     const uint256& txid = tx->GetHash();
@@ -146,10 +148,17 @@ bool Mempool::AddTx(const CTransactionRef& tx, CAmount fee, uint32_t height, boo
         if (!CheckAncestorLimits(*tx, error)) {
             return false;
         }
+        // Also check descendant limits for parent transactions
+        if (!CheckDescendantLimits(*tx, error)) {
+            return false;
+        }
     }
 
-    // Create entry
-    auto entry = std::make_unique<MempoolEntry>(tx, fee, std::chrono::system_clock::now().time_since_epoch().count() / 1000000000, height);
+    // Create entry (use duration_cast for portable time calculation)
+    int64_t now_seconds = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()
+    ).count();
+    auto entry = std::make_unique<MempoolEntry>(tx, fee, now_seconds, height);
 
     // Add to maps
     AddToMaps(std::move(entry));
@@ -197,6 +206,11 @@ void Mempool::AddToMaps(std::unique_ptr<MempoolEntry> entry)
 
 void Mempool::UpdateParentsOf(MempoolEntry* entry)
 {
+    // SECURITY: Limit BFS iterations to prevent DoS from malicious chain structures
+    // This limit is generous enough for legitimate use (max_ancestors * max_descendants)
+    // but prevents pathological cases from consuming excessive CPU
+    static constexpr size_t MAX_BFS_ITERATIONS = 10000;
+
     // Find parent transactions (those whose outputs we spend)
     for (const auto& txin : entry->GetTx()->vin) {
         auto it = m_entries.find(txin.prevout.hash);
@@ -215,12 +229,14 @@ void Mempool::UpdateParentsOf(MempoolEntry* entry)
             );
 
             // Update descendant state of parent and its ancestors
-            std::set<const MempoolEntry*> visited;
+            std::unordered_set<const MempoolEntry*> visited;  // O(1) lookups
             std::vector<MempoolEntry*> to_update;
 
-            // BFS to find all ancestors
+            // BFS to find all ancestors (bounded)
             std::vector<const MempoolEntry*> queue = {parent};
-            while (!queue.empty()) {
+            size_t iterations = 0;
+            while (!queue.empty() && iterations < MAX_BFS_ITERATIONS) {
+                ++iterations;
                 const MempoolEntry* curr = queue.back();
                 queue.pop_back();
 
@@ -244,7 +260,7 @@ void Mempool::UpdateParentsOf(MempoolEntry* entry)
 void Mempool::UpdateChildrenOf(MempoolEntry* entry)
 {
     // Update descendants when ancestor changes
-    std::set<const MempoolEntry*> visited;
+    std::unordered_set<const MempoolEntry*> visited;  // O(1) lookups
     std::vector<const MempoolEntry*> queue(entry->GetChildren().begin(), entry->GetChildren().end());
 
     while (!queue.empty()) {
@@ -456,7 +472,7 @@ std::vector<CTransactionRef> Mempool::GetBlockTemplate(size_t max_size) const
     std::lock_guard<std::mutex> lock(m_mutex);
 
     std::vector<CTransactionRef> result;
-    std::set<uint256> included;
+    std::unordered_set<uint256, Uint256Hasher> included;  // O(1) lookups
     size_t total_size = 0;
 
     // Use ancestor fee rate sorting for better package selection
@@ -471,7 +487,7 @@ std::vector<CTransactionRef> Mempool::GetBlockTemplate(size_t max_size) const
         std::vector<const MempoolEntry*> ancestors_to_add;
 
         std::vector<const MempoolEntry*> queue(entry->GetParents().begin(), entry->GetParents().end());
-        std::set<const MempoolEntry*> visited;
+        std::unordered_set<const MempoolEntry*> visited;  // O(1) lookups
 
         while (!queue.empty() && ancestors_ok) {
             const MempoolEntry* curr = queue.back();
@@ -732,10 +748,54 @@ bool Mempool::CheckAncestorLimits(const CTransaction& tx, std::string& error) co
 
 bool Mempool::CheckDescendantLimits(const CTransaction& tx, std::string& error) const
 {
-    // For a new transaction, descendant limits don't apply to it directly,
-    // but we need to check that existing transactions won't exceed limits
-    // when this transaction is added as a parent.
-    // This is checked when processing child transactions.
+    // For a new transaction being added, we need to verify that adding it
+    // won't cause any of its parent transactions to exceed descendant limits.
+    // This ensures that when this transaction is added as a child of existing
+    // mempool entries, those parents don't violate max_descendants or max_descendant_size.
+
+    // Collect all unique parent entries that would gain this tx as a descendant
+    std::unordered_set<const MempoolEntry*> affected_parents;
+    size_t new_tx_size = GetSerializeSize(tx);
+
+    for (const auto& txin : tx.vin) {
+        auto it = m_entries.find(txin.prevout.hash);
+        if (it != m_entries.end()) {
+            // This parent (and all its ancestors) will gain a new descendant
+            affected_parents.insert(it->second.get());
+        }
+    }
+
+    // For each affected parent, check if adding this tx would exceed limits
+    // We need to traverse up through ancestors as well
+    std::unordered_set<const MempoolEntry*> checked;
+    std::vector<const MempoolEntry*> to_check(affected_parents.begin(), affected_parents.end());
+
+    while (!to_check.empty()) {
+        const MempoolEntry* entry = to_check.back();
+        to_check.pop_back();
+
+        if (checked.count(entry)) continue;
+        checked.insert(entry);
+
+        // Check if adding one more descendant would exceed the limit
+        // +1 for the new transaction being added
+        if (entry->GetDescendantCount() + 1 > m_limits.max_descendants) {
+            error = "too many descendants";
+            return false;
+        }
+
+        // Check if adding the new tx's size would exceed descendant size limit
+        if (entry->GetDescendantSize() + new_tx_size > m_limits.max_descendant_size) {
+            error = "descendant package too large";
+            return false;
+        }
+
+        // Add this entry's parents to check (they also gain the descendant)
+        for (const auto* parent : entry->GetParents()) {
+            to_check.push_back(parent);
+        }
+    }
+
     return true;
 }
 
@@ -839,6 +899,12 @@ FeeEstimate Mempool::EstimateSmartFee(int conf_target, bool conservative) const
 
     // Apply mempool congestion factor
     // If mempool is congested (over 50% of limit), increase estimate
+    // SECURITY: Check for zero max_size to prevent division by zero
+    if (m_limits.max_size == 0) {
+        result.fee_rate = static_cast<double>(MIN_RELAY_FEE_PER_KB) / 1000.0;
+        result.found = true;
+        return result;
+    }
     double usageRatio = static_cast<double>(m_total_bytes) / m_limits.max_size;
     if (usageRatio > 0.5) {
         double congestionFactor = 1.0 + (usageRatio - 0.5) * 2.0;  // Up to 2x at 100%
@@ -1062,6 +1128,170 @@ std::vector<double> Mempool::GetSortedFeeRates() const
 
     std::sort(rates.begin(), rates.end());
     return rates;
+}
+
+// =============================================================================
+// Persistence
+// =============================================================================
+
+// Mempool.dat file format:
+// - 4 bytes: magic (0x494E5458 "INTX")
+// - 4 bytes: version (currently 1)
+// - 4 bytes: tx count
+// For each tx:
+// - 8 bytes: fee (CAmount)
+// - 8 bytes: entry time (int64_t)
+// - 4 bytes: entry height (uint32_t)
+// - 4 bytes: tx size
+// - N bytes: serialized transaction
+
+static constexpr uint32_t MEMPOOL_MAGIC = 0x494E5458;  // "INTX"
+static constexpr uint32_t MEMPOOL_VERSION = 1;
+
+bool Mempool::SaveToDisk(const std::filesystem::path& path) const
+{
+    std::lock_guard lock(m_mutex);
+
+    // Write to temp file first, then rename (atomic)
+    std::filesystem::path tmpPath = path;
+    tmpPath += ".new";
+
+    std::ofstream file(tmpPath, std::ios::binary);
+    if (!file) {
+        return false;
+    }
+
+    // Write header
+    uint32_t magic = MEMPOOL_MAGIC;
+    uint32_t version = MEMPOOL_VERSION;
+    uint32_t txCount = static_cast<uint32_t>(m_entries.size());
+
+    file.write(reinterpret_cast<const char*>(&magic), sizeof(magic));
+    file.write(reinterpret_cast<const char*>(&version), sizeof(version));
+    file.write(reinterpret_cast<const char*>(&txCount), sizeof(txCount));
+
+    // Write each transaction
+    for (const auto& [txid, entry] : m_entries) {
+        // Write metadata
+        CAmount fee = entry->GetFee();
+        int64_t time = entry->GetTime();
+        uint32_t height = entry->GetHeight();
+
+        file.write(reinterpret_cast<const char*>(&fee), sizeof(fee));
+        file.write(reinterpret_cast<const char*>(&time), sizeof(time));
+        file.write(reinterpret_cast<const char*>(&height), sizeof(height));
+
+        // Serialize transaction
+        DataStream ss;
+        entry->GetTx()->Serialize(ss);
+
+        uint32_t txSize = static_cast<uint32_t>(ss.size());
+        file.write(reinterpret_cast<const char*>(&txSize), sizeof(txSize));
+        file.write(reinterpret_cast<const char*>(ss.data()), txSize);
+    }
+
+    file.close();
+    if (!file.good()) {
+        std::filesystem::remove(tmpPath);
+        return false;
+    }
+
+    // Atomic rename
+    std::error_code ec;
+    std::filesystem::rename(tmpPath, path, ec);
+    if (ec) {
+        std::filesystem::remove(tmpPath);
+        return false;
+    }
+
+    return true;
+}
+
+size_t Mempool::LoadFromDisk(const std::filesystem::path& path, uint32_t current_height)
+{
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+        return 0;
+    }
+
+    // Read and validate header
+    uint32_t magic = 0;
+    uint32_t version = 0;
+    uint32_t txCount = 0;
+
+    file.read(reinterpret_cast<char*>(&magic), sizeof(magic));
+    file.read(reinterpret_cast<char*>(&version), sizeof(version));
+    file.read(reinterpret_cast<char*>(&txCount), sizeof(txCount));
+
+    if (!file || magic != MEMPOOL_MAGIC || version > MEMPOOL_VERSION) {
+        return 0;
+    }
+
+    // Limit to reasonable count
+    if (txCount > 1000000) {
+        return 0;
+    }
+
+    size_t loaded = 0;
+    int64_t currentTime = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()
+    ).count();
+
+    for (uint32_t i = 0; i < txCount && file.good(); ++i) {
+        // Read metadata
+        CAmount fee = 0;
+        int64_t time = 0;
+        uint32_t height = 0;
+        uint32_t txSize = 0;
+
+        file.read(reinterpret_cast<char*>(&fee), sizeof(fee));
+        file.read(reinterpret_cast<char*>(&time), sizeof(time));
+        file.read(reinterpret_cast<char*>(&height), sizeof(height));
+        file.read(reinterpret_cast<char*>(&txSize), sizeof(txSize));
+
+        if (!file || txSize == 0 || txSize > 4000000) {
+            break;
+        }
+
+        // Read transaction data
+        std::vector<uint8_t> txData(txSize);
+        file.read(reinterpret_cast<char*>(txData.data()), txSize);
+        if (!file) {
+            break;
+        }
+
+        // Deserialize transaction
+        try {
+            DataStream ss(txData);
+            CMutableTransaction mtx;
+            mtx.Unserialize(ss);
+            auto tx = MakeTransactionRef(mtx);
+
+            // Check expiry (use current time, not saved time)
+            int64_t age = currentTime - time;
+            if (age > m_limits.expiry_time) {
+                continue;  // Transaction expired
+            }
+
+            // Add to mempool (use current height, not saved height)
+            if (AddTx(tx, fee, current_height, false)) {
+                ++loaded;
+            }
+        } catch (const std::ios_base::failure&) {
+            // Skip malformed transactions
+            continue;
+        } catch (const std::exception&) {
+            // Skip transactions that cause other errors
+            continue;
+        }
+    }
+
+    return loaded;
+}
+
+std::filesystem::path Mempool::GetDefaultPath(const std::filesystem::path& datadir)
+{
+    return datadir / "mempool.dat";
 }
 
 } // namespace mempool

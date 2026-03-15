@@ -9,10 +9,12 @@
 #include <crypto/interface/hash.h>
 #include <pow/difficulty.h>
 #include <storage/chainstate.h>
+#include <util/serialize.h>
 
 #include <algorithm>
 #include <chrono>
 #include <functional>
+#include <limits>
 
 namespace mining {
 
@@ -72,7 +74,18 @@ void BlockTemplate::UpdateTime(int64_t currentTime)
 {
     // Block time must be greater than median time past
     int64_t minTime = nMedianTimePast + 1;
-    block.nTime = static_cast<uint32_t>(std::max(currentTime, minTime));
+    int64_t selectedTime = std::max(currentTime, minTime);
+
+    // SECURITY: Validate bounds before casting to uint32_t
+    // Prevent underflow (negative time) and overflow (> UINT32_MAX)
+    if (selectedTime < 0) {
+        selectedTime = 0;
+    }
+    if (selectedTime > static_cast<int64_t>(std::numeric_limits<uint32_t>::max())) {
+        selectedTime = std::numeric_limits<uint32_t>::max();
+    }
+
+    block.nTime = static_cast<uint32_t>(selectedTime);
 }
 
 bool BlockTemplate::IsValid() const
@@ -178,7 +191,7 @@ void BlockTemplateGenerator::CreateCoinbase(
     coinbaseEntry.tx = coinbaseTx;
     coinbaseEntry.nFee = 0;  // Coinbase has no fee
     coinbaseEntry.nSigOps = 0;
-    coinbaseEntry.nSize = 0;  // TODO: Calculate actual size
+    coinbaseEntry.nSize = GetSerializeSize(*coinbaseTx);
     tmpl.vTxEntries.insert(tmpl.vTxEntries.begin(), coinbaseEntry);
 }
 
@@ -227,6 +240,17 @@ void BlockTemplateGenerator::AddTransactions(
     SortByFeeRate(sorted);
 
     for (const auto& entry : sorted) {
+        // SECURITY: Check transaction count limit to prevent DoS
+        // The +1 accounts for the coinbase transaction already in the block
+        if (tmpl.block.vtx.size() >= m_params.nMaxBlockTransactions) {
+            break;  // Block is full by transaction count
+        }
+
+        // SECURITY: Validate fee is non-negative before accumulation
+        if (entry.nFee < 0) {
+            continue;  // Skip transactions with invalid negative fees
+        }
+
         // Check size limits
         size_t newSize = tmpl.nTotalSize + entry.nSize;
         if (newSize > 4000000) {  // Max block size
@@ -239,10 +263,20 @@ void BlockTemplateGenerator::AddTransactions(
             continue;
         }
 
+        // SECURITY: Check fee accumulation for overflow before adding
+        // MoneyRange ensures the value is within [0, MAX_MONEY]
+        if (!MoneyRange(tmpl.nTotalFees) || !MoneyRange(entry.nFee)) {
+            continue;  // Skip if either value is out of range
+        }
+        CAmount newTotalFees = tmpl.nTotalFees + entry.nFee;
+        if (!MoneyRange(newTotalFees)) {
+            continue;  // Skip if adding this fee would cause overflow
+        }
+
         // Add transaction
         tmpl.block.vtx.push_back(entry.tx);
         tmpl.vTxEntries.push_back(entry);
-        tmpl.nTotalFees += entry.nFee;
+        tmpl.nTotalFees = newTotalFees;
         tmpl.nTotalSize += entry.nSize;
         tmpl.nTotalSigOps += entry.nSigOps;
     }

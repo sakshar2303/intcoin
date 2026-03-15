@@ -826,4 +826,206 @@ BOOST_AUTO_TEST_CASE(get_all_txids_after_removal)
 
 BOOST_AUTO_TEST_SUITE_END() // txid_retrieval_tests
 
+// ============================================================================
+// Phase 2 Performance Optimization Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(performance_tests)
+
+BOOST_AUTO_TEST_CASE(cached_tx_size)
+{
+    // Verify that GetTxSize() returns consistent cached value
+    auto tx = MakeSimpleTx();
+    mempool::MempoolEntry entry(tx, 1000, 100, 100);
+
+    size_t size1 = entry.GetTxSize();
+    size_t size2 = entry.GetTxSize();
+    size_t size3 = entry.GetTxSize();
+
+    BOOST_CHECK_EQUAL(size1, size2);
+    BOOST_CHECK_EQUAL(size2, size3);
+    BOOST_CHECK(size1 > 0);  // Should have valid size
+}
+
+BOOST_AUTO_TEST_CASE(cached_fee_rate)
+{
+    // Verify that GetFeeRate() returns consistent cached value
+    auto tx = MakeSimpleTx();
+    mempool::MempoolEntry entry(tx, 1000, 100, 100);
+
+    double rate1 = entry.GetFeeRate();
+    double rate2 = entry.GetFeeRate();
+    double rate3 = entry.GetFeeRate();
+
+    BOOST_CHECK_EQUAL(rate1, rate2);
+    BOOST_CHECK_EQUAL(rate2, rate3);
+    BOOST_CHECK(rate1 > 0);  // Should have valid rate
+}
+
+BOOST_AUTO_TEST_CASE(fee_rate_updates_on_fee_bump)
+{
+    // Verify fee rate is recalculated when fee is bumped
+    auto tx = MakeSimpleTx();
+    mempool::MempoolEntry entry(tx, 1000, 100, 100);
+
+    double originalRate = entry.GetFeeRate();
+
+    // Bump the fee
+    entry.UpdateFee(1000);  // Add 1000 to fee
+
+    double newRate = entry.GetFeeRate();
+
+    // New rate should be higher
+    BOOST_CHECK(newRate > originalRate);
+
+    // Verify it's approximately double (original fee was 1000, now 2000)
+    BOOST_CHECK_CLOSE(newRate, originalRate * 2.0, 0.1);
+}
+
+BOOST_AUTO_TEST_CASE(tx_weight_consistent)
+{
+    // Verify GetTxWeight() is consistent with GetTxSize() * 4
+    auto tx = MakeSimpleTx();
+    mempool::MempoolEntry entry(tx, 1000, 100, 100);
+
+    size_t size = entry.GetTxSize();
+    size_t weight = entry.GetTxWeight();
+
+    BOOST_CHECK_EQUAL(weight, size * 4);
+}
+
+BOOST_AUTO_TEST_CASE(comparator_uses_cached_values)
+{
+    // Verify comparators work correctly with cached values
+    auto tx1 = MakeSimpleTx(0);
+    auto tx2 = MakeSimpleTx(1);
+
+    // Create entries with different fee rates
+    mempool::MempoolEntry entry1(tx1, 2000, 100, 100);  // Higher fee
+    mempool::MempoolEntry entry2(tx2, 1000, 100, 100);  // Lower fee
+
+    mempool::CompareFeeRate cmp;
+
+    // entry1 has higher fee rate, should come first (return true)
+    BOOST_CHECK(cmp(&entry1, &entry2));
+    BOOST_CHECK(!cmp(&entry2, &entry1));
+}
+
+BOOST_AUTO_TEST_CASE(block_template_with_many_txs)
+{
+    // Test block template generation with multiple transactions
+    mempool::Mempool pool;
+
+    // Add several transactions
+    for (int i = 0; i < 10; i++) {
+        auto tx = MakeSimpleTx(static_cast<uint32_t>(i));
+        pool.AddTx(tx, 1000 + i * 100, 100 + i);  // Varying fees
+    }
+
+    BOOST_CHECK_EQUAL(pool.Size(), 10u);
+
+    // Generate block template (using unordered_set internally now)
+    auto template_txs = pool.GetBlockTemplate(1000000);
+
+    // Should include all transactions (they're small)
+    BOOST_CHECK_EQUAL(template_txs.size(), 10u);
+}
+
+BOOST_AUTO_TEST_SUITE_END() // performance_tests
+
+// ============================================================================
+// Mempool Persistence Tests (v1.6.0)
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(persistence_tests)
+
+BOOST_AUTO_TEST_CASE(save_load_empty) {
+    mempool::Mempool pool;
+    std::filesystem::path testPath = std::filesystem::temp_directory_path() / "test_mempool_empty.dat";
+
+    // Save empty mempool
+    BOOST_CHECK(pool.SaveToDisk(testPath));
+
+    // Load into new mempool
+    mempool::Mempool pool2;
+    size_t loaded = pool2.LoadFromDisk(testPath, 100);
+    BOOST_CHECK_EQUAL(loaded, 0u);
+    BOOST_CHECK_EQUAL(pool2.Size(), 0u);
+
+    // Cleanup
+    std::filesystem::remove(testPath);
+}
+
+BOOST_AUTO_TEST_CASE(save_load_single_tx) {
+    mempool::Mempool pool;
+    auto tx = MakeSimpleTx(1);
+    pool.AddTx(tx, 1000, 100);
+
+    std::filesystem::path testPath = std::filesystem::temp_directory_path() / "test_mempool_single.dat";
+
+    // Save
+    BOOST_CHECK(pool.SaveToDisk(testPath));
+    BOOST_CHECK(std::filesystem::exists(testPath));
+
+    // Load into new mempool
+    mempool::Mempool pool2;
+    size_t loaded = pool2.LoadFromDisk(testPath, 100);
+    BOOST_CHECK_EQUAL(loaded, 1u);
+    BOOST_CHECK_EQUAL(pool2.Size(), 1u);
+
+    // Verify transaction is the same
+    auto loaded_tx = pool2.Get(tx->GetHash());
+    BOOST_CHECK(loaded_tx != nullptr);
+    BOOST_CHECK(loaded_tx->GetHash() == tx->GetHash());
+
+    // Cleanup
+    std::filesystem::remove(testPath);
+}
+
+BOOST_AUTO_TEST_CASE(save_load_multiple_txs) {
+    mempool::Mempool pool;
+    std::vector<uint256> txids;
+
+    // Add several transactions
+    for (int i = 0; i < 5; i++) {
+        auto tx = MakeSimpleTx(static_cast<uint32_t>(i));
+        pool.AddTx(tx, 1000 + i * 100, 100);
+        txids.push_back(tx->GetHash());
+    }
+
+    std::filesystem::path testPath = std::filesystem::temp_directory_path() / "test_mempool_multi.dat";
+
+    // Save
+    BOOST_CHECK(pool.SaveToDisk(testPath));
+
+    // Load into new mempool
+    mempool::Mempool pool2;
+    size_t loaded = pool2.LoadFromDisk(testPath, 100);
+    BOOST_CHECK_EQUAL(loaded, 5u);
+
+    // Verify all transactions
+    for (const auto& txid : txids) {
+        BOOST_CHECK(pool2.Exists(txid));
+    }
+
+    // Cleanup
+    std::filesystem::remove(testPath);
+}
+
+BOOST_AUTO_TEST_CASE(load_nonexistent_file) {
+    mempool::Mempool pool;
+    std::filesystem::path fakePath = "/nonexistent/path/mempool.dat";
+
+    size_t loaded = pool.LoadFromDisk(fakePath, 100);
+    BOOST_CHECK_EQUAL(loaded, 0u);
+}
+
+BOOST_AUTO_TEST_CASE(default_path) {
+    std::filesystem::path datadir = "/some/data/dir";
+    auto path = mempool::Mempool::GetDefaultPath(datadir);
+    BOOST_CHECK_EQUAL(path.filename().string(), "mempool.dat");
+}
+
+BOOST_AUTO_TEST_SUITE_END() // persistence_tests
+
 BOOST_AUTO_TEST_SUITE_END() // mempool_tests

@@ -18,6 +18,17 @@
 namespace storage {
 
 /**
+ * SECURITY: Maximum size limits for in-memory database structures.
+ *
+ * These limits prevent memory exhaustion from unbounded data growth.
+ * In-memory databases are primarily used for testing, but limits
+ * provide defense-in-depth if accidentally used in production.
+ */
+static constexpr size_t MAX_MEMORY_DB_SIZE = 512 * 1024 * 1024;    // 512 MiB
+static constexpr size_t MAX_BATCH_SIZE = 64 * 1024 * 1024;         // 64 MiB
+static constexpr size_t MAX_MEMORY_DB_ENTRIES = 10000000;          // 10 million entries
+
+/**
  * Database error codes.
  */
 enum class DBError {
@@ -259,6 +270,7 @@ private:
     std::string m_path;
     std::map<std::vector<uint8_t>, std::vector<uint8_t>> m_data;
     mutable std::mutex m_mutex;
+    size_t m_totalSize{0};  // Track total data size for memory limits
 };
 
 #ifdef USE_LEVELDB

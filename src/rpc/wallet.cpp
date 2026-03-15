@@ -12,25 +12,31 @@
 #include <algorithm>
 #include <chrono>
 #include <iomanip>
+#include <mutex>
+#include <optional>
 #include <sstream>
 
 namespace rpc {
 
-// Global wallet context
+// Global wallet context with thread-safe access
 static WalletContext* g_wallet_ctx = nullptr;
+static std::mutex g_wallet_ctx_mutex;
 
 void SetWalletContext(WalletContext* ctx)
 {
+    std::lock_guard<std::mutex> lock(g_wallet_ctx_mutex);
     g_wallet_ctx = ctx;
 }
 
 WalletContext* GetWalletContext()
 {
+    std::lock_guard<std::mutex> lock(g_wallet_ctx_mutex);
     return g_wallet_ctx;
 }
 
 static WalletContext& EnsureWalletContext()
 {
+    std::lock_guard<std::mutex> lock(g_wallet_ctx_mutex);
     if (!g_wallet_ctx || !g_wallet_ctx->IsValid()) {
         throw JSONRPCError(RPCErrorCode::WALLET_NOT_FOUND, "Wallet not loaded");
     }
@@ -78,19 +84,31 @@ static std::string HexEncode(const uint8_t* data, size_t len)
     return ss.str();
 }
 
-static std::vector<uint8_t> HexDecode(const std::string& hex)
+static std::optional<std::vector<uint8_t>> HexDecode(const std::string& hex)
 {
+    // Reject odd-length strings
+    if (hex.length() % 2 != 0) {
+        return std::nullopt;
+    }
+
     std::vector<uint8_t> result;
     result.reserve(hex.length() / 2);
 
-    for (size_t i = 0; i + 1 < hex.length(); i += 2) {
+    for (size_t i = 0; i < hex.length(); i += 2) {
         uint8_t byte = 0;
         for (int j = 0; j < 2; ++j) {
             char c = hex[i + j];
             byte <<= 4;
-            if (c >= '0' && c <= '9') byte |= (c - '0');
-            else if (c >= 'a' && c <= 'f') byte |= (c - 'a' + 10);
-            else if (c >= 'A' && c <= 'F') byte |= (c - 'A' + 10);
+            if (c >= '0' && c <= '9') {
+                byte |= (c - '0');
+            } else if (c >= 'a' && c <= 'f') {
+                byte |= (c - 'a' + 10);
+            } else if (c >= 'A' && c <= 'F') {
+                byte |= (c - 'A' + 10);
+            } else {
+                // Invalid hex character
+                return std::nullopt;
+            }
         }
         result.push_back(byte);
     }
@@ -126,16 +144,20 @@ static std::string Base64Encode(const std::vector<uint8_t>& data)
     return result;
 }
 
-static std::vector<uint8_t> Base64Decode(const std::string& encoded)
+static std::optional<std::vector<uint8_t>> Base64Decode(const std::string& encoded)
 {
     std::vector<uint8_t> result;
     int val = 0;
     int valb = -8;
 
     for (char c : encoded) {
-        if (c == '=') break;
+        if (c == '=') break;  // Padding
+
         const char* p = std::strchr(BASE64_CHARS, c);
-        if (!p) continue;
+        if (!p) {
+            // Security: Invalid character - return error instead of skipping
+            return std::nullopt;
+        }
         val = (val << 6) + static_cast<int>(p - BASE64_CHARS);
         valb += 6;
         if (valb >= 0) {
@@ -150,6 +172,9 @@ static std::vector<uint8_t> Base64Decode(const std::string& encoded)
 // getnewaddress
 // ============================================================================
 
+// Security: Maximum label size to prevent resource exhaustion
+static constexpr size_t MAX_LABEL_SIZE = 256;
+
 JSONValue getnewaddress(const JSONRPCRequest& request)
 {
     auto& ctx = EnsureWalletContext();
@@ -157,6 +182,11 @@ JSONValue getnewaddress(const JSONRPCRequest& request)
     std::string label;
     if (request.paramCount() >= 1 && request.getParam(0).isString()) {
         label = request.getParam(0).getString();
+        // Security: Limit label size
+        if (label.size() > MAX_LABEL_SIZE) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+                "Label exceeds maximum length of " + std::to_string(MAX_LABEL_SIZE) + " characters");
+        }
     }
 
     // Generate new key
@@ -408,15 +438,28 @@ JSONValue sendtoaddress(const JSONRPCRequest& request)
 
     CAmount amount = 0;
     if (request.getParam(1).isInt()) {
-        amount = request.getParam(1).getInt() * COIN;
+        int64_t rawAmount = request.getParam(1).getInt();
+        // Security: Check for overflow before multiplication
+        if (rawAmount < 0 || rawAmount > MAX_MONEY / COIN) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Amount out of range");
+        }
+        amount = rawAmount * COIN;
     } else if (request.getParam(1).isDouble()) {
-        amount = static_cast<CAmount>(request.getParam(1).getDouble() * COIN);
+        double rawAmount = request.getParam(1).getDouble();
+        // Security: Validate range before conversion
+        if (rawAmount < 0 || rawAmount > static_cast<double>(MAX_MONEY / COIN)) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Amount out of range");
+        }
+        amount = static_cast<CAmount>(rawAmount * COIN);
     } else {
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid amount");
     }
 
     if (amount <= 0) {
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Amount must be positive");
+    }
+    if (!MoneyRange(amount)) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Amount out of valid money range");
     }
 
     bool subtractFee = false;
@@ -548,13 +591,26 @@ JSONValue sendmany(const JSONRPCRequest& request)
 
         CAmount amount = 0;
         if (value.isInt()) {
-            amount = value.getInt() * COIN;
+            int64_t rawAmount = value.getInt();
+            // Security: Check for overflow before multiplication
+            if (rawAmount < 0 || rawAmount > MAX_MONEY / COIN) {
+                throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Amount out of range for " + addrStr);
+            }
+            amount = rawAmount * COIN;
         } else if (value.isDouble()) {
-            amount = static_cast<CAmount>(value.getDouble() * COIN);
+            double rawAmount = value.getDouble();
+            // Security: Validate range before conversion
+            if (rawAmount < 0 || rawAmount > static_cast<double>(MAX_MONEY / COIN)) {
+                throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Amount out of range for " + addrStr);
+            }
+            amount = static_cast<CAmount>(rawAmount * COIN);
         }
 
         if (amount <= 0) {
             throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid amount for " + addrStr);
+        }
+        if (!MoneyRange(amount)) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Amount out of valid money range for " + addrStr);
         }
 
         recipients.emplace_back(dest, amount, false);
@@ -823,7 +879,11 @@ JSONValue verifymessage(const JSONRPCRequest& request)
     }
 
     // Decode signature
-    std::vector<uint8_t> sig = Base64Decode(sigBase64);
+    auto sigOpt = Base64Decode(sigBase64);
+    if (!sigOpt) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid Base64 encoding in signature");
+    }
+    const std::vector<uint8_t>& sig = *sigOpt;
 
     // Verify
     std::string prefixedMessage = "INTcoin Signed Message:\n" + message;
@@ -889,7 +949,11 @@ JSONValue importprivkey(const JSONRPCRequest& request)
     }
 
     // Decode hex key
-    std::vector<uint8_t> keyData = HexDecode(keyHex);
+    auto keyDataOpt = HexDecode(keyHex);
+    if (!keyDataOpt) {
+        throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Invalid hex encoding in private key");
+    }
+    const std::vector<uint8_t>& keyData = *keyDataOpt;
 
     if (keyData.size() != wallet::CKey::SIZE) {
         throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Invalid private key length");

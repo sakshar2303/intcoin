@@ -265,32 +265,62 @@ bool Node::AcceptTransaction(const CTransactionRef& tx, std::string& error) {
     CAmount inputValue = 0;
     CAmount outputValue = 0;
     uint32_t height = m_chainState ? m_chainState->ActiveHeight() : 0;
+    bool allInputsResolved = true;
 
     // Skip fee calculation for coinbase (no inputs to look up)
     if (!tx->IsCoinBase() && m_chainState) {
         const auto& utxoSet = m_chainState->GetUTXOSet();
 
-        // Sum input values from UTXO set
+        // Sum input values from UTXO set and mempool
         for (const auto& txin : tx->vin) {
             auto coin = utxoSet.GetCoin(txin.prevout);
             if (coin) {
+                // SECURITY: Check for overflow before adding
+                if (inputValue > std::numeric_limits<CAmount>::max() - coin->out.nValue) {
+                    error = "Input value overflow";
+                    return false;
+                }
                 inputValue += coin->out.nValue;
             } else {
-                // Input not found - might be in mempool, use 0 fee for now
-                // In production, would check mempool for parent tx
-                inputValue = 0;
-                break;
+                // Input not in UTXO set - check if parent is in mempool
+                auto parentTx = m_mempool->Get(txin.prevout.hash);
+                if (parentTx && txin.prevout.n < parentTx->vout.size()) {
+                    // Parent is in mempool - use its output value
+                    CAmount parentOutputValue = parentTx->vout[txin.prevout.n].nValue;
+                    if (inputValue > std::numeric_limits<CAmount>::max() - parentOutputValue) {
+                        error = "Input value overflow";
+                        return false;
+                    }
+                    inputValue += parentOutputValue;
+                } else {
+                    // Input not found in UTXO set or mempool
+                    // SECURITY: Track that we couldn't resolve all inputs
+                    // This prevents fee bypass attacks
+                    allInputsResolved = false;
+                }
             }
         }
     }
 
-    // Sum output values
+    // Sum output values with overflow check
     for (const auto& txout : tx->vout) {
+        if (outputValue > std::numeric_limits<CAmount>::max() - txout.nValue) {
+            error = "Output value overflow";
+            return false;
+        }
         outputValue += txout.nValue;
     }
 
     // Fee = inputs - outputs (if inputs are known)
-    CAmount fee = (inputValue > outputValue) ? (inputValue - outputValue) : 0;
+    CAmount fee = 0;
+    if (allInputsResolved && inputValue >= outputValue) {
+        fee = inputValue - outputValue;
+    } else if (!allInputsResolved) {
+        // SECURITY: If inputs can't be resolved, reject the transaction
+        // rather than accepting it with fee=0 (which could bypass fee requirements)
+        error = "Cannot determine fee: some inputs not found";
+        return false;
+    }
 
     // Add to mempool
     if (!m_mempool->AddTx(tx, fee, height)) {
@@ -368,6 +398,23 @@ bool Node::DisconnectBlock(const CBlock& block, std::string& error) {
         return false;
     }
 
+    // SECURITY: Validate undo data structure before processing
+    // Count non-coinbase transactions that need undo data
+    size_t nonCoinbaseTxCount = 0;
+    for (size_t i = 0; i < block.vtx.size(); ++i) {
+        if (!block.vtx[i]->IsCoinBase()) {
+            ++nonCoinbaseTxCount;
+        }
+    }
+
+    // Undo data should have entries for all non-coinbase transactions
+    // (coinbase at index 0 has no inputs to undo)
+    if (undo.vtxundo.size() < nonCoinbaseTxCount) {
+        error = "Undo data incomplete: expected " + std::to_string(nonCoinbaseTxCount) +
+                " entries, got " + std::to_string(undo.vtxundo.size());
+        return false;
+    }
+
     // Undo the UTXO changes
     auto& utxoSet = m_chainState->GetUTXOSet();
 
@@ -383,12 +430,33 @@ bool Node::DisconnectBlock(const CBlock& block, std::string& error) {
 
         // Restore inputs spent by this transaction (except coinbase)
         if (!tx.IsCoinBase() && i < static_cast<int>(undo.vtxundo.size())) {
-            // Deserialize spent coins from undo data
-            DataStream ss(undo.vtxundo[i]);
-            for (size_t j = 0; j < tx.vin.size(); ++j) {
-                storage::Coin coin;
-                ss >> coin;
-                utxoSet.AddCoin(tx.vin[j].prevout, std::move(coin), true);
+            // SECURITY: Validate undo data size before deserialization
+            // Each coin should be at least a few bytes (height + CTxOut)
+            const auto& undoData = undo.vtxundo[i];
+            if (undoData.empty() && !tx.vin.empty()) {
+                error = "Undo data for tx " + std::to_string(i) + " is empty but tx has " +
+                        std::to_string(tx.vin.size()) + " inputs";
+                return false;
+            }
+
+            try {
+                // Deserialize spent coins from undo data
+                DataStream ss(undoData);
+                for (size_t j = 0; j < tx.vin.size(); ++j) {
+                    // Check if stream has data remaining
+                    if (ss.empty()) {
+                        error = "Undo data truncated for tx " + std::to_string(i) +
+                                " at input " + std::to_string(j);
+                        return false;
+                    }
+                    storage::Coin coin;
+                    ss >> coin;
+                    utxoSet.AddCoin(tx.vin[j].prevout, std::move(coin), true);
+                }
+            } catch (const std::exception& e) {
+                error = "Failed to deserialize undo data for tx " + std::to_string(i) +
+                        ": " + e.what();
+                return false;
             }
         }
     }
@@ -541,6 +609,9 @@ bool Node::ActivateBestChain(storage::CBlockIndex* pindexNewTip) {
         return false;
     }
 
+    // SECURITY: Acquire exclusive reorg lock to prevent concurrent access during chain tip changes
+    std::unique_lock<std::shared_mutex> reorg_lock(m_reorg_mutex);
+
     // Find best tip if not provided
     storage::CBlockIndex* pindexBest = pindexNewTip;
     if (!pindexBest) {
@@ -639,6 +710,21 @@ bool Node::InvalidateBlock(const uint256& hash, std::string& error) {
         error = "Chain state not initialized";
         return false;
     }
+
+    // SECURITY: Rate limit InvalidateBlock to prevent DoS (max 1 per minute)
+    {
+        std::lock_guard<std::mutex> rateLock(m_invalidateRateMutex);
+        auto now = std::chrono::steady_clock::now();
+        if (m_lastInvalidateTime != std::chrono::steady_clock::time_point{} &&
+            now - m_lastInvalidateTime < INVALIDATE_RATE_LIMIT) {
+            error = "Rate limited: InvalidateBlock can only be called once per minute";
+            return false;
+        }
+        m_lastInvalidateTime = now;
+    }
+
+    // SECURITY: Acquire exclusive reorg lock
+    std::unique_lock<std::shared_mutex> reorg_lock(m_reorg_mutex);
 
     auto* pindex = m_chainState->GetBlockIndex(hash);
     if (!pindex) {
@@ -790,12 +876,56 @@ void Node::ReturnTransactionsToMempool(const CBlock& block) {
     if (!m_mempool) return;
 
     uint32_t currentHeight = m_chainState ? m_chainState->ActiveHeight() : 0;
+    const auto* utxoSet = m_chainState ? &m_chainState->GetUTXOSet() : nullptr;
 
     // Skip coinbase (index 0)
     for (size_t i = 1; i < block.vtx.size(); ++i) {
-        // Add transaction back to mempool
-        // We don't have the original fee, so use 0 (will be recalculated)
-        m_mempool->AddTx(block.vtx[i], 0, currentHeight, true);  // bypass_limits
+        const CTransaction& tx = *block.vtx[i];
+
+        // SECURITY: Calculate actual fee from UTXO set instead of using 0.
+        // After disconnect, the inputs are restored to UTXO set, so we can
+        // compute the correct fee for proper mempool prioritization.
+        CAmount fee = 0;
+        if (utxoSet) {
+            CAmount inputValue = 0;
+            CAmount outputValue = 0;
+            bool allInputsFound = true;
+
+            for (const auto& txin : tx.vin) {
+                auto coin = utxoSet->GetCoin(txin.prevout);
+                if (coin) {
+                    inputValue += coin->out.nValue;
+                } else {
+                    // Input not in UTXO set - might be from another tx in same block
+                    // Check if parent is in the block itself
+                    bool foundInBlock = false;
+                    for (size_t j = 1; j < i; ++j) {
+                        if (block.vtx[j]->GetHash() == txin.prevout.hash) {
+                            if (txin.prevout.n < block.vtx[j]->vout.size()) {
+                                inputValue += block.vtx[j]->vout[txin.prevout.n].nValue;
+                                foundInBlock = true;
+                            }
+                            break;
+                        }
+                    }
+                    if (!foundInBlock) {
+                        allInputsFound = false;
+                        break;
+                    }
+                }
+            }
+
+            for (const auto& txout : tx.vout) {
+                outputValue += txout.nValue;
+            }
+
+            if (allInputsFound && inputValue >= outputValue) {
+                fee = inputValue - outputValue;
+            }
+        }
+
+        // Add transaction back to mempool with calculated fee
+        m_mempool->AddTx(block.vtx[i], fee, currentHeight, true);  // bypass_limits
     }
 }
 
@@ -821,6 +951,23 @@ void Node::ProcessMessages() {
     if (m_syncManager) {
         m_syncManager->CheckStalls();
     }
+
+    // =========================================================================
+    // Mesh Network Maintenance - maintain outbound connections
+    // =========================================================================
+    static auto lastPeerMaintenance = std::chrono::steady_clock::now();
+    auto now = std::chrono::steady_clock::now();
+
+    // Run peer maintenance every 30 seconds
+    if (m_connman && std::chrono::duration_cast<std::chrono::seconds>(
+            now - lastPeerMaintenance).count() >= 30) {
+        lastPeerMaintenance = now;
+
+        // Try to maintain minimum outbound connections
+        if (m_connman->NeedsMoreOutbound()) {
+            m_connman->MaintainOutboundConnections();
+        }
+    }
 }
 
 void Node::OnBlockConnected(const CBlock& block, int height) {
@@ -836,13 +983,9 @@ void Node::OnBlockConnected(const CBlock& block, int height) {
 }
 
 void Node::OnBlockDisconnected(const CBlock& block, int height) {
-    // Re-add transactions to mempool
-    if (m_mempool) {
-        uint32_t currentHeight = m_chainState ? m_chainState->ActiveHeight() : 0;
-        for (size_t i = 1; i < block.vtx.size(); i++) {  // Skip coinbase
-            m_mempool->AddTx(block.vtx[i], 0, currentHeight);
-        }
-    }
+    // NOTE: Transactions are already re-added to mempool by DisconnectBlock()
+    // via ReturnTransactionsToMempool(), which properly calculates fees.
+    // This function only handles callbacks.
 
     // Notify callbacks
     for (const auto& cb : m_blockDisconnectedCallbacks) {

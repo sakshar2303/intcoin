@@ -13,10 +13,12 @@
 #include <consensus/amount.h>
 
 #include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <queue>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -240,6 +242,26 @@ private:
     // HTTP server
     int m_http_socket{-1};
     std::thread m_http_thread;
+
+    // Thread pool for request handlers (fixes use-after-free)
+    static constexpr size_t MAX_HANDLER_THREADS = 16;
+    std::vector<std::thread> m_handler_threads;
+    std::queue<int> m_request_queue;
+    std::mutex m_queue_mutex;
+    std::condition_variable m_queue_cv;
+    std::atomic<size_t> m_active_handlers{0};
+    std::atomic<bool> m_stop_handlers{false};
+    std::condition_variable m_handlers_done_cv;
+
+    // Thread pool worker function
+    void HandlerWorker();
+    void ProcessRequest(int client_socket);
+
+    // Chainstate lock for TOCTOU protection during block lookups
+    mutable std::mutex m_chainstate_lock;
+
+    // UTXO iteration limits for pagination
+    static constexpr size_t MAX_UTXOS_PER_REQUEST = 1000;
 };
 
 /**

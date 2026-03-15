@@ -135,6 +135,10 @@ public:
     explicit SecureVector(size_t size) : m_data(size, 0) {}
     SecureVector(const uint8_t* data, size_t size) : m_data(data, data + size) {}
 
+    // Iterator-based constructor for flexibility
+    template<typename Iterator>
+    SecureVector(Iterator begin, Iterator end) : m_data(begin, end) {}
+
     ~SecureVector() {
         if (!m_data.empty()) {
             SecureZero(m_data.data(), m_data.size());

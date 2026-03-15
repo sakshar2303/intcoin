@@ -142,10 +142,21 @@ void Peer::UpdateLastRecv()
     m_stats.nLastRecv = GetTime();
 }
 
-void Peer::QueueMessage(CNetMessage msg)
+bool Peer::QueueMessage(CNetMessage msg)
 {
     std::lock_guard<std::mutex> lock(m_sendMutex);
+
+    // Calculate message size (header + payload)
+    size_t msgSize = MESSAGE_HEADER_SIZE + msg.payload.size();
+
+    // Check if adding this message would exceed the limit
+    if (m_sendQueueBytes + msgSize > MAX_SEND_QUEUE_SIZE) {
+        return false;  // Queue full, reject message
+    }
+
+    m_sendQueueBytes += msgSize;
     m_sendQueue.push(std::move(msg));
+    return true;
 }
 
 bool Peer::HasMessagesToSend() const
@@ -163,6 +174,15 @@ std::optional<CNetMessage> Peer::GetNextMessage()
 
     auto msg = std::move(m_sendQueue.front());
     m_sendQueue.pop();
+
+    // Update tracked bytes
+    size_t msgSize = MESSAGE_HEADER_SIZE + msg.payload.size();
+    if (m_sendQueueBytes >= msgSize) {
+        m_sendQueueBytes -= msgSize;
+    } else {
+        m_sendQueueBytes = 0;  // Safety: should never happen
+    }
+
     return msg;
 }
 
@@ -172,18 +192,46 @@ size_t Peer::GetSendQueueSize() const
     return m_sendQueue.size();
 }
 
-void Peer::AppendRecvData(const uint8_t* data, size_t len)
+size_t Peer::GetSendQueueBytes() const
 {
+    std::lock_guard<std::mutex> lock(m_sendMutex);
+    return m_sendQueueBytes;
+}
+
+bool Peer::AppendRecvData(const uint8_t* data, size_t len)
+{
+    // Calculate current logical size (unprocessed data)
+    size_t currentSize = m_recvBuffer.size() - m_recvBufferOffset;
+
+    // Check if adding this data would exceed the limit
+    if (currentSize + len > MAX_RECV_BUFFER_SIZE) {
+        return false;  // Buffer would overflow, reject data
+    }
+
     m_recvBuffer.insert(m_recvBuffer.end(), data, data + len);
     m_stats.nBytesRecv += len;
+    return true;
 }
 
 void Peer::ConsumeRecvData(size_t len)
 {
-    if (len >= m_recvBuffer.size()) {
+    size_t available = m_recvBuffer.size() - m_recvBufferOffset;
+
+    if (len >= available) {
+        // Consumed all data, reset buffer
         m_recvBuffer.clear();
+        m_recvBufferOffset = 0;
     } else {
-        m_recvBuffer.erase(m_recvBuffer.begin(), m_recvBuffer.begin() + len);
+        // Advance offset (O(1) operation)
+        m_recvBufferOffset += len;
+
+        // Compact buffer if offset exceeds threshold to prevent unbounded growth
+        // This amortizes the O(n) erase cost over many operations
+        if (m_recvBufferOffset >= RECV_BUFFER_COMPACT_THRESHOLD) {
+            m_recvBuffer.erase(m_recvBuffer.begin(),
+                               m_recvBuffer.begin() + m_recvBufferOffset);
+            m_recvBufferOffset = 0;
+        }
     }
 }
 

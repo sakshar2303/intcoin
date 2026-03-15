@@ -22,6 +22,11 @@
 
 namespace net {
 
+// Security limits for peer buffers
+static constexpr size_t MAX_SEND_QUEUE_SIZE = 10 * 1024 * 1024;    // 10 MB send queue limit
+static constexpr size_t MAX_RECV_BUFFER_SIZE = 10 * 1024 * 1024;   // 10 MB receive buffer limit
+static constexpr size_t RECV_BUFFER_COMPACT_THRESHOLD = 64 * 1024; // Compact when consumed > 64KB
+
 /**
  * Peer connection state.
  */
@@ -219,14 +224,41 @@ public:
     int64_t GetConnectTime() const { return m_stats.nConnectTime; }
 
     // Message queue
-    void QueueMessage(CNetMessage msg);
+    /**
+     * Queue a message for sending.
+     * @param msg Message to queue
+     * @return true if queued, false if queue is full (exceeds MAX_SEND_QUEUE_SIZE)
+     */
+    bool QueueMessage(CNetMessage msg);
     bool HasMessagesToSend() const;
     std::optional<CNetMessage> GetNextMessage();
     size_t GetSendQueueSize() const;
+    size_t GetSendQueueBytes() const;
 
     // Receive buffer
-    void AppendRecvData(const uint8_t* data, size_t len);
-    std::vector<uint8_t>& GetRecvBuffer() { return m_recvBuffer; }
+    /**
+     * Append data to receive buffer.
+     * @param data Data to append
+     * @param len Length of data
+     * @return true if appended, false if buffer would exceed MAX_RECV_BUFFER_SIZE
+     */
+    bool AppendRecvData(const uint8_t* data, size_t len);
+
+    /**
+     * Get pointer to unprocessed receive buffer data.
+     * Returns a contiguous span of data that can be processed.
+     */
+    const uint8_t* GetRecvData() const {
+        return m_recvBuffer.data() + m_recvBufferOffset;
+    }
+    size_t GetRecvBufferSize() const {
+        return m_recvBuffer.size() - m_recvBufferOffset;
+    }
+
+    /**
+     * Consume processed data from receive buffer.
+     * Uses efficient offset-based tracking with periodic compaction.
+     */
     void ConsumeRecvData(size_t len);
 
     // Version info (from VERSION message)
@@ -308,9 +340,12 @@ private:
     // Send queue (protected by mutex)
     mutable std::mutex m_sendMutex;
     std::queue<CNetMessage> m_sendQueue;
+    size_t m_sendQueueBytes{0};  // Track total bytes in send queue
 
     // Receive buffer (not thread-safe, caller must synchronize)
+    // Uses offset-based consumption with periodic compaction for O(1) amortized consume
     std::vector<uint8_t> m_recvBuffer;
+    size_t m_recvBufferOffset{0};  // Start of unprocessed data
 };
 
 /**

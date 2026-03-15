@@ -4,6 +4,8 @@
 
 #include <wallet/txbuilder.h>
 #include <crypto/crypto.h>
+#include <script/interpreter.h>
+#include <util/memory_safety.h>
 
 #include <algorithm>
 #include <random>
@@ -83,7 +85,14 @@ CoinSelectionResult KnapsackSelection(const std::vector<Coin>& coins,
         }
 
         result.selected.push_back(coin);
-        selectedValue += coin.GetValue();
+
+        // SECURITY FIX: Check for overflow before accumulating coin value
+        CAmount coinValue = coin.GetValue();
+        if (!memory_safety::SafeAdd(selectedValue, coinValue, selectedValue)) {
+            result.error = "Coin selection overflow";
+            result.selected.clear();
+            return result;
+        }
 
         // Recalculate fee based on current input count
         estimatedFee = TransactionBuilder::EstimateFee(
@@ -134,7 +143,14 @@ CoinSelectionResult FIFOSelection(const std::vector<Coin>& coins,
         }
 
         result.selected.push_back(coin);
-        selectedValue += coin.GetValue();
+
+        // SECURITY FIX: Check for overflow before accumulating coin value
+        CAmount coinValue = coin.GetValue();
+        if (!memory_safety::SafeAdd(selectedValue, coinValue, selectedValue)) {
+            result.error = "Coin selection overflow";
+            result.selected.clear();
+            return result;
+        }
 
         CAmount estimatedFee = TransactionBuilder::EstimateFee(
             result.selected.size(), 2, options.feeRatePerKb);
@@ -207,8 +223,21 @@ CAmount TransactionBuilder::EstimateFee(size_t numInputs, size_t numOutputs,
                                          CAmount feeRatePerKb) {
     size_t estimatedSize = EstimateSize(numInputs, numOutputs);
 
+    // SECURITY FIX: Check for overflow before multiplication
     // Fee = size * rate / 1000 (rate is per KB)
-    CAmount fee = (estimatedSize * feeRatePerKb + 999) / 1000;
+    CAmount sizeAmount;
+    if (!memory_safety::SafeCast(estimatedSize, sizeAmount)) {
+        // Size too large - return max fee as safety measure
+        return MAX_MONEY;
+    }
+
+    CAmount sizeTimesRate;
+    if (!memory_safety::SafeMultiply(sizeAmount, feeRatePerKb, sizeTimesRate)) {
+        // Overflow - return max fee as safety measure
+        return MAX_MONEY;
+    }
+
+    CAmount fee = (sizeTimesRate + 999) / 1000;
 
     return fee;
 }
@@ -247,13 +276,20 @@ bool TransactionBuilder::SignInput(CMutableTransaction& mtx, size_t inputIndex,
         return false;
     }
 
-    // Create signature hash (simplified - hash the transaction)
-    // In production, this would use SIGHASH flags
-    uint256 sighash = mtx.GetHash();
+    // SECURITY FIX: Use proper SignatureHash computation with SIGHASH_ALL,
+    // input index, scriptCode, and amount commitment
+    CTransaction txConst(mtx.vin, mtx.vout, mtx.nVersion, mtx.nLockTime);
+    uint256 sighash = SignatureHash(prevScript, txConst, static_cast<unsigned int>(inputIndex),
+                                     SIGHASH_ALL, coin.txout.nValue);
 
     // Sign
     std::vector<uint8_t> signature;
     if (!key.Sign(sighash, signature)) {
+        return false;
+    }
+
+    // SECURITY FIX: Validate signature size before use
+    if (signature.size() != crypto::DILITHIUM5_SIGNATURE_SIZE) {
         return false;
     }
 
@@ -292,7 +328,19 @@ TransactionBuildResult TransactionBuilder::Build(
             result.error = "Invalid recipient amount";
             return result;
         }
-        totalOutput += recipient.amount;
+
+        // SECURITY FIX: Check for overflow before accumulating recipient amounts
+        CAmount newTotal;
+        if (!memory_safety::SafeAdd(totalOutput, recipient.amount, newTotal)) {
+            result.error = "Recipient amount overflow";
+            return result;
+        }
+        // Also check against MAX_MONEY
+        if (newTotal > MAX_MONEY) {
+            result.error = "Total output exceeds maximum money";
+            return result;
+        }
+        totalOutput = newTotal;
     }
 
     // Determine number of outputs (recipients + possible change)

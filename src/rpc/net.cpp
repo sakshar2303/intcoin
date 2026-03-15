@@ -187,11 +187,15 @@ JSONValue addnode(const JSONRPCRequest& request)
         }
         connman.Connect(addr);
     } else if (command == "add") {
-        // Add to persistent list (not implemented)
-        throw JSONRPCError(RPCErrorCode::MISC_ERROR, "addnode add not implemented");
+        // Add to persistent connection list
+        if (!connman.AddNode(node)) {
+            throw JSONRPCError(RPCErrorCode::CLIENT_NODE_ALREADY_ADDED, "Node already added");
+        }
     } else if (command == "remove") {
-        // Remove from persistent list (not implemented)
-        throw JSONRPCError(RPCErrorCode::MISC_ERROR, "addnode remove not implemented");
+        // Remove from persistent connection list
+        if (!connman.RemoveNode(node)) {
+            throw JSONRPCError(RPCErrorCode::CLIENT_NODE_NOT_ADDED, "Node not found in added nodes");
+        }
     } else {
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid command");
     }
@@ -244,8 +248,46 @@ JSONValue disconnectnode(const JSONRPCRequest& request)
 
 JSONValue getaddednodeinfo(const JSONRPCRequest& request)
 {
-    // Return info about manually added nodes (not implemented)
-    return JSONValue{JSONArray{}};
+    auto& connman = GetConnman();
+
+    JSONArray result;
+    auto addedNodes = connman.GetAddedNodes();
+
+    for (const auto& addr : addedNodes) {
+        JSONObject nodeObj;
+        nodeObj.emplace_back("addednode", JSONValue{addr});
+
+        // Check if connected
+        bool connected = false;
+        auto peerIds = connman.GetPeerIds();
+        for (net::PeerId id : peerIds) {
+            auto* peer = connman.GetPeer(id);
+            if (peer) {
+                std::string peerAddr = peer->GetAddress().ToString();
+                // Check if address matches (may need port normalization)
+                if (peerAddr == addr || peerAddr.find(addr) == 0) {
+                    connected = true;
+                    break;
+                }
+            }
+        }
+
+        nodeObj.emplace_back("connected", JSONValue{connected});
+
+        // Addresses array (for compatibility with Bitcoin Core RPC format)
+        JSONArray addresses;
+        if (connected) {
+            JSONObject addrInfo;
+            addrInfo.emplace_back("address", JSONValue{addr});
+            addrInfo.emplace_back("connected", JSONValue{"outbound"});
+            addresses.push_back(JSONValue{std::move(addrInfo)});
+        }
+        nodeObj.emplace_back("addresses", JSONValue{std::move(addresses)});
+
+        result.push_back(JSONValue{std::move(nodeObj)});
+    }
+
+    return JSONValue{std::move(result)};
 }
 
 // ============================================================================

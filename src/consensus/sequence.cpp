@@ -6,6 +6,7 @@
 #include <script/interpreter.h>
 
 #include <algorithm>
+#include <limits>
 
 namespace Consensus {
 
@@ -47,6 +48,14 @@ SequenceLock CalculateSequenceLocks(
         // Extract the lock value (16 bits)
         uint32_t lockValue = nSequence & VALUE_MASK;
 
+        // HIGH PRIORITY: Validate inputHeight before use
+        // Negative heights should not occur in valid chains, but we guard against it
+        if (inputHeight < 0) {
+            // Invalid input height - skip this input's lock calculation
+            // This is defensive; the transaction should be rejected earlier
+            continue;
+        }
+
         if (nSequence & TYPE_FLAG) {
             // Time-based lock
             // Lock value represents 512-second intervals
@@ -63,12 +72,33 @@ SequenceLock CalculateSequenceLocks(
             }
 
             int64_t relativeTime = static_cast<int64_t>(lockValue) * TIME_GRANULARITY;
-            int64_t minTime = inputMTP + relativeTime;
-            lock.time = std::max(lock.time, minTime);
+
+            // HIGH PRIORITY: Check for overflow before adding
+            // inputMTP is typically ~1.7 billion (seconds since 1970)
+            // relativeTime max is 65535 * 512 = ~33.5 million
+            // Sum could theoretically overflow int64_t in far future, so check
+            if (relativeTime > 0 && inputMTP > std::numeric_limits<int64_t>::max() - relativeTime) {
+                // Overflow would occur - use max int64_t as the lock time
+                // This effectively makes the tx unspendable, which is safe
+                lock.time = std::numeric_limits<int64_t>::max();
+            } else {
+                int64_t minTime = inputMTP + relativeTime;
+                lock.time = std::max(lock.time, minTime);
+            }
         } else {
             // Height-based lock
             // Lock value represents number of blocks
-            int32_t minHeight = inputHeight + static_cast<int32_t>(lockValue);
+            // HIGH PRIORITY: Check for overflow before adding
+            // inputHeight is int32_t, lockValue is uint32_t (masked to 16 bits max 65535)
+            // Sum could overflow int32_t if inputHeight is near INT32_MAX
+            int64_t minHeight64 = static_cast<int64_t>(inputHeight) + static_cast<int64_t>(lockValue);
+            int32_t minHeight;
+            if (minHeight64 > std::numeric_limits<int32_t>::max()) {
+                // Overflow - cap at max int32_t (effectively unspendable)
+                minHeight = std::numeric_limits<int32_t>::max();
+            } else {
+                minHeight = static_cast<int32_t>(minHeight64);
+            }
             lock.height = std::max(lock.height, minHeight);
         }
     }

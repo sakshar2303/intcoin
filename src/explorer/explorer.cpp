@@ -5,6 +5,7 @@
 #include <explorer/explorer.h>
 #include <primitives/address.h>
 #include <pow/difficulty.h>
+#include <script/script.h>
 
 #include <algorithm>
 #include <cctype>
@@ -25,6 +26,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
+
+#include <stdexcept>
 
 namespace explorer {
 
@@ -329,6 +332,18 @@ void CloseSocket(int sock) {
 #endif
 }
 
+// Properly shutdown socket before close to avoid race conditions
+void ShutdownAndCloseSocket(int sock) {
+    if (sock < 0) return;
+#ifdef _WIN32
+    shutdown(sock, SD_BOTH);
+    closesocket(sock);
+#else
+    shutdown(sock, SHUT_RDWR);
+    close(sock);
+#endif
+}
+
 } // anonymous namespace
 
 // ============================================================================
@@ -405,6 +420,12 @@ bool Explorer::Start() {
     }
 
     m_running = true;
+    m_stop_handlers = false;
+
+    // Start handler thread pool
+    for (size_t i = 0; i < MAX_HANDLER_THREADS; ++i) {
+        m_handler_threads.emplace_back(&Explorer::HandlerWorker, this);
+    }
 
     // Start HTTP server thread
     m_http_thread = std::thread(&Explorer::HttpServerLoop, this);
@@ -419,15 +440,45 @@ void Explorer::Stop() {
 
     m_running = false;
 
-    // Close HTTP socket
+    // Signal handler threads to stop
+    m_stop_handlers = true;
+    m_queue_cv.notify_all();
+
+    // Properly shutdown HTTP socket to interrupt accept()
     if (m_http_socket >= 0) {
-        CloseSocket(m_http_socket);
+        ShutdownAndCloseSocket(m_http_socket);
         m_http_socket = -1;
     }
 
-    // Wait for HTTP thread
+    // Wait for HTTP accept thread to exit
     if (m_http_thread.joinable()) {
         m_http_thread.join();
+    }
+
+    // Wait for all handler threads to complete
+    for (auto& thread : m_handler_threads) {
+        if (thread.joinable()) {
+            thread.join();
+        }
+    }
+    m_handler_threads.clear();
+
+    // Wait for any active handlers to complete
+    {
+        std::unique_lock<std::mutex> lock(m_queue_mutex);
+        m_handlers_done_cv.wait(lock, [this] {
+            return m_active_handlers.load() == 0;
+        });
+    }
+
+    // Clear the request queue
+    {
+        std::lock_guard<std::mutex> lock(m_queue_mutex);
+        while (!m_request_queue.empty()) {
+            int sock = m_request_queue.front();
+            m_request_queue.pop();
+            ShutdownAndCloseSocket(sock);
+        }
     }
 
 #ifdef _WIN32
@@ -454,65 +505,112 @@ void Explorer::HttpServerLoop() {
             continue;
         }
 
-        // Handle request in a thread
-        std::thread([this, client_socket]() {
-            char buffer[8192];
-            int bytes = recv(client_socket, buffer, sizeof(buffer) - 1, 0);
+        // Check if we're shutting down
+        if (!m_running || m_stop_handlers) {
+            ShutdownAndCloseSocket(client_socket);
+            break;
+        }
 
-            std::string response;
-            std::string contentType = "text/html; charset=utf-8";
-            int statusCode = 200;
-            std::string statusText = "OK";
+        // Queue request for thread pool
+        {
+            std::lock_guard<std::mutex> lock(m_queue_mutex);
+            m_request_queue.push(client_socket);
+        }
+        m_queue_cv.notify_one();
+    }
+}
 
-            if (bytes > 0) {
-                buffer[bytes] = '\0';
+void Explorer::HandlerWorker() {
+    while (!m_stop_handlers) {
+        int client_socket = -1;
 
-                // Parse and validate HTTP request
-                HttpRequest req = ParseHttpRequest(buffer, static_cast<size_t>(bytes));
+        {
+            std::unique_lock<std::mutex> lock(m_queue_mutex);
+            m_queue_cv.wait(lock, [this] {
+                return m_stop_handlers || !m_request_queue.empty();
+            });
 
-                if (!req.valid) {
-                    // Invalid request - return 400 Bad Request
-                    statusCode = 400;
-                    statusText = "Bad Request";
-                    response = R"(<!DOCTYPE html><html><body><h1>400 Bad Request</h1></body></html>)";
-                } else if (req.path == "/" || req.path.empty()) {
-                    // Home page
-                    response = RenderHomePage();
-                } else if (req.path.substr(0, 5) == "/api/") {
-                    // API request
-                    contentType = "application/json";
-                    response = HandleApiRequest(req.method, req.path, req.body);
-                } else {
-                    // 404 Not Found for unknown paths
-                    statusCode = 404;
-                    statusText = "Not Found";
-                    response = R"(<!DOCTYPE html><html><body><h1>404 Not Found</h1></body></html>)";
-                }
-            } else {
-                // No data received
-                statusCode = 400;
-                statusText = "Bad Request";
-                response = R"(<!DOCTYPE html><html><body><h1>400 Bad Request</h1></body></html>)";
+            if (m_stop_handlers && m_request_queue.empty()) {
+                break;
             }
 
-            // Build HTTP response with security headers
-            std::ostringstream http;
-            http << "HTTP/1.1 " << statusCode << " " << statusText << "\r\n";
-            http << "Content-Type: " << contentType << "\r\n";
-            http << "Content-Length: " << response.size() << "\r\n";
-            http << "Connection: close\r\n";
-            http << "X-Content-Type-Options: nosniff\r\n";
-            http << "X-Frame-Options: DENY\r\n";
-            http << "Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'\r\n";
-            http << "\r\n";
-            http << response;
+            if (!m_request_queue.empty()) {
+                client_socket = m_request_queue.front();
+                m_request_queue.pop();
+            }
+        }
 
-            std::string full_response = http.str();
-            send(client_socket, full_response.c_str(), full_response.size(), 0);
-
-            CloseSocket(client_socket);
-        }).detach();
+        if (client_socket >= 0) {
+            m_active_handlers++;
+            ProcessRequest(client_socket);
+            m_active_handlers--;
+            m_handlers_done_cv.notify_all();
+        }
     }
+}
+
+void Explorer::ProcessRequest(int client_socket) {
+    // Check if explorer is still valid before processing
+    if (!m_running) {
+        ShutdownAndCloseSocket(client_socket);
+        return;
+    }
+
+    char buffer[8192];
+    int bytes = recv(client_socket, buffer, sizeof(buffer) - 1, 0);
+
+    std::string response;
+    std::string contentType = "text/html; charset=utf-8";
+    int statusCode = 200;
+    std::string statusText = "OK";
+
+    if (bytes > 0) {
+        buffer[bytes] = '\0';
+
+        // Parse and validate HTTP request
+        HttpRequest req = ParseHttpRequest(buffer, static_cast<size_t>(bytes));
+
+        if (!req.valid) {
+            // Invalid request - return 400 Bad Request
+            statusCode = 400;
+            statusText = "Bad Request";
+            response = R"(<!DOCTYPE html><html><body><h1>400 Bad Request</h1></body></html>)";
+        } else if (req.path == "/" || req.path.empty()) {
+            // Home page
+            response = RenderHomePage();
+        } else if (req.path.substr(0, 5) == "/api/") {
+            // API request
+            contentType = "application/json";
+            response = HandleApiRequest(req.method, req.path, req.body);
+        } else {
+            // 404 Not Found for unknown paths
+            statusCode = 404;
+            statusText = "Not Found";
+            response = R"(<!DOCTYPE html><html><body><h1>404 Not Found</h1></body></html>)";
+        }
+    } else {
+        // No data received
+        statusCode = 400;
+        statusText = "Bad Request";
+        response = R"(<!DOCTYPE html><html><body><h1>400 Bad Request</h1></body></html>)";
+    }
+
+    // Build HTTP response with security headers
+    std::ostringstream http;
+    http << "HTTP/1.1 " << statusCode << " " << statusText << "\r\n";
+    http << "Content-Type: " << contentType << "\r\n";
+    http << "Content-Length: " << response.size() << "\r\n";
+    http << "Connection: close\r\n";
+    http << "X-Content-Type-Options: nosniff\r\n";
+    http << "X-Frame-Options: DENY\r\n";
+    http << "Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'\r\n";
+    http << "\r\n";
+    http << response;
+
+    std::string full_response = http.str();
+    send(client_socket, full_response.c_str(), full_response.size(), 0);
+
+    ShutdownAndCloseSocket(client_socket);
 }
 
 std::string Explorer::RenderHomePage() const {
@@ -592,10 +690,104 @@ std::string Explorer::HandleBlockRequest(const std::string& blockId) const {
         return R"({"error": "Missing block identifier", "code": 400})";
     }
 
-    // Validate blockId format (hash or height)
-    // For now, return stub
+    // Validate format first - before checking chainstate
+    // Check if blockId is a height (all digits) or hash (64 hex chars)
+    bool isHeight = std::all_of(blockId.begin(), blockId.end(), ::isdigit);
+    bool isHash = false;
+
+    if (!isHeight) {
+        if (blockId.length() == 64) {
+            // Validate hex
+            isHash = std::all_of(blockId.begin(), blockId.end(),
+                [](char c) { return std::isxdigit(static_cast<unsigned char>(c)); });
+            if (!isHash) {
+                return R"({"error": "Invalid block hash format", "code": 400})";
+            }
+        } else {
+            return R"({"error": "Invalid block identifier", "code": 400})";
+        }
+    }
+
+    // Now check chainstate
+    if (!m_chainstate) {
+        return R"({"error": "Chainstate not available", "code": 503})";
+    }
+
+    // SECURITY: Hold chainstate lock during entire block lookup to prevent TOCTOU race
+    std::lock_guard<std::mutex> lock(m_chainstate_lock);
+
+    const storage::CBlockIndex* pindex = nullptr;
+    int32_t activeHeight = m_chainstate->ActiveHeight();
+
+    if (isHeight) {
+        // SECURITY: Parse height with overflow protection
+        int64_t heightLong = 0;
+        try {
+            heightLong = std::stoll(blockId);
+        } catch (const std::out_of_range&) {
+            return R"({"error": "Block height out of range", "code": 400})";
+        } catch (const std::invalid_argument&) {
+            return R"({"error": "Invalid block height format", "code": 400})";
+        }
+
+        // Validate height range
+        if (heightLong < 0 || heightLong > static_cast<int64_t>(INT32_MAX)) {
+            return R"({"error": "Block height out of range", "code": 400})";
+        }
+
+        int32_t height = static_cast<int32_t>(heightLong);
+        if (height > activeHeight) {
+            return R"({"error": "Block height out of range", "code": 404})";
+        }
+        pindex = m_chainstate->ActiveChain()[height];
+    } else {
+        // Parse hash
+        uint256 hash;
+        hash.SetHex(blockId);
+        pindex = m_chainstate->GetBlockIndex(hash);
+    }
+
+    if (!pindex) {
+        return R"({"error": "Block not found", "code": 404})";
+    }
+
+    // Calculate confirmations (using the locked activeHeight)
+    int32_t confirmations = activeHeight - pindex->nHeight + 1;
+
+    // Build response JSON
     std::ostringstream json;
-    json << R"({"block": ")" << HtmlEscape(blockId) << R"(", "status": "lookup_pending"})";
+    json << "{";
+    json << R"("hash": ")" << pindex->GetBlockHash().ToString() << R"(",)";
+    json << R"("height": )" << pindex->nHeight << ",";
+    json << R"("version": )" << pindex->nVersion << ",";
+    json << R"("time": )" << pindex->nTime << ",";
+    json << R"("nonce": )" << pindex->nNonce << ",";
+    json << R"("bits": ")" << std::hex << pindex->nBits << std::dec << R"(",)";
+    json << R"("difficulty": )" << std::fixed << std::setprecision(8)
+         << mining::GetDifficulty(pindex->nBits) << ",";
+    json << R"("merkleroot": ")" << pindex->hashMerkleRoot.ToString() << R"(",)";
+    json << R"("confirmations": )" << confirmations << ",";
+    json << R"("chainwork": ")" << pindex->nChainWork << R"(",)";
+
+    // Previous block hash (null for genesis)
+    if (pindex->pprev) {
+        json << R"("previousblockhash": ")" << pindex->hashPrev.ToString() << R"(",)";
+    } else {
+        json << R"("previousblockhash": null,)";
+    }
+
+    // Next block hash (if not tip) - using locked activeHeight
+    const storage::CBlockIndex* pnext = nullptr;
+    if (pindex->nHeight < activeHeight) {
+        pnext = m_chainstate->ActiveChain()[pindex->nHeight + 1];
+    }
+    if (pnext) {
+        json << R"("nextblockhash": ")" << pnext->GetBlockHash().ToString() << R"(")";
+    } else {
+        json << R"("nextblockhash": null)";
+    }
+
+    json << "}";
     return json.str();
 }
 
@@ -611,9 +803,43 @@ std::string Explorer::HandleTxRequest(const std::string& txid) const {
         }
     }
 
-    std::ostringstream json;
-    json << R"({"txid": ")" << txid << R"(", "status": "lookup_pending"})";
-    return json.str();
+    uint256 hash;
+    hash.SetHex(txid);
+
+    // Check mempool first
+    if (m_mempool) {
+        const mempool::MempoolEntry* entry = m_mempool->GetEntry(hash);
+        if (entry) {
+            const CTransaction& tx = *entry->GetTx();
+
+            // Calculate total output value
+            CAmount totalValue = 0;
+            for (const auto& out : tx.vout) {
+                totalValue += out.nValue;
+            }
+
+            std::ostringstream json;
+            json << "{";
+            json << R"("txid": ")" << tx.GetHash().ToString() << R"(",)";
+            json << R"("size": )" << entry->GetTxSize() << ",";
+            json << R"("fee": )" << entry->GetFee() << ",";
+            json << R"("feerate": )" << std::fixed << std::setprecision(8)
+                 << entry->GetFeeRate() << ",";
+            json << R"("time": )" << entry->GetTime() << ",";
+            json << R"("value": )" << totalValue << ",";
+            json << R"("vin_count": )" << tx.vin.size() << ",";
+            json << R"("vout_count": )" << tx.vout.size() << ",";
+            json << R"("confirmations": 0,)";
+            json << R"("in_mempool": true)";
+            json << "}";
+            return json.str();
+        }
+    }
+
+    // Not in mempool - without a tx index we cannot efficiently look up
+    // arbitrary transactions. Return a specific error.
+    // Note: A full implementation would maintain a tx index or search recent blocks.
+    return R"({"error": "Transaction not found in mempool. On-chain lookup requires tx index.", "code": 404, "in_mempool": false})";
 }
 
 std::string Explorer::HandleAddressRequest(const std::string& address) const {
@@ -621,8 +847,101 @@ std::string Explorer::HandleAddressRequest(const std::string& address) const {
         return R"({"error": "Invalid address", "code": 400})";
     }
 
+    // Decode address to get the hash160
+    uint160 addrHash;
+    bool isPubkeyHash = false;
+    if (!DecodeHash160(address, addrHash, isPubkeyHash)) {
+        return R"({"error": "Failed to decode address", "code": 400})";
+    }
+
+    if (!m_utxo_set) {
+        return R"({"error": "UTXO set not available", "code": 503})";
+    }
+
+    // Build expected script patterns for this address
+    // P2PKH: OP_DUP OP_HASH160 <20 bytes> OP_EQUALVERIFY OP_CHECKSIG
+    // P2SH:  OP_HASH160 <20 bytes> OP_EQUAL
+    CAmount balance = 0;
+    uint64_t utxoCount = 0;
+    bool overflowDetected = false;
+    bool limitReached = false;
+
+    // SECURITY: Iterate UTXO set with pagination limit to prevent DoS
+    m_utxo_set->ForEachCoin([&](const COutPoint& outpoint, const storage::Coin& coin) {
+        // SECURITY: Enforce pagination limit
+        if (utxoCount >= MAX_UTXOS_PER_REQUEST) {
+            limitReached = true;
+            return false;  // Stop iteration
+        }
+
+        const auto& script = coin.out.scriptPubKey;
+
+        // Check for P2PKH pattern (25 bytes)
+        // OP_DUP(0x76) OP_HASH160(0xa9) <20 bytes> OP_EQUALVERIFY(0x88) OP_CHECKSIG(0xac)
+        if (isPubkeyHash && script.size() == 25) {
+            if (script[0] == 0x76 &&    // OP_DUP
+                script[1] == 0xa9 &&    // OP_HASH160
+                script[2] == 20 &&      // Push 20 bytes
+                script[23] == 0x88 &&   // OP_EQUALVERIFY
+                script[24] == 0xac) {   // OP_CHECKSIG
+                // Extract the 20-byte hash from script[3..22]
+                uint160 scriptHash;
+                std::memcpy(scriptHash.begin(), &script[3], 20);
+                if (scriptHash == addrHash) {
+                    // SECURITY: Check for balance overflow before adding
+                    if (!MoneyRange(balance) || !MoneyRange(coin.out.nValue) ||
+                        balance > MAX_MONEY - coin.out.nValue) {
+                        overflowDetected = true;
+                        return false;  // Stop iteration on overflow
+                    }
+                    balance += coin.out.nValue;
+                    utxoCount++;
+                }
+            }
+        }
+        // Check for P2SH pattern (23 bytes)
+        // OP_HASH160(0xa9) <20 bytes> OP_EQUAL(0x87)
+        else if (!isPubkeyHash && script.size() == 23) {
+            if (script[0] == 0xa9 &&    // OP_HASH160
+                script[1] == 20 &&      // Push 20 bytes
+                script[22] == 0x87) {   // OP_EQUAL
+                // Extract the 20-byte hash from script[2..21]
+                uint160 scriptHash;
+                std::memcpy(scriptHash.begin(), &script[2], 20);
+                if (scriptHash == addrHash) {
+                    // SECURITY: Check for balance overflow before adding
+                    if (!MoneyRange(balance) || !MoneyRange(coin.out.nValue) ||
+                        balance > MAX_MONEY - coin.out.nValue) {
+                        overflowDetected = true;
+                        return false;  // Stop iteration on overflow
+                    }
+                    balance += coin.out.nValue;
+                    utxoCount++;
+                }
+            }
+        }
+
+        return true;  // Continue iteration
+    });
+
+    // SECURITY: Handle overflow case
+    if (overflowDetected) {
+        return R"({"error": "Balance overflow detected", "code": 500})";
+    }
+
     std::ostringstream json;
-    json << R"({"address": ")" << address << R"(", "status": "lookup_pending"})";
+    json << "{";
+    json << R"("address": ")" << address << R"(",)";
+    json << R"("balance": )" << balance << ",";
+    json << R"("utxo_count": )" << utxoCount << ",";
+    // Convert to display format (4 decimal places, COIN = 10000)
+    json << R"("balance_display": ")" << std::fixed << std::setprecision(4)
+         << (static_cast<double>(balance) / 10000.0) << " INT\"";
+    if (limitReached) {
+        json << R"(,"truncated": true)";
+        json << R"(,"max_utxos": )" << MAX_UTXOS_PER_REQUEST;
+    }
+    json << "}";
     return json.str();
 }
 

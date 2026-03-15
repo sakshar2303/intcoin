@@ -124,6 +124,27 @@ bool ForkProtection::CheckAgainstCheckpoints(const uint256& hash, int32_t height
 ForkResult ForkProtection::ValidateReorg(const uint256& current_tip, int32_t current_height,
                                           const uint256& new_tip, int32_t new_height,
                                           int32_t fork_height) {
+    // HIGH PRIORITY: Validate fork_height bounds before any arithmetic
+    // fork_height should be <= current_height (can't fork from the future)
+    // fork_height should be >= 0 (negative heights are invalid)
+    if (fork_height < 0) {
+        LogForkError("ForkProtection: Invalid fork_height %d (negative)\n", fork_height);
+        return ForkResult::INVALID_CHAIN;
+    }
+    if (fork_height > current_height) {
+        LogForkError("ForkProtection: Invalid fork_height %d > current_height %d\n",
+                    fork_height, current_height);
+        return ForkResult::INVALID_CHAIN;
+    }
+    if (current_height < 0) {
+        LogForkError("ForkProtection: Invalid current_height %d (negative)\n", current_height);
+        return ForkResult::INVALID_CHAIN;
+    }
+    if (new_height < 0) {
+        LogForkError("ForkProtection: Invalid new_height %d (negative)\n", new_height);
+        return ForkResult::INVALID_CHAIN;
+    }
+
     // Chain is locked - reject all reorgs
     if (m_chain_locked.load()) {
         LogForkInfo("ForkProtection: Chain is locked, rejecting reorg to %s\n",
@@ -131,6 +152,7 @@ ForkResult ForkProtection::ValidateReorg(const uint256& current_tip, int32_t cur
         return ForkResult::DEEP_REORG_REJECTED;
     }
 
+    // HIGH PRIORITY: Safe subtraction - we've validated fork_height <= current_height above
     int32_t reorg_depth = current_height - fork_height;
 
     // Check checkpoints

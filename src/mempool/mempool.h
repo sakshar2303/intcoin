@@ -12,6 +12,7 @@
 #include <array>
 #include <chrono>
 #include <deque>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -19,6 +20,7 @@
 #include <optional>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace mempool {
@@ -43,13 +45,13 @@ public:
     // Transaction
     const CTransactionRef& GetTx() const { return m_tx; }
     const uint256& GetTxId() const { return m_tx->GetHash(); }
-    size_t GetTxSize() const;
-    size_t GetTxWeight() const;
+    size_t GetTxSize() const { return m_txSize; }  // Cached for performance
+    size_t GetTxWeight() const { return m_txSize * 4; }  // No witness discount in post-quantum
 
     // Fee information
     CAmount GetFee() const { return m_fee; }
     CAmount GetModifiedFee() const { return m_modified_fee; }
-    double GetFeeRate() const;  // Fee per byte
+    double GetFeeRate() const { return m_feeRate; }  // Cached for performance
 
     // For fee bumping (RBF)
     void UpdateFee(CAmount delta);
@@ -86,6 +88,10 @@ private:
     CAmount m_modified_fee;  // For fee bumping
     int64_t m_time;          // Entry time (seconds since epoch)
     uint32_t m_height;       // Height when added
+
+    // Cached values for performance (computed once at construction)
+    size_t m_txSize{0};      // Serialized transaction size
+    double m_feeRate{0};     // Fee per byte (updated when fee changes)
 
     // Ancestor/descendant links
     std::set<const MempoolEntry*> m_parents;
@@ -380,6 +386,41 @@ public:
      * Get estimated fee rate for immediate inclusion in next block.
      */
     double GetEstimatedNextBlockFeeRate() const;
+
+    // =========================================================================
+    // Persistence
+    // =========================================================================
+
+    /**
+     * Save mempool contents to disk.
+     *
+     * Saves all transactions with their fees, entry times, and heights.
+     * Used for graceful shutdown to preserve mempool across restarts.
+     *
+     * @param path File path to save to
+     * @return true on success, false on error
+     */
+    bool SaveToDisk(const std::filesystem::path& path) const;
+
+    /**
+     * Load mempool contents from disk.
+     *
+     * Loads previously saved transactions. Transactions that are now
+     * invalid (e.g., already confirmed, double-spend) are skipped.
+     *
+     * @param path File path to load from
+     * @param current_height Current chain height for validation
+     * @return Number of transactions successfully loaded
+     */
+    size_t LoadFromDisk(const std::filesystem::path& path, uint32_t current_height);
+
+    /**
+     * Get the recommended persistence file path.
+     *
+     * @param datadir Data directory path
+     * @return Path to mempool.dat file
+     */
+    static std::filesystem::path GetDefaultPath(const std::filesystem::path& datadir);
 
 private:
     // Add entry to tracking structures

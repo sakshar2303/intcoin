@@ -1311,4 +1311,74 @@ BOOST_AUTO_TEST_CASE(global_cache_initialization) {
     script::ShutdownSignatureCache();
 }
 
+// ============================================================================
+// P2SH Signing Tests (v1.6.0)
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(p2sh_redeem_script_storage) {
+    // Test that BasicSigningProvider can store and retrieve redeem scripts
+    BasicSigningProvider provider;
+
+    // Create a simple redeem script (P2PK inside P2SH)
+    std::vector<uint8_t> dummyPubkey(2592, 0x42);  // Dummy ML-DSA-87 pubkey
+    CScript redeemScript;
+    redeemScript << dummyPubkey << OP_CHECKSIG;
+
+    // Add the redeem script
+    provider.AddRedeemScript(redeemScript);
+
+    // Compute the expected script hash
+    auto hash = crypto::Hash160(crypto::ByteSpan{redeemScript.data(), redeemScript.size()});
+    std::vector<uint8_t> hashVec(hash.begin(), hash.end());
+
+    // Retrieve and verify
+    CScript retrieved;
+    BOOST_CHECK(provider.GetRedeemScript(hashVec, retrieved));
+    BOOST_CHECK(retrieved == redeemScript);
+}
+
+BOOST_AUTO_TEST_CASE(p2sh_redeem_script_not_found) {
+    BasicSigningProvider provider;
+
+    // Try to get non-existent redeem script
+    std::vector<uint8_t> randomHash(20, 0xDE);
+    CScript notFound;
+    BOOST_CHECK(!provider.GetRedeemScript(randomHash, notFound));
+}
+
+BOOST_AUTO_TEST_CASE(p2sh_multiple_redeem_scripts) {
+    BasicSigningProvider provider;
+
+    // Add multiple redeem scripts
+    CScript script1;
+    script1 << OP_DUP << OP_HASH160;
+    script1.push_back(20);  // Push 20 bytes
+    for (int i = 0; i < 20; i++) script1.push_back(static_cast<uint8_t>(i));
+    script1 << OP_EQUALVERIFY << OP_CHECKSIG;
+
+    CScript script2;
+    script2 << OP_RETURN;
+    script2.push_back(4);
+    script2.push_back(0xDE);
+    script2.push_back(0xAD);
+    script2.push_back(0xBE);
+    script2.push_back(0xEF);
+
+    provider.AddRedeemScript(script1);
+    provider.AddRedeemScript(script2);
+
+    // Both should be retrievable
+    auto hash1 = crypto::Hash160(crypto::ByteSpan{script1.data(), script1.size()});
+    auto hash2 = crypto::Hash160(crypto::ByteSpan{script2.data(), script2.size()});
+
+    CScript retrieved1, retrieved2;
+    BOOST_CHECK(provider.GetRedeemScript(
+        std::vector<uint8_t>(hash1.begin(), hash1.end()), retrieved1));
+    BOOST_CHECK(provider.GetRedeemScript(
+        std::vector<uint8_t>(hash2.begin(), hash2.end()), retrieved2));
+
+    BOOST_CHECK(retrieved1 == script1);
+    BOOST_CHECK(retrieved2 == script2);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

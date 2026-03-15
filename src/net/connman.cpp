@@ -3,9 +3,12 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <net/connman.h>
+#include <net/dnsseeds.h>
 
 #include <algorithm>
 #include <chrono>
+#include <fstream>
+#include <set>
 
 namespace net {
 
@@ -143,6 +146,11 @@ PeerId ConnectionManager::Connect(const CService& addr)
         return -1;
     }
 
+    // Check NETGROUP limits (eclipse attack prevention)
+    if (!m_netGroupManager.AllowConnection(addr, false /* outbound */)) {
+        return -1;
+    }
+
     // Create socket
     auto socket = std::make_unique<Socket>();
     SocketOptions opts;
@@ -185,6 +193,9 @@ PeerId ConnectionManager::Connect(const CService& addr)
         return -1;
     }
 
+    // Record outbound connection in netgroup manager
+    m_netGroupManager.RecordConnection(addr, false /* outbound */);
+
     // If connection completed immediately (local connections)
     if (err == SocketError::SUCCESS) {
         std::lock_guard<std::mutex> lock(m_socketMutex);
@@ -192,9 +203,10 @@ PeerId ConnectionManager::Connect(const CService& addr)
             // Switch to read events
             m_eventLoop.Modify(sock->GetHandle(), SocketEvent::READABLE | SocketEvent::ERR);
         }
-        auto* peer = m_peerManager.GetPeer(id);
-        if (peer) {
-            peer->SetState(PeerState::CONNECTED);
+        auto* peerPtr = m_peerManager.GetPeer(id);
+        if (peerPtr) {
+            peerPtr->SetState(PeerState::CONNECTED);
+            peerPtr->StartHandshake();  // Start handshake timer
         }
         OnPeerConnected(id);
     }
@@ -206,6 +218,9 @@ void ConnectionManager::Disconnect(PeerId id, DisconnectReason reason)
 {
     auto peer = m_peerManager.GetPeer(id);
     if (peer) {
+        // Remove from netgroup tracking
+        m_netGroupManager.RemoveConnection(peer->GetAddress(), peer->IsInbound());
+
         peer->RequestDisconnect(reason);
 
         // Close socket
@@ -339,13 +354,11 @@ size_t ConnectionManager::ProcessPeerMessages(PeerId id)
 
     // Process handshake if not ready
     if (!transport.IsReady()) {
-        auto& recvBuffer = peer->GetRecvBuffer();
-
         size_t bytesConsumed;
         std::vector<uint8_t> response;
 
         auto result = transport.ProcessHandshake(
-            crypto::ByteSpan{recvBuffer.data(), recvBuffer.size()},
+            crypto::ByteSpan{peer->GetRecvData(), peer->GetRecvBufferSize()},
             bytesConsumed,
             response);
 
@@ -368,14 +381,12 @@ size_t ConnectionManager::ProcessPeerMessages(PeerId id)
     }
 
     // Process received messages
-    auto& recvBuffer = peer->GetRecvBuffer();
-
-    while (!recvBuffer.empty()) {
+    while (peer->GetRecvBufferSize() > 0) {
         CNetMessage msg;
         size_t bytesConsumed;
 
         auto result = transport.DecryptMessage(
-            crypto::ByteSpan{recvBuffer.data(), recvBuffer.size()},
+            crypto::ByteSpan{peer->GetRecvData(), peer->GetRecvBufferSize()},
             bytesConsumed,
             msg);
 
@@ -399,8 +410,9 @@ size_t ConnectionManager::ProcessPeerMessages(PeerId id)
         ++messagesProcessed;
     }
 
-    // Process send queue
-    while (peer->HasMessagesToSend()) {
+    // Process send queue (with per-iteration message limit to prevent monopolization)
+    size_t messageCount = 0;
+    while (peer->HasMessagesToSend() && messageCount < MAX_MESSAGES_PER_SOCKET_WRITE) {
         auto msgOpt = peer->GetNextMessage();
         if (!msgOpt) break;
 
@@ -418,6 +430,7 @@ size_t ConnectionManager::ProcessPeerMessages(PeerId id)
         peer->UpdateLastSend();
 
         m_totalBytesSent.fetch_add(data.size());
+        ++messageCount;
     }
 
     return messagesProcessed;
@@ -592,6 +605,8 @@ void ConnectionManager::CleanupDisconnectedPeers()
 
 void ConnectionManager::IOThreadFunc()
 {
+    int64_t lastHandshakeCheck = 0;
+
     while (m_ioThreadRunning.load()) {
         // Poll for events
         int result = m_eventLoop.Poll(IO_POLL_INTERVAL_MS);
@@ -603,6 +618,13 @@ void ConnectionManager::IOThreadFunc()
 
         // Process pending messages for all peers
         ProcessIO();
+
+        // Periodically check for handshake timeouts (every ~1 second)
+        int64_t now = GetTime();
+        if (now > lastHandshakeCheck) {
+            lastHandshakeCheck = now;
+            CheckHandshakeTimeouts();
+        }
     }
 }
 
@@ -656,6 +678,11 @@ void ConnectionManager::HandleListenEvent()
 
     // Accept new connections
     while (true) {
+        // Rate limit: max MAX_ACCEPT_CONNECTIONS_PER_SECOND per second
+        if (!CheckAcceptRateLimit()) {
+            break;  // Rate limit exceeded, stop accepting for now
+        }
+
         CService clientAddr;
         auto clientSocket = m_listenSocket->Accept(clientAddr);
         if (!clientSocket) break;  // No more pending connections
@@ -666,10 +693,20 @@ void ConnectionManager::HandleListenEvent()
             continue;
         }
 
-        // Check connection limits
-        if (m_peerManager.GetInboundCount() >= static_cast<size_t>(m_options.nMaxInbound)) {
+        // Check NETGROUP limits before accepting (eclipse attack prevention)
+        if (!m_netGroupManager.AllowConnection(clientAddr, true /* inbound */)) {
             clientSocket->Close();
             continue;
+        }
+
+        // Atomic check-and-increment for inbound limit (prevent race condition)
+        // Get lock to atomically check limit and add peer
+        {
+            // First check outside lock for early exit
+            if (m_peerManager.GetInboundCount() >= static_cast<size_t>(m_options.nMaxInbound)) {
+                clientSocket->Close();
+                continue;
+            }
         }
 
         // Create peer
@@ -679,11 +716,19 @@ void ConnectionManager::HandleListenEvent()
         auto transport = CreateTransport(false /* responder */);
         auto peer = std::make_unique<Peer>(id, caddr, ConnectionDirection::INBOUND, std::move(transport));
         peer->SetState(PeerState::CONNECTED);
+        peer->StartHandshake();  // Start handshake timer for timeout enforcement
 
         // Store socket and register with event loop
         SocketHandle handle = clientSocket->GetHandle();
         {
             std::lock_guard<std::mutex> lock(m_socketMutex);
+
+            // Double-check inbound limit under lock to prevent race
+            if (m_peerManager.GetInboundCount() >= static_cast<size_t>(m_options.nMaxInbound)) {
+                clientSocket->Close();
+                continue;
+            }
+
             m_sockets[id] = std::move(clientSocket);
         }
 
@@ -701,6 +746,9 @@ void ConnectionManager::HandleListenEvent()
             continue;
         }
 
+        // Record connection in netgroup manager
+        m_netGroupManager.RecordConnection(clientAddr, true /* inbound */);
+
         OnPeerConnected(id);
     }
 }
@@ -717,12 +765,13 @@ void ConnectionManager::ProcessSocketRead(PeerId id)
     }
     if (!sock) return;
 
-    // Read data into peer's receive buffer
-    uint8_t buffer[65536];
+    // SECURITY: Use thread-local buffer instead of stack allocation
+    // 65KB on stack can cause overflow on systems with limited stack size
+    static thread_local std::vector<uint8_t> buffer(65536);
     size_t bytesReceived;
 
     while (true) {
-        SocketError err = sock->Receive(buffer, sizeof(buffer), bytesReceived);
+        SocketError err = sock->Receive(buffer.data(), buffer.size(), bytesReceived);
 
         if (err == SocketError::WOULD_BLOCK) {
             break;  // No more data available
@@ -742,11 +791,15 @@ void ConnectionManager::ProcessSocketRead(PeerId id)
             break;
         }
 
-        // Add to peer's receive buffer
-        peer->AppendRecvData(buffer, bytesReceived);
+        // Add to peer's receive buffer (returns false if buffer limit exceeded)
+        if (!peer->AppendRecvData(buffer.data(), bytesReceived)) {
+            // Receive buffer overflow - disconnect peer
+            peer->RequestDisconnect(DisconnectReason::MISBEHAVING);
+            break;
+        }
         m_totalBytesRecv.fetch_add(bytesReceived);
 
-        if (bytesReceived < sizeof(buffer)) {
+        if (bytesReceived < buffer.size()) {
             break;  // Got less than requested, no more data
         }
     }
@@ -764,8 +817,9 @@ void ConnectionManager::ProcessSocketWrite(PeerId id)
     }
     if (!sock) return;
 
-    // Send queued messages
-    while (peer->HasMessagesToSend()) {
+    // Send queued messages (with per-iteration limit to prevent monopolization)
+    size_t messageCount = 0;
+    while (peer->HasMessagesToSend() && messageCount < MAX_MESSAGES_PER_SOCKET_WRITE) {
         auto msgOpt = peer->GetNextMessage();
         if (!msgOpt) break;
 
@@ -802,6 +856,7 @@ void ConnectionManager::ProcessSocketWrite(PeerId id)
         }
 
         peer->UpdateLastSend();
+        ++messageCount;
     }
 
     // If no more messages to send, stop watching for writability
@@ -814,6 +869,296 @@ Socket* ConnectionManager::GetSocket(PeerId id)
 {
     auto it = m_sockets.find(id);
     return it != m_sockets.end() ? it->second.get() : nullptr;
+}
+
+// =============================================================================
+// Added Node Management
+// =============================================================================
+
+bool ConnectionManager::AddNode(const std::string& addr)
+{
+    std::lock_guard lock(m_addedNodesMutex);
+
+    // Check if already added
+    if (m_addedNodes.count(addr) > 0) {
+        return false;
+    }
+
+    m_addedNodes.insert(addr);
+
+    // Try to connect immediately (non-blocking)
+    CService service(addr, m_listenPort);
+    if (service.IsValid()) {
+        Connect(service);
+    }
+
+    return true;
+}
+
+bool ConnectionManager::RemoveNode(const std::string& addr)
+{
+    std::lock_guard lock(m_addedNodesMutex);
+
+    auto it = m_addedNodes.find(addr);
+    if (it == m_addedNodes.end()) {
+        return false;
+    }
+
+    m_addedNodes.erase(it);
+
+    // Also disconnect if currently connected
+    CService service(addr, m_listenPort);
+    if (service.IsValid()) {
+        auto peerIds = GetPeerIds();
+        for (PeerId id : peerIds) {
+            auto* peer = GetPeer(id);
+            if (peer && peer->GetAddress().ToString() == addr) {
+                Disconnect(id, DisconnectReason::REQUESTED);
+                break;
+            }
+        }
+    }
+
+    return true;
+}
+
+std::vector<std::string> ConnectionManager::GetAddedNodes() const
+{
+    std::lock_guard lock(m_addedNodesMutex);
+    return std::vector<std::string>(m_addedNodes.begin(), m_addedNodes.end());
+}
+
+bool ConnectionManager::SaveAddedNodes(const std::filesystem::path& path) const
+{
+    std::lock_guard lock(m_addedNodesMutex);
+
+    std::ofstream file(path);
+    if (!file) {
+        return false;
+    }
+
+    // Simple format: one address per line
+    for (const auto& addr : m_addedNodes) {
+        file << addr << '\n';
+    }
+
+    return file.good();
+}
+
+size_t ConnectionManager::LoadAddedNodes(const std::filesystem::path& path)
+{
+    std::ifstream file(path);
+    if (!file) {
+        return 0;
+    }
+
+    std::lock_guard lock(m_addedNodesMutex);
+
+    size_t count = 0;
+    std::string line;
+    while (std::getline(file, line)) {
+        // Trim whitespace
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n' || line.back() == ' ')) {
+            line.pop_back();
+        }
+        while (!line.empty() && (line.front() == ' ')) {
+            line.erase(0, 1);
+        }
+
+        // Skip empty lines and comments
+        if (line.empty() || line[0] == '#') {
+            continue;
+        }
+
+        // Validate and add
+        CService service(line, m_listenPort);
+        if (service.IsValid()) {
+            m_addedNodes.insert(line);
+            ++count;
+        }
+    }
+
+    return count;
+}
+
+// ============================================================================
+// Mesh Network Maintenance
+// ============================================================================
+
+size_t ConnectionManager::GetOutboundCount() const
+{
+    return m_peerManager.GetOutboundCount();
+}
+
+bool ConnectionManager::NeedsMoreOutbound() const
+{
+    return GetOutboundCount() < static_cast<size_t>(m_options.nMaxOutbound);
+}
+
+CAddress ConnectionManager::SelectAddressToTry()
+{
+    std::lock_guard<std::mutex> lock(m_addrMutex);
+
+    if (m_addressBook.empty()) {
+        return CAddress();
+    }
+
+    // Get list of currently connected addresses to avoid duplicates
+    std::set<std::string> connectedAddrs;
+    auto peerIds = m_peerManager.GetPeerIds();
+    for (PeerId id : peerIds) {
+        auto* peer = m_peerManager.GetPeer(id);
+        if (peer && peer->IsConnected()) {
+            connectedAddrs.insert(peer->GetAddress().ToString());
+        }
+    }
+
+    // Shuffle address book for random selection
+    std::vector<size_t> indices(m_addressBook.size());
+    for (size_t i = 0; i < indices.size(); ++i) {
+        indices[i] = i;
+    }
+    for (size_t i = indices.size() - 1; i > 0; --i) {
+        size_t j = static_cast<size_t>(GetRandNonce() % (i + 1));
+        std::swap(indices[i], indices[j]);
+    }
+
+    // Find an address we're not already connected to
+    for (size_t idx : indices) {
+        const CAddress& addr = m_addressBook[idx];
+
+        // Skip if already connected
+        if (connectedAddrs.count(addr.ToString())) {
+            continue;
+        }
+
+        // Skip local addresses
+        if (addr.IsLocal() || !addr.IsRoutable()) {
+            continue;
+        }
+
+        // Check if banned
+        if (m_banman && m_banman->IsBanned(addr)) {
+            continue;
+        }
+
+        return addr;
+    }
+
+    return CAddress();
+}
+
+void ConnectionManager::SeedFromDNS()
+{
+    // Only seed if we have few addresses
+    {
+        std::lock_guard<std::mutex> lock(m_addrMutex);
+        if (m_addressBook.size() >= 100) {
+            return;  // Already have enough addresses
+        }
+    }
+
+    // Create DNS seeder and look up seeds
+    net::DNSSeeder seeder;
+    seeder.Initialize(m_options.chainType);
+
+    auto addrs = seeder.LookupSeeds();
+
+    int64_t now = GetTime();
+    for (const auto& service : addrs) {
+        CAddress addr(service, NODE_NETWORK, now);
+        AddAddressToTry(addr);
+    }
+}
+
+size_t ConnectionManager::MaintainOutboundConnections()
+{
+    if (!m_running.load()) {
+        return 0;
+    }
+
+    size_t connectionsMade = 0;
+    size_t outbound = GetOutboundCount();
+    size_t target = static_cast<size_t>(m_options.nMaxOutbound);
+
+    // If we're below target, try to make more connections
+    while (outbound < target) {
+        // First, try to select from address book
+        CAddress addr = SelectAddressToTry();
+
+        if (!addr.IsValid()) {
+            // No addresses available, try DNS seeds
+            SeedFromDNS();
+            addr = SelectAddressToTry();
+        }
+
+        if (!addr.IsValid()) {
+            // Still no addresses, use hardcoded fixed seeds
+            const auto& seeds = m_chainParams.vFixedSeeds;
+            if (!seeds.empty()) {
+                size_t idx = static_cast<size_t>(GetRandNonce() % seeds.size());
+                int64_t now = GetTime();
+                addr = CAddress(seeds[idx], NODE_NETWORK, now);
+            }
+        }
+
+        if (!addr.IsValid()) {
+            break;  // No addresses to try
+        }
+
+        // Try to connect
+        PeerId id = Connect(addr);
+        if (id != static_cast<PeerId>(-1)) {
+            ++connectionsMade;
+            ++outbound;
+        }
+
+        // Don't try too many at once
+        if (connectionsMade >= 3) {
+            break;
+        }
+    }
+
+    return connectionsMade;
+}
+
+// ============================================================================
+// Security Methods
+// ============================================================================
+
+void ConnectionManager::CheckHandshakeTimeouts()
+{
+    auto peerIds = m_peerManager.GetPeerIds();
+
+    for (PeerId id : peerIds) {
+        auto* peer = m_peerManager.GetPeer(id);
+        if (!peer) continue;
+
+        // Only check peers that are handshaking (not yet READY)
+        auto state = peer->GetState();
+        if (state == PeerState::HANDSHAKING || state == PeerState::CONNECTED) {
+            if (peer->IsHandshakeTimedOut(HANDSHAKE_TIMEOUT_SECONDS)) {
+                peer->RequestDisconnect(DisconnectReason::TIMEOUT);
+            }
+        }
+    }
+}
+
+bool ConnectionManager::CheckAcceptRateLimit()
+{
+    int64_t now = GetTime();
+    int64_t lastTime = m_lastAcceptTime.load();
+
+    // Reset counter if a second has passed
+    if (now > lastTime) {
+        m_lastAcceptTime.store(now);
+        m_acceptCount.store(1);
+        return true;
+    }
+
+    // Check if we've exceeded the rate limit
+    int count = m_acceptCount.fetch_add(1) + 1;
+    return count <= MAX_ACCEPT_CONNECTIONS_PER_SECOND;
 }
 
 } // namespace net

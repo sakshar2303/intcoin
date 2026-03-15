@@ -26,6 +26,10 @@ static constexpr int64_t ADDRMAN_RETRIES = 3;                                   
 static constexpr int64_t ADDRMAN_MAX_FAILURES = 10;                                 // Max failures before removal
 static constexpr int64_t ADDRMAN_MIN_FAIL_SECONDS = 600;                            // Min time between fail attempts
 
+// Timestamp validation constants (for address relay security)
+static constexpr int64_t ADDRMAN_MAX_FUTURE_TIMESTAMP = 2 * 60 * 60;               // 2 hours in future max
+static constexpr int64_t ADDRMAN_MAX_PAST_TIMESTAMP = 30 * 24 * 60 * 60;           // 30 days in past max
+
 std::string AddrSourceToString(AddrSource source)
 {
     switch (source) {
@@ -260,6 +264,20 @@ bool AddrMan::AddAddress(const CAddress& addr, const CNetAddr& source, AddrSourc
 {
     // Validate address
     if (!addr.IsValid() || !addr.IsRoutable()) {
+        return false;
+    }
+
+    // Validate timestamp to prevent timestamp manipulation attacks
+    int64_t now = GetTime();
+    int64_t addrTime = addr.nTime - nTimePenalty;
+
+    // Reject timestamps more than 2 hours in the future
+    if (addrTime > now + ADDRMAN_MAX_FUTURE_TIMESTAMP) {
+        return false;
+    }
+
+    // Reject timestamps more than 30 days in the past
+    if (addrTime < now - ADDRMAN_MAX_PAST_TIMESTAMP) {
         return false;
     }
 
@@ -803,11 +821,11 @@ bool AddrMan::Contains(const CService& addr) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
 
-    // Need key to check, but GetAddrKey requires m_key
-    // Use const_cast for the check (key must be initialized)
+    // Check if key is initialized
     if (!m_keySet) return false;
 
-    uint64_t addrKey = const_cast<AddrMan*>(this)->GetAddrKey(addr);
+    // SECURITY: GetAddrKey is const-safe, no const_cast needed
+    uint64_t addrKey = GetAddrKey(addr);
     return m_mapAddr.find(addrKey) != m_mapAddr.end();
 }
 
@@ -817,7 +835,8 @@ std::optional<AddrInfo> AddrMan::GetInfo(const CService& addr) const
 
     if (!m_keySet) return std::nullopt;
 
-    uint64_t addrKey = const_cast<AddrMan*>(this)->GetAddrKey(addr);
+    // SECURITY: GetAddrKey is const-safe, no const_cast needed
+    uint64_t addrKey = GetAddrKey(addr);
     auto it = m_mapAddr.find(addrKey);
     if (it == m_mapAddr.end()) {
         return std::nullopt;

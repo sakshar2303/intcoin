@@ -45,40 +45,58 @@ public:
 
     void Put(std::span<const uint8_t> key, std::span<const uint8_t> value) override
     {
+        // SECURITY: Check batch size limit before adding
+        size_t opSize = key.size() + value.size() + sizeof(Operation::Type);
+        if (m_totalSize + opSize > MAX_BATCH_SIZE) {
+            // Silently reject to match LevelDB behavior (no exception)
+            // Caller should check ApproximateSize() if needed
+            return;
+        }
+
         m_ops.push_back({
             Operation::Type::PUT,
             std::vector<uint8_t>(key.begin(), key.end()),
             std::vector<uint8_t>(value.begin(), value.end())
         });
+        m_totalSize += opSize;
     }
 
     void Delete(std::span<const uint8_t> key) override
     {
+        size_t opSize = key.size() + sizeof(Operation::Type);
+        if (m_totalSize + opSize > MAX_BATCH_SIZE) {
+            return;
+        }
+
         m_ops.push_back({
             Operation::Type::DELETE,
             std::vector<uint8_t>(key.begin(), key.end()),
             {}
         });
+        m_totalSize += opSize;
     }
 
     void Clear() override
     {
         m_ops.clear();
+        m_totalSize = 0;
     }
 
     size_t ApproximateSize() const override
     {
-        size_t size = 0;
-        for (const auto& op : m_ops) {
-            size += op.key.size() + op.value.size() + sizeof(Operation::Type);
-        }
-        return size;
+        return m_totalSize;
     }
 
     const std::vector<Operation>& GetOperations() const { return m_ops; }
 
+    /**
+     * Check if batch has reached size limit.
+     */
+    bool IsFull() const { return m_totalSize >= MAX_BATCH_SIZE; }
+
 private:
     std::vector<Operation> m_ops;
+    size_t m_totalSize{0};
 };
 
 // ============================================================================
@@ -192,6 +210,8 @@ void MemoryDatabase::Close()
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_open = false;
+    m_data.clear();
+    m_totalSize = 0;
 }
 
 DBError MemoryDatabase::Get(std::span<const uint8_t> key, std::vector<uint8_t>& value) const
@@ -221,9 +241,28 @@ DBError MemoryDatabase::Put(std::span<const uint8_t> key, std::span<const uint8_
         return DBError::NOT_OPEN;
     }
 
+    // SECURITY: Check entry count limit
+    if (m_data.size() >= MAX_MEMORY_DB_ENTRIES) {
+        return DBError::IO_ERROR;  // Use IO_ERROR to indicate resource limit
+    }
+
+    // SECURITY: Check total size limit
+    size_t newEntrySize = key.size() + value.size();
+    if (m_totalSize + newEntrySize > MAX_MEMORY_DB_SIZE) {
+        return DBError::IO_ERROR;
+    }
+
     std::vector<uint8_t> keyVec(key.begin(), key.end());
     std::vector<uint8_t> valueVec(value.begin(), value.end());
+
+    // Adjust size tracking for overwrites
+    auto it = m_data.find(keyVec);
+    if (it != m_data.end()) {
+        m_totalSize -= it->first.size() + it->second.size();
+    }
+
     m_data[keyVec] = valueVec;
+    m_totalSize += newEntrySize;
 
     return DBError::OK;
 }
@@ -237,7 +276,13 @@ DBError MemoryDatabase::Delete(std::span<const uint8_t> key, bool /*sync*/)
     }
 
     std::vector<uint8_t> keyVec(key.begin(), key.end());
-    m_data.erase(keyVec);
+
+    // SECURITY: Update size tracking on delete
+    auto it = m_data.find(keyVec);
+    if (it != m_data.end()) {
+        m_totalSize -= it->first.size() + it->second.size();
+        m_data.erase(it);
+    }
 
     return DBError::OK;
 }
@@ -267,11 +312,47 @@ DBError MemoryDatabase::Write(const DBBatch& batch, bool /*sync*/)
         return DBError::INVALID_ARGUMENT;
     }
 
+    // SECURITY: Pre-calculate size change to check limits
+    size_t sizeIncrease = 0;
+    size_t newEntries = 0;
     for (const auto& op : memBatch->GetOperations()) {
         if (op.type == MemoryBatch::Operation::Type::PUT) {
+            auto it = m_data.find(op.key);
+            if (it == m_data.end()) {
+                sizeIncrease += op.key.size() + op.value.size();
+                newEntries++;
+            } else {
+                // Overwrite - account for value size change
+                if (op.value.size() > it->second.size()) {
+                    sizeIncrease += op.value.size() - it->second.size();
+                }
+            }
+        }
+    }
+
+    // Check limits
+    if (m_data.size() + newEntries > MAX_MEMORY_DB_ENTRIES) {
+        return DBError::IO_ERROR;
+    }
+    if (m_totalSize + sizeIncrease > MAX_MEMORY_DB_SIZE) {
+        return DBError::IO_ERROR;
+    }
+
+    // Apply operations
+    for (const auto& op : memBatch->GetOperations()) {
+        if (op.type == MemoryBatch::Operation::Type::PUT) {
+            auto it = m_data.find(op.key);
+            if (it != m_data.end()) {
+                m_totalSize -= it->first.size() + it->second.size();
+            }
             m_data[op.key] = op.value;
+            m_totalSize += op.key.size() + op.value.size();
         } else {
-            m_data.erase(op.key);
+            auto it = m_data.find(op.key);
+            if (it != m_data.end()) {
+                m_totalSize -= it->first.size() + it->second.size();
+                m_data.erase(it);
+            }
         }
     }
 

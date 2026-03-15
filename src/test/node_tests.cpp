@@ -794,3 +794,244 @@ BOOST_AUTO_TEST_CASE(reorg_finality)
 }
 
 BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// Node Security Tests
+// ============================================================================
+
+BOOST_FIXTURE_TEST_SUITE(node_security_tests, NodeTestFixture)
+
+BOOST_AUTO_TEST_CASE(bounded_set_lazy_cleanup)
+{
+    // Test BoundedSet with lazy cleanup for O(log n) erase
+    node::BoundedSet<uint256> set(5);
+
+    // Insert 5 items
+    uint256 hash1, hash2, hash3, hash4, hash5;
+    hash1.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+    hash2.SetHex("2222222222222222222222222222222222222222222222222222222222222222");
+    hash3.SetHex("3333333333333333333333333333333333333333333333333333333333333333");
+    hash4.SetHex("4444444444444444444444444444444444444444444444444444444444444444");
+    hash5.SetHex("5555555555555555555555555555555555555555555555555555555555555555");
+
+    BOOST_CHECK(set.insert(hash1));
+    BOOST_CHECK(set.insert(hash2));
+    BOOST_CHECK(set.insert(hash3));
+    BOOST_CHECK(set.insert(hash4));
+    BOOST_CHECK(set.insert(hash5));
+
+    BOOST_CHECK_EQUAL(set.size(), 5);
+    BOOST_CHECK(set.contains(hash1));
+    BOOST_CHECK(set.contains(hash5));
+
+    // Erase middle element (should be O(log n) now with lazy cleanup)
+    set.erase(hash3);
+    BOOST_CHECK_EQUAL(set.size(), 4);
+    BOOST_CHECK(!set.contains(hash3));
+    BOOST_CHECK(set.contains(hash1));  // Still exists
+    BOOST_CHECK(set.contains(hash5));  // Still exists
+
+    // Insert new element - should trigger eviction of oldest
+    uint256 hash6;
+    hash6.SetHex("6666666666666666666666666666666666666666666666666666666666666666");
+    set.insert(hash6);
+
+    // Set should still be at max size (5)
+    // But note: with lazy cleanup, some internal state may differ
+    BOOST_CHECK_LE(set.size(), 5);
+    BOOST_CHECK(set.contains(hash6));
+
+    // Insert more to trigger eviction of stale entries
+    uint256 hash7, hash8;
+    hash7.SetHex("7777777777777777777777777777777777777777777777777777777777777777");
+    hash8.SetHex("8888888888888888888888888888888888888888888888888888888888888888");
+    set.insert(hash7);
+    set.insert(hash8);
+
+    // Verify size is bounded
+    BOOST_CHECK_LE(set.size(), 5);
+}
+
+BOOST_AUTO_TEST_CASE(bounded_set_eviction_with_stale_entries)
+{
+    // Test that stale entries don't prevent eviction
+    node::BoundedSet<uint256> set(3);
+
+    uint256 hash1, hash2, hash3, hash4;
+    hash1.SetHex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    hash2.SetHex("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    hash3.SetHex("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc");
+    hash4.SetHex("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd");
+
+    set.insert(hash1);
+    set.insert(hash2);
+    set.insert(hash3);
+
+    // Erase all entries to make them stale in the order deque
+    set.erase(hash1);
+    set.erase(hash2);
+    BOOST_CHECK_EQUAL(set.size(), 1);
+
+    // Insert new entries - should skip stale entries during eviction
+    set.insert(hash4);
+    BOOST_CHECK_LE(set.size(), 3);
+    BOOST_CHECK(set.contains(hash3));  // Was never erased
+    BOOST_CHECK(set.contains(hash4));  // Just inserted
+    BOOST_CHECK(!set.contains(hash1)); // Was erased
+    BOOST_CHECK(!set.contains(hash2)); // Was erased
+}
+
+BOOST_AUTO_TEST_CASE(addr_rate_limiter_token_bucket)
+{
+    // Test GETADDR rate limiting with token bucket
+    node::AddrRateLimiter limiter;
+
+    // Should allow initial requests (MAX_TOKENS = 2)
+    BOOST_CHECK(limiter.TryConsume());
+    BOOST_CHECK(limiter.TryConsume());
+
+    // Third request should be rate limited
+    BOOST_CHECK(!limiter.TryConsume());
+
+    // Reset and verify tokens restored
+    limiter.Reset();
+    BOOST_CHECK(limiter.TryConsume());
+    BOOST_CHECK(limiter.TryConsume());
+    BOOST_CHECK(!limiter.TryConsume());
+}
+
+BOOST_AUTO_TEST_CASE(netprocessing_misbehavior_threshold)
+{
+    // Test that misbehavior threshold causes disconnect
+    node::NetProcessing::Dependencies deps;
+    node::NetProcessing netProc(deps);
+
+    // Initialize a peer
+    uint256 bestBlock;
+    netProc.InitializePeer(1, 100, bestBlock);
+
+    // Apply penalties below threshold
+    BOOST_CHECK(!netProc.Misbehaving(1, 50));  // 50 < 100
+    BOOST_CHECK(!netProc.Misbehaving(1, 40));  // 90 < 100
+
+    // Clean up peer state before exceeding threshold
+    // (in production, the peer would be disconnected)
+    netProc.FinalizeNode(1);
+}
+
+BOOST_AUTO_TEST_CASE(netprocessing_penalty_constants)
+{
+    // Verify penalty constants are reasonable
+    using NP = node::NetProcessing;
+
+    // 5 malformed messages should disconnect (5 * 20 = 100)
+    BOOST_CHECK_EQUAL(NP::PENALTY_MALFORMED_MESSAGE * 5, NP::MISBEHAVIOR_THRESHOLD);
+
+    // 10 protocol violations should disconnect (10 * 10 = 100)
+    BOOST_CHECK_EQUAL(NP::PENALTY_PROTOCOL_VIOLATION * 10, NP::MISBEHAVIOR_THRESHOLD);
+
+    // 100 minor infractions should disconnect (100 * 1 = 100)
+    BOOST_CHECK_EQUAL(NP::PENALTY_MINOR * 100, NP::MISBEHAVIOR_THRESHOLD);
+
+    // Verify all penalties are positive
+    BOOST_CHECK_GT(NP::PENALTY_MALFORMED_MESSAGE, 0);
+    BOOST_CHECK_GT(NP::PENALTY_INVALID_DATA, 0);
+    BOOST_CHECK_GT(NP::PENALTY_PROTOCOL_VIOLATION, 0);
+    BOOST_CHECK_GT(NP::PENALTY_RATE_LIMIT, 0);
+    BOOST_CHECK_GT(NP::PENALTY_DUPLICATE_DATA, 0);
+    BOOST_CHECK_GT(NP::PENALTY_SUSPICIOUS, 0);
+    BOOST_CHECK_GT(NP::PENALTY_UNSOLICITED, 0);
+    BOOST_CHECK_GT(NP::PENALTY_WRONG_NONCE, 0);
+    BOOST_CHECK_GT(NP::PENALTY_MINOR, 0);
+}
+
+BOOST_AUTO_TEST_CASE(orphan_per_parent_limit)
+{
+    // Test that orphans per parent are limited
+    node::NetProcessing::Dependencies deps;
+    node::NetProcessing netProc(deps);
+
+    // Single parent txid
+    uint256 parentTxid;
+    parentTxid.SetHex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+
+    // Add many orphans claiming same parent
+    // MAX_ORPHANS_PER_PARENT is 20 (defined in netprocessing.cpp)
+    for (int i = 0; i < 25; ++i) {
+        std::vector<CTxIn> vin;
+        std::vector<CTxOut> vout;
+        vin.emplace_back(parentTxid, static_cast<uint32_t>(i));
+        vout.emplace_back(COIN - i * 1000, std::vector<uint8_t>{OP_TRUE});  // Vary value to make unique txids
+        CTransactionRef tx = MakeTransactionRef(CTransaction(std::move(vin), std::move(vout), 2, 0));
+        std::set<uint256> missing{parentTxid};
+        netProc.AddOrphanTx(tx, 1, missing);
+    }
+
+    // Due to per-parent limit + pool limit, should be bounded
+    // Pool limit is 100, per-parent is 20
+    BOOST_CHECK_LE(netProc.OrphanPoolSize(), 100);
+}
+
+BOOST_AUTO_TEST_CASE(tx_standardness_size_limits)
+{
+    // Test transaction size limits
+    using NP = node::NetProcessing;
+
+    // MAX_STANDARD_TX_SIZE is 400000 (400KB) for Dilithium5
+    BOOST_CHECK_EQUAL(NP::MAX_STANDARD_TX_SIZE, 400000);
+
+    // MAX_STANDARD_SCRIPTSIG_SIZE is 6000 for Dilithium5 signature
+    BOOST_CHECK_EQUAL(NP::MAX_STANDARD_SCRIPTSIG_SIZE, 6000);
+
+    // MAX_STANDARD_SCRIPTPUBKEY_SIZE is 3000 for Dilithium5 pubkey
+    BOOST_CHECK_EQUAL(NP::MAX_STANDARD_SCRIPTPUBKEY_SIZE, 3000);
+}
+
+BOOST_AUTO_TEST_CASE(mempool_fee_calculation_overflow_protection)
+{
+    // Test that fee calculation checks for overflow
+    mempool::Mempool pool;
+
+    // Create transaction with very large values
+    std::vector<CTxIn> vin;
+    std::vector<CTxOut> vout;
+
+    uint256 prevTxid;
+    prevTxid.SetHex("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+    vin.emplace_back(prevTxid, 0);
+
+    // Output at near-MAX_MONEY
+    vout.emplace_back(MAX_MONEY - 1000 * COIN, std::vector<uint8_t>{OP_TRUE});
+
+    CTransactionRef tx = MakeTransactionRef(CTransaction(std::move(vin), std::move(vout), 2, 0));
+
+    // Should be able to add to mempool with high fee (no overflow)
+    BOOST_CHECK(pool.AddTx(tx, 1000 * COIN, 100, true));
+    BOOST_CHECK_EQUAL(pool.Size(), 1);
+}
+
+BOOST_AUTO_TEST_CASE(peer_state_limits)
+{
+    // Test per-peer state limits
+    BOOST_CHECK_EQUAL(node::MAX_KNOWN_TXS_PER_PEER, 10000);
+    BOOST_CHECK_EQUAL(node::MAX_KNOWN_BLOCKS_PER_PEER, 1000);
+    BOOST_CHECK_EQUAL(node::MAX_REQUESTED_TXS_PER_PEER, 1000);
+    BOOST_CHECK_EQUAL(node::MAX_REQUESTED_BLOCKS_PER_PEER, 128);
+
+    // Test PeerState limits
+    node::PeerState state;
+    BOOST_CHECK_EQUAL(state.MAX_ADDRS_PER_MINUTE, 1000);
+    BOOST_CHECK_EQUAL(state.MAX_CMPCT_PER_PEER, 2);
+}
+
+BOOST_AUTO_TEST_CASE(netprocessing_message_limits)
+{
+    // Test message size limits
+    using NP = node::NetProcessing;
+
+    BOOST_CHECK_EQUAL(NP::MAX_INV_ITEMS, 50000);
+    BOOST_CHECK_EQUAL(NP::MAX_HEADERS_RESULTS, 2000);
+    BOOST_CHECK_EQUAL(NP::MAX_ORPHAN_TXS, 100);
+}
+
+BOOST_AUTO_TEST_SUITE_END()

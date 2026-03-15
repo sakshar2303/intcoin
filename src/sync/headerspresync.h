@@ -17,10 +17,12 @@ namespace blocksync {
 /**
  * Maximum headers to store during presync phase.
  *
- * This limits memory usage when receiving headers from untrusted peers.
- * At ~80 bytes per PresyncHeader, 100,000 headers = ~8 MB.
+ * SECURITY: Limits memory usage when receiving headers from untrusted peers.
+ * At ~80 bytes per PresyncHeader, 10,000 headers = ~800 KB.
+ * Reduced from 100K to limit DoS potential - presync should reach work
+ * threshold before this limit on legitimate chains.
  */
-constexpr size_t MAX_PRESYNC_HEADERS = 100000;
+constexpr size_t MAX_PRESYNC_HEADERS = 10000;
 
 /**
  * Result of processing a header during presync.

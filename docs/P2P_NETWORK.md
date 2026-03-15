@@ -3798,6 +3798,7 @@ Two-transaction packages use the optimized legacy 1p1c path for efficiency.
 
 ## See Also
 
+- [P2P Security](P2P_SECURITY.md) - DoS protection, rate limiting, misbehavior scoring
 - [Architecture](ARCHITECTURE.md) - System architecture overview
 - [Privacy](PRIVACY.md) - Tor/I2P privacy features
 - [RPC](RPC.md) - Network RPC methods

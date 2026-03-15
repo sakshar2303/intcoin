@@ -123,18 +123,23 @@ uint256 CalculateDigishieldTargetV5(
     const Consensus::Params& params);
 
 /**
- * Compute weighted average timespan for V5.
+ * Compute weighted average timespan for V5 (fixed-point arithmetic).
+ *
+ * SECURITY: Uses fixed-point integer arithmetic to ensure deterministic
+ * results across all platforms. Floating-point operations can produce
+ * different results on different architectures, causing consensus splits.
  *
  * Uses exponential weighting where recent blocks have more influence.
  * Weight(i) = decay^i where i=0 is most recent.
  *
  * @param blockTimes Timestamps (newest to oldest)
- * @param decayFactor Weight decay per block (typically 0.75-0.9)
- * @return Weighted average timespan
+ * @param decayFactorScaled Weight decay per block, scaled by 10000
+ *                          (8500 = 0.85, range: 0-10000)
+ * @return Weighted timespan (sum of weighted intervals)
  */
 int64_t CalculateWeightedTimespan(
     const std::vector<int64_t>& blockTimes,
-    double decayFactor = 0.85);
+    int64_t decayFactorScaled = 8500);
 
 /**
  * Apply V5 asymmetric damping.

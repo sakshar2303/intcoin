@@ -33,9 +33,30 @@ ExtraNonce ExtraNonce::Deserialize(const std::vector<uint8_t>& data)
 {
     ExtraNonce result;
     if (data.size() < 16) {
-        return result;
+        return result;  // Returns zeroed nonce - use TryDeserialize for explicit error handling
     }
 
+    result.nonce1 = 0;
+    result.nonce2 = 0;
+
+    for (int i = 0; i < 8; ++i) {
+        result.nonce1 |= static_cast<uint64_t>(data[i]) << (i * 8);
+    }
+    for (int i = 0; i < 8; ++i) {
+        result.nonce2 |= static_cast<uint64_t>(data[8 + i]) << (i * 8);
+    }
+
+    return result;
+}
+
+std::optional<ExtraNonce> ExtraNonce::TryDeserialize(const std::vector<uint8_t>& data)
+{
+    // SECURITY: Return nullopt on invalid input to distinguish from intentional zero
+    if (data.size() < 16) {
+        return std::nullopt;
+    }
+
+    ExtraNonce result;
     result.nonce1 = 0;
     result.nonce2 = 0;
 
@@ -108,7 +129,7 @@ CScript CoinbaseBuilder::BuildScriptSig() const
         script << extraNonceData;
     }
 
-    // Coinbase message (truncate if too long)
+    // Coinbase message (sanitize and truncate)
     if (!m_message.empty()) {
         std::string msg = m_message;
         // Leave room for height (max 5 bytes) and extra nonce (16 bytes)
@@ -116,7 +137,39 @@ CScript CoinbaseBuilder::BuildScriptSig() const
         if (msg.size() > maxMsgLen) {
             msg = msg.substr(0, maxMsgLen);
         }
+
+        // SECURITY: Sanitize message - only allow printable ASCII characters.
+        // Non-printable characters could confuse block explorers or tools
+        // that parse coinbase data. Replace non-printable chars with space.
+        for (char& c : msg) {
+            // Allow printable ASCII (0x20-0x7E)
+            if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) > 0x7E) {
+                c = ' ';
+            }
+        }
+
         script << std::vector<uint8_t>(msg.begin(), msg.end());
+    }
+
+    // SECURITY: Validate total scriptSig size <= 100 bytes (BIP34 limit)
+    // If over limit, truncate the message portion to fit
+    if (script.size() > 100) {
+        // Rebuild with truncated message
+        script = HeightScript(m_height);
+        if (!extraNonceData.empty()) {
+            script << extraNonceData;
+        }
+        // Calculate remaining space for message
+        size_t remaining = 100 - script.size();
+        if (!m_message.empty() && remaining > 2) {  // Need at least 2 bytes for push opcode + 1 char
+            std::string truncatedMsg = m_message.substr(0, remaining - 2);
+            for (char& c : truncatedMsg) {
+                if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) > 0x7E) {
+                    c = ' ';
+                }
+            }
+            script << std::vector<uint8_t>(truncatedMsg.begin(), truncatedMsg.end());
+        }
     }
 
     return script;
@@ -136,8 +189,23 @@ CTransactionRef CoinbaseBuilder::Build() const
     txin.nSequence = 0xFFFFFFFF;
     tx.vin.push_back(std::move(txin));
 
-    // Reward output
-    CAmount totalValue = m_subsidy + m_fees;
+    // SECURITY: Check for coinbase value overflow before adding
+    // Validate that subsidy + fees won't overflow and stays within MoneyRange
+    CAmount totalValue = 0;
+    if (m_subsidy > MAX_MONEY - m_fees) {
+        // Overflow would occur - cap at MAX_MONEY
+        // This should never happen with valid consensus parameters,
+        // but we protect against it defensively
+        totalValue = MAX_MONEY;
+    } else {
+        totalValue = m_subsidy + m_fees;
+    }
+
+    // Ensure result is in valid money range
+    if (!MoneyRange(totalValue)) {
+        totalValue = MAX_MONEY;
+    }
+
     if (totalValue > 0 && m_outputScript.size() > 0) {
         CTxOut txout;
         txout.nValue = totalValue;

@@ -449,6 +449,10 @@ JSONValue gettxoutsetinfo(const JSONRPCRequest& request)
 // verifychain
 // ============================================================================
 
+// Security: Bounds for verifychain parameters
+static constexpr int MAX_CHECK_LEVEL = 4;
+static constexpr int MAX_CHECK_DEPTH = 100000;  // Prevent excessive verification time
+
 JSONValue verifychain(const JSONRPCRequest& request)
 {
     auto& chainman = GetChainman();
@@ -458,9 +462,19 @@ JSONValue verifychain(const JSONRPCRequest& request)
 
     if (request.paramCount() >= 1 && request.getParam(0).isInt()) {
         checkLevel = static_cast<int>(request.getParam(0).getInt());
+        // Security: Validate checkLevel bounds
+        if (checkLevel < 0 || checkLevel > MAX_CHECK_LEVEL) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+                "checklevel must be between 0 and " + std::to_string(MAX_CHECK_LEVEL));
+        }
     }
     if (request.paramCount() >= 2 && request.getParam(1).isInt()) {
         checkDepth = static_cast<int>(request.getParam(1).getInt());
+        // Security: Validate checkDepth bounds
+        if (checkDepth < 0 || checkDepth > MAX_CHECK_DEPTH) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+                "nblocks must be between 0 and " + std::to_string(MAX_CHECK_DEPTH));
+        }
     }
 
     // Get current tip

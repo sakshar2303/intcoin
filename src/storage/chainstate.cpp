@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <sstream>
+#include <stdexcept>
 
 namespace storage {
 
@@ -257,9 +258,22 @@ bool ChainStateManager::LoadBlockIndex()
             DataStream ss(std::vector<uint8_t>(value.begin(), value.end()));
             auto pindex = std::make_unique<CBlockIndex>();
             ss >> *pindex;
+
+            // SECURITY: Validate deserialized height is in valid range
+            // Corrupted database entries could have invalid heights that would
+            // cause OOM in SetTip() or other undefined behavior.
+            // AddToBlockIndex validates new blocks, but loaded entries need checking.
+            if (pindex->nHeight < -1 || pindex->nHeight > Consensus::MAX_BLOCK_HEIGHT) {
+                // Skip corrupted entry with invalid height
+                iter->Next();
+                continue;
+            }
+
             m_blockIndex[pindex->hash] = std::move(pindex);
-        } catch (...) {
-            // Skip invalid entries
+        } catch (const std::ios_base::failure&) {
+            // Skip corrupted block index entries
+        } catch (const std::exception&) {
+            // Skip entries with other parsing errors
         }
 
         iter->Next();
@@ -475,7 +489,11 @@ bool ChainStateManager::DisconnectBlock(CBlockIndex* pindex, CCoinsViewCache& vi
                     Coin coin;
                     ss >> coin;
                     view.AddCoin(tx->vin[inIdx].prevout, std::move(coin), true);
-                } catch (...) {
+                } catch (const std::ios_base::failure&) {
+                    // Undo data is corrupted - disconnect failed
+                    return false;
+                } catch (const std::exception&) {
+                    // Other deserialization error - disconnect failed
                     return false;
                 }
             }

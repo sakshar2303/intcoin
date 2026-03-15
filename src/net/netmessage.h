@@ -74,8 +74,23 @@ public:
 
     static constexpr size_t MAX_ADDR_TO_SEND = 1000;
 
-    SERIALIZE_METHODS(CAddrMessage, obj) {
-        READWRITE(obj.vAddr);
+    template<typename Stream>
+    void Serialize(Stream& s) const {
+        ::Serialize(s, vAddr);
+    }
+
+    template<typename Stream>
+    void Unserialize(Stream& s) {
+        // Pre-flight size check: read vector size first
+        CompactSize cs;
+        cs.Unserialize(s);
+        if (cs.n > MAX_ADDR_TO_SEND) {
+            throw std::runtime_error("CAddrMessage: vector size exceeds limit");
+        }
+        vAddr.resize(cs.n);
+        for (auto& addr : vAddr) {
+            ::Unserialize(s, addr);
+        }
     }
 };
 
@@ -134,8 +149,23 @@ public:
 
     static constexpr size_t MAX_INV_SIZE = 50000;
 
-    SERIALIZE_METHODS(CInvMessage, obj) {
-        READWRITE(obj.vInv);
+    template<typename Stream>
+    void Serialize(Stream& s) const {
+        ::Serialize(s, vInv);
+    }
+
+    template<typename Stream>
+    void Unserialize(Stream& s) {
+        // Pre-flight size check: read vector size first
+        CompactSize cs;
+        cs.Unserialize(s);
+        if (cs.n > MAX_INV_SIZE) {
+            throw std::runtime_error("CInvMessage: vector size exceeds limit");
+        }
+        vInv.resize(cs.n);
+        for (auto& inv : vInv) {
+            ::Unserialize(s, inv);
+        }
     }
 };
 
@@ -148,8 +178,23 @@ public:
 
     static constexpr size_t MAX_HEADERS = 2000;
 
-    SERIALIZE_METHODS(CHeadersMessage, obj) {
-        READWRITE(obj.vHeaders);
+    template<typename Stream>
+    void Serialize(Stream& s) const {
+        ::Serialize(s, vHeaders);
+    }
+
+    template<typename Stream>
+    void Unserialize(Stream& s) {
+        // Pre-flight size check: read vector size first
+        CompactSize cs;
+        cs.Unserialize(s);
+        if (cs.n > MAX_HEADERS) {
+            throw std::runtime_error("CHeadersMessage: vector size exceeds limit");
+        }
+        vHeaders.resize(cs.n);
+        for (auto& header : vHeaders) {
+            ::Unserialize(s, header);
+        }
     }
 };
 

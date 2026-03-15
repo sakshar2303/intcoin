@@ -46,8 +46,21 @@ public:
 
     void Hash(ByteSpan data, MutableByteSpan output) const override;
     void Init() override;
-    void Update(ByteSpan data) override;
-    void Finalize(MutableByteSpan output) override;
+
+    /**
+     * Update hash state with more data.
+     * @param data Data to hash
+     * @return true on success, false if called after Finalize without Init
+     */
+    bool Update(ByteSpan data) override;
+
+    /**
+     * Finalize the hash computation and output the digest.
+     * @param output Buffer for the hash output (must be at least OUTPUT_SIZE)
+     * @return true on success, false if already finalized or output too small
+     */
+    bool Finalize(MutableByteSpan output) override;
+
     using IHashFunction::Finalize;  // Bring in the convenience overload
     using IHashFunction::Hash;      // Bring in the convenience overload
     std::unique_ptr<IHashFunction> Clone() const override;

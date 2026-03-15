@@ -54,13 +54,13 @@ struct PrefilledTransaction {
 
     template<typename Stream>
     void Serialize(Stream& s) const {
-        s << index;
+        ::Serialize(s, index);
         tx->Serialize(s);
     }
 
     template<typename Stream>
     void Unserialize(Stream& s) {
-        s >> index;
+        ::Unserialize(s, index);
         CMutableTransaction mtx;
         mtx.Unserialize(s);
         tx = MakeTransactionRef(mtx);
@@ -139,7 +139,7 @@ struct BlockTransactionsRequest {
 
     template<typename Stream>
     void Serialize(Stream& s) const {
-        s << blockHash;
+        ::Serialize(s, blockHash);
         // Differential encoding for indexes
         std::vector<uint16_t> encoded;
         encoded.reserve(indexes.size());
@@ -148,14 +148,14 @@ struct BlockTransactionsRequest {
             encoded.push_back(idx - prev);
             prev = idx + 1;  // +1 because next diff is from idx+1
         }
-        s << encoded;
+        ::Serialize(s, encoded);
     }
 
     template<typename Stream>
     void Unserialize(Stream& s) {
-        s >> blockHash;
+        ::Unserialize(s, blockHash);
         std::vector<uint16_t> encoded;
-        s >> encoded;
+        ::Unserialize(s, encoded);
         indexes.clear();
         indexes.reserve(encoded.size());
         uint16_t prev = 0;

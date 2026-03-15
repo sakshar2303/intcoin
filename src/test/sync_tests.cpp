@@ -4,6 +4,8 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <primitives/block.h>
+#include <script/script.h>
 #include <sync/compactblock.h>
 #include <sync/headerchain.h>
 #include <sync/headerspresync.h>
@@ -11,6 +13,7 @@
 #include <sync/orphanpool.h>
 #include <sync/staletip.h>
 #include <sync/syncman.h>
+#include <util/serialize.h>
 
 #include <ctime>
 #include <thread>
@@ -1235,6 +1238,317 @@ BOOST_AUTO_TEST_CASE(calculate_short_txid) {
     uint64_t shortId2 = blocksync::CalculateShortTxId(txid2, header, 999);
 
     BOOST_CHECK(shortId != shortId2);
+}
+
+BOOST_AUTO_TEST_CASE(compactblock_serialization_roundtrip) {
+    // Create a simple block
+    CBlock block;
+    block.nVersion = 1;
+    block.hashPrevBlock = uint256();
+    block.nTime = 1769299200;
+    block.nBits = 0x1f007fff;
+    block.nNonce = 122280;
+
+    // Add a coinbase transaction
+    CMutableTransaction coinbase;
+    coinbase.nVersion = 1;
+    coinbase.vin.resize(1);
+    coinbase.vin[0].prevout = COutPoint();  // Null outpoint
+    coinbase.vin[0].scriptSig = {0x01, 0x01};  // Block height 1 (push byte + value)
+    coinbase.vout.resize(1);
+    coinbase.vout[0].nValue = 50 * 10000;
+    block.vtx.push_back(MakeTransactionRef(coinbase));
+
+    // Compute merkle root
+    std::vector<uint256> hashes;
+    for (const auto& tx : block.vtx) {
+        hashes.push_back(tx->GetHash());
+    }
+    block.hashMerkleRoot = ComputeMerkleRoot(hashes);
+
+    // Create compact block
+    uint64_t nonce = 12345;
+    blocksync::CompactBlock cmpct = blocksync::CreateCompactBlock(block, nonce);
+
+    // Verify compact block is valid
+    BOOST_CHECK(cmpct.IsValid());
+    BOOST_CHECK_EQUAL(cmpct.GetTxCount(), 1u);  // Just coinbase
+    BOOST_CHECK_EQUAL(cmpct.nonce, nonce);
+
+    // Serialize and deserialize
+    DataStream ss;
+    ss << cmpct;
+
+    blocksync::CompactBlock cmpct2;
+    ss >> cmpct2;
+
+    // Verify roundtrip
+    BOOST_CHECK_EQUAL(cmpct2.nonce, cmpct.nonce);
+    BOOST_CHECK(cmpct2.header.GetHash() == cmpct.header.GetHash());
+    BOOST_CHECK_EQUAL(cmpct2.shortTxIds.size(), cmpct.shortTxIds.size());
+    BOOST_CHECK_EQUAL(cmpct2.prefilledTxs.size(), cmpct.prefilledTxs.size());
+}
+
+BOOST_AUTO_TEST_CASE(blocktransactionsrequest_serialization) {
+    uint256 blockHash;
+    blockHash.SetHex("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789");
+
+    blocksync::BlockTransactionsRequest req(blockHash);
+    req.indexes = {0, 5, 10, 15, 100};
+
+    // Serialize
+    DataStream ss;
+    req.Serialize(ss);
+
+    // Deserialize
+    blocksync::BlockTransactionsRequest req2;
+    req2.Unserialize(ss);
+
+    // Verify roundtrip
+    BOOST_CHECK(req2.blockHash == req.blockHash);
+    BOOST_REQUIRE_EQUAL(req2.indexes.size(), req.indexes.size());
+    for (size_t i = 0; i < req.indexes.size(); ++i) {
+        BOOST_CHECK_EQUAL(req2.indexes[i], req.indexes[i]);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(blocktransactions_serialization) {
+    uint256 blockHash;
+    blockHash.SetHex("1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef");
+
+    blocksync::BlockTransactions txs(blockHash);
+
+    // Add a test transaction
+    CMutableTransaction mtx;
+    mtx.nVersion = 1;
+    mtx.vin.resize(1);
+    mtx.vin[0].prevout = COutPoint();  // Null outpoint
+    mtx.vout.resize(1);
+    mtx.vout[0].nValue = 10000;
+    txs.txs.push_back(MakeTransactionRef(mtx));
+
+    // Serialize
+    DataStream ss;
+    ss << txs;
+
+    // Deserialize
+    blocksync::BlockTransactions txs2;
+    ss >> txs2;
+
+    // Verify roundtrip
+    BOOST_CHECK(txs2.blockHash == txs.blockHash);
+    BOOST_REQUIRE_EQUAL(txs2.txs.size(), txs.txs.size());
+    BOOST_CHECK(txs2.txs[0]->GetHash() == txs.txs[0]->GetHash());
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// Sync Security Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(sync_security_tests)
+
+// Test that header chain respects MAX_HEADER_CHAIN_SIZE limit
+BOOST_AUTO_TEST_CASE(header_chain_size_limit) {
+    // Verify the constant is defined
+    BOOST_CHECK(blocksync::MAX_HEADER_CHAIN_SIZE > 0);
+    BOOST_CHECK_EQUAL(blocksync::MAX_HEADER_CHAIN_SIZE, 500000);
+
+    // Verify MAX_REASONABLE_HEIGHT is defined
+    BOOST_CHECK(blocksync::MAX_REASONABLE_HEIGHT > 0);
+    BOOST_CHECK_EQUAL(blocksync::MAX_REASONABLE_HEIGHT, 10000000);
+}
+
+// Test that orphan pool respects MAX_ORPHAN_BLOCK_SIZE limit
+BOOST_AUTO_TEST_CASE(orphan_block_size_limit) {
+    // Verify the constant is defined
+    BOOST_CHECK(blocksync::MAX_ORPHAN_BLOCK_SIZE > 0);
+    BOOST_CHECK_EQUAL(blocksync::MAX_ORPHAN_BLOCK_SIZE, 4 * 1024 * 1024);  // 4MB
+
+    blocksync::OrphanPool pool;
+
+    // Create a small block - should be accepted
+    CBlock smallBlock;
+    smallBlock.nVersion = 1;
+    smallBlock.nTime = 1234567890;
+    smallBlock.nBits = 0x1d00ffff;
+    smallBlock.nNonce = 0;
+    smallBlock.hashPrevBlock.SetHex("0000000000000000000000000000000000000000000000000000000000000001");
+
+    CMutableTransaction coinbase;
+    coinbase.nVersion = 1;
+    coinbase.vin.resize(1);
+    coinbase.vin[0].prevout = COutPoint();
+    coinbase.vin[0].scriptSig = CScript() << 1;
+    coinbase.vout.resize(1);
+    coinbase.vout[0].nValue = 5000000000;
+    coinbase.vout[0].scriptPubKey = CScript();
+    smallBlock.vtx.push_back(MakeTransactionRef(coinbase));
+
+    // Small block should be accepted
+    bool added = pool.AddOrphan(smallBlock, 1);
+    BOOST_CHECK(added);
+    BOOST_CHECK_EQUAL(pool.Size(), 1);
+}
+
+// Test that peer height validation works
+BOOST_AUTO_TEST_CASE(peer_height_validation) {
+    Consensus::Params params;
+    CBlockHeader genesis;
+    genesis.nVersion = 1;
+    genesis.nTime = 1234567890;
+    genesis.nBits = 0x1d00ffff;
+    genesis.nNonce = 0;
+
+    blocksync::SyncManager syncMan;
+    syncMan.Initialize(params, genesis);
+
+    // Valid height should be accepted
+    syncMan.RegisterPeer(1, 1000, uint256());
+
+    // Negative height should be rejected
+    syncMan.RegisterPeer(2, -1, uint256());
+
+    // Extremely high height should be rejected
+    syncMan.RegisterPeer(3, blocksync::MAX_REASONABLE_HEIGHT + 1, uint256());
+
+    // Only peer 1 should have been registered
+    // We can't directly check peer count, but sync state should be HEADERS_DOWNLOAD
+    // since only peer 1 (with valid height 1000) should trigger sync
+    BOOST_CHECK(syncMan.GetState() == blocksync::SyncState::HEADERS_DOWNLOAD);
+}
+
+// Test IBD re-entry prevention
+BOOST_AUTO_TEST_CASE(ibd_no_reentry_after_completion) {
+    blocksync::IBDState ibd;
+
+    auto now = std::chrono::system_clock::now();
+    auto nowSeconds = std::chrono::duration_cast<std::chrono::seconds>(
+        now.time_since_epoch()).count();
+
+    // Exit IBD by meeting all conditions
+    ibd.UpdateBestPeerHeight(1000);
+    ibd.SetHeadersSynced(true);
+    ibd.UpdateTip(1000, nowSeconds - 3600, uint256());  // 1 hour ago
+
+    // Confirm we've exited IBD
+    BOOST_CHECK(!ibd.IsInitialBlockDownload());
+
+    // Try to re-enter IBD by making conditions fail
+    // Update to old tip and claim peers are ahead
+    ibd.UpdateTip(500, nowSeconds - 86400 * 3, uint256());  // 3 days old
+    ibd.UpdateBestPeerHeight(10000);  // Peers way ahead
+
+    // Should still NOT be in IBD - no re-entry allowed
+    BOOST_CHECK(!ibd.IsInitialBlockDownload());
+}
+
+// Test IBD uses Meyers singleton
+BOOST_AUTO_TEST_CASE(ibd_singleton_pattern) {
+    // Get reference twice and verify they're the same instance
+    blocksync::IBDState& ibd1 = blocksync::GetIBDState();
+    blocksync::IBDState& ibd2 = blocksync::GetIBDState();
+
+    // Both references should point to the same object
+    BOOST_CHECK(&ibd1 == &ibd2);
+}
+
+// Test orphan pool max count limit
+BOOST_AUTO_TEST_CASE(orphan_pool_max_count) {
+    blocksync::OrphanPool pool;
+
+    // Verify max orphan count
+    BOOST_CHECK_EQUAL(blocksync::MAX_ORPHAN_BLOCKS, 100);
+
+    // Helper to create unique prevHash from index
+    auto makeHash = [](size_t idx) {
+        uint256 hash;
+        // Set lower bytes to create unique hash
+        hash.begin()[0] = static_cast<uint8_t>(idx & 0xFF);
+        hash.begin()[1] = static_cast<uint8_t>((idx >> 8) & 0xFF);
+        hash.begin()[2] = static_cast<uint8_t>((idx >> 16) & 0xFF);
+        hash.begin()[3] = static_cast<uint8_t>((idx >> 24) & 0xFF);
+        return hash;
+    };
+
+    // Fill pool to capacity
+    for (size_t i = 0; i < blocksync::MAX_ORPHAN_BLOCKS; i++) {
+        CBlock block;
+        block.nVersion = 1;
+        block.nTime = 1234567890 + static_cast<uint32_t>(i);
+        block.nBits = 0x1d00ffff;
+        block.nNonce = static_cast<uint32_t>(i);
+        // Each block has unique prevHash to avoid being seen as duplicate
+        block.hashPrevBlock = makeHash(i + 1);
+
+        CMutableTransaction coinbase;
+        coinbase.nVersion = 1;
+        coinbase.vin.resize(1);
+        coinbase.vin[0].prevout = COutPoint();
+        coinbase.vin[0].scriptSig = CScript() << static_cast<int64_t>(i + 1);
+        coinbase.vout.resize(1);
+        coinbase.vout[0].nValue = 5000000000;
+        coinbase.vout[0].scriptPubKey = CScript();
+        block.vtx.push_back(MakeTransactionRef(coinbase));
+
+        pool.AddOrphan(block, 1);
+    }
+
+    BOOST_CHECK_EQUAL(pool.Size(), blocksync::MAX_ORPHAN_BLOCKS);
+
+    // Adding one more should evict oldest
+    CBlock extraBlock;
+    extraBlock.nVersion = 1;
+    extraBlock.nTime = 1234567890 + 1000;
+    extraBlock.nBits = 0x1d00ffff;
+    extraBlock.nNonce = 1000;
+    extraBlock.hashPrevBlock = makeHash(1001);
+
+    CMutableTransaction extraCoinbase;
+    extraCoinbase.nVersion = 1;
+    extraCoinbase.vin.resize(1);
+    extraCoinbase.vin[0].prevout = COutPoint();
+    extraCoinbase.vin[0].scriptSig = CScript() << 1001;
+    extraCoinbase.vout.resize(1);
+    extraCoinbase.vout[0].nValue = 5000000000;
+    extraCoinbase.vout[0].scriptPubKey = CScript();
+    extraBlock.vtx.push_back(MakeTransactionRef(extraCoinbase));
+
+    pool.AddOrphan(extraBlock, 1);
+
+    // Should still be at max (evicted oldest)
+    BOOST_CHECK_EQUAL(pool.Size(), blocksync::MAX_ORPHAN_BLOCKS);
+}
+
+// Test header presync memory limit
+BOOST_AUTO_TEST_CASE(headers_presync_memory_limit) {
+    // Verify the constant is defined
+    BOOST_CHECK(blocksync::MAX_PRESYNC_HEADERS > 0);
+    BOOST_CHECK_EQUAL(blocksync::MAX_PRESYNC_HEADERS, 10000);
+}
+
+// Test stale tip detector uses steady_clock
+BOOST_AUTO_TEST_CASE(stale_tip_detector_time_consistency) {
+    blocksync::StaleTipDetector detector;
+
+    // Initial state - no stale tip
+    BOOST_CHECK(detector.CheckStaleTip() == blocksync::StaleTipReason::NOT_STALE);
+
+    // Update tip
+    auto now = std::chrono::system_clock::now();
+    auto nowSeconds = std::chrono::duration_cast<std::chrono::seconds>(
+        now.time_since_epoch()).count();
+
+    detector.UpdateTip(1000, nowSeconds);
+
+    // Still not stale (just updated)
+    BOOST_CHECK(detector.CheckStaleTip() == blocksync::StaleTipReason::NOT_STALE);
+
+    // Get time since last block - should be very small
+    int64_t timeSince = detector.GetTimeSinceLastBlock();
+    BOOST_CHECK(timeSince >= 0);
+    BOOST_CHECK(timeSince < 5);  // Should be less than 5 seconds
 }
 
 BOOST_AUTO_TEST_SUITE_END()

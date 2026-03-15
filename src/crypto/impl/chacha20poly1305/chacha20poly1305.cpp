@@ -344,6 +344,9 @@ CryptoError ChaCha20Poly1305::Decrypt(ByteSpan key, ByteSpan nonce, ByteSpan aad
     if (ciphertext.size() < TAG_SIZE) return CryptoError::INVALID_TAG;
 
     size_t ct_len = ciphertext.size() - TAG_SIZE;
+
+    // Explicit output size validation - check BEFORE any cryptographic operations
+    // to provide clear error and avoid potential buffer issues
     if (output.size() < ct_len) return CryptoError::INTERNAL_ERROR;
 
     // Generate Poly1305 key
@@ -412,6 +415,10 @@ void FSChaCha20Poly1305::Initialize(ByteSpan key, uint32_t rekey_interval) {
     m_rekey_interval = rekey_interval;
 }
 
+// Maximum counter value before overflow. We reserve some headroom to allow
+// detection before the actual overflow occurs.
+static constexpr uint64_t MAX_FSCHACHA20_COUNTER = UINT64_MAX - 1;
+
 void FSChaCha20Poly1305::DeriveNonce(uint8_t nonce[12]) const {
     // Nonce = counter as little-endian 64-bit + 4 zero bytes
     store64_le(nonce, m_counter);
@@ -434,6 +441,11 @@ void FSChaCha20Poly1305::Rekey() {
 
 CryptoError FSChaCha20Poly1305::Encrypt(ByteSpan aad, ByteSpan plaintext,
                                          MutableByteSpan output) {
+    // Check for counter overflow BEFORE incrementing to prevent nonce reuse
+    if (m_counter >= MAX_FSCHACHA20_COUNTER) {
+        return CryptoError::INTERNAL_ERROR;  // Counter would overflow
+    }
+
     uint8_t nonce[12];
     DeriveNonce(nonce);
 
@@ -454,6 +466,11 @@ CryptoError FSChaCha20Poly1305::Encrypt(ByteSpan aad, ByteSpan plaintext,
 
 CryptoError FSChaCha20Poly1305::Decrypt(ByteSpan aad, ByteSpan ciphertext,
                                          MutableByteSpan output) {
+    // Check for counter overflow BEFORE incrementing to prevent nonce reuse
+    if (m_counter >= MAX_FSCHACHA20_COUNTER) {
+        return CryptoError::INTERNAL_ERROR;  // Counter would overflow
+    }
+
     uint8_t nonce[12];
     DeriveNonce(nonce);
 

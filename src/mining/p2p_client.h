@@ -218,6 +218,11 @@ private:
     std::vector<uint8_t> m_recvBuffer;
     static constexpr size_t RECV_BUFFER_SIZE = 64 * 1024;
 
+    // SECURITY: Maximum headers to store to prevent memory exhaustion attacks.
+    // A malicious peer could send unlimited headers to consume memory.
+    // 50,000 headers at ~80 bytes each = ~4MB, reasonable for a lightweight client.
+    static constexpr size_t MAX_STORED_HEADERS = 50000;
+
     // Internal methods
     bool CreateSocket();
     void CloseSocket();

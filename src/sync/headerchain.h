@@ -163,6 +163,16 @@ private:
      */
     uint256 GetBlockProof(const CBlockHeader& header) const;
 
+    /**
+     * Evict oldest headers when chain exceeds MAX_HEADER_CHAIN_SIZE.
+     *
+     * SECURITY: Prevents unbounded memory growth from header spam.
+     * Evicts headers furthest from the current tip first.
+     *
+     * @param targetSize Target size after eviction
+     */
+    void EvictOldHeaders(size_t targetSize);
+
     mutable std::mutex m_mutex;
     std::map<uint256, std::unique_ptr<CBlockIndex>> m_blockIndex;
     CBlockIndex* m_genesisIndex{nullptr};
@@ -174,6 +184,25 @@ private:
  * Maximum headers per getheaders message.
  */
 static constexpr size_t MAX_HEADERS_RESULTS = 2000;
+
+/**
+ * Maximum headers to store in the header chain.
+ *
+ * SECURITY: Limits memory usage to prevent DoS attacks from peers sending
+ * unlimited headers. At ~200 bytes per CBlockIndex, 500,000 headers = ~100MB.
+ * This allows approximately 2 years of blocks at 2-minute intervals.
+ *
+ * When limit is reached, oldest headers (furthest from tip) are evicted.
+ */
+static constexpr size_t MAX_HEADER_CHAIN_SIZE = 500000;
+
+/**
+ * Maximum reasonable block height for validation.
+ *
+ * SECURITY: Prevents integer overflow and unreasonable peer claims.
+ * At 2-minute blocks, 10 million blocks = ~38 years.
+ */
+static constexpr int MAX_REASONABLE_HEIGHT = 10000000;
 
 } // namespace blocksync
 
