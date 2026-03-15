@@ -1,9 +1,10 @@
-# Layer 2: Utility library (serialization, logging)
+# Layer 2: Utility library (serialization, logging, JSON)
 
 # Source files
 set(UTIL_SOURCES
     logging.cpp
     config.cpp
+    json.cpp
 )
 
 # Header files
@@ -11,6 +12,7 @@ set(UTIL_HEADERS
     serialize.h
     logging.h
     config.h
+    json.h
 )
 
 # Create static library
