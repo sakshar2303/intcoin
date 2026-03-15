@@ -3,10 +3,12 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <node/node.h>
+#include <util/logging.h>
 
 #include <csignal>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include <string>
 
 namespace {
@@ -159,6 +161,15 @@ int main(int argc, char* argv[]) {
     std::signal(SIGHUP, SIG_IGN);
     std::signal(SIGPIPE, SIG_IGN);
 #endif
+
+    // Initialize logging
+    if (config.debug) {
+        logging::GetLogger().Initialize(logging::Level::DEBUG, logging::Category::ALL);
+        logging::GetLogger().AddSink(std::make_shared<logging::ConsoleSink>());
+        std::cout << "Debug logging enabled" << std::endl;
+    } else {
+        logging::GetLogger().Initialize(logging::Level::WARNING, logging::Category::ALL);
+    }
 
     // Print startup message
     std::cout << "INTcoin Core Daemon version 1.0.0" << std::endl;
