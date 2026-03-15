@@ -165,6 +165,38 @@ bool SelfConnectionDetector::ShouldReject(const CService& addr) const
     return IsSelfConnection(addr) != SelfConnectReason::NOT_SELF;
 }
 
+bool SelfConnectionDetector::IsLocal(const CNetAddr& addr) const
+{
+    // Check loopback first (no lock needed - static check)
+    if (IsLoopback(addr)) {
+        return true;
+    }
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    // Check if this IP matches any of our bound addresses (ignoring port)
+    for (const auto& localAddr : m_local_addrs) {
+        if (static_cast<const CNetAddr&>(localAddr) == addr) {
+            return true;
+        }
+    }
+
+    // Check if this is one of our known external IPs
+    if (m_external_addrs.count(addr) > 0) {
+        return true;
+    }
+
+    return false;
+}
+
+bool SelfConnectionDetector::ShouldRejectOutbound(const CNetAddr& addr) const
+{
+    // For outbound connections, we only check the IP, not the port.
+    // We connect to THEIR listening port, not ours, so port matching
+    // would never work for detecting self-connections via external IP.
+    return IsLocal(addr);
+}
+
 bool SelfConnectionDetector::IsOurNonce(uint64_t nonce) const
 {
     if (nonce == m_local_nonce) {

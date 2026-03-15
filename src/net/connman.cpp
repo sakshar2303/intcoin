@@ -1377,10 +1377,8 @@ size_t ConnectionManager::MaintainOutboundConnections()
             break;  // No addresses to try
         }
 
-        // Skip self-connections
-        CService addrService(addr);
-        addrService.SetPort(addr.GetPort());
-        if (GetSelfConnectionDetector().ShouldReject(addrService)) {
+        // Skip self-connections (check IP only - we connect to their port, not ours)
+        if (GetSelfConnectionDetector().ShouldRejectOutbound(static_cast<const CNetAddr&>(addr))) {
             logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:MaintainOutboundConnections",
                 "Skipping self-connection to " + addr.ToString());
             continue;

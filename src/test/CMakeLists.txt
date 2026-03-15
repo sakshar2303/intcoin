@@ -94,6 +94,9 @@ set(TEST_SOURCES
 
     # PCP (Port Control Protocol) tests
     pcp_tests.cpp
+
+    # Self-connection detection tests
+    selfconn_tests.cpp
 )
 
 # Create test executable
@@ -444,6 +447,20 @@ add_test(NAME pcp_client_tests COMMAND test_intcoin --run_test=pcp_tests/client_
 
 set_tests_properties(pcp_tests pcp_constants_tests pcp_nonce_tests pcp_client_tests PROPERTIES
     LABELS "net;pcp"
+)
+
+# Self-connection detection tests
+add_test(NAME selfconn_tests COMMAND test_intcoin --run_test=selfconn_tests)
+add_test(NAME selfconn_loopback_tests COMMAND test_intcoin --run_test=selfconn_tests/loopback_*)
+add_test(NAME selfconn_local_tests COMMAND test_intcoin --run_test=selfconn_tests/local_*)
+add_test(NAME selfconn_islocal_tests COMMAND test_intcoin --run_test=selfconn_tests/is_local_*)
+add_test(NAME selfconn_outbound_tests COMMAND test_intcoin --run_test=selfconn_tests/should_reject_outbound_*)
+add_test(NAME selfconn_nonce_tests COMMAND test_intcoin --run_test=selfconn_tests/*nonce*)
+add_test(NAME selfconn_external_tests COMMAND test_intcoin --run_test=selfconn_tests/external_*)
+add_test(NAME selfconn_peer_consensus_tests COMMAND test_intcoin --run_test=selfconn_tests/peer_reported_*)
+
+set_tests_properties(selfconn_tests selfconn_loopback_tests selfconn_local_tests selfconn_islocal_tests selfconn_outbound_tests selfconn_nonce_tests selfconn_external_tests selfconn_peer_consensus_tests PROPERTIES
+    LABELS "net;selfconn"
 )
 
 # Layer 10: Qt GUI tests (conditional on Qt6)

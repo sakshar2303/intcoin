@@ -146,11 +146,32 @@ public:
     static bool IsLoopback(const CNetAddr& addr);
 
     /**
-     * Check if a service address is ourselves.
+     * Check if an IP address is one of our local/external addresses.
+     *
+     * This is the primary check for outbound connections - we don't want
+     * to connect to ourselves. Unlike IsSelfConnection(), this checks
+     * the IP only, regardless of port.
+     *
+     * Checks:
+     * 1. Loopback addresses (127.x.x.x, ::1)
+     * 2. Any of our bound addresses (ignoring port)
+     * 3. Any of our known external IPs
+     *
+     * @param addr  IP address to check (port ignored)
+     * @return true if this is one of our addresses
+     */
+    bool IsLocal(const CNetAddr& addr) const;
+
+    /**
+     * Check if a service address (IP:port) is ourselves.
+     *
+     * More specific check that considers port. Useful for detecting
+     * exact listening address matches.
      *
      * Checks:
      * 1. Loopback addresses (127.x.x.x, ::1) with our listening port
-     * 2. Exact match of our bound addresses
+     * 2. Exact match of our bound addresses (IP:port)
+     * 3. External IP with our listening port
      *
      * @param addr  Address:port to check
      * @return Reason if self-connection, NOT_SELF otherwise
@@ -158,15 +179,26 @@ public:
     SelfConnectReason IsSelfConnection(const CService& addr) const;
 
     /**
-     * Check if a connection should be rejected.
+     * Check if a connection should be rejected (for outbound).
      *
-     * Convenience method that returns true if IsSelfConnection
-     * returns anything other than NOT_SELF.
+     * For outbound connections, checks if the target IP is any of our
+     * local/external addresses (regardless of port).
      *
      * @param addr  Address to check
      * @return true if this is a self-connection
      */
     bool ShouldReject(const CService& addr) const;
+
+    /**
+     * Check if an outbound connection should be rejected.
+     *
+     * Checks the IP only (not port) since for outbound we connect to
+     * their listening port, not ours.
+     *
+     * @param addr  IP address to check
+     * @return true if this is one of our addresses
+     */
+    bool ShouldRejectOutbound(const CNetAddr& addr) const;
 
     /**
      * Check if a VERSION nonce indicates self-connection.
