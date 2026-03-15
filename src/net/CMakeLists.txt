@@ -5,11 +5,15 @@ set(NET_SOURCES
     protocol.cpp
     netaddress.cpp
     netmessage.cpp
+    netbase.cpp
+    net_types.cpp
+    net_permissions.cpp
     params.cpp
     banman.cpp
     peerscore.cpp
     netgroup.cpp
     addrman.cpp
+    addrdb.cpp
     selfconn.cpp
     bloom.cpp
     p2p_features.cpp
@@ -31,11 +35,15 @@ set(NET_HEADERS
     protocol.h
     netaddress.h
     netmessage.h
+    netbase.h
+    net_types.h
+    net_permissions.h
     params.h
     banman.h
     peerscore.h
     netgroup.h
     addrman.h
+    addrdb.h
     selfconn.h
     transport.h
     peer.h

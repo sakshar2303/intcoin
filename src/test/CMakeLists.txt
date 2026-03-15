@@ -85,6 +85,9 @@ set(TEST_SOURCES
 
     # Network security tests
     net_security_tests.cpp
+
+    # Netbase, permissions, and addrdb tests
+    netbase_tests.cpp
 )
 
 # Create test executable
@@ -406,6 +409,15 @@ add_test(NAME net_security_tests COMMAND test_intcoin --run_test=net_security_te
 
 set_tests_properties(net_security_tests PROPERTIES
     LABELS "net;security"
+)
+
+# Netbase, permissions, and addrdb tests
+add_test(NAME netbase_tests COMMAND test_intcoin --run_test=netbase_tests)
+add_test(NAME net_permissions_tests COMMAND test_intcoin --run_test=net_permissions_tests)
+add_test(NAME addrdb_tests COMMAND test_intcoin --run_test=addrdb_tests)
+
+set_tests_properties(netbase_tests net_permissions_tests addrdb_tests PROPERTIES
+    LABELS "net"
 )
 
 # Layer 10: Qt GUI tests (conditional on Qt6)

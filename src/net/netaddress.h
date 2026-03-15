@@ -94,6 +94,20 @@ enum class Network {
     INTERNAL,   // Internal use only
 };
 
+} // namespace net
+
+// Allow Network enum to be used as hash key
+namespace std {
+template<>
+struct hash<net::Network> {
+    size_t operator()(net::Network net) const noexcept {
+        return static_cast<size_t>(net);
+    }
+};
+} // namespace std
+
+namespace net {
+
 /**
  * Get string representation of network type.
  */
