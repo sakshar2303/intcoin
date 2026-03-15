@@ -57,7 +57,7 @@ struct MinerConfig {
     std::string p2pHost;
     uint16_t p2pPort{2210};
     bool p2pMode{false};
-    bool useV2Transport{true};
+    // Note: V2 (post-quantum encrypted) transport is always used
 
     // Common settings
     std::string minerAddress;
@@ -600,8 +600,9 @@ int main(int argc, char* argv[]) {
             continue;
         }
 
+        // -nov2 is no longer supported - V2 transport is mandatory
         if (arg == "-nov2") {
-            config.useV2Transport = false;
+            std::cerr << "Warning: -nov2 is ignored - V2 (post-quantum encrypted) transport is always used\n";
             continue;
         }
 
@@ -691,7 +692,7 @@ int main(int argc, char* argv[]) {
     if (config.p2pMode) {
         std::cout << "Mode: P2P (standalone)" << std::endl;
         std::cout << "Peer: " << config.p2pHost << ":" << config.p2pPort << std::endl;
-        std::cout << "Transport: " << (config.useV2Transport ? "V2 (encrypted)" : "V1") << std::endl;
+        std::cout << "Transport: V2 (post-quantum encrypted)" << std::endl;
     } else {
         std::cout << "Mode: RPC" << std::endl;
         std::cout << "RPC: " << config.rpcHost << ":" << config.rpcPort << std::endl;
@@ -709,12 +710,11 @@ int main(int argc, char* argv[]) {
     std::mutex p2pClientMutex;
 
     if (config.p2pMode) {
-        // Initialize P2P client
+        // Initialize P2P client (V2 transport always used)
         mining::P2PClientConfig p2pConfig;
         p2pConfig.host = config.p2pHost;
         p2pConfig.port = config.p2pPort;
         p2pConfig.testnet = config.testnet;
-        p2pConfig.useV2Transport = config.useV2Transport;
 
         p2pClient = std::make_unique<mining::P2PClient>(p2pConfig);
 

@@ -51,7 +51,7 @@ struct P2PClientConfig {
     std::string host;
     uint16_t port{2210};
     bool testnet{false};
-    bool useV2Transport{true};
+    // Note: V2 (post-quantum encrypted) transport is always used
     int32_t startingHeight{0};
     std::string userAgent{"/INTcoin-Miner:1.0.0/"};
 };

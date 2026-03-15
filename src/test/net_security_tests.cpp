@@ -31,7 +31,7 @@ BOOST_AUTO_TEST_SUITE(net_security_tests)
 BOOST_AUTO_TEST_CASE(send_queue_size_limit)
 {
     // Create a mock transport for testing
-    auto transport = net::CreateTransport({0x49, 0x4e, 0x54, 0x01}, false, true);
+    auto transport = net::CreateTransport({0x49, 0x4e, 0x54, 0x01}, true);
 
     net::CAddress addr;
     std::array<uint8_t, 4> ip = {127, 0, 0, 1};
@@ -65,7 +65,7 @@ BOOST_AUTO_TEST_CASE(send_queue_size_limit)
 
 BOOST_AUTO_TEST_CASE(send_queue_bytes_tracking)
 {
-    auto transport = net::CreateTransport({0x49, 0x4e, 0x54, 0x01}, false, true);
+    auto transport = net::CreateTransport({0x49, 0x4e, 0x54, 0x01}, true);
 
     net::CAddress addr;
     std::array<uint8_t, 4> ip = {127, 0, 0, 1};
@@ -100,7 +100,7 @@ BOOST_AUTO_TEST_CASE(send_queue_bytes_tracking)
 
 BOOST_AUTO_TEST_CASE(recv_buffer_size_limit)
 {
-    auto transport = net::CreateTransport({0x49, 0x4e, 0x54, 0x01}, false, true);
+    auto transport = net::CreateTransport({0x49, 0x4e, 0x54, 0x01}, true);
 
     net::CAddress addr;
     std::array<uint8_t, 4> ip = {127, 0, 0, 1};
@@ -134,7 +134,7 @@ BOOST_AUTO_TEST_CASE(recv_buffer_size_limit)
 BOOST_AUTO_TEST_CASE(recv_buffer_consume_efficiency)
 {
     // Test that ConsumeRecvData works correctly with offset-based tracking
-    auto transport = net::CreateTransport({0x49, 0x4e, 0x54, 0x01}, false, true);
+    auto transport = net::CreateTransport({0x49, 0x4e, 0x54, 0x01}, true);
 
     net::CAddress addr;
     std::array<uint8_t, 4> ip = {127, 0, 0, 1};
@@ -247,7 +247,7 @@ BOOST_AUTO_TEST_CASE(headers_message_size_limit)
 
 BOOST_AUTO_TEST_CASE(handshake_timeout_detection)
 {
-    auto transport = net::CreateTransport({0x49, 0x4e, 0x54, 0x01}, false, true);
+    auto transport = net::CreateTransport({0x49, 0x4e, 0x54, 0x01}, true);
 
     net::CAddress addr;
     std::array<uint8_t, 4> ip = {127, 0, 0, 1};
@@ -485,7 +485,7 @@ BOOST_AUTO_TEST_CASE(addrman_timestamp_valid_acceptance)
 BOOST_AUTO_TEST_CASE(recv_buffer_offset_tracking)
 {
     // Verify that receive buffer uses efficient offset-based tracking
-    auto transport = net::CreateTransport({0x49, 0x4e, 0x54, 0x01}, false, true);
+    auto transport = net::CreateTransport({0x49, 0x4e, 0x54, 0x01}, true);
 
     net::CAddress addr;
     std::array<uint8_t, 4> ip = {127, 0, 0, 1};
@@ -514,7 +514,7 @@ BOOST_AUTO_TEST_CASE(recv_buffer_offset_tracking)
 BOOST_AUTO_TEST_CASE(recv_buffer_compaction)
 {
     // Test that buffer compacts after threshold is reached
-    auto transport = net::CreateTransport({0x49, 0x4e, 0x54, 0x01}, false, true);
+    auto transport = net::CreateTransport({0x49, 0x4e, 0x54, 0x01}, true);
 
     net::CAddress addr;
     std::array<uint8_t, 4> ip = {127, 0, 0, 1};

@@ -85,66 +85,63 @@ bool P2PClient::Connect()
         return false;
     }
 
-    // Create transport (V2 encrypted or V1 unencrypted)
-    m_transport = net::CreateTransport(m_magic, m_config.useV2Transport, true);
+    // Create V2 transport (post-quantum encrypted - only supported transport)
+    m_transport = net::CreateTransport(m_magic, true);
 
-    // Perform handshake if using V2 transport
-    if (m_config.useV2Transport) {
-        // Initiate handshake
-        std::vector<uint8_t> handshakeData;
-        auto result = m_transport->InitiateHandshake(handshakeData);
-        if (result != net::TransportResult::SUCCESS) {
-            SetError("Failed to initiate V2 handshake");
+    // Initiate V2 handshake
+    std::vector<uint8_t> handshakeData;
+    auto result = m_transport->InitiateHandshake(handshakeData);
+    if (result != net::TransportResult::SUCCESS) {
+        SetError("Failed to initiate V2 handshake");
+        CloseSocket();
+        m_state = P2PState::FAILED;
+        return false;
+    }
+
+    // Send our public key
+    if (!SendRaw(handshakeData)) {
+        SetError("Failed to send V2 handshake data");
+        CloseSocket();
+        m_state = P2PState::FAILED;
+        return false;
+    }
+
+    // Process handshake exchanges until established
+    while (!m_transport->IsReady()) {
+        size_t needed = m_transport->BytesNeeded();
+        if (needed == 0) {
+            break;
+        }
+
+        std::vector<uint8_t> recvData(needed);
+        if (!RecvRaw(recvData)) {
+            SetError("Failed to receive V2 handshake data");
             CloseSocket();
             m_state = P2PState::FAILED;
             return false;
         }
 
-        // Send our public key
-        if (!SendRaw(handshakeData)) {
-            SetError("Failed to send V2 handshake data");
+        size_t consumed = 0;
+        std::vector<uint8_t> response;
+        result = m_transport->ProcessHandshake(
+            crypto::ByteSpan{recvData.data(), recvData.size()},
+            consumed, response);
+
+        if (result == net::TransportResult::HANDSHAKE_FAILED ||
+            result == net::TransportResult::PROTOCOL_ERROR) {
+            SetError("V2 handshake failed");
             CloseSocket();
             m_state = P2PState::FAILED;
             return false;
         }
 
-        // Process handshake exchanges until established
-        while (!m_transport->IsReady()) {
-            size_t needed = m_transport->BytesNeeded();
-            if (needed == 0) {
-                break;
-            }
-
-            std::vector<uint8_t> recvData(needed);
-            if (!RecvRaw(recvData)) {
-                SetError("Failed to receive V2 handshake data");
+        // Send response if any
+        if (!response.empty()) {
+            if (!SendRaw(response)) {
+                SetError("Failed to send V2 handshake response");
                 CloseSocket();
                 m_state = P2PState::FAILED;
                 return false;
-            }
-
-            size_t consumed = 0;
-            std::vector<uint8_t> response;
-            result = m_transport->ProcessHandshake(
-                crypto::ByteSpan{recvData.data(), recvData.size()},
-                consumed, response);
-
-            if (result == net::TransportResult::HANDSHAKE_FAILED ||
-                result == net::TransportResult::PROTOCOL_ERROR) {
-                SetError("V2 handshake failed");
-                CloseSocket();
-                m_state = P2PState::FAILED;
-                return false;
-            }
-
-            // Send response if any
-            if (!response.empty()) {
-                if (!SendRaw(response)) {
-                    SetError("Failed to send V2 handshake response");
-                    CloseSocket();
-                    m_state = P2PState::FAILED;
-                    return false;
-                }
             }
         }
     }

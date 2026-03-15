@@ -215,8 +215,8 @@ struct ConnmanOptions {
     int nMaxAnchor{MAX_ANCHOR_CONNECTIONS};
     int nMaxFeeler{MAX_FEELER_CONNECTIONS};
 
-    // Transport settings
-    bool fV2Transport{true};  // Prefer V2 (encrypted) transport
+    // Note: V2 (post-quantum encrypted) transport is ALWAYS used.
+    // Unencrypted V1 transport is not supported in INTcoin.
 
     // Listening
     bool fListen{true};
@@ -325,7 +325,7 @@ struct CNodeStats {
  */
 struct AddedNodeParams {
     std::string strAddedNode;
-    bool m_use_v2transport{true};
+    // Note: V2 transport is always used (V1 not supported)
 };
 
 /**
@@ -1040,10 +1040,9 @@ public:
      * Public interface for programmatic connection.
      * @param address Address to connect to
      * @param conn_type Connection type
-     * @param use_v2transport Use V2 encrypted transport
      * @return true if connection initiated
      */
-    bool AddConnection(const std::string& address, ConnectionType conn_type, bool use_v2transport = true);
+    bool AddConnection(const std::string& address, ConnectionType conn_type);
 
     /**
      * Save added nodes to disk.
@@ -1101,9 +1100,9 @@ public:
     // =========================================================================
 
     /**
-     * Queue a reconnection attempt (e.g., V1 fallback after V2 failure).
+     * Queue a reconnection attempt.
      */
-    void QueueReconnection(const CAddress& addr, ConnectionType connType, bool useV2);
+    void QueueReconnection(const CAddress& addr, ConnectionType connType);
 
     /**
      * Process queued reconnections.
@@ -1299,11 +1298,11 @@ private:
     mutable std::mutex m_i2pSessionsMutex;
     size_t m_unusedI2PSessionCount{0};  // Placeholder for session pool
 
-    // Reconnection queue for V1 fallback after V2 failure
+    // Reconnection queue
     struct ReconnectionInfo {
         CAddress addr;
         ConnectionType connType;
-        bool useV2Transport;
+        // Note: V2 transport is always used (V1 not supported)
     };
     mutable std::mutex m_reconnectionsMutex;
     std::list<ReconnectionInfo> m_reconnections;

@@ -731,9 +731,8 @@ bool ConnectionManager::Misbehaving(PeerId id, int score, const std::string& rea
 
 std::unique_ptr<ITransport> ConnectionManager::CreateTransport(bool initiator)
 {
-    return net::CreateTransport(m_chainParams.pchMessageStart,
-                                m_options.fV2Transport,
-                                initiator);
+    // INTcoin only supports V2 (post-quantum encrypted) transport
+    return net::CreateTransport(m_chainParams.pchMessageStart, initiator);
 }
 
 void ConnectionManager::OnPeerConnected(PeerId id)
@@ -2273,10 +2272,10 @@ void ConnectionManager::UpdateNetworkConnectionCount(Network network, int delta)
 // Reconnection Queue
 // ============================================================================
 
-void ConnectionManager::QueueReconnection(const CAddress& addr, ConnectionType connType, bool useV2)
+void ConnectionManager::QueueReconnection(const CAddress& addr, ConnectionType connType)
 {
     std::lock_guard<std::mutex> lock(m_reconnectionsMutex);
-    m_reconnections.push_back({addr, connType, useV2});
+    m_reconnections.push_back({addr, connType});
 }
 
 void ConnectionManager::ProcessReconnections()
@@ -2655,11 +2654,12 @@ std::vector<AddedNodeInfo> ConnectionManager::GetAddedNodeInfo(bool include_conn
     return result;
 }
 
-bool ConnectionManager::AddConnection(const std::string& address, ConnectionType conn_type, bool use_v2transport)
+bool ConnectionManager::AddConnection(const std::string& address, ConnectionType conn_type)
 {
     CService service(address, m_chainParams.nDefaultPort);
     if (!service.IsValid()) return false;
 
+    // INTcoin only supports V2 (post-quantum encrypted) transport
     PeerId id = Connect(service, conn_type);
     return id != -1;
 }

@@ -552,72 +552,19 @@ BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE(transport_tests)
 
-BOOST_AUTO_TEST_CASE(v1_transport_creation) {
-    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
-    auto transport = net::CreateTransport(magic, false /* v2 */, true /* initiator */);
-
-    BOOST_CHECK(transport != nullptr);
-    BOOST_CHECK(transport->Version() == net::TransportVersion::V1);
-    BOOST_CHECK(transport->IsReady());  // V1 has no handshake
-    BOOST_CHECK(transport->State() == net::TransportState::ESTABLISHED);
-}
+// Note: V1 transport tests removed - INTcoin only supports V2 (post-quantum encrypted) transport
 
 BOOST_AUTO_TEST_CASE(v2_transport_creation) {
     // Initialize crypto for V2
     crypto::Initialize();
 
     std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
-    auto transport = net::CreateTransport(magic, true /* v2 */, true /* initiator */);
+    auto transport = net::CreateTransport(magic, true /* initiator */);
 
     BOOST_CHECK(transport != nullptr);
     BOOST_CHECK(transport->Version() == net::TransportVersion::V2);
     BOOST_CHECK(!transport->IsReady());  // V2 needs handshake
     BOOST_CHECK(transport->State() == net::TransportState::AWAITING_KEY);
-}
-
-BOOST_AUTO_TEST_CASE(v1_transport_encrypt_decrypt) {
-    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
-    net::V1Transport transport(magic);
-
-    // Create a test message
-    std::vector<uint8_t> payload = {0x01, 0x02, 0x03, 0x04};
-    net::CNetMessage msg(magic, "ping", payload);
-
-    // Encrypt (just serialize for V1)
-    std::vector<uint8_t> encrypted;
-    auto result = transport.EncryptMessage(msg, encrypted);
-    BOOST_CHECK(result == net::TransportResult::SUCCESS);
-    BOOST_CHECK(!encrypted.empty());
-
-    // Decrypt
-    net::CNetMessage decrypted;
-    size_t consumed;
-    result = transport.DecryptMessage(
-        crypto::ByteSpan{encrypted.data(), encrypted.size()},
-        consumed,
-        decrypted);
-
-    BOOST_CHECK(result == net::TransportResult::SUCCESS);
-    BOOST_CHECK_EQUAL(consumed, encrypted.size());
-    BOOST_CHECK_EQUAL(decrypted.GetCommand(), "ping");
-    BOOST_CHECK(decrypted.payload == payload);
-}
-
-BOOST_AUTO_TEST_CASE(v1_transport_need_more_data) {
-    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
-    net::V1Transport transport(magic);
-
-    // Send incomplete data
-    std::vector<uint8_t> partial = {0x49, 0x4e, 0x54, 0x01};  // Just magic bytes
-
-    net::CNetMessage msg;
-    size_t consumed;
-    auto result = transport.DecryptMessage(
-        crypto::ByteSpan{partial.data(), partial.size()},
-        consumed,
-        msg);
-
-    BOOST_CHECK(result == net::TransportResult::NEED_MORE_DATA);
 }
 
 BOOST_AUTO_TEST_CASE(v2_handshake_initiator) {
@@ -983,7 +930,7 @@ BOOST_AUTO_TEST_CASE(peer_creation) {
     crypto::Initialize();
 
     std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
-    auto transport = net::CreateTransport(magic, false, true);
+    auto transport = net::CreateTransport(magic, true);
 
     net::CAddress addr(net::CService("192.168.1.100", 2210), net::NODE_NETWORK, net::GetTime());
     net::Peer peer(1, addr, net::ConnectionDirection::OUTBOUND, std::move(transport));
@@ -996,7 +943,7 @@ BOOST_AUTO_TEST_CASE(peer_creation) {
 
 BOOST_AUTO_TEST_CASE(peer_state_transitions) {
     std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
-    auto transport = net::CreateTransport(magic, false, true);
+    auto transport = net::CreateTransport(magic, true);
 
     net::CAddress addr(net::CService("192.168.1.100", 2210), net::NODE_NETWORK);
     net::Peer peer(1, addr, net::ConnectionDirection::OUTBOUND, std::move(transport));
@@ -1015,7 +962,7 @@ BOOST_AUTO_TEST_CASE(peer_state_transitions) {
 
 BOOST_AUTO_TEST_CASE(peer_disconnect) {
     std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
-    auto transport = net::CreateTransport(magic, false, false);
+    auto transport = net::CreateTransport(magic, false);
 
     net::CAddress addr(net::CService("192.168.1.100", 2210), net::NODE_NETWORK);
     net::Peer peer(1, addr, net::ConnectionDirection::INBOUND, std::move(transport));
@@ -1030,7 +977,7 @@ BOOST_AUTO_TEST_CASE(peer_disconnect) {
 
 BOOST_AUTO_TEST_CASE(peer_message_queue) {
     std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
-    auto transport = net::CreateTransport(magic, false, true);
+    auto transport = net::CreateTransport(magic, true);
 
     net::CAddress addr(net::CService("192.168.1.100", 2210), net::NODE_NETWORK);
     net::Peer peer(1, addr, net::ConnectionDirection::OUTBOUND, std::move(transport));
@@ -1056,7 +1003,7 @@ BOOST_AUTO_TEST_CASE(peer_message_queue) {
 
 BOOST_AUTO_TEST_CASE(peer_version_info) {
     std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
-    auto transport = net::CreateTransport(magic, false, true);
+    auto transport = net::CreateTransport(magic, true);
 
     net::CAddress addr(net::CService("192.168.1.100", 2210), net::NODE_NETWORK);
     net::Peer peer(1, addr, net::ConnectionDirection::OUTBOUND, std::move(transport));
@@ -1078,7 +1025,7 @@ BOOST_AUTO_TEST_CASE(peer_version_info) {
 
 BOOST_AUTO_TEST_CASE(peer_ping_pong) {
     std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
-    auto transport = net::CreateTransport(magic, false, true);
+    auto transport = net::CreateTransport(magic, true);
 
     net::CAddress addr(net::CService("192.168.1.100", 2210), net::NODE_NETWORK);
     net::Peer peer(1, addr, net::ConnectionDirection::OUTBOUND, std::move(transport));
@@ -1108,7 +1055,7 @@ BOOST_AUTO_TEST_CASE(peer_manager_basic) {
     // Add peers
     std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
 
-    auto transport1 = net::CreateTransport(magic, false, true);
+    auto transport1 = net::CreateTransport(magic, true);
     net::CAddress addr1(net::CService("192.168.1.100", 2210), net::NODE_NETWORK);
     auto peer1 = std::make_unique<net::Peer>(manager.GeneratePeerId(), addr1,
                                               net::ConnectionDirection::OUTBOUND, std::move(transport1));
@@ -1133,7 +1080,7 @@ BOOST_AUTO_TEST_CASE(peer_manager_counts) {
     std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
 
     // Add outbound peer
-    auto transport1 = net::CreateTransport(magic, false, true);
+    auto transport1 = net::CreateTransport(magic, true);
     net::CAddress addr1(net::CService("192.168.1.100", 2210), net::NODE_NETWORK);
     auto peer1 = std::make_unique<net::Peer>(manager.GeneratePeerId(), addr1,
                                               net::ConnectionDirection::OUTBOUND, std::move(transport1));
@@ -1141,7 +1088,7 @@ BOOST_AUTO_TEST_CASE(peer_manager_counts) {
     manager.AddPeer(std::move(peer1));
 
     // Add inbound peer
-    auto transport2 = net::CreateTransport(magic, false, false);
+    auto transport2 = net::CreateTransport(magic, false);
     net::CAddress addr2(net::CService("192.168.1.101", 2210), net::NODE_NETWORK);
     auto peer2 = std::make_unique<net::Peer>(manager.GeneratePeerId(), addr2,
                                               net::ConnectionDirection::INBOUND, std::move(transport2));
@@ -1179,7 +1126,7 @@ BOOST_AUTO_TEST_CASE(connman_creation) {
 
     net::ConnmanOptions options;
     options.chainType = net::ChainType::REGTEST;
-    options.fV2Transport = false;  // Use V1 for simpler testing
+    // V2 (post-quantum encrypted) transport is always used
 
     net::ConnectionManager connman(options);
 
@@ -1190,7 +1137,6 @@ BOOST_AUTO_TEST_CASE(connman_creation) {
 BOOST_AUTO_TEST_CASE(connman_start_stop) {
     net::ConnmanOptions options;
     options.chainType = net::ChainType::REGTEST;
-    options.fV2Transport = false;
     options.fListen = false;
 
     net::ConnectionManager connman(options);
@@ -1205,7 +1151,6 @@ BOOST_AUTO_TEST_CASE(connman_start_stop) {
 BOOST_AUTO_TEST_CASE(connman_stats) {
     net::ConnmanOptions options;
     options.chainType = net::ChainType::REGTEST;
-    options.fV2Transport = false;
 
     net::ConnectionManager connman(options);
     connman.Start();
@@ -1288,7 +1233,6 @@ BOOST_AUTO_TEST_CASE(connman_address_book) {
 BOOST_AUTO_TEST_CASE(connman_callbacks) {
     net::ConnmanOptions options;
     options.chainType = net::ChainType::REGTEST;
-    options.fV2Transport = false;
 
     net::ConnectionManager connman(options);
 
@@ -4186,7 +4130,7 @@ BOOST_AUTO_TEST_CASE(add_node_with_params) {
 
     net::AddedNodeParams params;
     params.strAddedNode = "192.168.1.1:2210";
-    params.m_use_v2transport = true;
+    // V2 transport is always used (no option)
 
     BOOST_CHECK(connman.AddNode(params));
 

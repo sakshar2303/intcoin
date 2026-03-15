@@ -24,7 +24,8 @@ namespace {
 // Helper to create a mock peer for testing
 std::unique_ptr<Peer> CreateTestPeer(PeerId id, ConnectionDirection dir) {
     std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
-    auto transport = CreateTransport(magic, false, dir == ConnectionDirection::OUTBOUND);
+    // V2 transport is always used (initiator = true for outbound, false for inbound)
+    auto transport = CreateTransport(magic, dir == ConnectionDirection::OUTBOUND);
     CAddress addr;
     addr.SetIPv4({127, 0, 0, 1});
     addr.SetPort(2210);

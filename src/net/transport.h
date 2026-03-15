@@ -20,11 +20,12 @@
 namespace net {
 
 /**
- * Transport protocol versions.
+ * Transport protocol type.
+ * INTcoin uses V2 (post-quantum encrypted) transport exclusively.
+ * V1 (unencrypted) is NOT supported - all connections use Kyber1024 key exchange.
  */
 enum class TransportVersion {
-    V1 = 1,  // Unencrypted (legacy, for testing only)
-    V2 = 2,  // Post-quantum encrypted (Kyber1024 + ChaCha20-Poly1305)
+    V2 = 2,  // Post-quantum encrypted (Kyber1024 + ChaCha20-Poly1305) - ONLY supported version
 };
 
 /**
@@ -180,49 +181,7 @@ public:
 };
 
 /**
- * V1 Transport - Unencrypted (legacy/testing).
- *
- * Simple framing with magic bytes, command, length, and checksum.
- * No encryption or authentication.
- */
-class V1Transport : public ITransport {
-public:
-    explicit V1Transport(const std::array<uint8_t, 4>& magic);
-
-    TransportVersion Version() const override { return TransportVersion::V1; }
-    TransportState State() const override { return TransportState::ESTABLISHED; }
-    bool IsReady() const override { return true; }
-    std::array<uint8_t, 32> GetSessionId() const override { return {}; }
-
-    TransportResult ProcessHandshake(
-        crypto::ByteSpan data,
-        size_t& bytesConsumed,
-        std::vector<uint8_t>& response) override;
-
-    TransportResult InitiateHandshake(std::vector<uint8_t>& data) override;
-
-    TransportResult EncryptMessage(
-        const CNetMessage& msg,
-        std::vector<uint8_t>& data) override;
-
-    TransportResult DecryptMessage(
-        crypto::ByteSpan data,
-        size_t& bytesConsumed,
-        CNetMessage& msg) override;
-
-    size_t BytesNeeded() const override;
-
-private:
-    std::array<uint8_t, 4> m_magic;
-
-    // Receive buffer state
-    bool m_headerComplete{false};
-    CMessageHeader m_recvHeader;
-    std::vector<uint8_t> m_recvBuffer;
-};
-
-/**
- * V2 Transport - Post-quantum encrypted.
+ * V2 Transport - Post-quantum encrypted (ONLY supported transport).
  *
  * Uses Kyber1024 for key exchange and ChaCha20-Poly1305 for message encryption.
  * Provides confidentiality, integrity, and forward secrecy.
@@ -286,15 +245,16 @@ private:
 };
 
 /**
- * Create appropriate transport based on negotiation.
+ * Create V2 transport (post-quantum encrypted).
+ *
+ * INTcoin only supports V2 (Kyber1024 + ChaCha20-Poly1305) transport.
+ * All connections use post-quantum encryption.
  *
  * @param magic  Network magic bytes
- * @param v2  Whether to use V2 (encrypted) transport
  * @param initiator  Whether we're initiating the connection
  */
 std::unique_ptr<ITransport> CreateTransport(
     const std::array<uint8_t, 4>& magic,
-    bool v2,
     bool initiator);
 
 /**

@@ -15,110 +15,7 @@
 namespace net {
 
 // ============================================================================
-// V1Transport - Unencrypted legacy transport
-// ============================================================================
-
-V1Transport::V1Transport(const std::array<uint8_t, 4>& magic)
-    : m_magic{magic}
-{
-}
-
-TransportResult V1Transport::ProcessHandshake(
-    crypto::ByteSpan /*data*/,
-    size_t& bytesConsumed,
-    std::vector<uint8_t>& /*response*/)
-{
-    // V1 has no handshake
-    bytesConsumed = 0;
-    return TransportResult::SUCCESS;
-}
-
-TransportResult V1Transport::InitiateHandshake(std::vector<uint8_t>& data)
-{
-    // V1 has no handshake
-    data.clear();
-    return TransportResult::SUCCESS;
-}
-
-TransportResult V1Transport::EncryptMessage(
-    const CNetMessage& msg,
-    std::vector<uint8_t>& data)
-{
-    // Just serialize the message as-is
-    data = msg.Serialize();
-    return TransportResult::SUCCESS;
-}
-
-TransportResult V1Transport::DecryptMessage(
-    crypto::ByteSpan data,
-    size_t& bytesConsumed,
-    CNetMessage& msg)
-{
-    bytesConsumed = 0;
-
-    // Need at least a header
-    if (data.size() < MESSAGE_HEADER_SIZE) {
-        return TransportResult::NEED_MORE_DATA;
-    }
-
-    // Parse header if not already done
-    if (!m_headerComplete) {
-        // Check magic bytes
-        if (std::memcmp(data.data(), m_magic.data(), 4) != 0) {
-            return TransportResult::PROTOCOL_ERROR;
-        }
-
-        // Parse header
-        std::memcpy(m_recvHeader.pchMagic.data(), data.data(), 4);
-        std::memcpy(m_recvHeader.pchCommand.data(), data.data() + 4, MESSAGE_COMMAND_SIZE);
-        std::memcpy(&m_recvHeader.nPayloadLength, data.data() + 16, 4);
-        std::memcpy(m_recvHeader.pchChecksum.data(), data.data() + 20, 4);
-
-        // Validate header
-        if (!m_recvHeader.IsValid(m_magic)) {
-            return TransportResult::PROTOCOL_ERROR;
-        }
-
-        if (m_recvHeader.IsOversized()) {
-            return TransportResult::MESSAGE_TOO_LARGE;
-        }
-
-        m_headerComplete = true;
-        bytesConsumed = MESSAGE_HEADER_SIZE;
-    }
-
-    // Need the full payload
-    size_t totalNeeded = MESSAGE_HEADER_SIZE + m_recvHeader.nPayloadLength;
-    if (data.size() < totalNeeded) {
-        return TransportResult::NEED_MORE_DATA;
-    }
-
-    // Extract payload
-    msg.header = m_recvHeader;
-    msg.payload.resize(m_recvHeader.nPayloadLength);
-    std::memcpy(msg.payload.data(), data.data() + MESSAGE_HEADER_SIZE, m_recvHeader.nPayloadLength);
-
-    // Verify checksum
-    if (!msg.VerifyChecksum()) {
-        m_headerComplete = false;
-        return TransportResult::PROTOCOL_ERROR;
-    }
-
-    bytesConsumed = totalNeeded;
-    m_headerComplete = false;
-    return TransportResult::SUCCESS;
-}
-
-size_t V1Transport::BytesNeeded() const
-{
-    if (!m_headerComplete) {
-        return MESSAGE_HEADER_SIZE;
-    }
-    return MESSAGE_HEADER_SIZE + m_recvHeader.nPayloadLength;
-}
-
-// ============================================================================
-// V2Transport - Post-quantum encrypted transport
+// V2Transport - Post-quantum encrypted transport (ONLY supported transport)
 // ============================================================================
 
 V2Transport::V2Transport(const std::array<uint8_t, 4>& magic, bool initiator)
@@ -592,13 +489,10 @@ size_t V2Transport::BytesNeeded() const
 
 std::unique_ptr<ITransport> CreateTransport(
     const std::array<uint8_t, 4>& magic,
-    bool v2,
     bool initiator)
 {
-    if (v2) {
-        return std::make_unique<V2Transport>(magic, initiator);
-    }
-    return std::make_unique<V1Transport>(magic);
+    // INTcoin only supports V2 (post-quantum encrypted) transport
+    return std::make_unique<V2Transport>(magic, initiator);
 }
 
 } // namespace net

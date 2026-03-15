@@ -555,7 +555,7 @@ BOOST_AUTO_TEST_CASE(p2p_client_config_defaults)
 
     BOOST_CHECK_EQUAL(config.port, 2210);
     BOOST_CHECK_EQUAL(config.testnet, false);
-    BOOST_CHECK_EQUAL(config.useV2Transport, true);
+    // V2 transport is always used (no config option)
     BOOST_CHECK_EQUAL(config.startingHeight, 0);
     BOOST_CHECK(!config.userAgent.empty());
 }
@@ -607,16 +607,7 @@ BOOST_AUTO_TEST_CASE(p2p_client_mainnet_config)
     BOOST_CHECK(!client.IsTestnet());
 }
 
-BOOST_AUTO_TEST_CASE(p2p_client_no_v2_transport)
-{
-    mining::P2PClientConfig config;
-    config.host = "127.0.0.1";
-    config.port = 2210;
-    config.useV2Transport = false;
-
-    mining::P2PClient client(config);
-    BOOST_CHECK(client.GetState() == mining::P2PState::DISCONNECTED);
-}
+// Note: V2 transport is always used - no V1 option exists
 
 BOOST_AUTO_TEST_CASE(p2p_client_connect_failure)
 {
