@@ -4,13 +4,35 @@
 
 #include <storage/blockstore.h>
 
+#include <crypto/interface/hash.h>
 #include <util/serialize.h>
 
+#include <chrono>
 #include <fstream>
+#include <iomanip>
 #include <sstream>
 #include <stdexcept>
 
 namespace storage {
+
+// ============================================================================
+// BlockUndo implementation
+// ============================================================================
+
+uint256 BlockUndo::GetChecksum() const
+{
+    auto hasher = crypto::CreateSHA3_256();
+    hasher->Init();
+
+    for (const auto& txundo : vtxundo) {
+        hasher->Update(crypto::ByteSpan{txundo.data(), txundo.size()});
+    }
+
+    auto result = hasher->Finalize();
+    uint256 hash;
+    std::copy(result.begin(), result.end(), hash.begin());
+    return hash;
+}
 
 // Key prefixes for block index database
 static constexpr uint8_t DB_BLOCK_LOCATION = 'b';  // hash -> BlockLocation
@@ -232,6 +254,12 @@ bool BlockStore::ReadBlock(const BlockLocation& location, CBlock& block) const
         return false;
     }
 
+    // Check if file has been pruned
+    auto infoIt = m_fileInfoCache.find(location.nFile);
+    if (infoIt != m_fileInfoCache.end() && infoIt->second.pruned) {
+        return false;  // Block data has been pruned
+    }
+
     auto filepath = GetBlockFilePath(location.nFile);
     std::ifstream file(filepath, std::ios::binary);
     if (!file) {
@@ -247,6 +275,13 @@ bool BlockStore::ReadBlock(const BlockLocation& location, CBlock& block) const
     file.read(reinterpret_cast<char*>(data.data()), location.nSize);
     if (!file) {
         return false;
+    }
+
+    // Update last access time for LRU tracking
+    if (infoIt != m_fileInfoCache.end()) {
+        const_cast<BlockFileInfo&>(infoIt->second).nLastAccess =
+            std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
     }
 
     try {
@@ -281,9 +316,14 @@ bool BlockStore::WriteUndo(const uint256& hash, const BlockUndo& undo)
         return false;
     }
 
-    // Serialize undo data
+    // Serialize undo data with checksum (v2 format)
+    UndoDataWrapper wrapper;
+    wrapper.version = UndoDataWrapper::VERSION_WITH_CHECKSUM;
+    wrapper.undo = undo;
+    wrapper.checksum = undo.GetChecksum();
+
     DataStream ss;
-    ss << undo;
+    ss << wrapper;
 
     // SECURITY: Validate undo data size
     if (ss.size() > MAX_UNDO_DATA_SIZE) {
@@ -405,10 +445,31 @@ bool BlockStore::ReadUndo(const uint256& hash, BlockUndo& undo) const
 
     try {
         DataStream ss(data);
+
+        // Peek at first 4 bytes to determine format version
+        if (data.size() >= 4) {
+            uint32_t version = static_cast<uint32_t>(data[0]) |
+                              (static_cast<uint32_t>(data[1]) << 8) |
+                              (static_cast<uint32_t>(data[2]) << 16) |
+                              (static_cast<uint32_t>(data[3]) << 24);
+
+            if (version == UndoDataWrapper::VERSION_WITH_CHECKSUM) {
+                // v2 format with checksum - deserialize wrapper (validates checksum)
+                UndoDataWrapper wrapper;
+                ss >> wrapper;
+                undo = std::move(wrapper.undo);
+                return true;
+            }
+        }
+
+        // Legacy v1 format or unknown - deserialize directly
         ss >> undo;
         return true;
     } catch (const std::ios_base::failure&) {
         // Undo data is corrupted or malformed
+        return false;
+    } catch (const std::runtime_error&) {
+        // Checksum mismatch
         return false;
     } catch (const std::exception&) {
         // Other deserialization errors
@@ -552,6 +613,87 @@ void BlockStore::Flush()
     }
 
     m_db->Compact();
+}
+
+// ============================================================================
+// BlockStore pruning support
+// ============================================================================
+
+int32_t BlockStore::PruneBlockFiles(int32_t pruneHeight, int32_t keepBlocks)
+{
+    std::unique_lock lock(m_mutex);
+
+    if (!m_initialized) {
+        return 0;
+    }
+
+    // Minimum safe reorg depth
+    if (keepBlocks < 288) {
+        keepBlocks = 288;
+    }
+
+    int32_t pruned = 0;
+    std::vector<int32_t> filesToPrune;
+
+    // Find files that can be pruned
+    for (auto& [fileNum, info] : m_fileInfoCache) {
+        if (info.CanPrune(pruneHeight) && info.nHeightLast < pruneHeight - keepBlocks) {
+            filesToPrune.push_back(fileNum);
+        }
+    }
+
+    // Prune files
+    for (int32_t fileNum : filesToPrune) {
+        auto blockPath = GetBlockFilePath(fileNum);
+
+        std::error_code ec;
+        if (std::filesystem::exists(blockPath, ec)) {
+            std::filesystem::remove(blockPath, ec);
+            if (!ec) {
+                m_fileInfoCache[fileNum].pruned = true;
+                ++pruned;
+            }
+        }
+    }
+
+    return pruned;
+}
+
+std::vector<int32_t> BlockStore::GetPrunableFiles(int32_t pruneHeight) const
+{
+    std::shared_lock lock(m_mutex);
+
+    std::vector<int32_t> result;
+    for (const auto& [fileNum, info] : m_fileInfoCache) {
+        if (info.CanPrune(pruneHeight)) {
+            result.push_back(fileNum);
+        }
+    }
+    return result;
+}
+
+uint64_t BlockStore::GetPrunableSize(int32_t pruneHeight) const
+{
+    std::shared_lock lock(m_mutex);
+
+    uint64_t size = 0;
+    for (const auto& [fileNum, info] : m_fileInfoCache) {
+        if (info.CanPrune(pruneHeight)) {
+            size += info.nSize;
+        }
+    }
+    return size;
+}
+
+bool BlockStore::IsPruned(int32_t fileNumber) const
+{
+    std::shared_lock lock(m_mutex);
+
+    auto it = m_fileInfoCache.find(fileNumber);
+    if (it != m_fileInfoCache.end()) {
+        return it->second.pruned;
+    }
+    return false;
 }
 
 // ============================================================================

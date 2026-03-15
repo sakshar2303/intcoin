@@ -3173,4 +3173,338 @@ BOOST_AUTO_TEST_CASE(blockstore_undo_security)
 
 BOOST_AUTO_TEST_SUITE_END() // storage_security_tests
 
+// ============================================================================
+// Storage Enhancement Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(storage_enhancement_tests)
+
+// ----------------------------------------------------------------------------
+// Database Obfuscation Tests
+// ----------------------------------------------------------------------------
+
+BOOST_AUTO_TEST_CASE(db_obfuscation_disabled_by_default)
+{
+    auto db = storage::CreateDatabase("memory");
+    BOOST_REQUIRE(db != nullptr);
+
+    storage::DBOptions opts;
+    opts.obfuscate = false;
+    db->Open("/test/obfuscation", opts);
+
+    // Without obfuscation, key should be empty
+    auto key = db->GetObfuscationKey();
+    BOOST_CHECK(key.empty());
+
+    db->Close();
+}
+
+BOOST_AUTO_TEST_CASE(db_format_version)
+{
+    auto db = storage::CreateDatabase("memory");
+    BOOST_REQUIRE(db != nullptr);
+    db->Open("/test/version");
+
+    // Should have current format version
+    BOOST_CHECK_EQUAL(db->GetFormatVersion(), storage::DB_FORMAT_VERSION);
+
+    db->Close();
+}
+
+// ----------------------------------------------------------------------------
+// Undo Data Checksum Tests
+// ----------------------------------------------------------------------------
+
+BOOST_AUTO_TEST_CASE(undo_checksum_basic)
+{
+    storage::BlockUndo undo;
+    undo.vtxundo.push_back({0x01, 0x02, 0x03, 0x04});
+    undo.vtxundo.push_back({0x05, 0x06, 0x07, 0x08});
+
+    uint256 checksum1 = undo.GetChecksum();
+    BOOST_CHECK(!checksum1.IsNull());
+
+    // Same data should produce same checksum
+    uint256 checksum2 = undo.GetChecksum();
+    BOOST_CHECK(checksum1 == checksum2);
+
+    // Different data should produce different checksum
+    storage::BlockUndo undo2;
+    undo2.vtxundo.push_back({0x01, 0x02, 0x03, 0x05});  // Last byte different
+    uint256 checksum3 = undo2.GetChecksum();
+    BOOST_CHECK(checksum1 != checksum3);
+}
+
+BOOST_AUTO_TEST_CASE(undo_wrapper_serialization)
+{
+    // Create undo data
+    storage::BlockUndo undo;
+    undo.vtxundo.push_back({0xAA, 0xBB, 0xCC});
+    undo.vtxundo.push_back({0xDD, 0xEE, 0xFF});
+
+    // Wrap with checksum
+    storage::UndoDataWrapper wrapper;
+    wrapper.version = storage::UndoDataWrapper::VERSION_WITH_CHECKSUM;
+    wrapper.undo = undo;
+    wrapper.checksum = undo.GetChecksum();
+
+    // Serialize
+    DataStream ss;
+    ss << wrapper;
+
+    // Deserialize
+    storage::UndoDataWrapper loaded;
+    ss >> loaded;
+
+    // Verify
+    BOOST_CHECK_EQUAL(loaded.version, storage::UndoDataWrapper::VERSION_WITH_CHECKSUM);
+    BOOST_CHECK_EQUAL(loaded.undo.vtxundo.size(), 2u);
+    BOOST_CHECK(loaded.undo.vtxundo[0] == undo.vtxundo[0]);
+    BOOST_CHECK(loaded.undo.vtxundo[1] == undo.vtxundo[1]);
+}
+
+// ----------------------------------------------------------------------------
+// Dirty Entry Tracking Tests
+// ----------------------------------------------------------------------------
+
+BOOST_AUTO_TEST_CASE(cache_dirty_tracking_basic)
+{
+    auto utxoSet = std::make_unique<storage::MemoryUTXOSet>();
+    utxoSet->Init("/test/utxo");
+
+    storage::CCoinsViewCache cache(utxoSet.get());
+
+    // Initially no dirty entries
+    BOOST_CHECK_EQUAL(cache.GetDirtyCount(), 0u);
+    BOOST_CHECK(!cache.HasUnflushedData());
+
+    // Add a coin - should be dirty
+    COutPoint outpoint(uint256::ONE, 0);
+    storage::Coin coin;
+    coin.out.nValue = 50000;
+    coin.out.scriptPubKey = {0x00};
+    coin.nHeight = 100;
+    coin.fCoinBase = true;
+
+    cache.AddCoin(outpoint, coin);
+    BOOST_CHECK_EQUAL(cache.GetDirtyCount(), 1u);
+    BOOST_CHECK(cache.HasUnflushedData());
+
+    // Flush - should clear cache entirely
+    cache.Flush();
+    BOOST_CHECK_EQUAL(cache.GetCacheSize(), 0u);  // Cache cleared
+    BOOST_CHECK_EQUAL(cache.GetDirtyCount(), 0u);
+    BOOST_CHECK(!cache.HasUnflushedData());
+
+    utxoSet->Shutdown();
+}
+
+BOOST_AUTO_TEST_CASE(cache_dirty_tracking_spend)
+{
+    auto utxoSet = std::make_unique<storage::MemoryUTXOSet>();
+    utxoSet->Init("/test/utxo");
+
+    // Add a coin directly to base
+    COutPoint outpoint(uint256::ONE, 0);
+    storage::Coin coin;
+    coin.out.nValue = 50000;
+    coin.out.scriptPubKey = {0x00};
+    coin.nHeight = 100;
+    coin.fCoinBase = false;
+    utxoSet->AddCoin(outpoint, coin);
+
+    storage::CCoinsViewCache cache(utxoSet.get());
+
+    // Initially no dirty entries
+    BOOST_CHECK_EQUAL(cache.GetDirtyCount(), 0u);
+
+    // Read coin (not dirty)
+    auto fetched = cache.GetCoin(outpoint);
+    BOOST_CHECK(fetched.has_value());
+    BOOST_CHECK_EQUAL(cache.GetDirtyCount(), 0u);
+
+    // Spend coin - should be dirty
+    storage::Coin spent;
+    BOOST_CHECK(cache.SpendCoin(outpoint, spent));
+    BOOST_CHECK_EQUAL(cache.GetDirtyCount(), 1u);
+
+    cache.Flush();
+    BOOST_CHECK_EQUAL(cache.GetDirtyCount(), 0u);
+
+    // Coin should be gone from base too
+    BOOST_CHECK(!utxoSet->HaveCoin(outpoint));
+
+    utxoSet->Shutdown();
+}
+
+BOOST_AUTO_TEST_CASE(cache_fresh_optimization)
+{
+    auto utxoSet = std::make_unique<storage::MemoryUTXOSet>();
+    utxoSet->Init("/test/utxo");
+
+    storage::CCoinsViewCache cache(utxoSet.get());
+
+    // Add and immediately spend a "fresh" coin
+    COutPoint outpoint(uint256::ONE, 0);
+    storage::Coin coin;
+    coin.out.nValue = 50000;
+    coin.out.scriptPubKey = {0x00};
+    coin.nHeight = 100;
+    coin.fCoinBase = true;
+
+    cache.AddCoin(outpoint, coin);
+    BOOST_CHECK_EQUAL(cache.GetCacheSize(), 1u);
+    BOOST_CHECK_EQUAL(cache.GetDirtyCount(), 1u);
+
+    // Spend the fresh coin - should be removed entirely (not need to write to base)
+    storage::Coin spent;
+    BOOST_CHECK(cache.SpendCoin(outpoint, spent));
+    BOOST_CHECK_EQUAL(cache.GetCacheSize(), 0u);  // Fresh entry removed
+    BOOST_CHECK_EQUAL(cache.GetDirtyCount(), 0u);
+
+    utxoSet->Shutdown();
+}
+
+BOOST_AUTO_TEST_CASE(cache_uncache_clean_entries)
+{
+    auto utxoSet = std::make_unique<storage::MemoryUTXOSet>();
+    utxoSet->Init("/test/utxo");
+
+    // Add coin to base
+    COutPoint outpoint(uint256::ONE, 0);
+    storage::Coin coin;
+    coin.out.nValue = 50000;
+    coin.out.scriptPubKey = {0x00};
+    coin.nHeight = 100;
+    utxoSet->AddCoin(outpoint, coin);
+
+    storage::CCoinsViewCache cache(utxoSet.get());
+
+    // Read to cache (clean)
+    cache.GetCoin(outpoint);
+    BOOST_CHECK_EQUAL(cache.GetCacheSize(), 1u);
+    BOOST_CHECK_EQUAL(cache.GetDirtyCount(), 0u);
+
+    // Uncache clean entry - should succeed
+    BOOST_CHECK(cache.Uncache(outpoint));
+    BOOST_CHECK_EQUAL(cache.GetCacheSize(), 0u);
+
+    // Add and make dirty
+    cache.AddCoin(outpoint, coin);
+    BOOST_CHECK_EQUAL(cache.GetDirtyCount(), 1u);
+
+    // Can't uncache dirty entry
+    BOOST_CHECK(!cache.Uncache(outpoint));
+    BOOST_CHECK_EQUAL(cache.GetCacheSize(), 1u);
+
+    utxoSet->Shutdown();
+}
+
+// ----------------------------------------------------------------------------
+// Block Pruning Tests
+// ----------------------------------------------------------------------------
+
+BOOST_AUTO_TEST_CASE(blockfile_info_pruning)
+{
+    storage::BlockFileInfo info;
+    info.nFile = 0;
+    info.nHeightFirst = 0;
+    info.nHeightLast = 999;
+    info.nBlocks = 1000;
+    info.pruned = false;
+
+    // Can prune if highest block is below prune height
+    BOOST_CHECK(info.CanPrune(1000));
+    BOOST_CHECK(info.CanPrune(2000));
+    BOOST_CHECK(!info.CanPrune(999));
+    BOOST_CHECK(!info.CanPrune(500));
+
+    // Already pruned files can't be pruned again
+    info.pruned = true;
+    BOOST_CHECK(!info.CanPrune(2000));
+}
+
+BOOST_AUTO_TEST_CASE(blockstore_prune_target)
+{
+    // Note: MemoryBlockStore doesn't support pruning (uses default no-op implementations)
+    // This test verifies the interface behavior
+    auto store = storage::CreateBlockStore("memory");
+    BOOST_REQUIRE(store != nullptr);
+    store->Init("/test/prune");
+
+    // Default: no prune target (memory store doesn't support pruning)
+    BOOST_CHECK_EQUAL(store->GetPruneTarget(), 0u);
+
+    // SetPruneTarget is a no-op for memory store
+    store->SetPruneTarget(1024 * 1024 * 1024);
+
+    // Still 0 because memory store doesn't implement pruning
+    BOOST_CHECK_EQUAL(store->GetPruneTarget(), 0u);
+
+    store->Shutdown();
+}
+
+BOOST_AUTO_TEST_CASE(blockstore_is_pruned)
+{
+    auto store = storage::CreateBlockStore("memory");
+    BOOST_REQUIRE(store != nullptr);
+    store->Init("/test/prune");
+
+    // Non-existent files are not pruned
+    BOOST_CHECK(!store->IsPruned(0));
+    BOOST_CHECK(!store->IsPruned(1));
+
+    store->Shutdown();
+}
+
+// ----------------------------------------------------------------------------
+// Block File Time Tracking Tests
+// ----------------------------------------------------------------------------
+
+BOOST_AUTO_TEST_CASE(blockfile_info_time_tracking)
+{
+    storage::BlockFileInfo info;
+    info.nFile = 0;
+    info.nLastAccess = 0;
+
+    // Last access time should be updateable
+    info.nLastAccess = 1234567890;
+    BOOST_CHECK_EQUAL(info.nLastAccess, 1234567890);
+}
+
+BOOST_AUTO_TEST_CASE(blockfile_info_serialization)
+{
+    storage::BlockFileInfo info;
+    info.nFile = 5;
+    info.nSize = 1024 * 1024;
+    info.nBlocks = 100;
+    info.nTimeFirst = 1000000;
+    info.nTimeLast = 2000000;
+    info.nHeightFirst = 0;
+    info.nHeightLast = 99;
+    info.nLastAccess = 3000000;
+    info.pruned = true;
+
+    // Serialize
+    DataStream ss;
+    ss << info;
+
+    // Deserialize
+    storage::BlockFileInfo loaded;
+    ss >> loaded;
+
+    // Verify all fields
+    BOOST_CHECK_EQUAL(loaded.nFile, 5);
+    BOOST_CHECK_EQUAL(loaded.nSize, 1024u * 1024u);
+    BOOST_CHECK_EQUAL(loaded.nBlocks, 100u);
+    BOOST_CHECK_EQUAL(loaded.nTimeFirst, 1000000);
+    BOOST_CHECK_EQUAL(loaded.nTimeLast, 2000000);
+    BOOST_CHECK_EQUAL(loaded.nHeightFirst, 0);
+    BOOST_CHECK_EQUAL(loaded.nHeightLast, 99);
+    BOOST_CHECK_EQUAL(loaded.nLastAccess, 3000000);
+    BOOST_CHECK(loaded.pruned);
+}
+
+BOOST_AUTO_TEST_SUITE_END() // storage_enhancement_tests
+
 BOOST_AUTO_TEST_SUITE_END() // storage_tests

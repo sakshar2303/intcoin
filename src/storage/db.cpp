@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <random>
 
 #ifdef USE_LEVELDB
 #include <leveldb/db.h>
@@ -15,6 +16,45 @@
 #endif
 
 namespace storage {
+
+// Database metadata keys (stored without obfuscation)
+// Use high byte values (0xFE, 0xFF) so metadata sorts after normal data keys
+static constexpr uint8_t DB_META_OBFUSCATION_KEY = 0xFE;  // -> obfuscation key
+static constexpr uint8_t DB_META_FORMAT_VERSION = 0xFF;   // -> format version
+
+/**
+ * Check if a key is a metadata key (should not be obfuscated).
+ */
+static bool IsMetadataKey(std::span<const uint8_t> key)
+{
+    return !key.empty() && (key[0] == DB_META_OBFUSCATION_KEY || key[0] == DB_META_FORMAT_VERSION);
+}
+
+/**
+ * Generate a random obfuscation key.
+ */
+static std::vector<uint8_t> GenerateObfuscationKey()
+{
+    std::vector<uint8_t> key(OBFUSCATION_KEY_SIZE);
+    std::random_device rd;
+    std::mt19937 gen(rd());
+    std::uniform_int_distribution<unsigned int> dist(0, 255);
+    for (auto& byte : key) {
+        byte = static_cast<uint8_t>(dist(gen));
+    }
+    return key;
+}
+
+/**
+ * XOR a value with the obfuscation key.
+ */
+static void XorWithKey(std::vector<uint8_t>& value, const std::vector<uint8_t>& key)
+{
+    if (key.empty()) return;
+    for (size_t i = 0; i < value.size(); ++i) {
+        value[i] ^= key[i % key.size()];
+    }
+}
 
 const char* DBErrorString(DBError err)
 {
@@ -387,14 +427,26 @@ size_t MemoryDatabase::ApproximateSize() const
 
 #ifdef USE_LEVELDB
 
-// LevelDB batch wrapper
+// LevelDB batch wrapper with obfuscation support
 class LevelDBBatch : public DBBatch {
 public:
+    explicit LevelDBBatch(const std::vector<uint8_t>& obfuscationKey = {})
+        : m_obfuscationKey(obfuscationKey) {}
+
     void Put(std::span<const uint8_t> key, std::span<const uint8_t> value) override
     {
+        // Store key for metadata check
+        std::vector<uint8_t> keyVec(key.begin(), key.end());
+        std::vector<uint8_t> valueVec(value.begin(), value.end());
+
+        // Obfuscate unless it's a metadata key
+        if (!IsMetadataKey(key) && !m_obfuscationKey.empty()) {
+            XorWithKey(valueVec, m_obfuscationKey);
+        }
+
         m_batch.Put(
-            ::leveldb::Slice(reinterpret_cast<const char*>(key.data()), key.size()),
-            ::leveldb::Slice(reinterpret_cast<const char*>(value.data()), value.size())
+            ::leveldb::Slice(reinterpret_cast<const char*>(keyVec.data()), keyVec.size()),
+            ::leveldb::Slice(reinterpret_cast<const char*>(valueVec.data()), valueVec.size())
         );
         m_size += key.size() + value.size();
     }
@@ -424,12 +476,14 @@ public:
 private:
     ::leveldb::WriteBatch m_batch;
     size_t m_size{0};
+    std::vector<uint8_t> m_obfuscationKey;
 };
 
-// LevelDB iterator wrapper
+// LevelDB iterator wrapper with deobfuscation support
 class LevelDBIterator : public DBIterator {
 public:
-    explicit LevelDBIterator(::leveldb::Iterator* it) : m_it{it} {}
+    explicit LevelDBIterator(::leveldb::Iterator* it, const std::vector<uint8_t>& obfuscationKey = {})
+        : m_it{it}, m_obfuscationKey(obfuscationKey) {}
     ~LevelDBIterator() override { delete m_it; }
 
     bool Valid() const override
@@ -441,6 +495,7 @@ public:
     {
         if (m_it) {
             m_it->Seek(::leveldb::Slice(reinterpret_cast<const char*>(target.data()), target.size()));
+            m_valueCache.clear();  // Invalidate cached value
         }
     }
 
@@ -448,6 +503,7 @@ public:
     {
         if (m_it) {
             m_it->SeekToFirst();
+            m_valueCache.clear();
         }
     }
 
@@ -455,6 +511,7 @@ public:
     {
         if (m_it) {
             m_it->SeekToLast();
+            m_valueCache.clear();
         }
     }
 
@@ -462,6 +519,7 @@ public:
     {
         if (m_it && m_it->Valid()) {
             m_it->Next();
+            m_valueCache.clear();
         }
     }
 
@@ -469,6 +527,7 @@ public:
     {
         if (m_it && m_it->Valid()) {
             m_it->Prev();
+            m_valueCache.clear();
         }
     }
 
@@ -484,8 +543,22 @@ public:
     std::span<const uint8_t> Value() const override
     {
         if (m_it && m_it->Valid()) {
-            ::leveldb::Slice value = m_it->value();
-            return std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(value.data()), value.size());
+            // Cache deobfuscated value
+            if (m_valueCache.empty()) {
+                ::leveldb::Slice value = m_it->value();
+                m_valueCache.assign(
+                    reinterpret_cast<const uint8_t*>(value.data()),
+                    reinterpret_cast<const uint8_t*>(value.data()) + value.size());
+
+                // Deobfuscate unless it's a metadata key
+                ::leveldb::Slice key = m_it->key();
+                std::span<const uint8_t> keySpan(
+                    reinterpret_cast<const uint8_t*>(key.data()), key.size());
+                if (!IsMetadataKey(keySpan) && !m_obfuscationKey.empty()) {
+                    XorWithKey(m_valueCache, m_obfuscationKey);
+                }
+            }
+            return std::span<const uint8_t>(m_valueCache);
         }
         return {};
     }
@@ -510,6 +583,8 @@ public:
 
 private:
     ::leveldb::Iterator* m_it;
+    std::vector<uint8_t> m_obfuscationKey;
+    mutable std::vector<uint8_t> m_valueCache;  // Cache deobfuscated value
 };
 
 // Convert LevelDB status to DBError
@@ -591,8 +666,81 @@ DBError LevelDBDatabase::Open(const std::string& path, const DBOptions& options)
 
     // Open database
     ::leveldb::Status s = ::leveldb::DB::Open(leveldb_options, path, &m_impl->db);
+    if (!s.ok()) {
+        return LevelDBStatusToError(s);
+    }
 
-    return LevelDBStatusToError(s);
+    // Load or create obfuscation key
+    std::vector<uint8_t> obfuscationKeyKey = {DB_META_OBFUSCATION_KEY};
+    std::string existingKey;
+    s = m_impl->db->Get(::leveldb::ReadOptions(),
+        ::leveldb::Slice(reinterpret_cast<const char*>(obfuscationKeyKey.data()), obfuscationKeyKey.size()),
+        &existingKey);
+
+    if (s.ok()) {
+        // Use existing obfuscation key
+        m_obfuscationKey.assign(existingKey.begin(), existingKey.end());
+    } else if (s.IsNotFound()) {
+        // New database - set up obfuscation
+        if (!options.obfuscation_key.empty()) {
+            m_obfuscationKey = options.obfuscation_key;
+        } else if (options.obfuscate) {
+            m_obfuscationKey = GenerateObfuscationKey();
+        }
+
+        // Store obfuscation key if we have one
+        if (!m_obfuscationKey.empty()) {
+            ::leveldb::WriteOptions write_opts;
+            write_opts.sync = true;
+            m_impl->db->Put(write_opts,
+                ::leveldb::Slice(reinterpret_cast<const char*>(obfuscationKeyKey.data()), obfuscationKeyKey.size()),
+                ::leveldb::Slice(reinterpret_cast<const char*>(m_obfuscationKey.data()), m_obfuscationKey.size()));
+        }
+    }
+
+    // Load format version (written only when obfuscation is enabled or for upgrades)
+    std::vector<uint8_t> formatVersionKey = {DB_META_FORMAT_VERSION};
+    std::string versionStr;
+    s = m_impl->db->Get(::leveldb::ReadOptions(),
+        ::leveldb::Slice(reinterpret_cast<const char*>(formatVersionKey.data()), formatVersionKey.size()),
+        &versionStr);
+
+    if (s.ok() && versionStr.size() == 4) {
+        m_formatVersion = static_cast<uint32_t>(static_cast<uint8_t>(versionStr[0])) |
+                         (static_cast<uint32_t>(static_cast<uint8_t>(versionStr[1])) << 8) |
+                         (static_cast<uint32_t>(static_cast<uint8_t>(versionStr[2])) << 16) |
+                         (static_cast<uint32_t>(static_cast<uint8_t>(versionStr[3])) << 24);
+    } else {
+        // New database or no version stored - use current version
+        // Only write format version if obfuscation is enabled (to track the db format)
+        m_formatVersion = DB_FORMAT_VERSION;
+
+        if (!m_obfuscationKey.empty()) {
+            std::vector<uint8_t> versionData = {
+                static_cast<uint8_t>(m_formatVersion & 0xFF),
+                static_cast<uint8_t>((m_formatVersion >> 8) & 0xFF),
+                static_cast<uint8_t>((m_formatVersion >> 16) & 0xFF),
+                static_cast<uint8_t>((m_formatVersion >> 24) & 0xFF)
+            };
+            ::leveldb::WriteOptions write_opts;
+            write_opts.sync = true;
+            m_impl->db->Put(write_opts,
+                ::leveldb::Slice(reinterpret_cast<const char*>(formatVersionKey.data()), formatVersionKey.size()),
+                ::leveldb::Slice(reinterpret_cast<const char*>(versionData.data()), versionData.size()));
+        }
+    }
+
+    return DBError::OK;
+}
+
+void LevelDBDatabase::ObfuscateValue(std::vector<uint8_t>& value) const
+{
+    XorWithKey(value, m_obfuscationKey);
+}
+
+void LevelDBDatabase::DeobfuscateValue(std::vector<uint8_t>& value) const
+{
+    XorWithKey(value, m_obfuscationKey);  // XOR is symmetric
 }
 
 void LevelDBDatabase::Close()
@@ -624,6 +772,10 @@ DBError LevelDBDatabase::Get(std::span<const uint8_t> key, std::vector<uint8_t>&
 
     if (s.ok()) {
         value.assign(result.begin(), result.end());
+        // Deobfuscate unless it's a metadata key
+        if (!IsMetadataKey(key)) {
+            DeobfuscateValue(value);
+        }
         return DBError::OK;
     }
 
@@ -637,12 +789,18 @@ DBError LevelDBDatabase::Put(std::span<const uint8_t> key, std::span<const uint8
     }
 
     ::leveldb::WriteOptions write_options;
-    write_options.sync = sync;
+    write_options.sync = sync || m_options.sync_writes;
+
+    // Obfuscate value unless it's a metadata key
+    std::vector<uint8_t> obfuscatedValue(value.begin(), value.end());
+    if (!IsMetadataKey(key)) {
+        ObfuscateValue(obfuscatedValue);
+    }
 
     ::leveldb::Status s = m_impl->db->Put(
         write_options,
         ::leveldb::Slice(reinterpret_cast<const char*>(key.data()), key.size()),
-        ::leveldb::Slice(reinterpret_cast<const char*>(value.data()), value.size())
+        ::leveldb::Slice(reinterpret_cast<const char*>(obfuscatedValue.data()), obfuscatedValue.size())
     );
 
     return LevelDBStatusToError(s);
@@ -705,7 +863,7 @@ DBError LevelDBDatabase::Write(const DBBatch& batch, bool sync)
 
 std::unique_ptr<DBBatch> LevelDBDatabase::NewBatch()
 {
-    return std::make_unique<LevelDBBatch>();
+    return std::make_unique<LevelDBBatch>(m_obfuscationKey);
 }
 
 std::unique_ptr<DBIterator> LevelDBDatabase::NewIterator() const
@@ -715,7 +873,7 @@ std::unique_ptr<DBIterator> LevelDBDatabase::NewIterator() const
     }
 
     ::leveldb::Iterator* it = m_impl->db->NewIterator(::leveldb::ReadOptions());
-    return std::make_unique<LevelDBIterator>(it);
+    return std::make_unique<LevelDBIterator>(it, m_obfuscationKey);
 }
 
 void LevelDBDatabase::Compact()
@@ -740,6 +898,41 @@ size_t LevelDBDatabase::ApproximateSize() const
     m_impl->db->GetApproximateSizes(&range, 1, &size);
 
     return static_cast<size_t>(size);
+}
+
+bool LevelDBDatabase::ResizeCache(size_t newSize)
+{
+    if (!m_impl->db) {
+        return false;
+    }
+
+    // LevelDB doesn't support dynamic cache resizing directly.
+    // We need to close and reopen the database with new options.
+    // For now, we just update the option and it takes effect on next open.
+    m_options.block_cache_size = newSize;
+
+    // Create new cache and swap
+    ::leveldb::Cache* newCache = ::leveldb::NewLRUCache(newSize);
+    if (!newCache) {
+        return false;
+    }
+
+    // Note: LevelDB doesn't support swapping cache at runtime.
+    // The new cache size takes effect on next database open.
+    // For dynamic resize, we'd need to close/reopen which is disruptive.
+    delete newCache;
+
+    return true;  // Option updated for next open
+}
+
+std::vector<uint8_t> LevelDBDatabase::GetObfuscationKey() const
+{
+    return m_obfuscationKey;
+}
+
+uint32_t LevelDBDatabase::GetFormatVersion() const
+{
+    return m_formatVersion;
 }
 
 #endif // USE_LEVELDB

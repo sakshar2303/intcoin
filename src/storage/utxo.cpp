@@ -779,16 +779,16 @@ std::optional<Coin> CCoinsViewCache::GetCoin(const COutPoint& outpoint) const
     // Check cache first
     auto it = m_cache.find(outpoint);
     if (it != m_cache.end()) {
-        if (it->second.IsSpent()) {
+        if (it->second.coin.IsSpent()) {
             return std::nullopt;
         }
-        return it->second;
+        return it->second.coin;
     }
 
-    // Fetch from base and cache
+    // Fetch from base and cache (not dirty - just caching for read)
     auto coin = m_base->GetCoin(outpoint);
     if (coin) {
-        m_cache[outpoint] = *coin;
+        m_cache[outpoint] = CCoinsCacheEntry(*coin, false, false);
     }
 
     return coin;
@@ -805,11 +805,15 @@ bool CCoinsViewCache::AddCoin(const COutPoint& outpoint, Coin coin, bool overwri
     std::lock_guard lock(m_mutex);
 
     auto it = m_cache.find(outpoint);
-    if (!overwrite && it != m_cache.end() && !it->second.IsSpent()) {
+    if (!overwrite && it != m_cache.end() && !it->second.coin.IsSpent()) {
         return false;
     }
 
-    m_cache[outpoint] = std::move(coin);
+    // Check if this is a new entry (not in base)
+    bool fresh = (it == m_cache.end() || it->second.fresh) && !m_base->HaveCoin(outpoint);
+
+    // Mark as dirty (modified)
+    m_cache[outpoint] = CCoinsCacheEntry(std::move(coin), true, fresh);
     return true;
 }
 
@@ -825,11 +829,19 @@ bool CCoinsViewCache::SpendCoin(const COutPoint& outpoint, Coin& coin)
 
     auto it = m_cache.find(outpoint);
     if (it != m_cache.end()) {
-        if (it->second.IsSpent()) {
+        if (it->second.coin.IsSpent()) {
             return false;
         }
-        coin = it->second;
-        it->second.Clear();  // Mark as spent in cache
+        coin = it->second.coin;
+
+        // If entry is fresh (never in base), we can just remove it
+        if (it->second.fresh) {
+            m_cache.erase(it);
+        } else {
+            // Mark as spent and dirty
+            it->second.coin.Clear();
+            it->second.dirty = true;
+        }
         return true;
     }
 
@@ -841,10 +853,10 @@ bool CCoinsViewCache::SpendCoin(const COutPoint& outpoint, Coin& coin)
 
     coin = *baseCoin;
 
-    // Add spent entry to cache
+    // Add spent entry to cache (dirty, not fresh since it exists in base)
     Coin spent;
     spent.Clear();
-    m_cache[outpoint] = spent;
+    m_cache[outpoint] = CCoinsCacheEntry(std::move(spent), true, false);
 
     return true;
 }
@@ -909,11 +921,11 @@ UTXOStats CCoinsViewCache::GetStats() const
     std::set<uint256> cachedTxids;
 
     // Adjust stats for cached modifications
-    for (const auto& [outpoint, coin] : m_cache) {
+    for (const auto& [outpoint, entry] : m_cache) {
         // Check if this outpoint exists in base
         auto baseCoin = m_base->GetCoin(outpoint);
 
-        if (coin.IsSpent()) {
+        if (entry.coin.IsSpent()) {
             // Coin is marked spent in cache
             if (baseCoin && !baseCoin->IsSpent()) {
                 // Was in base, now spent - subtract from stats
@@ -926,12 +938,12 @@ UTXOStats CCoinsViewCache::GetStats() const
             if (!baseCoin || baseCoin->IsSpent()) {
                 // New coin not in base - add to stats
                 ++stats.nCoins;
-                stats.nTotalAmount += coin.GetValue();
-                stats.nBogoSize += 32 + 4 + 8 + coin.out.scriptPubKey.size();
+                stats.nTotalAmount += entry.coin.GetValue();
+                stats.nBogoSize += 32 + 4 + 8 + entry.coin.out.scriptPubKey.size();
                 cachedTxids.insert(outpoint.hash);
-            } else if (baseCoin->GetValue() != coin.GetValue()) {
+            } else if (baseCoin->GetValue() != entry.coin.GetValue()) {
                 // Modified coin (different value) - adjust
-                stats.nTotalAmount += coin.GetValue() - baseCoin->GetValue();
+                stats.nTotalAmount += entry.coin.GetValue() - baseCoin->GetValue();
             }
         }
 
@@ -942,7 +954,7 @@ UTXOStats CCoinsViewCache::GetStats() const
 
         std::vector<uint8_t> coinData;
         VectorWriter coinWriter(coinData, 0);
-        ::Serialize(coinWriter, coin);
+        ::Serialize(coinWriter, entry.coin);
 
         hasher->Update(crypto::ByteSpan{keyData.data(), keyData.size()});
         hasher->Update(crypto::ByteSpan{coinData.data(), coinData.size()});
@@ -974,8 +986,26 @@ void CCoinsViewCache::Flush()
 {
     std::lock_guard lock(m_mutex);
 
-    if (m_cache.empty() && !m_hashBlockDirty) {
+    // Count dirty entries
+    size_t dirtyCount = 0;
+    for (const auto& [outpoint, entry] : m_cache) {
+        if (entry.dirty) {
+            ++dirtyCount;
+        }
+    }
+
+    if (dirtyCount == 0 && !m_hashBlockDirty) {
         return;
+    }
+
+    // Build map of only dirty entries
+    std::unordered_map<COutPoint, Coin, OutPointHasher> dirtyCoins;
+    dirtyCoins.reserve(dirtyCount);
+
+    for (const auto& [outpoint, entry] : m_cache) {
+        if (entry.dirty) {
+            dirtyCoins[outpoint] = entry.coin;
+        }
     }
 
     // CRITICAL: Only clear dirty state if write succeeds.
@@ -988,13 +1018,14 @@ void CCoinsViewCache::Flush()
     // - Silent data loss (coins and best block updates)
     // - Chain state corruption (UTXO set out of sync with chain)
     // - Unrecoverable state (dirty flag cleared, can't retry)
-    if (!m_base->BatchWrite(m_cache, m_hashBlockDirty ? m_hashBlock : uint256())) {
+    if (!m_base->BatchWrite(dirtyCoins, m_hashBlockDirty ? m_hashBlock : uint256())) {
         // Write failed - retain dirty state for retry
         // In production, this should also be logged as a critical error
         return;
     }
 
-    // Write succeeded - safe to clear dirty state
+    // Write succeeded - clear entire cache (frees memory)
+    // Clean entries can be re-fetched from base if needed
     m_cache.clear();
     m_hashBlockDirty = false;
 }
@@ -1006,7 +1037,9 @@ bool CCoinsViewCache::BatchWrite(
     std::lock_guard lock(m_mutex);
 
     for (const auto& [outpoint, coin] : coins) {
-        m_cache[outpoint] = coin;
+        auto it = m_cache.find(outpoint);
+        bool fresh = (it == m_cache.end() || it->second.fresh) && !m_base->HaveCoin(outpoint);
+        m_cache[outpoint] = CCoinsCacheEntry(coin, true, fresh);
     }
 
     if (!hashBlock.IsNull()) {
@@ -1020,7 +1053,19 @@ bool CCoinsViewCache::BatchWrite(
 bool CCoinsViewCache::HasUnflushedData() const
 {
     std::lock_guard lock(m_mutex);
-    return !m_cache.empty() || m_hashBlockDirty;
+
+    if (m_hashBlockDirty) {
+        return true;
+    }
+
+    // Check for any dirty entries
+    for (const auto& [outpoint, entry] : m_cache) {
+        if (entry.dirty) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 size_t CCoinsViewCache::GetCacheSize() const
@@ -1029,10 +1074,36 @@ size_t CCoinsViewCache::GetCacheSize() const
     return m_cache.size();
 }
 
+size_t CCoinsViewCache::GetDirtyCount() const
+{
+    std::lock_guard lock(m_mutex);
+    size_t count = 0;
+    for (const auto& [outpoint, entry] : m_cache) {
+        if (entry.dirty) {
+            ++count;
+        }
+    }
+    return count;
+}
+
 bool CCoinsViewCache::HaveCoinInCache(const COutPoint& outpoint) const
 {
     std::lock_guard lock(m_mutex);
     return m_cache.count(outpoint) > 0;
+}
+
+bool CCoinsViewCache::Uncache(const COutPoint& outpoint)
+{
+    std::lock_guard lock(m_mutex);
+    auto it = m_cache.find(outpoint);
+    if (it == m_cache.end()) {
+        return false;  // Not in cache
+    }
+    if (it->second.dirty) {
+        return false;  // Can't uncache dirty entries
+    }
+    m_cache.erase(it);
+    return true;
 }
 
 CAmount CCoinsViewCache::GetValueIn(const CTransaction& tx) const
@@ -1086,9 +1157,9 @@ uint64_t CCoinsViewCache::ForEachCoin(
         auto cacheIt = m_cache.find(outpoint);
         if (cacheIt != m_cache.end()) {
             // Use cached version
-            if (!cacheIt->second.IsSpent()) {
+            if (!cacheIt->second.coin.IsSpent()) {
                 ++count;
-                if (!callback(outpoint, cacheIt->second)) {
+                if (!callback(outpoint, cacheIt->second.coin)) {
                     return false;
                 }
             }
@@ -1104,10 +1175,10 @@ uint64_t CCoinsViewCache::ForEachCoin(
     });
 
     // Then add any cache entries not in base
-    for (const auto& [outpoint, coin] : m_cache) {
-        if (!coin.IsSpent() && seenFromCache.find(outpoint) == seenFromCache.end()) {
+    for (const auto& [outpoint, entry] : m_cache) {
+        if (!entry.coin.IsSpent() && seenFromCache.find(outpoint) == seenFromCache.end()) {
             ++count;
-            if (!callback(outpoint, coin)) {
+            if (!callback(outpoint, entry.coin)) {
                 break;
             }
         }

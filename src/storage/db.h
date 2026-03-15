@@ -57,7 +57,26 @@ struct DBOptions {
     size_t block_cache_size{8 * 1024 * 1024};   // 8MB
     bool compression{true};
     bool sync_writes{false};  // fsync on every write (slow but safe)
+
+    // Database obfuscation - XOR all values with this key for privacy.
+    // Empty key disables obfuscation. Key is stored in DB on creation.
+    std::vector<uint8_t> obfuscation_key;
+
+    // If true, generate a random obfuscation key on DB creation.
+    // Ignored if obfuscation_key is already set.
+    bool obfuscate{false};
 };
+
+/**
+ * Database format version.
+ * Increment when making incompatible changes to database format.
+ */
+static constexpr uint32_t DB_FORMAT_VERSION = 1;
+
+/**
+ * Obfuscation key size in bytes.
+ */
+static constexpr size_t OBFUSCATION_KEY_SIZE = 8;
 
 /**
  * Database batch for atomic writes.
@@ -238,6 +257,25 @@ public:
      * Get database path.
      */
     virtual const std::string& GetPath() const = 0;
+
+    /**
+     * Resize the block cache dynamically.
+     *
+     * @param newSize  New cache size in bytes
+     * @return true if resize succeeded (LevelDB only, others return false)
+     */
+    virtual bool ResizeCache(size_t newSize) { return false; }
+
+    /**
+     * Get the obfuscation key used by this database.
+     * Returns empty vector if obfuscation is disabled.
+     */
+    virtual std::vector<uint8_t> GetObfuscationKey() const { return {}; }
+
+    /**
+     * Get the database format version.
+     */
+    virtual uint32_t GetFormatVersion() const { return DB_FORMAT_VERSION; }
 };
 
 /**
@@ -310,11 +348,21 @@ public:
     size_t ApproximateSize() const override;
     const std::string& GetPath() const override { return m_path; }
 
+    bool ResizeCache(size_t newSize) override;
+    std::vector<uint8_t> GetObfuscationKey() const override;
+    uint32_t GetFormatVersion() const override;
+
 private:
     struct Impl;
     std::unique_ptr<Impl> m_impl;
     std::string m_path;
     DBOptions m_options;
+    std::vector<uint8_t> m_obfuscationKey;
+    uint32_t m_formatVersion{DB_FORMAT_VERSION};
+
+    // Apply obfuscation to value
+    void ObfuscateValue(std::vector<uint8_t>& value) const;
+    void DeobfuscateValue(std::vector<uint8_t>& value) const;
 };
 #endif // USE_LEVELDB
 

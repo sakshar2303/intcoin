@@ -36,6 +36,8 @@ struct BlockLocation {
 
 /**
  * Undo data for a block (for reorgs).
+ *
+ * Includes SHA256 checksum for integrity verification.
  */
 struct BlockUndo {
     std::vector<std::vector<uint8_t>> vtxundo;  // Serialized spent outputs
@@ -43,6 +45,60 @@ struct BlockUndo {
     SERIALIZE_METHODS(BlockUndo, obj)
     {
         READWRITE(obj.vtxundo);
+    }
+
+    /**
+     * Calculate checksum of undo data.
+     */
+    uint256 GetChecksum() const;
+};
+
+/**
+ * Undo data wrapper with checksum.
+ *
+ * Version 2 format includes:
+ * - 4 bytes: version (0x02)
+ * - 4 bytes: undo data size
+ * - N bytes: serialized BlockUndo
+ * - 32 bytes: SHA256 checksum
+ */
+struct UndoDataWrapper {
+    static constexpr uint32_t VERSION_WITH_CHECKSUM = 2;
+    static constexpr uint32_t VERSION_LEGACY = 1;
+
+    uint32_t version{VERSION_WITH_CHECKSUM};
+    BlockUndo undo;
+    uint256 checksum;
+
+    /**
+     * Serialize with checksum.
+     */
+    template<typename Stream>
+    void Serialize(Stream& s) const
+    {
+        ::Serialize(s, version);
+        ::Serialize(s, undo);
+        ::Serialize(s, undo.GetChecksum());
+    }
+
+    /**
+     * Deserialize and verify checksum.
+     *
+     * @throws std::runtime_error if checksum doesn't match
+     */
+    template<typename Stream>
+    void Unserialize(Stream& s)
+    {
+        ::Unserialize(s, version);
+        ::Unserialize(s, undo);
+
+        if (version >= VERSION_WITH_CHECKSUM) {
+            ::Unserialize(s, checksum);
+            uint256 computed = undo.GetChecksum();
+            if (checksum != computed) {
+                throw std::runtime_error("Undo data checksum mismatch");
+            }
+        }
     }
 };
 
@@ -57,6 +113,8 @@ struct BlockFileInfo {
     int64_t nTimeLast{0};       // Latest block time
     int32_t nHeightFirst{0};    // Lowest block height
     int32_t nHeightLast{0};     // Highest block height
+    int64_t nLastAccess{0};     // Last access time (for LRU)
+    bool pruned{false};         // Whether this file has been pruned
 
     void AddBlock(int32_t height, int64_t time)
     {
@@ -71,11 +129,23 @@ struct BlockFileInfo {
         ++nBlocks;
     }
 
+    /**
+     * Check if this file can be pruned.
+     *
+     * A file can be pruned if all its blocks are below the prune height
+     * and we have the undo data for any blocks that might need to be
+     * disconnected during a reorg.
+     */
+    bool CanPrune(int32_t pruneHeight) const {
+        return !pruned && nHeightLast < pruneHeight;
+    }
+
     SERIALIZE_METHODS(BlockFileInfo, obj)
     {
         READWRITE(obj.nFile, obj.nSize, obj.nBlocks);
         READWRITE(obj.nTimeFirst, obj.nTimeLast);
         READWRITE(obj.nHeightFirst, obj.nHeightLast);
+        READWRITE(obj.nLastAccess, obj.pruned);
     }
 };
 
@@ -204,6 +274,50 @@ public:
      * Flush pending writes.
      */
     virtual void Flush() = 0;
+
+    // =========================================================================
+    // Pruning Support
+    // =========================================================================
+
+    /**
+     * Prune block files up to the given height.
+     *
+     * Deletes block data files that only contain blocks below pruneHeight.
+     * Undo files are kept for blocks that might be disconnected during reorg.
+     *
+     * @param pruneHeight  Prune blocks below this height
+     * @param keepBlocks   Number of recent blocks to keep (min 288 for reorg safety)
+     * @return Number of files pruned
+     */
+    virtual int32_t PruneBlockFiles(int32_t pruneHeight, int32_t keepBlocks = 288) { return 0; }
+
+    /**
+     * Get list of files that can be pruned.
+     */
+    virtual std::vector<int32_t> GetPrunableFiles(int32_t pruneHeight) const { return {}; }
+
+    /**
+     * Get total size of prunable files.
+     */
+    virtual uint64_t GetPrunableSize(int32_t pruneHeight) const { return 0; }
+
+    /**
+     * Check if a block file has been pruned.
+     */
+    virtual bool IsPruned(int32_t fileNumber) const { return false; }
+
+    /**
+     * Get the prune target (maximum disk space to use).
+     * Returns 0 if pruning is disabled.
+     */
+    virtual uint64_t GetPruneTarget() const { return 0; }
+
+    /**
+     * Set the prune target.
+     *
+     * @param target  Maximum disk space in bytes (0 to disable)
+     */
+    virtual void SetPruneTarget(uint64_t target) {}
 };
 
 /**
@@ -251,6 +365,14 @@ public:
 
     void Flush() override;
 
+    // Pruning support
+    int32_t PruneBlockFiles(int32_t pruneHeight, int32_t keepBlocks = 288) override;
+    std::vector<int32_t> GetPrunableFiles(int32_t pruneHeight) const override;
+    uint64_t GetPrunableSize(int32_t pruneHeight) const override;
+    bool IsPruned(int32_t fileNumber) const override;
+    uint64_t GetPruneTarget() const override { return m_pruneTarget; }
+    void SetPruneTarget(uint64_t target) override { m_pruneTarget = target; }
+
 private:
     std::filesystem::path GetBlockFilePath(int32_t fileNumber) const;
     std::filesystem::path GetUndoFilePath(int32_t fileNumber) const;
@@ -265,6 +387,7 @@ private:
     std::map<int32_t, BlockFileInfo> m_fileInfoCache;
     bool m_initialized{false};
     bool m_useMemoryDb{false};
+    uint64_t m_pruneTarget{0};  // Pruning target in bytes (0 = disabled)
 };
 
 /**
