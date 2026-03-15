@@ -1163,10 +1163,16 @@ size_t ConnectionManager::MaintainOutboundConnections()
         if (!addr.IsValid()) {
             // Still no addresses, use hardcoded fixed seeds
             const auto& seeds = m_chainParams.vFixedSeeds;
+            logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:MakeConnections",
+                "Using fixed seeds, count=" + std::to_string(seeds.size()));
             if (!seeds.empty()) {
                 size_t idx = static_cast<size_t>(GetRandNonce() % seeds.size());
                 int64_t now = GetTime();
-                addr = CAddress(seeds[idx], NODE_NETWORK, now);
+                const auto& seed = seeds[idx];
+                logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:MakeConnections",
+                    "Selected seed[" + std::to_string(idx) + "]: " + seed.ToString() +
+                    " valid=" + (seed.IsValid() ? "true" : "false"));
+                addr = CAddress(seed, NODE_NETWORK, now);
             }
         }
 
