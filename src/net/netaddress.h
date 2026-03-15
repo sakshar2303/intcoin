@@ -672,6 +672,36 @@ public:
         ::Unserialize(s, nServices);
         CService::Unserialize(s);
     }
+
+    /**
+     * BIP155 ADDRv2 format serialization.
+     * Format: time (4 bytes) + services (varint) + network ID (1 byte) + addr length (varint) + addr + port
+     */
+    template<typename Stream>
+    void SerializeV2(Stream& s) const {
+        ::Serialize(s, static_cast<uint32_t>(nTime));
+        CompactSize servicesCs(nServices);
+        servicesCs.Serialize(s);
+        CNetAddr::SerializeV2(s);
+        ::Serialize(s, GetPort());
+    }
+
+    /**
+     * BIP155 ADDRv2 format unserialization.
+     */
+    template<typename Stream>
+    void UnserializeV2(Stream& s) {
+        uint32_t time32;
+        ::Unserialize(s, time32);
+        nTime = time32;
+        CompactSize servicesCs;
+        servicesCs.Unserialize(s);
+        nServices = servicesCs.n;
+        CNetAddr::UnserializeV2(s);
+        uint16_t port;
+        ::Unserialize(s, port);
+        SetPort(port);
+    }
 };
 
 /**
@@ -783,8 +813,8 @@ void CNetAddr::SerializeV2(Stream& s) const {
     ::Serialize(s, netId);
 
     // Compact size for address length
-    uint64_t addrLen = m_addr.size();
-    WriteCompactSize(s, addrLen);
+    CompactSize addrLenCs(m_addr.size());
+    addrLenCs.Serialize(s);
 
     // Raw address bytes
     s.write(reinterpret_cast<const char*>(m_addr.data()), m_addr.size());
@@ -797,7 +827,9 @@ void CNetAddr::UnserializeV2(Stream& s) {
     ::Unserialize(s, netId);
 
     // Read address length
-    uint64_t addrLen = ReadCompactSize(s);
+    CompactSize addrLenCs;
+    addrLenCs.Unserialize(s);
+    uint64_t addrLen = addrLenCs.n;
 
     // Sanity limit on address size
     if (addrLen > 512) {

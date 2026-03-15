@@ -118,6 +118,7 @@ namespace msg {
     // Address discovery
     inline constexpr std::string_view ADDR = "addr";
     inline constexpr std::string_view ADDRV2 = "addrv2";
+    inline constexpr std::string_view SENDADDRV2 = "sendaddrv2";  // BIP155: Signal addrv2 support
     inline constexpr std::string_view GETADDR = "getaddr";
 
     // Inventory

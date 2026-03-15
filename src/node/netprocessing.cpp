@@ -174,6 +174,8 @@ bool NetProcessing::ProcessMessage(uint64_t peerId, const std::string& command,
         return ProcessMemPoolMessage(peerId);
     } else if (command == net::msg::SENDHEADERS) {
         return ProcessSendHeadersMessage(peerId);
+    } else if (command == net::msg::SENDADDRV2) {
+        return ProcessSendAddrV2Message(peerId);
     } else if (command == net::msg::SENDCMPCT) {
         return ProcessSendCmpctMessage(peerId, payload);
     } else if (command == net::msg::CMPCTBLOCK) {
@@ -537,6 +539,12 @@ bool NetProcessing::ProcessVerackMessage(uint64_t peerId) {
     if (peer->IsHandshakeComplete()) {
         logging::GetLogger().Info(logging::Category::NET, "netprocessing.cpp:ProcessVerackMessage",
             "Handshake complete with peer " + std::to_string(peerId) + " (" + peerAddr + ") - connection ready");
+
+        // BIP130: Send SENDHEADERS to indicate we prefer headers over inv
+        m_connman->SendMessage(peerId, net::msg::SENDHEADERS, std::vector<uint8_t>{});
+
+        // BIP155: Send SENDADDRV2 to indicate we support addrv2 format
+        m_connman->SendMessage(peerId, net::msg::SENDADDRV2, std::vector<uint8_t>{});
 
         // Transition peer to READY state (done in MarkVerackReceived)
         // Now we can request headers to start syncing
@@ -1186,15 +1194,30 @@ bool NetProcessing::ProcessGetAddrMessage(uint64_t peerId) {
         return true;  // Nothing to send
     }
 
-    // Send ADDR message
+    // Check if peer supports BIP155 addrv2
+    bool useAddrV2 = false;
+    {
+        std::lock_guard<std::mutex> lock(m_peersMutex);
+        auto it = m_peers.find(peerId);
+        if (it != m_peers.end()) {
+            useAddrV2 = it->second.fSupportsAddrV2;
+        }
+    }
+
     DataStream ss;
     ::Serialize(ss, static_cast<uint32_t>(addrs.size()));
     for (const auto& addr : addrs) {
-        addr.Serialize(ss);
+        if (useAddrV2) {
+            // BIP155: Use addrv2 format with network ID
+            addr.SerializeV2(ss);
+        } else {
+            // Legacy format
+            addr.Serialize(ss);
+        }
     }
 
     std::vector<uint8_t> payload(ss.begin(), ss.end());
-    m_connman->SendMessage(peerId, "addr", payload);
+    m_connman->SendMessage(peerId, useAddrV2 ? net::msg::ADDRV2 : net::msg::ADDR, payload);
 
     return true;
 }
@@ -1362,6 +1385,18 @@ bool NetProcessing::ProcessSendHeadersMessage(uint64_t peerId) {
     auto it = m_peers.find(peerId);
     if (it != m_peers.end()) {
         it->second.fPreferHeaders = true;
+    }
+    return true;
+}
+
+bool NetProcessing::ProcessSendAddrV2Message(uint64_t peerId) {
+    // BIP155: Peer signals support for addrv2 address format
+    std::lock_guard<std::mutex> lock(m_peersMutex);
+    auto it = m_peers.find(peerId);
+    if (it != m_peers.end()) {
+        it->second.fSupportsAddrV2 = true;
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessSendAddrV2Message",
+            "Peer " + std::to_string(peerId) + " supports BIP155 addrv2");
     }
     return true;
 }

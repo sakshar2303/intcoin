@@ -291,6 +291,7 @@ struct PeerState {
     bool fGetAddrSent{false};      // Have we sent GETADDR to this peer?
     bool fAddrReceived{false};     // Have we received ADDR from this peer?
     bool fSupportsPostQuantum{false};  // Peer supports post-quantum protocols (NODE_PQ)
+    bool fSupportsAddrV2{false};       // Peer supports BIP155 addrv2 format
 
     // GETADDR rate limiting using token bucket (prevent address scraping attacks)
     AddrRateLimiter addrRateLimiter;
@@ -565,6 +566,7 @@ private:
     bool ProcessAddrMessage(uint64_t peerId, const std::vector<uint8_t>& payload);
     bool ProcessMemPoolMessage(uint64_t peerId);
     bool ProcessSendHeadersMessage(uint64_t peerId);
+    bool ProcessSendAddrV2Message(uint64_t peerId);  // BIP155
 
     // Compact block message handlers (BIP152)
     bool ProcessSendCmpctMessage(uint64_t peerId, const std::vector<uint8_t>& payload);
