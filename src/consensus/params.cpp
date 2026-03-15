@@ -42,32 +42,93 @@ static CBlock CreateGenesisBlock(const char* pszTimestamp, const CScript& genesi
 }
 
 /**
- * Build the genesis block for INTcoin.
- *
- * INTcoin Genesis Block:
- * - Timestamp: January 25, 2026 00:00:00 UTC (1769299200)
- * - Message: "The Times 25/Jan/2026 UK jobless rate to hit 11-year high"
- * - Initial reward: 105,113,636 INT (provably unspendable via OP_RETURN)
- * - nBits: 0x1f007fff
- * - nNonce: 122280
- *
- * Block Hash: d47c30248e91c62c06eec2a698c1a2da0929d473189a88a5fea95cf5f7c60d58
- * Merkle Root: 19277e91cd237dd15285d3c7eaaf546a178b7c5cb6698334454d9662748529a4
+ * Build genesis block with custom message.
  */
-static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits,
-                                  int32_t nVersion, const CAmount& genesisReward)
+static CBlock CreateGenesisBlockWithMessage(const char* pszTimestamp, uint32_t nTime,
+                                             uint32_t nNonce, uint32_t nBits,
+                                             int32_t nVersion, const CAmount& genesisReward)
 {
-    const char* pszTimestamp = "The Times 25/Jan/2026 UK jobless rate to hit 11-year high";
-    // Genesis coinbase is provably unspendable (OP_RETURN)
     const CScript genesisOutputScript = CScript() << OP_RETURN;
     return CreateGenesisBlock(pszTimestamp, genesisOutputScript, nTime, nNonce, nBits, nVersion, genesisReward);
+}
+
+/**
+ * Build the genesis block for INTcoin Mainnet.
+ *
+ * INTcoin Mainnet Genesis Block:
+ * - Timestamp: March 9, 2026 00:00:00 UTC (1773014400)
+ * - Message: "BCC 09/Mar/2026 Global turmoil to hit growth and push up inflation"
+ * - Initial reward: 105,113,636 INT (provably unspendable via OP_RETURN)
+ * - nBits: 0x1f007fff
+ * - nNonce: 48090
+ *
+ * Block Hash: 00001931f73bf17aeb4ec53d35a10b3473f21d955eb8d8b01a14d5f665a2891b
+ * Merkle Root: e29823550de87f1b1ebf0f4a4042e4136b4db872d9d1e3bf5b5ae41cbf36b228
+ */
+static CBlock CreateMainnetGenesisBlock()
+{
+    return CreateGenesisBlockWithMessage(
+        "BCC 09/Mar/2026 Global turmoil to hit growth and push up inflation",
+        1773014400, 48090, 0x1f007fff, 1, 105113636LL * COIN);
+}
+
+/**
+ * Build the genesis block for INTcoin Testnet.
+ *
+ * Different message prevents cross-chain mining with mainnet.
+ * - Timestamp: March 15, 2026 (1773572906)
+ * - Message: "testnet:00001931f73bf17aeb4ec53d35a10b3473f21d955eb8d8b01a14d5f665a2891b"
+ * - nBits: 0x1f007fff
+ * - nNonce: 169452
+ *
+ * Block Hash: 000035e0a7891537d9a0ebcc67459b3264b118f7fd90aac0aac7962d25a43f1b
+ * Merkle Root: ab07b31d3bee0e8ba0472ed7a6eed592637b2cc8e9ae8edd13e10f230ad903f0
+ */
+static CBlock CreateTestnetGenesisBlock()
+{
+    return CreateGenesisBlockWithMessage(
+        "testnet:00001931f73bf17aeb4ec53d35a10b3473f21d955eb8d8b01a14d5f665a2891b",
+        1773572906, 169452, 0x1f007fff, 1, 105113636LL * COIN);
+}
+
+/**
+ * Build the genesis block for INTcoin Signet.
+ *
+ * Different message prevents cross-chain mining with mainnet/testnet.
+ * - Timestamp: March 15, 2026 (1773572906)
+ * - Message: "signet:00001931f73bf17aeb4ec53d35a10b3473f21d955eb8d8b01a14d5f665a2891b"
+ * - nBits: 0x1f007fff
+ * - nNonce: 140075
+ *
+ * Block Hash: 00002d1e0948ad0556351432f650d9ae6d4faae7ed257f4ee48c09e788670101
+ * Merkle Root: 5eaab9695364977af3f3b4d0e448a41c01fa14e87b2095f131980a585a64ff7b
+ */
+static CBlock CreateSignetGenesisBlock()
+{
+    return CreateGenesisBlockWithMessage(
+        "signet:00001931f73bf17aeb4ec53d35a10b3473f21d955eb8d8b01a14d5f665a2891b",
+        1773572906, 140075, 0x1f007fff, 1, 105113636LL * COIN);
+}
+
+/**
+ * Build the genesis block for INTcoin Regtest.
+ *
+ * Uses mainnet message but with easier difficulty for instant mining.
+ * - nBits: 0x207fffff (very easy)
+ * - nNonce: 0
+ */
+static CBlock CreateRegtestGenesisBlock()
+{
+    return CreateGenesisBlockWithMessage(
+        "BCC 09/Mar/2026 Global turmoil to hit growth and push up inflation",
+        1773014400, 0, 0x207fffff, 1, 105113636LL * COIN);
 }
 
 Params MainnetParams() {
     Params params;
 
     // Genesis block
-    params.genesisBlock = CreateGenesisBlock(1769299200, 122280, 0x1f007fff, 1, 105113636LL * COIN);
+    params.genesisBlock = CreateMainnetGenesisBlock();
     params.hashGenesisBlock = params.genesisBlock.GetHash();
 
     // Proof of Work - RandomX with Digishield
@@ -109,8 +170,8 @@ Params MainnetParams() {
 Params TestnetParams() {
     Params params;
 
-    // Testnet uses same genesis as mainnet
-    params.genesisBlock = CreateGenesisBlock(1769299200, 122280, 0x1f007fff, 1, 105113636LL * COIN);
+    // Testnet uses unique genesis (different message prevents cross-chain mining)
+    params.genesisBlock = CreateTestnetGenesisBlock();
     params.hashGenesisBlock = params.genesisBlock.GetHash();
 
     // Easier PoW for testnet
@@ -146,7 +207,7 @@ Params RegtestParams() {
     Params params;
 
     // Regtest uses minimal difficulty genesis (nNonce=0, nBits=0x207fffff)
-    params.genesisBlock = CreateGenesisBlock(1769299200, 0, 0x207fffff, 1, 105113636LL * COIN);
+    params.genesisBlock = CreateRegtestGenesisBlock();
     params.hashGenesisBlock = params.genesisBlock.GetHash();
 
     // Very easy for regtest
@@ -181,8 +242,8 @@ Params RegtestParams() {
 Params SignetParams() {
     Params params;
 
-    // Signet uses same genesis as mainnet
-    params.genesisBlock = CreateGenesisBlock(1769299200, 122280, 0x1f007fff, 1, 105113636LL * COIN);
+    // Signet uses unique genesis (different message prevents cross-chain mining)
+    params.genesisBlock = CreateSignetGenesisBlock();
     params.hashGenesisBlock = params.genesisBlock.GetHash();
 
     // Same as testnet difficulty
