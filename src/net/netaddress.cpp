@@ -74,10 +74,27 @@ void CNetAddr::SetI2P(const std::array<uint8_t, 32>& hash) {
 bool CNetAddr::IsValid() const {
     switch (m_net) {
         case Network::IPV4:
-            return m_addr.size() == 4;
+            if (m_addr.size() != 4) return false;
+            // Reject unspecified address 0.0.0.0
+            if (m_addr[0] == 0 && m_addr[1] == 0 && m_addr[2] == 0 && m_addr[3] == 0) {
+                return false;
+            }
+            return true;
         case Network::IPV6:
         case Network::CJDNS:
-            return m_addr.size() == 16;
+            if (m_addr.size() != 16) return false;
+            // Reject unspecified address ::
+            {
+                bool allZeros = true;
+                for (size_t i = 0; i < 16; ++i) {
+                    if (m_addr[i] != 0) {
+                        allZeros = false;
+                        break;
+                    }
+                }
+                if (allZeros) return false;
+            }
+            return true;
         case Network::ONION:
         case Network::I2P:
             return m_addr.size() == 32;
