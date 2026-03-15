@@ -9,6 +9,7 @@
 #include <net/netmessage.h>
 #include <net/selfconn.h>
 #include <script/script.h>
+#include <util/logging.h>
 #include <util/serialize.h>
 
 #include <cstring>
@@ -26,6 +27,37 @@ inline int64_t GetTime() {
 // This prevents nonce prediction attacks on ping/pong validation.
 inline uint64_t GetRandNonce() {
     return crypto::GetRandomUInt64();
+}
+
+// Convert DisconnectReason to user-friendly string for logging
+const char* DisconnectReasonString(net::DisconnectReason reason) {
+    switch (reason) {
+        case net::DisconnectReason::NONE: return "none";
+        case net::DisconnectReason::REQUESTED: return "requested by us";
+        case net::DisconnectReason::PEER_REQUESTED: return "requested by peer";
+        case net::DisconnectReason::TIMEOUT: return "connection timed out";
+        case net::DisconnectReason::PROTOCOL_ERROR: return "protocol error";
+        case net::DisconnectReason::HANDSHAKE_FAILED: return "handshake failed";
+        case net::DisconnectReason::MISBEHAVING: return "peer misbehaving";
+        case net::DisconnectReason::DUPLICATE_CONN: return "duplicate/self connection";
+        case net::DisconnectReason::TOO_MANY_CONNECTIONS: return "too many connections";
+        case net::DisconnectReason::BANNED: return "peer is banned";
+        case net::DisconnectReason::SOCKET_ERROR: return "socket error";
+        case net::DisconnectReason::NETWORK_ERROR: return "network error";
+        case net::DisconnectReason::CONNECTION_FAILED: return "connection failed";
+        case net::DisconnectReason::DISCONNECTED: return "peer disconnected";
+        default: return "unknown";
+    }
+}
+
+// Format services flags for logging
+std::string FormatServices(uint64_t services) {
+    std::string result;
+    if (services & net::NODE_NETWORK) result += "NETWORK ";
+    if (services & net::NODE_NETWORK_LIMITED) result += "NETWORK_LIMITED ";
+    if (services & net::NODE_PQ) result += "POST_QUANTUM ";
+    if (result.empty()) result = "NONE";
+    return result;
 }
 }
 
@@ -369,8 +401,12 @@ bool NetProcessing::ProcessVersionMessage(uint64_t peerId, const std::vector<uin
     auto* peer = m_connman->GetPeer(peerId);
     if (!peer) return false;
 
+    std::string peerAddr = peer->GetAddress().ToString();
+
     // Reject duplicate VERSION messages
     if (peer->GetHandshakeState().versionReceived) {
+        logging::GetLogger().Warning(logging::Category::NET, "netprocessing.cpp:ProcessVersionMessage",
+            "Peer " + std::to_string(peerId) + " (" + peerAddr + ") sent duplicate VERSION - misbehaving");
         Misbehaving(peerId, 10);
         return false;
     }
@@ -381,20 +417,34 @@ bool NetProcessing::ProcessVersionMessage(uint64_t peerId, const std::vector<uin
         net::CVersionMessage versionMsg;
         ::Unserialize(ss, versionMsg);
 
+        logging::GetLogger().Info(logging::Category::NET, "netprocessing.cpp:ProcessVersionMessage",
+            "Received VERSION from peer " + std::to_string(peerId) + " (" + peerAddr + "): " +
+            "version=" + std::to_string(versionMsg.nVersion) + ", " +
+            "services=[" + FormatServices(versionMsg.nServices) + "], " +
+            "user_agent=\"" + versionMsg.strSubVer + "\", " +
+            "start_height=" + std::to_string(versionMsg.nStartingHeight) + ", " +
+            "relay=" + (versionMsg.fRelay ? "true" : "false"));
+
         // Check protocol version compatibility
         if (versionMsg.nVersion < net::MIN_PEER_PROTO_VERSION) {
+            logging::GetLogger().Warning(logging::Category::NET, "netprocessing.cpp:ProcessVersionMessage",
+                "Peer " + std::to_string(peerId) + " (" + peerAddr + ") protocol version " +
+                std::to_string(versionMsg.nVersion) + " too old (min=" + std::to_string(net::MIN_PEER_PROTO_VERSION) +
+                ") - disconnecting");
             peer->RequestDisconnect(net::DisconnectReason::PROTOCOL_ERROR);
             return false;
         }
 
         // Check PQ handshake version for post-quantum compatibility
         if (versionMsg.nVersion < net::PQ_HANDSHAKE_VERSION) {
-            // Peer doesn't support post-quantum; may still connect but warn
-            // (Allow connection for gradual network upgrade)
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessVersionMessage",
+                "Peer " + std::to_string(peerId) + " (" + peerAddr + ") does not support post-quantum handshake");
         }
 
         // Check for self-connection using nonce
         if (versionMsg.nNonce == m_connman->GetLocalNonce()) {
+            logging::GetLogger().Info(logging::Category::NET, "netprocessing.cpp:ProcessVersionMessage",
+                "Detected self-connection to peer " + std::to_string(peerId) + " (" + peerAddr + ") via nonce match - disconnecting");
             peer->RequestDisconnect(net::DisconnectReason::DUPLICATE_CONN);
             return false;
         }
@@ -402,7 +452,8 @@ bool NetProcessing::ProcessVersionMessage(uint64_t peerId, const std::vector<uin
         // Validate minimum service requirements
         // At minimum, peers should advertise NODE_NETWORK
         if (!(versionMsg.nServices & net::NODE_NETWORK)) {
-            // Peer doesn't provide full node services; disconnect
+            logging::GetLogger().Warning(logging::Category::NET, "netprocessing.cpp:ProcessVersionMessage",
+                "Peer " + std::to_string(peerId) + " (" + peerAddr + ") does not provide NODE_NETWORK service - disconnecting");
             peer->RequestDisconnect(net::DisconnectReason::PROTOCOL_ERROR);
             return false;
         }
@@ -424,15 +475,22 @@ bool NetProcessing::ProcessVersionMessage(uint64_t peerId, const std::vector<uin
         // Mark VERSION as received in handshake state
         peer->MarkVersionReceived();
 
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessVersionMessage",
+            "Sending VERACK to peer " + std::to_string(peerId) + " (" + peerAddr + ")");
+
         // Send VERACK to acknowledge their VERSION
         SendVerack(peerId);
 
         // If we haven't sent our VERSION yet, send it now
         if (!peer->GetHandshakeState().versionSent) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessVersionMessage",
+                "Sending VERSION to peer " + std::to_string(peerId) + " (" + peerAddr + ")");
             SendVersion(peerId);
         }
 
     } catch (const std::exception& e) {
+        logging::GetLogger().Warning(logging::Category::NET, "netprocessing.cpp:ProcessVersionMessage",
+            "Failed to parse VERSION from peer " + std::to_string(peerId) + " (" + peerAddr + "): " + e.what());
         Misbehaving(peerId, 10);
         return false;
     }
@@ -446,15 +504,23 @@ bool NetProcessing::ProcessVerackMessage(uint64_t peerId) {
     auto* peer = m_connman->GetPeer(peerId);
     if (!peer) return false;
 
+    std::string peerAddr = peer->GetAddress().ToString();
+
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessVerackMessage",
+        "Received VERACK from peer " + std::to_string(peerId) + " (" + peerAddr + ")");
+
     // Reject duplicate VERACK messages
     if (peer->GetHandshakeState().verackReceived) {
+        logging::GetLogger().Warning(logging::Category::NET, "netprocessing.cpp:ProcessVerackMessage",
+            "Peer " + std::to_string(peerId) + " (" + peerAddr + ") sent duplicate VERACK - misbehaving");
         Misbehaving(peerId, 10);
         return false;
     }
 
     // VERACK should only come after we sent VERSION
     if (!peer->GetHandshakeState().versionSent) {
-        // Received VERACK but we never sent VERSION - protocol error
+        logging::GetLogger().Warning(logging::Category::NET, "netprocessing.cpp:ProcessVerackMessage",
+            "Peer " + std::to_string(peerId) + " (" + peerAddr + ") sent VERACK before we sent VERSION - protocol error");
         Misbehaving(peerId, 20);
         return false;
     }
@@ -464,9 +530,14 @@ bool NetProcessing::ProcessVerackMessage(uint64_t peerId) {
 
     // If handshake is now complete, begin normal operation
     if (peer->IsHandshakeComplete()) {
+        logging::GetLogger().Info(logging::Category::NET, "netprocessing.cpp:ProcessVerackMessage",
+            "Handshake complete with peer " + std::to_string(peerId) + " (" + peerAddr + ") - connection ready");
+
         // Transition peer to READY state (done in MarkVerackReceived)
         // Now we can request headers to start syncing
         if (ShouldRequestHeaders(peerId)) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessVerackMessage",
+                "Requesting headers from peer " + std::to_string(peerId) + " (" + peerAddr + ")");
             auto locator = m_chainState->ActiveChain().GetLocator();
             SendGetHeaders(peerId, locator, uint256());
         }

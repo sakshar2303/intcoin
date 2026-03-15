@@ -4,6 +4,7 @@
 
 #include <net/connman.h>
 #include <net/dnsseeds.h>
+#include <util/logging.h>
 
 #include <algorithm>
 #include <chrono>
@@ -14,6 +15,27 @@ namespace net {
 
 // I/O polling interval (milliseconds)
 static constexpr int IO_POLL_INTERVAL_MS = 50;
+
+// Convert DisconnectReason to user-friendly string for logging
+static const char* DisconnectReasonToString(DisconnectReason reason) {
+    switch (reason) {
+        case DisconnectReason::NONE: return "none";
+        case DisconnectReason::REQUESTED: return "requested by us";
+        case DisconnectReason::PEER_REQUESTED: return "requested by peer";
+        case DisconnectReason::TIMEOUT: return "connection timed out";
+        case DisconnectReason::PROTOCOL_ERROR: return "protocol error";
+        case DisconnectReason::HANDSHAKE_FAILED: return "handshake failed";
+        case DisconnectReason::MISBEHAVING: return "peer misbehaving";
+        case DisconnectReason::DUPLICATE_CONN: return "duplicate/self connection";
+        case DisconnectReason::TOO_MANY_CONNECTIONS: return "too many connections";
+        case DisconnectReason::BANNED: return "peer is banned";
+        case DisconnectReason::SOCKET_ERROR: return "socket error";
+        case DisconnectReason::NETWORK_ERROR: return "network error";
+        case DisconnectReason::CONNECTION_FAILED: return "connection failed";
+        case DisconnectReason::DISCONNECTED: return "peer disconnected";
+        default: return "unknown";
+    }
+}
 
 ConnectionManager::ConnectionManager(const ConnmanOptions& options, BanMan* banman)
     : m_options{options}
@@ -127,29 +149,45 @@ void ConnectionManager::Stop()
 
 PeerId ConnectionManager::Connect(const CService& addr)
 {
+    std::string addrStr = addr.ToString();
+
     if (!m_running.load()) {
+        logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:Connect",
+            "Cannot connect to " + addrStr + ": connection manager not running");
         return -1;
     }
 
     // Check if banned
     if (m_banman && m_banman->IsBanned(addr)) {
+        logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:Connect",
+            "Cannot connect to " + addrStr + ": address is banned");
         return -1;
     }
 
     // Check if already connected
     if (m_peerManager.IsConnected(addr)) {
+        logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:Connect",
+            "Cannot connect to " + addrStr + ": already connected");
         return -1;
     }
 
     // Check connection limits
     if (m_peerManager.GetOutboundCount() >= static_cast<size_t>(m_options.nMaxOutbound)) {
+        logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:Connect",
+            "Cannot connect to " + addrStr + ": outbound connection limit reached (" +
+            std::to_string(m_options.nMaxOutbound) + ")");
         return -1;
     }
 
     // Check NETGROUP limits (eclipse attack prevention)
     if (!m_netGroupManager.AllowConnection(addr, false /* outbound */)) {
+        logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:Connect",
+            "Cannot connect to " + addrStr + ": netgroup connection limit reached (eclipse protection)");
         return -1;
     }
+
+    logging::GetLogger().Info(logging::Category::NET, "connman.cpp:Connect",
+        "Initiating outbound connection to " + addrStr);
 
     // Create socket
     auto socket = std::make_unique<Socket>();
@@ -159,6 +197,8 @@ PeerId ConnectionManager::Connect(const CService& addr)
 
     SocketError err = socket->Connect(addr, opts);
     if (err != SocketError::SUCCESS && err != SocketError::IN_PROGRESS) {
+        logging::GetLogger().Warning(logging::Category::NET, "connman.cpp:Connect",
+            "Failed to connect to " + addrStr + ": socket error");
         return -1;
     }
 
@@ -537,6 +577,12 @@ void ConnectionManager::OnPeerConnected(PeerId id)
     auto peer = m_peerManager.GetPeer(id);
     if (!peer) return;
 
+    std::string peerAddr = peer->GetAddress().ToString();
+    std::string direction = peer->IsInbound() ? "inbound" : "outbound";
+
+    logging::GetLogger().Info(logging::Category::NET, "connman.cpp:OnPeerConnected",
+        "Connection established with peer " + std::to_string(id) + " (" + peerAddr + ") [" + direction + "] - starting handshake");
+
     // Start handshake for outbound connections
     if (peer->IsOutbound()) {
         auto& transport = peer->GetTransport();
@@ -545,6 +591,8 @@ void ConnectionManager::OnPeerConnected(PeerId id)
         auto result = transport.InitiateHandshake(handshakeData);
 
         if (result != TransportResult::SUCCESS) {
+            logging::GetLogger().Warning(logging::Category::NET, "connman.cpp:OnPeerConnected",
+                "Failed to initiate handshake with peer " + std::to_string(id) + " (" + peerAddr + ")");
             peer->RequestDisconnect(DisconnectReason::HANDSHAKE_FAILED);
             return;
         }
@@ -567,6 +615,10 @@ void ConnectionManager::OnPeerConnected(PeerId id)
 
 void ConnectionManager::OnPeerDisconnected(PeerId id, DisconnectReason reason)
 {
+    // Log the disconnection with reason
+    logging::GetLogger().Info(logging::Category::NET, "connman.cpp:OnPeerDisconnected",
+        "Peer " + std::to_string(id) + " disconnected: " + DisconnectReasonToString(reason));
+
     // Invoke callback
     if (m_disconnectionCallback) {
         m_disconnectionCallback(id, reason);
@@ -581,6 +633,10 @@ void ConnectionManager::CleanupDisconnectedPeers()
         auto peer = m_peerManager.GetPeer(id);
         if (peer && peer->ShouldDisconnect()) {
             auto reason = peer->GetDisconnectReason();
+            std::string peerAddr = peer->GetAddress().ToString();
+
+            logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:CleanupDisconnectedPeers",
+                "Cleaning up peer " + std::to_string(id) + " (" + peerAddr + "): " + DisconnectReasonToString(reason));
 
             // Close and remove socket
             {
@@ -687,14 +743,20 @@ void ConnectionManager::HandleListenEvent()
         auto clientSocket = m_listenSocket->Accept(clientAddr);
         if (!clientSocket) break;  // No more pending connections
 
+        std::string addrStr = clientAddr.ToString();
+
         // Check if banned
         if (m_banman && m_banman->IsBanned(clientAddr)) {
+            logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:HandleListenEvent",
+                "Rejected inbound connection from " + addrStr + ": address is banned");
             clientSocket->Close();
             continue;
         }
 
         // Check NETGROUP limits before accepting (eclipse attack prevention)
         if (!m_netGroupManager.AllowConnection(clientAddr, true /* inbound */)) {
+            logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:HandleListenEvent",
+                "Rejected inbound connection from " + addrStr + ": netgroup limit reached (eclipse protection)");
             clientSocket->Close();
             continue;
         }
@@ -704,10 +766,16 @@ void ConnectionManager::HandleListenEvent()
         {
             // First check outside lock for early exit
             if (m_peerManager.GetInboundCount() >= static_cast<size_t>(m_options.nMaxInbound)) {
+                logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:HandleListenEvent",
+                    "Rejected inbound connection from " + addrStr + ": inbound connection limit reached (" +
+                    std::to_string(m_options.nMaxInbound) + ")");
                 clientSocket->Close();
                 continue;
             }
         }
+
+        logging::GetLogger().Info(logging::Category::NET, "connman.cpp:HandleListenEvent",
+            "Accepted inbound connection from " + addrStr);
 
         // Create peer
         PeerId id = m_peerManager.GeneratePeerId();
