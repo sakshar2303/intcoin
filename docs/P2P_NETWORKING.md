@@ -198,6 +198,58 @@ Network groups:
 - IPv6: /32 prefix
 - Tor/I2P: Single group each
 
+Default limits:
+- `maxOutboundPerGroup`: 2 connections
+- `maxInboundPerGroup`: 4 connections
+
+### Node Integration (`node/node.cpp`)
+
+The Node class wires together ConnectionManager and NetProcessing:
+
+```cpp
+// Message callback: route messages to NetProcessing
+m_connman->SetMessageCallback([this](net::PeerId peerId, const net::CNetMessage& msg) {
+    m_netProcessing->ProcessMessage(peerId, msg.GetCommand(), msg.payload);
+});
+
+// Connection callback: initialize peer state and start handshake
+m_connman->SetConnectionCallback([this](net::PeerId peerId, bool inbound) {
+    int height = m_chainState->ActiveTip() ? m_chainState->ActiveTip()->nHeight : 0;
+    m_netProcessing->InitializePeer(peerId, height, bestBlock);
+
+    if (!inbound) {
+        m_netProcessing->StartOutboundHandshake(peerId);  // Send VERSION
+    }
+});
+
+// Disconnection callback: cleanup peer state
+m_connman->SetDisconnectionCallback([this](net::PeerId peerId, net::DisconnectReason reason) {
+    m_netProcessing->FinalizeNode(peerId);
+});
+```
+
+### Threading Model
+
+P2P networking uses multiple threads:
+
+| Thread | Purpose | Location |
+|--------|---------|----------|
+| I/O Thread | Socket polling, transport handshake | `ConnectionManager::IOThreadFunc` |
+| Message Thread | Sync management, peer maintenance | `Node::MessageProcessingLoop` |
+| Worker Threads (2) | Parallel message sending, orphan cleanup | `Node::MessageWorkerLoop` |
+
+The I/O thread handles:
+- Socket event polling (poll/epoll)
+- Transport handshake (V1/V2)
+- Message receive buffer management
+- Disconnect detection
+
+The message and worker threads handle:
+- Application-level message processing
+- Outgoing message queuing
+- Periodic maintenance (orphan expiration, fee filter updates)
+- Sync state management
+
 ## Protocol Messages
 
 ### VERSION/VERACK Handshake

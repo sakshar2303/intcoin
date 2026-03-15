@@ -183,6 +183,50 @@ BOOST_AUTO_TEST_CASE(netprocessing_uninitialized)
     BOOST_CHECK(!netProc.Initialize());
 }
 
+BOOST_AUTO_TEST_CASE(netprocessing_set_sync_manager)
+{
+    // Create NetProcessing with null sync manager
+    node::NetProcessing::Dependencies deps;
+    deps.chainState = nullptr;
+    deps.mempool = nullptr;
+    deps.connman = nullptr;
+    deps.syncManager = nullptr;
+    deps.params = nullptr;
+
+    node::NetProcessing netProc(deps);
+
+    // SetSyncManager should update the sync manager reference
+    // This is used when sync manager is initialized after network
+    blocksync::SyncManager syncMan;
+    netProc.SetSyncManager(&syncMan);
+
+    // Verify by testing that the sync manager reference is set
+    // (internal state, but the method should not crash with valid pointer)
+}
+
+BOOST_AUTO_TEST_CASE(netprocessing_peer_lifecycle)
+{
+    // Test peer initialization and finalization
+    node::NetProcessing::Dependencies deps;
+    deps.chainState = nullptr;
+    deps.mempool = nullptr;
+    deps.connman = nullptr;
+    deps.syncManager = nullptr;
+    deps.params = nullptr;
+
+    node::NetProcessing netProc(deps);
+
+    // Initialize a peer
+    uint64_t peerId = 123;
+    int height = 1000;
+    uint256 bestBlock;
+    bestBlock.SetHex("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+
+    // These should not crash even with null dependencies
+    netProc.InitializePeer(peerId, height, bestBlock);
+    netProc.FinalizeNode(peerId);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 // ============================================================================

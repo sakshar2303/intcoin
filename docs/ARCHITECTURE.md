@@ -1,7 +1,7 @@
 # INTcoin Architecture
 
-**Version**: 1.5.18
-**Last Updated**: March 7, 2026
+**Version**: 1.5.19
+**Last Updated**: March 15, 2026
 
 ---
 
@@ -443,6 +443,39 @@ class CConnman {
     void ThreadOpenAddedConnections();  // Manage -addnode connections
 };
 ```
+
+### Node Integration (node/node.cpp)
+
+The Node class integrates ConnectionManager with NetProcessing via callbacks:
+
+```cpp
+// Initialize NetProcessing with dependencies
+NetProcessing::Dependencies deps;
+deps.chainState = m_chainState.get();
+deps.mempool = m_mempool.get();
+deps.connman = m_connman.get();
+deps.syncManager = m_syncManager.get();
+deps.params = &m_params;
+m_netProcessing = std::make_unique<NetProcessing>(deps);
+
+// Wire callbacks
+m_connman->SetMessageCallback([this](net::PeerId peerId, const net::CNetMessage& msg) {
+    m_netProcessing->ProcessMessage(peerId, msg.GetCommand(), msg.payload);
+});
+
+m_connman->SetConnectionCallback([this](net::PeerId peerId, bool inbound) {
+    m_netProcessing->InitializePeer(peerId, chainHeight, bestBlock);
+    if (!inbound) m_netProcessing->StartOutboundHandshake(peerId);
+});
+```
+
+#### Threading Model
+
+| Thread | Count | Purpose |
+|--------|-------|---------|
+| I/O Thread | 1 | Socket polling, transport handshake |
+| Message Thread | 1 | Sync management, peer maintenance |
+| Worker Threads | 2 | Parallel message sending, orphan cleanup |
 
 ### Message Types
 
