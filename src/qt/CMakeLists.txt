@@ -53,14 +53,28 @@ set(PAGE_SOURCES
     modaloverlay.cpp
     splashscreen.h
     splashscreen.cpp
+    trafficgraphwidget.h
+    trafficgraphwidget.cpp
+    transactionfilterproxy.h
+    transactionfilterproxy.cpp
+    transactionview.h
+    transactionview.cpp
 )
 
 # Dialog sources
 set(DIALOG_SOURCES
     aboutdialog.h
     aboutdialog.cpp
+    askpassphrasedialog.h
+    askpassphrasedialog.cpp
+    intro.h
+    intro.cpp
+    rpcconsole.h
+    rpcconsole.cpp
     settingsdialog.h
     settingsdialog.cpp
+    signverifymessagedialog.h
+    signverifymessagedialog.cpp
 )
 
 # Main window sources
