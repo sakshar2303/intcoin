@@ -407,8 +407,32 @@ size_t ConnectionManager::ProcessPeerMessages(PeerId id)
         }
 
         if (!response.empty()) {
-            // In a real implementation, send response over socket
-            m_totalBytesSent.fetch_add(response.size());
+            // Send handshake response over socket
+            Socket* sock = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(m_socketMutex);
+                sock = GetSocket(id);
+            }
+            if (sock) {
+                size_t offset = 0;
+                while (offset < response.size()) {
+                    size_t bytesSent;
+                    SocketError err = sock->Send(response.data() + offset, response.size() - offset, bytesSent);
+
+                    if (err == SocketError::WOULD_BLOCK) {
+                        // Can't send more now - for handshake this shouldn't happen
+                        break;
+                    }
+
+                    if (err != SocketError::SUCCESS) {
+                        peer->RequestDisconnect(DisconnectReason::NETWORK_ERROR);
+                        return 0;
+                    }
+
+                    offset += bytesSent;
+                    m_totalBytesSent.fetch_add(bytesSent);
+                }
+            }
         }
 
         if (result == TransportResult::SUCCESS && transport.IsReady()) {
@@ -598,8 +622,39 @@ void ConnectionManager::OnPeerConnected(PeerId id)
         }
 
         if (!handshakeData.empty()) {
-            // In a real implementation, send over socket
-            m_totalBytesSent.fetch_add(handshakeData.size());
+            // Send initial handshake data over socket
+            Socket* sock = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(m_socketMutex);
+                sock = GetSocket(id);
+            }
+            if (sock) {
+                size_t offset = 0;
+                while (offset < handshakeData.size()) {
+                    size_t bytesSent;
+                    SocketError err = sock->Send(handshakeData.data() + offset, handshakeData.size() - offset, bytesSent);
+
+                    if (err == SocketError::WOULD_BLOCK) {
+                        // Socket not ready - this shouldn't happen immediately after connect
+                        break;
+                    }
+
+                    if (err != SocketError::SUCCESS) {
+                        logging::GetLogger().Warning(logging::Category::NET, "connman.cpp:OnPeerConnected",
+                            "Failed to send handshake data to peer " + std::to_string(id) + " (" + peerAddr + ")");
+                        peer->RequestDisconnect(DisconnectReason::NETWORK_ERROR);
+                        return;
+                    }
+
+                    offset += bytesSent;
+                    m_totalBytesSent.fetch_add(bytesSent);
+                }
+            } else {
+                logging::GetLogger().Warning(logging::Category::NET, "connman.cpp:OnPeerConnected",
+                    "No socket found for peer " + std::to_string(id));
+                peer->RequestDisconnect(DisconnectReason::NETWORK_ERROR);
+                return;
+            }
         }
 
         peer->SetState(PeerState::HANDSHAKING);
