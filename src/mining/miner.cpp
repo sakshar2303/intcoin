@@ -294,13 +294,12 @@ void Miner::SetThreadCount(int nThreads)
 
 void Miner::UpdateTemplate()
 {
-    BlockTemplateGenerator generator(m_chainman, m_params);
-
     BlockTemplateOptions options;
     options.coinbaseOutputScript = m_config.coinbaseScript;
     options.coinbaseMessage = m_config.coinbaseMessage;
 
-    m_currentTemplate = generator.CreateNewBlockTemplate(options);
+    BlockAssembler assembler(m_chainman, m_params, nullptr, options);
+    m_currentTemplate = assembler.CreateNewBlock();
 }
 
 bool Miner::SubmitBlock(const CBlock& block)

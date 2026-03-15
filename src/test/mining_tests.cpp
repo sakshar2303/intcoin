@@ -1264,4 +1264,400 @@ BOOST_AUTO_TEST_CASE(weighted_timespan_determinism)
 
 BOOST_AUTO_TEST_SUITE_END() // difficulty_security_tests
 
+// ============================================================================
+// Mining Enhancement Tests (Bitcoin Core Compatible Features)
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(mining_enhancement_tests)
+
+BOOST_AUTO_TEST_CASE(fee_per_weight_comparison)
+{
+    // Test FeePerWeight comparison operators
+    mining::FeePerWeight a(100, 250);  // 0.4 sat/WU
+    mining::FeePerWeight b(200, 250);  // 0.8 sat/WU
+    mining::FeePerWeight c(100, 500);  // 0.2 sat/WU
+
+    BOOST_CHECK(a < b);
+    BOOST_CHECK(c < a);
+    BOOST_CHECK(b > a);
+    BOOST_CHECK(a > c);
+
+    // Test equality
+    mining::FeePerWeight d(200, 500);  // 0.4 sat/WU - same rate as a
+    BOOST_CHECK(a == d);
+
+    // Test zero weight
+    mining::FeePerWeight zero(100, 0);
+    BOOST_CHECK(!zero.IsValid());
+}
+
+BOOST_AUTO_TEST_CASE(fee_per_weight_conversion)
+{
+    // Test conversion to sat/vB
+    mining::FeePerWeight fpw(1000, 1000);  // 1 sat/WU = 4 sat/vB
+    double satPerVB = fpw.ToSatPerVB();
+    BOOST_CHECK_CLOSE(satPerVB, 4.0, 0.001);
+
+    // Test FeePerVSize conversion
+    mining::FeePerVSize fpvs = mining::ToFeePerVSize(fpw);
+    BOOST_CHECK_EQUAL(fpvs.vsize, 250);  // 1000 / 4 = 250 vB
+    BOOST_CHECK_CLOSE(fpvs.ToSatPerVB(), 4.0, 0.001);
+}
+
+BOOST_AUTO_TEST_CASE(fee_per_weight_shift_comparison)
+{
+    // Test the << operator for min fee rate comparison
+    mining::FeePerWeight fpw(1000, 1000);  // 4 sat/vB
+
+    // Should be less than 5 sat/vB
+    BOOST_CHECK(fpw << 5);
+
+    // Should NOT be less than 3 sat/vB
+    BOOST_CHECK(!(fpw << 3));
+
+    // Edge case: exactly equal
+    BOOST_CHECK(!(fpw << 4));
+}
+
+BOOST_AUTO_TEST_CASE(tx_entry_weight_tracking)
+{
+    // Create a TxEntry and verify weight is computed
+    CMutableTransaction mtx;
+    mtx.nVersion = 1;
+    CTxIn vin;
+    vin.prevout.hash.SetNull();
+    vin.prevout.n = 0;
+    mtx.vin.push_back(vin);
+    CTxOut vout;
+    vout.nValue = 1000;
+    { CScript script; script << OP_TRUE; vout.scriptPubKey.assign(script.begin(), script.end()); }
+    mtx.vout.push_back(vout);
+
+    CTransactionRef txRef = MakeTransactionRef(mtx);
+    size_t txSize = GetSerializeSize(*txRef);
+
+    mining::TxEntry entry(txRef, 100, 1, txSize);
+
+    // Weight should be size * 4 (no witness discount)
+    BOOST_CHECK_EQUAL(entry.nWeight, txSize * mining::WITNESS_SCALE_FACTOR);
+    BOOST_CHECK_EQUAL(entry.GetTxWeight(), txSize * mining::WITNESS_SCALE_FACTOR);
+
+    // Virtual size should be weight / 4
+    BOOST_CHECK_EQUAL(entry.GetVirtualSize(), txSize);
+
+    // Check ancestor tracking defaults
+    BOOST_CHECK_EQUAL(entry.nAncestorCount, 1u);
+    BOOST_CHECK_EQUAL(entry.nAncestorFee, 100);
+    BOOST_CHECK_EQUAL(entry.nAncestorWeight, txSize * mining::WITNESS_SCALE_FACTOR);
+}
+
+BOOST_AUTO_TEST_CASE(tx_entry_ancestor_feerate)
+{
+    CMutableTransaction mtx;
+    mtx.nVersion = 1;
+    CTxIn vin;
+    vin.prevout.hash.SetNull();
+    mtx.vin.push_back(vin);
+    CTxOut vout;
+    vout.nValue = 1000;
+    { CScript script; script << OP_TRUE; vout.scriptPubKey.assign(script.begin(), script.end()); }
+    mtx.vout.push_back(vout);
+
+    CTransactionRef txRef = MakeTransactionRef(mtx);
+    size_t txSize = GetSerializeSize(*txRef);
+
+    mining::TxEntry entry(txRef, 100, 1, txSize);
+
+    // Simulate CPFP: child pays for parent
+    entry.nAncestorCount = 2;
+    entry.nAncestorFee = 300;  // 100 (self) + 200 (parent)
+    entry.nAncestorWeight = txSize * mining::WITNESS_SCALE_FACTOR * 2;
+
+    // Individual fee rate
+    mining::FeePerWeight individual = entry.GetFeePerWeight();
+    BOOST_CHECK_EQUAL(individual.fee, 100);
+
+    // Ancestor fee rate should be different
+    mining::FeePerWeight ancestor = entry.GetAncestorFeePerWeight();
+    BOOST_CHECK_EQUAL(ancestor.fee, 300);
+    BOOST_CHECK_EQUAL(ancestor.weight, static_cast<int64_t>(txSize * mining::WITNESS_SCALE_FACTOR * 2));
+}
+
+BOOST_AUTO_TEST_CASE(block_template_weight_metrics)
+{
+    mining::BlockTemplate tmpl;
+
+    // Create a coinbase
+    CMutableTransaction mtx;
+    mtx.nVersion = 1;
+    CTxIn vin;
+    vin.prevout.hash.SetNull();
+    vin.prevout.n = 0xFFFFFFFF;
+    mtx.vin.push_back(vin);
+    CTxOut vout;
+    vout.nValue = 100;
+    { CScript script; script << OP_TRUE; vout.scriptPubKey.assign(script.begin(), script.end()); }
+    mtx.vout.push_back(vout);
+
+    tmpl.block.vtx.push_back(MakeTransactionRef(mtx));
+    tmpl.nTotalWeight = GetSerializeSize(*tmpl.block.vtx[0]) * mining::WITNESS_SCALE_FACTOR;
+
+    // Block weight should include header overhead
+    size_t blockWeight = tmpl.GetBlockWeight();
+    BOOST_CHECK(blockWeight > tmpl.nTotalWeight);
+
+    // Verify header weight contribution (80 bytes * 4 = 320 WU)
+    size_t expectedHeaderWeight = 80 * mining::WITNESS_SCALE_FACTOR;
+    BOOST_CHECK(blockWeight >= expectedHeaderWeight);
+}
+
+BOOST_AUTO_TEST_CASE(block_template_package_feerate_tracking)
+{
+    mining::BlockTemplate tmpl;
+
+    // Add some package feerates
+    tmpl.m_package_feerates.emplace_back(mining::FeePerVSize(1000, 250));  // 4 sat/vB
+    tmpl.m_package_feerates.emplace_back(mining::FeePerVSize(500, 250));   // 2 sat/vB
+    tmpl.m_package_feerates.emplace_back(mining::FeePerVSize(250, 250));   // 1 sat/vB
+
+    BOOST_CHECK_EQUAL(tmpl.m_package_feerates.size(), 3u);
+
+    // Verify ordering is preserved (should be in selection order)
+    BOOST_CHECK_CLOSE(tmpl.m_package_feerates[0].ToSatPerVB(), 4.0, 0.001);
+    BOOST_CHECK_CLOSE(tmpl.m_package_feerates[1].ToSatPerVB(), 2.0, 0.001);
+    BOOST_CHECK_CLOSE(tmpl.m_package_feerates[2].ToSatPerVB(), 1.0, 0.001);
+}
+
+BOOST_AUTO_TEST_CASE(block_template_tx_fees_tracking)
+{
+    mining::BlockTemplate tmpl;
+
+    // Add transaction fees (matching block.vtx order minus coinbase)
+    tmpl.vTxFees.push_back(100);
+    tmpl.vTxFees.push_back(200);
+    tmpl.vTxFees.push_back(50);
+
+    BOOST_CHECK_EQUAL(tmpl.vTxFees.size(), 3u);
+
+    // Sum should match nTotalFees
+    CAmount sum = 0;
+    for (CAmount fee : tmpl.vTxFees) {
+        sum += fee;
+    }
+    BOOST_CHECK_EQUAL(sum, 350);
+}
+
+BOOST_AUTO_TEST_CASE(block_template_options_defaults)
+{
+    mining::BlockTemplateOptions options;
+
+    // Check defaults match Bitcoin Core values
+    BOOST_CHECK_EQUAL(options.nBlockMaxWeight, mining::DEFAULT_BLOCK_MAX_WEIGHT);
+    BOOST_CHECK_CLOSE(options.blockMinFeeRate, mining::DEFAULT_BLOCK_MIN_TX_FEE_RATE, 0.001);
+    BOOST_CHECK_EQUAL(options.use_mempool, true);
+    BOOST_CHECK_EQUAL(options.test_block_validity, false);
+    BOOST_CHECK_EQUAL(options.fIncludeWitness, true);
+
+    // Reserved weight should use default when not set
+    BOOST_CHECK_EQUAL(options.GetReservedWeight(), mining::DEFAULT_BLOCK_RESERVED_WEIGHT);
+}
+
+BOOST_AUTO_TEST_CASE(block_template_options_custom)
+{
+    mining::BlockTemplateOptions options;
+    options.nBlockMaxWeight = 2000000;
+    options.blockMinFeeRate = 5.0;
+    options.block_reserved_weight = 5000;
+    options.test_block_validity = true;
+
+    BOOST_CHECK_EQUAL(options.nBlockMaxWeight, 2000000u);
+    BOOST_CHECK_CLOSE(options.blockMinFeeRate, 5.0, 0.001);
+    BOOST_CHECK_EQUAL(options.GetReservedWeight(), 5000u);
+    BOOST_CHECK_EQUAL(options.test_block_validity, true);
+}
+
+BOOST_AUTO_TEST_CASE(tip_change_notifier_basic)
+{
+    mining::TipChangeNotifier notifier;
+
+    // Initial tip should be null
+    BOOST_CHECK(notifier.GetCurrentTip().IsNull());
+
+    // Notify tip change
+    uint256 newTip;
+    newTip.SetHex("0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef");
+    notifier.NotifyTipChanged(newTip);
+
+    BOOST_CHECK_EQUAL(notifier.GetCurrentTip(), newTip);
+}
+
+BOOST_AUTO_TEST_CASE(tip_change_notifier_wait_timeout)
+{
+    mining::TipChangeNotifier notifier;
+
+    uint256 currentTip;
+    currentTip.SetHex("0x1111111111111111111111111111111111111111111111111111111111111111");
+    notifier.NotifyTipChanged(currentTip);
+
+    // Wait with short timeout - should return false (no change)
+    bool changed = notifier.WaitForTipChange(currentTip, 10);
+    BOOST_CHECK(!changed);
+}
+
+BOOST_AUTO_TEST_CASE(tip_change_notifier_interrupt)
+{
+    mining::TipChangeNotifier notifier;
+
+    // Start a thread that will wait
+    std::atomic<bool> waiting{true};
+    std::thread waiter([&]() {
+        uint256 nullTip;
+        notifier.WaitForTipChange(nullTip, 5000);  // 5 second timeout
+        waiting.store(false);
+    });
+
+    // Give thread time to start waiting
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    // Interrupt should wake the waiter
+    notifier.Interrupt();
+
+    // Wait for thread to finish
+    waiter.join();
+    BOOST_CHECK(!waiting.load());
+}
+
+BOOST_AUTO_TEST_CASE(block_wait_options_defaults)
+{
+    mining::BlockWaitOptions options;
+
+    // Default timeout should be 0 (forever)
+    BOOST_CHECK_EQUAL(options.timeout_ms, 0);
+
+    // Default fee threshold should be MAX_MONEY (only on tip change)
+    BOOST_CHECK_EQUAL(options.fee_threshold, MAX_MONEY);
+}
+
+BOOST_AUTO_TEST_CASE(version_bits_constants)
+{
+    // Verify version bits constants match BIP9
+    BOOST_CHECK_EQUAL(Consensus::VERSIONBITS_TOP_BITS, 0x20000000);
+    BOOST_CHECK_EQUAL(Consensus::VERSIONBITS_TOP_MASK, static_cast<int32_t>(0xE0000000));
+    BOOST_CHECK_EQUAL(Consensus::VERSIONBITS_NUM_BITS, 29);
+}
+
+BOOST_AUTO_TEST_CASE(version_bits_signal_check)
+{
+    // Test VersionBitsSignal function
+    int32_t version = 0x20000001;  // Signals bit 0
+
+    BOOST_CHECK(Consensus::VersionBitsSignal(version, 0));
+    BOOST_CHECK(!Consensus::VersionBitsSignal(version, 1));
+    BOOST_CHECK(!Consensus::VersionBitsSignal(version, 28));
+
+    // Multiple bits
+    version = 0x20000005;  // Signals bits 0 and 2
+    BOOST_CHECK(Consensus::VersionBitsSignal(version, 0));
+    BOOST_CHECK(!Consensus::VersionBitsSignal(version, 1));
+    BOOST_CHECK(Consensus::VersionBitsSignal(version, 2));
+
+    // Invalid version (missing top bits)
+    version = 0x00000001;
+    BOOST_CHECK(!Consensus::VersionBitsSignal(version, 0));
+
+    // Invalid bit number
+    BOOST_CHECK(!Consensus::VersionBitsSignal(0x20000001, -1));
+    BOOST_CHECK(!Consensus::VersionBitsSignal(0x20000001, 29));
+}
+
+BOOST_AUTO_TEST_CASE(version_bits_create)
+{
+    // Test VersionBitsCreate function
+    int32_t version = Consensus::VersionBitsCreate(0x00000001);
+    BOOST_CHECK_EQUAL(version, 0x20000001);
+
+    version = Consensus::VersionBitsCreate(0x0000001F);
+    BOOST_CHECK_EQUAL(version, 0x2000001F);
+
+    // High bits should be masked off
+    version = Consensus::VersionBitsCreate(0xFFFFFFFF);
+    BOOST_CHECK_EQUAL(version & Consensus::VERSIONBITS_TOP_MASK, Consensus::VERSIONBITS_TOP_BITS);
+}
+
+BOOST_AUTO_TEST_CASE(test_block_validity_basic)
+{
+    // Note: Full TestBlockValidity testing requires a real chainstate.
+    // Here we verify that the function signature is correct and compiles.
+    // Actual validation tests require integration tests with a full node.
+
+    // Verify the function exists with correct signature
+    using TestFn = bool (*)(storage::ChainStateManager&,
+                            const Consensus::Params&,
+                            const CBlock&,
+                            std::string&);
+    TestFn fn = &mining::TestBlockValidity;
+    BOOST_CHECK(fn != nullptr);
+
+    // Verify consensus params can be created
+    Consensus::Params params = Consensus::RegtestParams();
+    BOOST_CHECK_GT(params.nPowTargetSpacing, 0);
+
+    // Test block structure creation (for when chainstate is available)
+    CBlock block;
+    block.nVersion = Consensus::VERSIONBITS_TOP_BITS;
+    block.nTime = 1000000;
+    block.nBits = 0x1f00ffff;
+
+    // Create coinbase
+    CMutableTransaction coinbase;
+    coinbase.nVersion = 1;
+    CTxIn vin;
+    vin.prevout.hash.SetNull();
+    vin.prevout.n = 0xFFFFFFFF;
+    vin.scriptSig = mining::HeightScript(1);
+    coinbase.vin.push_back(vin);
+    CTxOut vout;
+    vout.nValue = 50 * 10000;
+    { CScript script; script << OP_TRUE; vout.scriptPubKey.assign(script.begin(), script.end()); }
+    coinbase.vout.push_back(vout);
+
+    block.vtx.push_back(MakeTransactionRef(coinbase));
+    block.hashMerkleRoot = BlockMerkleRoot(block);
+
+    // Verify block structure is valid for testing
+    BOOST_CHECK(!block.vtx.empty());
+    BOOST_CHECK(block.vtx[0]->IsCoinBase());
+}
+
+BOOST_AUTO_TEST_CASE(mining_constants_sanity)
+{
+    // Verify mining constants are reasonable
+    BOOST_CHECK_EQUAL(mining::WITNESS_SCALE_FACTOR, 4);
+    BOOST_CHECK_EQUAL(mining::DEFAULT_BLOCK_MAX_WEIGHT, 4000000u);
+    BOOST_CHECK_EQUAL(mining::MINIMUM_BLOCK_RESERVED_WEIGHT, 2000u);
+    BOOST_CHECK_EQUAL(mining::DEFAULT_BLOCK_RESERVED_WEIGHT, 4000u);
+    BOOST_CHECK_EQUAL(mining::MAX_BLOCK_SIGOPS_COST, 80000);
+
+    // Reserved weight must be >= minimum
+    BOOST_CHECK(mining::DEFAULT_BLOCK_RESERVED_WEIGHT >= mining::MINIMUM_BLOCK_RESERVED_WEIGHT);
+
+    // Max weight must accommodate reserved weight
+    BOOST_CHECK(mining::DEFAULT_BLOCK_MAX_WEIGHT > mining::DEFAULT_BLOCK_RESERVED_WEIGHT);
+}
+
+BOOST_AUTO_TEST_CASE(block_assembler_statistics)
+{
+    // Test that block assembler tracks statistics
+    // We can't fully test without a real chainstate, but we can verify the static members exist
+
+    // Reset static stats
+    mining::BlockAssembler::m_last_block_num_txs.reset();
+    mining::BlockAssembler::m_last_block_weight.reset();
+
+    BOOST_CHECK(!mining::BlockAssembler::m_last_block_num_txs.has_value());
+    BOOST_CHECK(!mining::BlockAssembler::m_last_block_weight.has_value());
+}
+
+BOOST_AUTO_TEST_SUITE_END() // mining_enhancement_tests
+
 BOOST_AUTO_TEST_SUITE_END() // mining_tests
