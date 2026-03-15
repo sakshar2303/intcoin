@@ -1089,12 +1089,18 @@ void ConnectionManager::ProcessSocketWrite(PeerId id)
     if (!sock) return;
 
     // Send queued messages (with per-iteration limit to prevent monopolization)
+    auto& transport = peer->GetTransport();
+
+    // Don't try to send encrypted messages until handshake is complete
+    if (!transport.IsReady()) {
+        return;
+    }
+
     size_t messageCount = 0;
     while (peer->HasMessagesToSend() && messageCount < MAX_MESSAGES_PER_SOCKET_WRITE) {
         auto msgOpt = peer->GetNextMessage();
         if (!msgOpt) break;
 
-        auto& transport = peer->GetTransport();
         std::vector<uint8_t> data;
         auto result = transport.EncryptMessage(*msgOpt, data);
 
