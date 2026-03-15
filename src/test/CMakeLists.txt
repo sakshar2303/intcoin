@@ -88,6 +88,9 @@ set(TEST_SOURCES
 
     # Netbase, permissions, and addrdb tests
     netbase_tests.cpp
+
+    # Privacy networks (I2P, Tor, CJDNS) tests
+    privacy_net_tests.cpp
 )
 
 # Create test executable
@@ -418,6 +421,16 @@ add_test(NAME addrdb_tests COMMAND test_intcoin --run_test=addrdb_tests)
 
 set_tests_properties(netbase_tests net_permissions_tests addrdb_tests PROPERTIES
     LABELS "net"
+)
+
+# Privacy network tests (I2P, Tor, CJDNS)
+add_test(NAME privacy_net_tests COMMAND test_intcoin --run_test=privacy_net_tests)
+add_test(NAME i2p_tests COMMAND test_intcoin --run_test=privacy_net_tests/i2p_*)
+add_test(NAME tor_control_tests COMMAND test_intcoin --run_test=privacy_net_tests/tor_*)
+add_test(NAME cjdns_tests COMMAND test_intcoin --run_test=privacy_net_tests/cjdns_*)
+
+set_tests_properties(privacy_net_tests i2p_tests tor_control_tests cjdns_tests PROPERTIES
+    LABELS "net;privacy"
 )
 
 # Layer 10: Qt GUI tests (conditional on Qt6)

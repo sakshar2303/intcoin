@@ -28,6 +28,9 @@ list(APPEND NET_SOURCES
     natpmp.cpp
     upnp.cpp
     dnsseeds.cpp
+    cjdns.cpp
+    i2p.cpp
+    torcontrol.cpp
 )
 
 # Header files
@@ -54,10 +57,21 @@ set(NET_HEADERS
     dnsseeds.h
     bloom.h
     p2p_features.h
+    cjdns.h
+    i2p.h
+    torcontrol.h
 )
 
 # Create static library
 add_library(intcoin_net STATIC ${NET_SOURCES})
+
+# Find OpenSSL (required for torcontrol, i2p)
+find_package(OpenSSL QUIET)
+if(NOT OpenSSL_FOUND)
+    # Try pkg-config
+    include(FindPkgConfig)
+    pkg_check_modules(OPENSSL openssl)
+endif()
 
 # Link dependencies
 target_link_libraries(intcoin_net
@@ -66,6 +80,14 @@ target_link_libraries(intcoin_net
         intcoin_crypto
         intcoin_util
 )
+
+# Link OpenSSL if found
+if(OpenSSL_FOUND)
+    target_link_libraries(intcoin_net PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+elseif(OPENSSL_FOUND)
+    target_link_libraries(intcoin_net PRIVATE ${OPENSSL_LIBRARIES})
+    target_include_directories(intcoin_net PRIVATE ${OPENSSL_INCLUDE_DIRS})
+endif()
 
 # Include directories
 target_include_directories(intcoin_net
