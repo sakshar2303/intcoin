@@ -684,4 +684,270 @@ BOOST_AUTO_TEST_CASE(op_abs_int64_min) {
     BOOST_CHECK(!result);
 }
 
+// ============================================================================
+// Issue 9: Stack Manipulation Opcodes (OP_PICK, OP_ROLL, etc.)
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(op_pick_normal) {
+    // Test OP_PICK: copy nth item to top
+    TestSignatureChecker checker;
+
+    // Stack: [1, 2, 3, 0] -> OP_PICK -> [1, 2, 3, 3] (pick index 0 = top)
+    CScript script;
+    script << 1 << 2 << 3 << 0 << OP_PICK;
+
+    std::vector<std::vector<uint8_t>> stack;
+    ScriptError error;
+    bool result = EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &error);
+    BOOST_CHECK(result);
+    BOOST_CHECK_EQUAL(stack.size(), 4u);
+    BOOST_CHECK_EQUAL(CScriptNum(stack.back(), false).GetInt64(), 3);
+
+    // Stack: [1, 2, 3, 2] -> OP_PICK -> [1, 2, 3, 1] (pick index 2 = bottom)
+    CScript script2;
+    script2 << 1 << 2 << 3 << 2 << OP_PICK;
+
+    std::vector<std::vector<uint8_t>> stack2;
+    result = EvalScript(stack2, script2, SCRIPT_VERIFY_NONE, checker, &error);
+    BOOST_CHECK(result);
+    BOOST_CHECK_EQUAL(stack2.size(), 4u);
+    BOOST_CHECK_EQUAL(CScriptNum(stack2.back(), false).GetInt64(), 1);
+}
+
+BOOST_AUTO_TEST_CASE(op_pick_out_of_bounds) {
+    // Test OP_PICK with out-of-bounds index
+    TestSignatureChecker checker;
+
+    // Stack: [1, 2, 5] -> OP_PICK with index 5 (out of bounds for 2-element stack)
+    CScript script;
+    script << 1 << 2 << 5 << OP_PICK;
+
+    std::vector<std::vector<uint8_t>> stack;
+    ScriptError error;
+    bool result = EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &error);
+    BOOST_CHECK(!result);
+    BOOST_CHECK(error == ScriptError::INVALID_STACK_OPERATION);
+}
+
+BOOST_AUTO_TEST_CASE(op_pick_negative_index) {
+    // Test OP_PICK with negative index
+    TestSignatureChecker checker;
+
+    CScript script;
+    script << 1 << 2 << -1 << OP_PICK;
+
+    std::vector<std::vector<uint8_t>> stack;
+    ScriptError error;
+    bool result = EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &error);
+    BOOST_CHECK(!result);
+    BOOST_CHECK(error == ScriptError::INVALID_STACK_OPERATION);
+}
+
+BOOST_AUTO_TEST_CASE(op_roll_normal) {
+    // Test OP_ROLL: move nth item to top
+    TestSignatureChecker checker;
+
+    // Stack: [1, 2, 3, 2] -> OP_ROLL -> [2, 3, 1] (roll index 2 = move bottom to top)
+    CScript script;
+    script << 1 << 2 << 3 << 2 << OP_ROLL;
+
+    std::vector<std::vector<uint8_t>> stack;
+    ScriptError error;
+    bool result = EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &error);
+    BOOST_CHECK(result);
+    BOOST_CHECK_EQUAL(stack.size(), 3u);
+    BOOST_CHECK_EQUAL(CScriptNum(stack[0], false).GetInt64(), 2);
+    BOOST_CHECK_EQUAL(CScriptNum(stack[1], false).GetInt64(), 3);
+    BOOST_CHECK_EQUAL(CScriptNum(stack[2], false).GetInt64(), 1);
+}
+
+BOOST_AUTO_TEST_CASE(op_roll_out_of_bounds) {
+    // Test OP_ROLL with out-of-bounds index
+    TestSignatureChecker checker;
+
+    CScript script;
+    script << 1 << 2 << 10 << OP_ROLL;
+
+    std::vector<std::vector<uint8_t>> stack;
+    ScriptError error;
+    bool result = EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &error);
+    BOOST_CHECK(!result);
+    BOOST_CHECK(error == ScriptError::INVALID_STACK_OPERATION);
+}
+
+BOOST_AUTO_TEST_CASE(op_tuck_normal) {
+    // Test OP_TUCK: copy top below second item
+    TestSignatureChecker checker;
+
+    // Stack: [1, 2] -> OP_TUCK -> [2, 1, 2]
+    CScript script;
+    script << 1 << 2 << OP_TUCK;
+
+    std::vector<std::vector<uint8_t>> stack;
+    ScriptError error;
+    bool result = EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &error);
+    BOOST_CHECK(result);
+    BOOST_CHECK_EQUAL(stack.size(), 3u);
+    BOOST_CHECK_EQUAL(CScriptNum(stack[0], false).GetInt64(), 2);
+    BOOST_CHECK_EQUAL(CScriptNum(stack[1], false).GetInt64(), 1);
+    BOOST_CHECK_EQUAL(CScriptNum(stack[2], false).GetInt64(), 2);
+}
+
+BOOST_AUTO_TEST_CASE(op_tuck_underflow) {
+    // Test OP_TUCK with insufficient stack
+    TestSignatureChecker checker;
+
+    CScript script;
+    script << 1 << OP_TUCK;  // Only 1 item, need 2
+
+    std::vector<std::vector<uint8_t>> stack;
+    ScriptError error;
+    bool result = EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &error);
+    BOOST_CHECK(!result);
+    BOOST_CHECK(error == ScriptError::INVALID_STACK_OPERATION);
+}
+
+BOOST_AUTO_TEST_CASE(op_ifdup_true) {
+    // Test OP_IFDUP with true (non-zero) value
+    TestSignatureChecker checker;
+
+    // Stack: [5] -> OP_IFDUP -> [5, 5]
+    CScript script;
+    script << 5 << OP_IFDUP;
+
+    std::vector<std::vector<uint8_t>> stack;
+    ScriptError error;
+    bool result = EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &error);
+    BOOST_CHECK(result);
+    BOOST_CHECK_EQUAL(stack.size(), 2u);
+    BOOST_CHECK_EQUAL(CScriptNum(stack[0], false).GetInt64(), 5);
+    BOOST_CHECK_EQUAL(CScriptNum(stack[1], false).GetInt64(), 5);
+}
+
+BOOST_AUTO_TEST_CASE(op_ifdup_false) {
+    // Test OP_IFDUP with false (zero) value - should not duplicate
+    TestSignatureChecker checker;
+
+    // Stack: [0] -> OP_IFDUP -> [0]
+    CScript script;
+    script << OP_0 << OP_IFDUP;
+
+    std::vector<std::vector<uint8_t>> stack;
+    ScriptError error;
+    bool result = EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &error);
+    BOOST_CHECK(result);
+    BOOST_CHECK_EQUAL(stack.size(), 1u);
+}
+
+BOOST_AUTO_TEST_CASE(op_ifdup_empty_stack) {
+    // Test OP_IFDUP with empty stack
+    TestSignatureChecker checker;
+
+    CScript script;
+    script << OP_IFDUP;
+
+    std::vector<std::vector<uint8_t>> stack;
+    ScriptError error;
+    bool result = EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &error);
+    BOOST_CHECK(!result);
+    BOOST_CHECK(error == ScriptError::INVALID_STACK_OPERATION);
+}
+
+BOOST_AUTO_TEST_CASE(op_2over_normal) {
+    // Test OP_2OVER: copy 3rd and 4th items to top
+    TestSignatureChecker checker;
+
+    // Stack: [1, 2, 3, 4] -> OP_2OVER -> [1, 2, 3, 4, 1, 2]
+    CScript script;
+    script << 1 << 2 << 3 << 4 << OP_2OVER;
+
+    std::vector<std::vector<uint8_t>> stack;
+    ScriptError error;
+    bool result = EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &error);
+    BOOST_CHECK(result);
+    BOOST_CHECK_EQUAL(stack.size(), 6u);
+    BOOST_CHECK_EQUAL(CScriptNum(stack[4], false).GetInt64(), 1);
+    BOOST_CHECK_EQUAL(CScriptNum(stack[5], false).GetInt64(), 2);
+}
+
+BOOST_AUTO_TEST_CASE(op_2over_underflow) {
+    // Test OP_2OVER with insufficient stack
+    TestSignatureChecker checker;
+
+    CScript script;
+    script << 1 << 2 << 3 << OP_2OVER;  // Only 3 items, need 4
+
+    std::vector<std::vector<uint8_t>> stack;
+    ScriptError error;
+    bool result = EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &error);
+    BOOST_CHECK(!result);
+    BOOST_CHECK(error == ScriptError::INVALID_STACK_OPERATION);
+}
+
+BOOST_AUTO_TEST_CASE(op_2rot_normal) {
+    // Test OP_2ROT: move 5th and 6th items to top
+    TestSignatureChecker checker;
+
+    // Stack: [1, 2, 3, 4, 5, 6] -> OP_2ROT -> [3, 4, 5, 6, 1, 2]
+    CScript script;
+    script << 1 << 2 << 3 << 4 << 5 << 6 << OP_2ROT;
+
+    std::vector<std::vector<uint8_t>> stack;
+    ScriptError error;
+    bool result = EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &error);
+    BOOST_CHECK(result);
+    BOOST_CHECK_EQUAL(stack.size(), 6u);
+    BOOST_CHECK_EQUAL(CScriptNum(stack[0], false).GetInt64(), 3);
+    BOOST_CHECK_EQUAL(CScriptNum(stack[1], false).GetInt64(), 4);
+    BOOST_CHECK_EQUAL(CScriptNum(stack[4], false).GetInt64(), 1);
+    BOOST_CHECK_EQUAL(CScriptNum(stack[5], false).GetInt64(), 2);
+}
+
+BOOST_AUTO_TEST_CASE(op_2rot_underflow) {
+    // Test OP_2ROT with insufficient stack
+    TestSignatureChecker checker;
+
+    CScript script;
+    script << 1 << 2 << 3 << 4 << 5 << OP_2ROT;  // Only 5 items, need 6
+
+    std::vector<std::vector<uint8_t>> stack;
+    ScriptError error;
+    bool result = EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &error);
+    BOOST_CHECK(!result);
+    BOOST_CHECK(error == ScriptError::INVALID_STACK_OPERATION);
+}
+
+BOOST_AUTO_TEST_CASE(op_2swap_normal) {
+    // Test OP_2SWAP: swap top two pairs
+    TestSignatureChecker checker;
+
+    // Stack: [1, 2, 3, 4] -> OP_2SWAP -> [3, 4, 1, 2]
+    CScript script;
+    script << 1 << 2 << 3 << 4 << OP_2SWAP;
+
+    std::vector<std::vector<uint8_t>> stack;
+    ScriptError error;
+    bool result = EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &error);
+    BOOST_CHECK(result);
+    BOOST_CHECK_EQUAL(stack.size(), 4u);
+    BOOST_CHECK_EQUAL(CScriptNum(stack[0], false).GetInt64(), 3);
+    BOOST_CHECK_EQUAL(CScriptNum(stack[1], false).GetInt64(), 4);
+    BOOST_CHECK_EQUAL(CScriptNum(stack[2], false).GetInt64(), 1);
+    BOOST_CHECK_EQUAL(CScriptNum(stack[3], false).GetInt64(), 2);
+}
+
+BOOST_AUTO_TEST_CASE(op_2swap_underflow) {
+    // Test OP_2SWAP with insufficient stack
+    TestSignatureChecker checker;
+
+    CScript script;
+    script << 1 << 2 << 3 << OP_2SWAP;  // Only 3 items, need 4
+
+    std::vector<std::vector<uint8_t>> stack;
+    ScriptError error;
+    bool result = EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, &error);
+    BOOST_CHECK(!result);
+    BOOST_CHECK(error == ScriptError::INVALID_STACK_OPERATION);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

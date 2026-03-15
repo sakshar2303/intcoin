@@ -71,6 +71,9 @@ set(TEST_SOURCES
     # Script security tests
     script_security_tests.cpp
 
+    # Primitives security tests
+    primitives_security_tests.cpp
+
     # P2P networking tests
     p2p_tests.cpp
 
@@ -363,6 +366,14 @@ add_test(NAME dos_protection_tests COMMAND test_intcoin --run_test=security_test
 
 set_tests_properties(security_tests signature_safety_tests memory_safety_tests dos_protection_tests PROPERTIES
     LABELS "security"
+)
+
+# Script/Primitives security tests
+add_test(NAME script_security_tests COMMAND test_intcoin --run_test=script_security_tests)
+add_test(NAME primitives_security_tests COMMAND test_intcoin --run_test=primitives_security_tests)
+
+set_tests_properties(script_security_tests primitives_security_tests PROPERTIES
+    LABELS "security;primitives"
 )
 
 # P2P networking tests

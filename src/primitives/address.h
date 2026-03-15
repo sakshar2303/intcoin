@@ -100,13 +100,23 @@ inline bool DecodeHash160(const std::string& str, uint160& hash, bool& isPubkeyH
         }
     }
 
-    // Check if we have enough bytes for a hash160
-    if (decoded.size() < 20) {
+    // Validate remaining bits are zero padding (proper Bech32 alignment)
+    if (bits > 0 && bits < 5) {
+        // Remaining bits should be zero for valid encoding
+        uint8_t padding_mask = static_cast<uint8_t>((1 << bits) - 1);
+        if ((accumulator & padding_mask) != 0) {
+            return false;  // Non-zero padding bits
+        }
+    }
+
+    // Check if we have exactly 20 bytes for a hash160
+    // Reject addresses with extra bytes to prevent malformed addresses
+    if (decoded.size() != 20) {
         return false;
     }
 
     // Construct the hash
-    std::copy(decoded.begin(), decoded.begin() + 20, hash.begin());
+    std::copy(decoded.begin(), decoded.end(), hash.begin());
     return true;
 }
 

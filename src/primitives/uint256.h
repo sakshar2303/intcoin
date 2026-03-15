@@ -10,8 +10,9 @@
 #include <cstdint>
 #include <cstring>
 #include <ostream>
-#include <string>
 #include <span>
+#include <stdexcept>
+#include <string>
 
 /**
  * Template base class for fixed-size opaque blobs.
@@ -29,12 +30,22 @@ public:
         m_data[0] = v;
     }
 
+    /**
+     * Construct from span of bytes.
+     *
+     * @param data  Span of exactly WIDTH bytes
+     * @throws std::invalid_argument if data.size() != WIDTH
+     *
+     * Security: Rejects wrong-sized data instead of silently truncating/padding
+     * to prevent bugs where incorrect hash sizes are accidentally accepted.
+     */
     explicit base_blob(const std::span<const uint8_t> data) {
-        if (data.size() == WIDTH) {
-            std::copy(data.begin(), data.end(), m_data.begin());
-        } else {
-            m_data.fill(0);
+        if (data.size() != WIDTH) {
+            throw std::invalid_argument(
+                "base_blob: expected " + std::to_string(WIDTH) +
+                " bytes, got " + std::to_string(data.size()));
         }
+        std::copy(data.begin(), data.end(), m_data.begin());
     }
 
     // Construct from hex string

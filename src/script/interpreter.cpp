@@ -562,6 +562,54 @@ bool EvalScript(std::vector<std::vector<uint8_t>>& stack,
                         break;
                     }
 
+                    case OP_2OVER: {
+                        // Copy 3rd and 4th items to top
+                        if (stack.size() < 4) {
+                            if (serror) *serror = ScriptError::INVALID_STACK_OPERATION;
+                            return false;
+                        }
+                        stack.push_back(stack[stack.size() - 4]);
+                        stack.push_back(stack[stack.size() - 4]);
+                        break;
+                    }
+
+                    case OP_2ROT: {
+                        // Move 5th and 6th items to top
+                        if (stack.size() < 6) {
+                            if (serror) *serror = ScriptError::INVALID_STACK_OPERATION;
+                            return false;
+                        }
+                        auto vch1 = stack[stack.size() - 6];
+                        auto vch2 = stack[stack.size() - 5];
+                        stack.erase(stack.end() - 6, stack.end() - 4);
+                        stack.push_back(std::move(vch1));
+                        stack.push_back(std::move(vch2));
+                        break;
+                    }
+
+                    case OP_2SWAP: {
+                        // Swap top 2 pairs
+                        if (stack.size() < 4) {
+                            if (serror) *serror = ScriptError::INVALID_STACK_OPERATION;
+                            return false;
+                        }
+                        std::swap(stack[stack.size() - 4], stack[stack.size() - 2]);
+                        std::swap(stack[stack.size() - 3], stack[stack.size() - 1]);
+                        break;
+                    }
+
+                    case OP_IFDUP: {
+                        // Duplicate top item if true (non-zero)
+                        if (stack.empty()) {
+                            if (serror) *serror = ScriptError::INVALID_STACK_OPERATION;
+                            return false;
+                        }
+                        if (IsTrue(stack.back())) {
+                            stack.push_back(stack.back());
+                        }
+                        break;
+                    }
+
                     case OP_DROP: {
                         if (stack.empty()) {
                             if (serror) *serror = ScriptError::INVALID_STACK_OPERATION;
@@ -598,6 +646,41 @@ bool EvalScript(std::vector<std::vector<uint8_t>>& stack,
                         break;
                     }
 
+                    case OP_PICK: {
+                        // Copy item at depth n to top
+                        if (stack.empty()) {
+                            if (serror) *serror = ScriptError::INVALID_STACK_OPERATION;
+                            return false;
+                        }
+                        CScriptNum n(stack.back(), flags & SCRIPT_VERIFY_MINIMALDATA);
+                        stack.pop_back();
+                        if (n < 0 || static_cast<size_t>(n.GetInt64()) >= stack.size()) {
+                            if (serror) *serror = ScriptError::INVALID_STACK_OPERATION;
+                            return false;
+                        }
+                        stack.push_back(stack[stack.size() - 1 - static_cast<size_t>(n.GetInt64())]);
+                        break;
+                    }
+
+                    case OP_ROLL: {
+                        // Move item at depth n to top
+                        if (stack.empty()) {
+                            if (serror) *serror = ScriptError::INVALID_STACK_OPERATION;
+                            return false;
+                        }
+                        CScriptNum n(stack.back(), flags & SCRIPT_VERIFY_MINIMALDATA);
+                        stack.pop_back();
+                        if (n < 0 || static_cast<size_t>(n.GetInt64()) >= stack.size()) {
+                            if (serror) *serror = ScriptError::INVALID_STACK_OPERATION;
+                            return false;
+                        }
+                        auto it = stack.end() - 1 - static_cast<ptrdiff_t>(n.GetInt64());
+                        std::vector<uint8_t> vch = std::move(*it);
+                        stack.erase(it);
+                        stack.push_back(std::move(vch));
+                        break;
+                    }
+
                     case OP_SWAP: {
                         if (stack.size() < 2) {
                             if (serror) *serror = ScriptError::INVALID_STACK_OPERATION;
@@ -614,6 +697,16 @@ bool EvalScript(std::vector<std::vector<uint8_t>>& stack,
                         }
                         std::swap(stack[stack.size() - 3], stack[stack.size() - 2]);
                         std::swap(stack[stack.size() - 2], stack[stack.size() - 1]);
+                        break;
+                    }
+
+                    case OP_TUCK: {
+                        // Copy top item and insert below second item
+                        if (stack.size() < 2) {
+                            if (serror) *serror = ScriptError::INVALID_STACK_OPERATION;
+                            return false;
+                        }
+                        stack.insert(stack.end() - 2, stack.back());
                         break;
                     }
 

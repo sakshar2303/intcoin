@@ -66,9 +66,12 @@ uint256 CTransaction::ComputeHash() const {
 }
 
 const uint256& CTransaction::GetHash() const {
-    if (!fHashCached) {
+    // Thread-safe lazy hash computation using acquire-release semantics.
+    // Multiple threads may compute the hash concurrently, but the result
+    // is deterministic so this is safe. The atomic ensures visibility.
+    if (!fHashCached.load(std::memory_order_acquire)) {
         hash = ComputeHash();
-        fHashCached = true;
+        fHashCached.store(true, std::memory_order_release);
     }
     return hash;
 }
