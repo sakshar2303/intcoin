@@ -351,6 +351,12 @@ using DisconnectionCallback = std::function<void(PeerId, DisconnectReason)>;
 using MessageCallback = std::function<void(PeerId, const CNetMessage&)>;
 
 /**
+ * Callback for when transport handshake completes (peer ready to exchange messages).
+ * This is when protocol-level handshake (VERSION/VERACK) should begin.
+ */
+using TransportReadyCallback = std::function<void(PeerId, bool /*inbound*/)>;
+
+/**
  * Connection manager - orchestrates all network connections.
  *
  * Responsibilities:
@@ -535,6 +541,12 @@ public:
      * Register message callback.
      */
     void SetMessageCallback(MessageCallback callback);
+
+    /**
+     * Register transport ready callback.
+     * This is called when V2 handshake completes and peer is ready for VERSION/VERACK.
+     */
+    void SetTransportReadyCallback(TransportReadyCallback callback);
 
     /**
      * Process pending I/O for all peers.
@@ -1253,6 +1265,7 @@ private:
     ConnectionCallback m_connectionCallback;
     DisconnectionCallback m_disconnectionCallback;
     MessageCallback m_messageCallback;
+    TransportReadyCallback m_transportReadyCallback;
 
     // Misbehavior tracking (if no external banman)
     std::unique_ptr<MisbehaviorTracker> m_misbehaviorTracker;

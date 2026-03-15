@@ -199,11 +199,14 @@ bool Node::InitNetwork() {
             int height = tip ? tip->nHeight : 0;
             uint256 bestBlock = tip ? tip->GetBlockHash() : uint256();
             m_netProcessing->InitializePeer(peerId, height, bestBlock);
+            // Note: VERSION is sent after transport handshake completes (see TransportReadyCallback)
+        }
+    });
 
-            // Start outbound handshake (sends VERSION)
-            if (!inbound) {
-                m_netProcessing->StartOutboundHandshake(peerId);
-            }
+    // Start protocol handshake (VERSION/VERACK) after transport handshake completes
+    m_connman->SetTransportReadyCallback([this](net::PeerId peerId, bool inbound) {
+        if (m_netProcessing && !inbound) {
+            m_netProcessing->StartOutboundHandshake(peerId);
         }
     });
 

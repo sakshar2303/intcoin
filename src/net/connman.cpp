@@ -485,6 +485,11 @@ void ConnectionManager::SetMessageCallback(MessageCallback callback)
     m_messageCallback = std::move(callback);
 }
 
+void ConnectionManager::SetTransportReadyCallback(TransportReadyCallback callback)
+{
+    m_transportReadyCallback = std::move(callback);
+}
+
 void ConnectionManager::ProcessIO()
 {
     // Process messages for all peers
@@ -553,6 +558,10 @@ size_t ConnectionManager::ProcessPeerMessages(PeerId id)
 
         if (result == TransportResult::SUCCESS && transport.IsReady()) {
             peer->SetState(PeerState::READY);
+            // Transport handshake complete - notify for protocol-level handshake (VERSION/VERACK)
+            if (m_transportReadyCallback) {
+                m_transportReadyCallback(id, peer->IsInbound());
+            }
         } else if (result == TransportResult::HANDSHAKE_FAILED) {
             peer->RequestDisconnect(DisconnectReason::HANDSHAKE_FAILED);
         }
