@@ -1,0 +1,23 @@
+<!DOCTYPE RCC>
+<RCC version="1.0">
+    <qresource prefix="/">
+        <!-- Main application icons -->
+        <file>icons/intcoin.png</file>
+        <file>icons/intcoin.icns</file>
+
+        <!-- Sidebar navigation icons -->
+        <file>icons/sidebar/overview.svg</file>
+        <file>icons/sidebar/send.svg</file>
+        <file>icons/sidebar/receive.svg</file>
+        <file>icons/sidebar/transactions.svg</file>
+        <file>icons/sidebar/addressbook.svg</file>
+        <file>icons/sidebar/settings.svg</file>
+        <file>icons/sidebar/lightning.svg</file>
+
+        <!-- Mining icons -->
+        <file>icons/mining/start.svg</file>
+        <file>icons/mining/stop.svg</file>
+        <file>icons/mining/pool.svg</file>
+        <file>icons/mining/scheduler.svg</file>
+    </qresource>
+</RCC>

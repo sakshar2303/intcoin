@@ -1,0 +1,416 @@
+/**
+ * INTcoin Color Palette
+ * Copyright (c) 2025 INTcoin Core (Neil Adamson)
+ *
+ * High Contrast Colors for Readability
+ * Colorblind-friendly palette
+ */
+
+:root {
+  /* ========================================
+     PRIMARY COLORS
+     ======================================== */
+
+  /* Quantum Blue - Darker for better contrast */
+  --intcoin-quantum-blue: #0066cc;
+  --intcoin-quantum-blue-dark: #004d99;
+  --intcoin-quantum-blue-light: #3399ff;     /* For dark backgrounds */
+
+  /* Deep Purple - Enhanced contrast */
+  --intcoin-deep-purple: #5a21b6;
+  --intcoin-dark-purple: #3c0f7c;
+  --intcoin-light-purple: #8b5cf6;           /* For dark backgrounds */
+
+  /* ========================================
+     SECONDARY COLORS
+     ======================================== */
+
+  /* Electric Cyan */
+  --intcoin-electric-cyan: #0055cc;
+  --intcoin-violet: #5b3fc8;
+
+  /* ========================================
+     SEMANTIC COLORS - High Contrast
+     ======================================== */
+
+  /* Success/Active */
+  --intcoin-success: #0a7d3e;
+  --intcoin-success-dark: #065a2d;
+  --intcoin-success-light: #10b75f;          /* For dark backgrounds */
+
+  /* Warning/Caution */
+  --intcoin-warning: #b45309;
+  --intcoin-warning-dark: #92400e;
+  --intcoin-warning-light: #f59e0b;          /* For dark backgrounds */
+
+  /* Error/Danger */
+  --intcoin-error: #c81e1e;
+  --intcoin-error-dark: #991b1b;
+  --intcoin-error-light: #ef4444;            /* For dark backgrounds */
+
+  /* Info */
+  --intcoin-info: #0369a1;
+  --intcoin-info-dark: #075985;
+  --intcoin-info-light: #0ea5e9;             /* For dark backgrounds */
+
+  /* ========================================
+     NEUTRAL COLORS - Maximum Contrast
+     ======================================== */
+
+  /* Light Theme */
+  --intcoin-text-primary: #0f172a;
+  --intcoin-text-secondary: #475569;
+  --intcoin-text-tertiary: #64748b;
+
+  --intcoin-bg-primary: #ffffff;
+  --intcoin-bg-secondary: #f8fafc;
+  --intcoin-bg-tertiary: #f1f5f9;
+
+  --intcoin-border-primary: #cbd5e1;
+  --intcoin-border-secondary: #e2e8f0;
+
+  /* Dark Theme - High Contrast */
+  --intcoin-dark-bg-primary: #0a0f1e;        /* True dark for OLED */
+  --intcoin-dark-bg-secondary: #141b2e;
+  --intcoin-dark-bg-tertiary: #1e2842;
+
+  --intcoin-dark-text-primary: #f8fafc;
+  --intcoin-dark-text-secondary: #cbd5e1;
+  --intcoin-dark-text-tertiary: #94a3b8;
+
+  --intcoin-dark-border-primary: #334155;
+  --intcoin-dark-border-secondary: #1e293b;
+
+  /* ========================================
+     HIGH CONTRAST MODE
+     ======================================== */
+
+  /* For users who need extra contrast */
+  --intcoin-hc-text: #000000;
+  --intcoin-hc-bg: #ffffff;
+  --intcoin-hc-accent: #0050b3;
+  --intcoin-hc-border: #000000;
+
+  /* ========================================
+     ACCESSIBLE GRADIENTS
+     ======================================== */
+
+  /* Use solid colors in gradients with sufficient contrast */
+  --intcoin-gradient-quantum: linear-gradient(135deg, #0066cc 0%, #0055cc 50%, #5b3fc8 100%);
+  --intcoin-gradient-shield: linear-gradient(180deg, #5a21b6 0%, #3c0f7c 100%);
+  --intcoin-gradient-success: linear-gradient(135deg, #0a7d3e 0%, #065a2d 100%);
+
+  /* For dark backgrounds */
+  --intcoin-gradient-quantum-light: linear-gradient(135deg, #3399ff 0%, #66b3ff 50%, #8b5cf6 100%);
+
+  /* ========================================
+     FOCUS INDICATORS - High Visibility
+     ======================================== */
+
+  /* Enhanced focus rings for keyboard navigation */
+  --intcoin-focus-ring: 0 0 0 3px rgba(0, 102, 204, 0.5);
+  --intcoin-focus-ring-error: 0 0 0 3px rgba(200, 30, 30, 0.5);
+  --intcoin-focus-ring-success: 0 0 0 3px rgba(10, 125, 62, 0.5);
+
+  /* ========================================
+     SHADOWS - Subtle, accessible
+     ======================================== */
+
+  --intcoin-shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.15);
+  --intcoin-shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.15);
+  --intcoin-shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.15);
+  --intcoin-shadow-xl: 0 20px 25px -5px rgba(0, 0, 0, 0.15);
+
+  /* Reduced opacity glows for accessibility */
+  --intcoin-glow-blue: 0 0 16px rgba(0, 102, 204, 0.2);
+  --intcoin-glow-purple: 0 0 16px rgba(90, 33, 182, 0.2);
+  --intcoin-glow-success: 0 0 16px rgba(10, 125, 62, 0.2);
+
+  /* ========================================
+     SPACING (8px base unit)
+     ======================================== */
+
+  --intcoin-space-1: 0.5rem;   /* 8px */
+  --intcoin-space-2: 1rem;     /* 16px */
+  --intcoin-space-3: 1.5rem;   /* 24px */
+  --intcoin-space-4: 2rem;     /* 32px */
+  --intcoin-space-6: 3rem;     /* 48px */
+  --intcoin-space-8: 4rem;     /* 64px */
+  --intcoin-space-12: 6rem;    /* 96px */
+
+  /* ========================================
+     BORDER RADIUS
+     ======================================== */
+
+  --intcoin-radius-sm: 0.5rem;   /* 8px */
+  --intcoin-radius-md: 0.75rem;  /* 12px */
+  --intcoin-radius-lg: 1rem;     /* 16px */
+  --intcoin-radius-xl: 1.5rem;   /* 24px */
+  --intcoin-radius-full: 9999px;
+
+  /* ========================================
+     TYPOGRAPHY - Legible, accessible
+     ======================================== */
+
+  --intcoin-font-sans: 'Inter', 'Segoe UI', 'Roboto', 'Helvetica Neue', 'Arial', sans-serif;
+  --intcoin-font-mono: 'JetBrains Mono', 'Consolas', 'Monaco', 'Courier New', monospace;
+
+  /* Font Sizes - Minimum 16px for body */
+  --intcoin-text-xs: 0.875rem;   /* 14px - minimum for body text */
+  --intcoin-text-sm: 1rem;       /* 16px */
+  --intcoin-text-base: 1.125rem; /* 18px - recommended for readability */
+  --intcoin-text-lg: 1.25rem;    /* 20px */
+  --intcoin-text-xl: 1.5rem;     /* 24px */
+  --intcoin-text-2xl: 1.875rem;  /* 30px */
+  --intcoin-text-3xl: 2.25rem;   /* 36px */
+  --intcoin-text-4xl: 3rem;      /* 48px */
+  --intcoin-text-5xl: 3.75rem;   /* 60px */
+  --intcoin-text-6xl: 4.5rem;    /* 72px */
+
+  /* Font Weights */
+  --intcoin-font-normal: 400;
+  --intcoin-font-medium: 500;
+  --intcoin-font-semibold: 600;
+  --intcoin-font-bold: 700;
+  --intcoin-font-black: 900;
+
+  /* Line Heights - Improved readability */
+  --intcoin-leading-tight: 1.25;
+  --intcoin-leading-normal: 1.5;
+  --intcoin-leading-relaxed: 1.75;
+  --intcoin-leading-loose: 2;
+
+  /* ========================================
+     Z-INDEX LAYERS
+     ======================================== */
+
+  --intcoin-z-base: 0;
+  --intcoin-z-dropdown: 1000;
+  --intcoin-z-sticky: 1020;
+  --intcoin-z-fixed: 1030;
+  --intcoin-z-modal-backdrop: 1040;
+  --intcoin-z-modal: 1050;
+  --intcoin-z-popover: 1060;
+  --intcoin-z-tooltip: 1070;
+
+  /* ========================================
+     TRANSITIONS - Smooth, not too fast
+     ======================================== */
+
+  --intcoin-transition-fast: 0.15s ease;
+  --intcoin-transition-base: 0.25s ease;
+  --intcoin-transition-slow: 0.4s ease-in-out;
+}
+
+/* ========================================
+   THEME MODES
+   ======================================== */
+
+/* Light Theme (Default) */
+[data-theme="light"], :root {
+  --intcoin-bg: var(--intcoin-bg-primary);
+  --intcoin-bg-alt: var(--intcoin-bg-secondary);
+  --intcoin-card-bg: var(--intcoin-bg-primary);
+  --intcoin-text: var(--intcoin-text-primary);
+  --intcoin-text-secondary: var(--intcoin-text-secondary);
+  --intcoin-text-tertiary: var(--intcoin-text-tertiary);
+  --intcoin-border: var(--intcoin-border-primary);
+  --intcoin-accent: var(--intcoin-quantum-blue-dark);
+}
+
+/* Dark Theme */
+[data-theme="dark"] {
+  --intcoin-bg: var(--intcoin-dark-bg-primary);
+  --intcoin-bg-alt: var(--intcoin-dark-bg-secondary);
+  --intcoin-card-bg: var(--intcoin-dark-bg-secondary);
+  --intcoin-text: var(--intcoin-dark-text-primary);
+  --intcoin-text-secondary: var(--intcoin-dark-text-secondary);
+  --intcoin-text-tertiary: var(--intcoin-dark-text-tertiary);
+  --intcoin-border: var(--intcoin-dark-border-primary);
+  --intcoin-accent: var(--intcoin-quantum-blue-light);
+}
+
+/* High Contrast Mode */
+[data-theme="high-contrast"] {
+  --intcoin-bg: var(--intcoin-hc-bg);
+  --intcoin-card-bg: var(--intcoin-hc-bg);
+  --intcoin-text: var(--intcoin-hc-text);
+  --intcoin-text-secondary: var(--intcoin-hc-text);
+  --intcoin-border: var(--intcoin-hc-border);
+  --intcoin-accent: var(--intcoin-hc-accent);
+
+  /* Remove gradients in high contrast mode */
+  --intcoin-gradient-quantum: var(--intcoin-hc-accent);
+  --intcoin-gradient-shield: var(--intcoin-hc-accent);
+}
+
+/* ========================================
+   UTILITY CLASSES
+   ======================================== */
+
+/* Text on solid backgrounds only - no gradient text */
+.intcoin-text-primary {
+  color: var(--intcoin-accent);
+  font-weight: var(--intcoin-font-semibold);
+}
+
+.intcoin-glow {
+  box-shadow: var(--intcoin-glow-blue);
+}
+
+.intcoin-glow-purple {
+  box-shadow: var(--intcoin-glow-purple);
+}
+
+.intcoin-card {
+  background: var(--intcoin-card-bg);
+  border: 2px solid var(--intcoin-border);
+  border-radius: var(--intcoin-radius-md);
+  padding: var(--intcoin-space-3);
+  box-shadow: var(--intcoin-shadow-md);
+}
+
+/* ========================================
+   BUTTON STYLES
+   ======================================== */
+
+.intcoin-btn-primary {
+  background: var(--intcoin-quantum-blue-dark);
+  color: var(--intcoin-bg-primary);
+  padding: var(--intcoin-space-2) var(--intcoin-space-4);
+  border-radius: var(--intcoin-radius-sm);
+  font-weight: var(--intcoin-font-semibold);
+  font-size: var(--intcoin-text-base);
+  border: 2px solid transparent;
+  cursor: pointer;
+  transition: var(--intcoin-transition-base);
+  line-height: var(--intcoin-leading-normal);
+}
+
+.intcoin-btn-primary:hover {
+  background: var(--intcoin-deep-purple);
+  box-shadow: var(--intcoin-glow-blue);
+  transform: translateY(-1px);
+}
+
+.intcoin-btn-primary:focus {
+  outline: none;
+  box-shadow: var(--intcoin-focus-ring);
+}
+
+.intcoin-btn-primary:active {
+  transform: translateY(0);
+}
+
+.intcoin-btn-secondary {
+  background: transparent;
+  border: 2px solid var(--intcoin-quantum-blue-dark);
+  color: var(--intcoin-quantum-blue-dark);
+  padding: var(--intcoin-space-2) var(--intcoin-space-4);
+  border-radius: var(--intcoin-radius-sm);
+  font-weight: var(--intcoin-font-semibold);
+  font-size: var(--intcoin-text-base);
+  cursor: pointer;
+  transition: var(--intcoin-transition-base);
+  line-height: var(--intcoin-leading-normal);
+}
+
+.intcoin-btn-secondary:hover {
+  background: var(--intcoin-quantum-blue-dark);
+  color: var(--intcoin-bg-primary);
+}
+
+.intcoin-btn-secondary:focus {
+  outline: none;
+  box-shadow: var(--intcoin-focus-ring);
+}
+
+/* ========================================
+   LINK STYLES - High Visibility
+   ======================================== */
+
+a {
+  color: var(--intcoin-quantum-blue-dark);
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+  transition: var(--intcoin-transition-fast);
+}
+
+a:hover {
+  color: var(--intcoin-deep-purple);
+  text-decoration-thickness: 3px;
+}
+
+a:focus {
+  outline: 2px solid var(--intcoin-quantum-blue-dark);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+a:visited {
+  color: var(--intcoin-dark-purple);
+}
+
+/* ========================================
+   FOCUS VISIBLE - Keyboard Navigation
+   ======================================== */
+
+*:focus-visible {
+  outline: 3px solid var(--intcoin-quantum-blue-dark);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+/* ========================================
+   UTILITIES
+   ======================================== */
+
+/* Screen reader only */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border-width: 0;
+}
+
+/* Skip to main content link */
+.skip-link {
+  position: absolute;
+  top: -40px;
+  left: 0;
+  background: var(--intcoin-quantum-blue-dark);
+  color: white;
+  padding: 8px;
+  text-decoration: none;
+  z-index: 100;
+}
+
+.skip-link:focus {
+  top: 0;
+}
+
+/* Reduce motion for users who prefer it */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Increase contrast in high contrast mode */
+@media (prefers-contrast: high) {
+  :root {
+    --intcoin-quantum-blue: var(--intcoin-quantum-blue-dark);
+    --intcoin-deep-purple: var(--intcoin-dark-purple);
+  }
+}
