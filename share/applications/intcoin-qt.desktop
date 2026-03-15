@@ -1,0 +1,14 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=INTcoin Core
+GenericName=Cryptocurrency Wallet
+Comment=Connect to the INTcoin post-quantum P2P network
+Icon=intcoin
+Exec=intcoin-qt %u
+Terminal=false
+Categories=Finance;Network;P2P;Qt;
+MimeType=x-scheme-handler/intcoin;
+Keywords=cryptocurrency;wallet;quantum;intcoin;
+StartupNotify=true
+StartupWMClass=INTcoin-Qt

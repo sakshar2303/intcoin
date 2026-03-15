@@ -1,6 +1,6 @@
 <!DOCTYPE RCC>
 <RCC version="1.0">
-    <qresource prefix="/">
+    <qresource prefix="/icons">
         <!-- Main application icons -->
         <file>icons/intcoin.png</file>
         <file>icons/intcoin.icns</file>
@@ -19,5 +19,17 @@
         <file>icons/mining/stop.svg</file>
         <file>icons/mining/pool.svg</file>
         <file>icons/mining/scheduler.svg</file>
+    </qresource>
+
+    <qresource prefix="/themes">
+        <file>themes/light.qss</file>
+        <file>themes/dark.qss</file>
+        <file>themes/high-contrast.qss</file>
+    </qresource>
+
+    <qresource prefix="/branding">
+        <file alias="logo.svg">../../../branding/logo.svg</file>
+        <file alias="logo-white.svg">../../../branding/logo-white.svg</file>
+        <file alias="logo-black.svg">../../../branding/logo-black.svg</file>
     </qresource>
 </RCC>
