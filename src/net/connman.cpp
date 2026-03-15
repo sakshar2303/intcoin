@@ -1377,6 +1377,15 @@ size_t ConnectionManager::MaintainOutboundConnections()
             break;  // No addresses to try
         }
 
+        // Skip self-connections
+        CService addrService(addr);
+        addrService.SetPort(addr.GetPort());
+        if (GetSelfConnectionDetector().ShouldReject(addrService)) {
+            logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:MaintainOutboundConnections",
+                "Skipping self-connection to " + addr.ToString());
+            continue;
+        }
+
         // Try to connect
         PeerId id = Connect(addr);
         if (id != static_cast<PeerId>(-1)) {
