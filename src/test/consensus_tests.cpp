@@ -89,19 +89,19 @@ BOOST_AUTO_TEST_SUITE(consensus_params_tests)
 BOOST_AUTO_TEST_CASE(genesis_block) {
     auto params = Consensus::MainnetParams();
 
-    // Verify genesis block hash
+    // Verify genesis block hash (March 9, 2026 - BCC headline)
     BOOST_CHECK_EQUAL(params.hashGenesisBlock.ToString(),
-                      "d47c30248e91c62c06eec2a698c1a2da0929d473189a88a5fea95cf5f7c60d58");
+                      "00001931f73bf17aeb4ec53d35a10b3473f21d955eb8d8b01a14d5f665a2891b");
 
     // Verify genesis block merkle root
     BOOST_CHECK_EQUAL(params.genesisBlock.hashMerkleRoot.ToString(),
-                      "19277e91cd237dd15285d3c7eaaf546a178b7c5cb6698334454d9662748529a4");
+                      "e29823550de87f1b1ebf0f4a4042e4136b4db872d9d1e3bf5b5ae41cbf36b228");
 
     // Verify genesis block header fields
     BOOST_CHECK_EQUAL(params.genesisBlock.nVersion, 1);
-    BOOST_CHECK_EQUAL(params.genesisBlock.nTime, 1769299200u);  // Jan 25, 2026
+    BOOST_CHECK_EQUAL(params.genesisBlock.nTime, 1773014400u);  // Mar 9, 2026
     BOOST_CHECK_EQUAL(params.genesisBlock.nBits, 0x1f007fffu);
-    BOOST_CHECK_EQUAL(params.genesisBlock.nNonce, 122280u);
+    BOOST_CHECK_EQUAL(params.genesisBlock.nNonce, 48090u);
     BOOST_CHECK(params.genesisBlock.hashPrevBlock.IsNull());
 
     // Verify genesis has exactly one transaction (coinbase)
@@ -124,11 +124,10 @@ BOOST_AUTO_TEST_CASE(genesis_all_networks) {
     auto signet = Consensus::SignetParams();
     auto regtest = Consensus::RegtestParams();
 
-    // Mainnet, testnet, and signet use the same genesis
-    BOOST_CHECK_EQUAL(mainnet.hashGenesisBlock, testnet.hashGenesisBlock);
-    BOOST_CHECK_EQUAL(mainnet.hashGenesisBlock, signet.hashGenesisBlock);
-
-    // Regtest uses different genesis (easier difficulty)
+    // Each network has a unique genesis to prevent cross-chain mining
+    BOOST_CHECK(mainnet.hashGenesisBlock != testnet.hashGenesisBlock);
+    BOOST_CHECK(mainnet.hashGenesisBlock != signet.hashGenesisBlock);
+    BOOST_CHECK(testnet.hashGenesisBlock != signet.hashGenesisBlock);
     BOOST_CHECK(mainnet.hashGenesisBlock != regtest.hashGenesisBlock);
 
     // Regtest genesis should have minimal difficulty

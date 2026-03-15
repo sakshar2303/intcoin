@@ -188,14 +188,14 @@ Returns block header information including hash, height, timestamp, difficulty, 
 
 ```json
 {
-  "hash": "d47c30248e91c62c06eec2a698c1a2da0929d473189a88a5fea95cf5f7c60d58",
+  "hash": "00001931f73bf17aeb4ec53d35a10b3473f21d955eb8d8b01a14d5f665a2891b",
   "height": 0,
   "version": 1,
-  "time": 1769299200,
-  "nonce": 122280,
+  "time": 1773014400,
+  "nonce": 48090,
   "bits": "1f007fff",
   "difficulty": 0.00012207,
-  "merkleroot": "19277e91cd237dd15285d3c7eaaf546a178b7c5cb6698334454d9662748529a4",
+  "merkleroot": "e29823550de87f1b1ebf0f4a4042e4136b4db872d9d1e3bf5b5ae41cbf36b228",
   "confirmations": 1234,
   "previousblockhash": null,
   "nextblockhash": "..."

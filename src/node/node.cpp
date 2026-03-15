@@ -37,17 +37,17 @@ namespace node {
 Node::Node() = default;
 
 Node::~Node() {
-    if (m_state != NodeState::SHUTDOWN) {
+    if (m_state.load() != NodeState::SHUTDOWN) {
         Shutdown();
     }
 }
 
 bool Node::Initialize(const NodeConfig& config) {
-    if (m_state != NodeState::UNINITIALIZED) {
+    if (m_state.load() != NodeState::UNINITIALIZED) {
         return false;
     }
 
-    m_state = NodeState::INITIALIZING;
+    m_state.store(NodeState::INITIALIZING);
     m_config = config;
 
     // Initialize crypto subsystem
@@ -61,34 +61,54 @@ bool Node::Initialize(const NodeConfig& config) {
     std::string epochKey = mining::GetEpochKey(0);
     mining::InitializePoW(epochKey, false);  // Use SHA3 fallback
 
-    // Initialize components
+    // Initialize components with cleanup on failure
     if (!InitChainState()) {
-        m_state = NodeState::SHUTDOWN;
+        crypto::Shutdown();
+        m_state.store(NodeState::SHUTDOWN);
         return false;
     }
 
     if (!InitMempool()) {
-        m_state = NodeState::SHUTDOWN;
+        m_chainState.reset();
+        crypto::Shutdown();
+        m_state.store(NodeState::SHUTDOWN);
         return false;
     }
 
     if (!InitNetwork()) {
-        m_state = NodeState::SHUTDOWN;
+        m_mempool.reset();
+        m_chainState.reset();
+        crypto::Shutdown();
+        m_state.store(NodeState::SHUTDOWN);
         return false;
     }
 
     if (!InitSync()) {
-        m_state = NodeState::SHUTDOWN;
+        m_connman.reset();
+        m_mempool.reset();
+        m_chainState.reset();
+        crypto::Shutdown();
+        m_state.store(NodeState::SHUTDOWN);
         return false;
     }
 
     if (!InitForkProtection()) {
-        m_state = NodeState::SHUTDOWN;
+        m_syncManager.reset();
+        m_connman.reset();
+        m_mempool.reset();
+        m_chainState.reset();
+        crypto::Shutdown();
+        m_state.store(NodeState::SHUTDOWN);
         return false;
     }
 
     if (m_config.enableRpc && !InitRPC()) {
-        m_state = NodeState::SHUTDOWN;
+        m_syncManager.reset();
+        m_connman.reset();
+        m_mempool.reset();
+        m_chainState.reset();
+        crypto::Shutdown();
+        m_state.store(NodeState::SHUTDOWN);
         return false;
     }
 
@@ -97,7 +117,26 @@ bool Node::Initialize(const NodeConfig& config) {
 
 bool Node::InitChainState() {
     m_chainState = std::make_unique<storage::ChainStateManager>();
-    return m_chainState->Init(m_config.datadir);
+    if (!m_chainState->Init(m_config.datadir)) {
+        return false;
+    }
+
+    // Load genesis block if chain is empty
+    if (m_chainState->ActiveTip() == nullptr) {
+        // Accept the genesis block (m_params is set before this is called)
+        auto genesisPtr = std::make_shared<const CBlock>(m_params.genesisBlock);
+        storage::CBlockIndex* pindex = nullptr;
+        if (!m_chainState->AcceptBlock(genesisPtr, &pindex)) {
+            return false;
+        }
+
+        // Activate the best chain (connects genesis as tip)
+        if (!m_chainState->ActivateBestChain()) {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 bool Node::InitMempool() {
@@ -285,30 +324,31 @@ void Node::DeleteCookieFile() {
 }
 
 bool Node::Start() {
-    if (m_state != NodeState::INITIALIZING) {
+    if (m_state.load() != NodeState::INITIALIZING) {
         return false;
     }
 
     // Start connection manager
-    if (!m_connman->Start()) {
+    if (!m_connman || !m_connman->Start()) {
+        m_state.store(NodeState::SHUTDOWN);
         return false;
     }
 
     // Start message processing thread
-    m_stopRequested = false;
+    m_stopRequested.store(false);
     m_messageThread = std::thread(&Node::MessageProcessingLoop, this);
 
-    m_state = NodeState::RUNNING;
+    m_state.store(NodeState::RUNNING);
     return true;
 }
 
 void Node::Stop() {
-    if (m_state != NodeState::RUNNING) {
+    if (m_state.load() != NodeState::RUNNING) {
         return;
     }
 
-    m_state = NodeState::SHUTTING_DOWN;
-    m_stopRequested = true;
+    m_state.store(NodeState::SHUTTING_DOWN);
+    m_stopRequested.store(true);
 
     // Stop connection manager
     if (m_connman) {
@@ -327,6 +367,11 @@ void Node::Shutdown() {
     // Shutdown RPC first (before clearing context pointers)
     ShutdownRPC();
 
+    // Shutdown sync manager
+    if (m_syncManager) {
+        m_syncManager->Shutdown();
+    }
+
     // Flush chain state
     if (m_chainState) {
         m_chainState->Flush();
@@ -344,7 +389,7 @@ void Node::Shutdown() {
     m_connman.reset();
     m_syncManager.reset();
 
-    m_state = NodeState::SHUTDOWN;
+    m_state.store(NodeState::SHUTDOWN);
 }
 
 NodeStats Node::GetStats() const {
