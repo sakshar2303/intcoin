@@ -22,7 +22,7 @@ namespace net {
 /**
  * Transport protocol type.
  * INTcoin uses V2 (post-quantum encrypted) transport exclusively.
- * V1 (unencrypted) is NOT supported - all connections use Kyber1024 key exchange.
+ * V1 (unencrypted) is NOT supported - all connections require Kyber1024 key exchange.
  */
 enum class TransportVersion {
     V2 = 2,  // Post-quantum encrypted (Kyber1024 + ChaCha20-Poly1305) - ONLY supported version
@@ -101,9 +101,8 @@ struct V2HandshakeState {
 /**
  * Abstract transport interface for sending/receiving messages.
  *
- * Handles:
- * - V1: Simple unencrypted framing (for testing/regtest)
- * - V2: Post-quantum encrypted transport with Kyber1024 + ChaCha20-Poly1305
+ * INTcoin uses V2 post-quantum encrypted transport exclusively.
+ * All connections use Kyber1024 + ChaCha20-Poly1305.
  */
 class ITransport {
 public:
@@ -125,7 +124,7 @@ public:
     virtual bool IsReady() const = 0;
 
     /**
-     * Get session ID (for V2, derived from handshake; empty for V1).
+     * Get session ID (derived from handshake).
      */
     virtual std::array<uint8_t, 32> GetSessionId() const = 0;
 

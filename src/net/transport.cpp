@@ -64,6 +64,8 @@ TransportResult V2Transport::ProcessPeerPublicKey(crypto::ByteSpan data, size_t&
     // Validate public key
     auto kem = crypto::CreateKyber1024();
     if (!kem->ValidatePublicKey(data.subspan(0, transport::V2_PUBKEY_SIZE))) {
+        logging::GetLogger().Warning(logging::Category::NET, "transport.cpp:ProcessPeerPublicKey",
+            "Invalid Kyber public key received");
         return TransportResult::HANDSHAKE_FAILED;
     }
 
@@ -547,7 +549,6 @@ std::unique_ptr<ITransport> CreateTransport(
     const std::array<uint8_t, 4>& magic,
     bool initiator)
 {
-    // INTcoin only supports V2 (post-quantum encrypted) transport
     return std::make_unique<V2Transport>(magic, initiator);
 }
 
