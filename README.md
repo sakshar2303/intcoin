@@ -27,26 +27,24 @@ Post-quantum cryptocurrency using ML-DSA-87 signatures, Kyber1024 key exchange, 
 
 ## Building
 
-### Prerequisites
-
-- C++20 compiler (GCC 11+, Clang 14+, MSVC 2022)
-- CMake 3.20+
-- liboqs 0.15.0+
-- Boost 1.75+
-- LevelDB
-- OpenSSL 3.x
-
 ### Install Dependencies
 
 ```bash
-./contrib/install-deps.sh
+# Builds all dependencies from source (~15 min)
+./scripts/install-deps.sh
+
+# Check status
+./scripts/install-deps.sh --check
+
+# See all options
+./scripts/install-deps.sh --help
 ```
 
 ### Build
 
 ```bash
 mkdir -p build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release
+cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$HOME/.intcoin-deps"
 cmake --build . -j$(nproc)
 ```
 
