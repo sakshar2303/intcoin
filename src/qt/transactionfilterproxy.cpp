@@ -6,6 +6,16 @@
 #include <qt/transactiontablemodel.h>
 #include <qt/transactionrecord.h>
 
+// Suppress deprecation warning for invalidateFilter() in Qt 6.10+
+// We use invalidateFilter() for Qt 6.8.x compatibility
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+
 namespace gui {
 
 TransactionFilterProxy::TransactionFilterProxy(QObject* parent)
@@ -149,3 +159,9 @@ bool TransactionFilterProxy::filterAcceptsRow(int sourceRow, const QModelIndex& 
 }
 
 } // namespace gui
+
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif

@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <ios>
 #include <map>
 #include <memory>
 #include <optional>

@@ -2,6 +2,15 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://opensource.org/licenses/MIT.
 
+#include <QApplication>
+#include <QString>
+#include <ostream>
+
+// Boost.Test helper for QString output - must be before boost includes for ADL
+inline std::ostream& operator<<(std::ostream& os, const QString& str) {
+    return os << str.toStdString();
+}
+
 #define BOOST_TEST_MODULE INTcoin Qt Tests
 #include <boost/test/unit_test.hpp>
 
@@ -10,19 +19,9 @@
 #include <qt/paymentserver.h>
 #include <qt/unitdisplaytype.h>
 
-#include <QApplication>
-#include <QString>
-
 // Use gui namespace for amount/unit types
 using gui::INTcoinAmount;
 using gui::UnitDisplayType;
-
-// Boost.Test helper for QString output
-namespace boost { namespace test_tools { namespace tt_detail {
-inline std::ostream& operator<<(std::ostream& os, const QString& str) {
-    return os << str.toStdString();
-}
-}}} // namespace boost::test_tools::tt_detail
 
 // Global fixture to initialize Qt
 struct QtTestFixture
