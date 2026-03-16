@@ -249,22 +249,36 @@ void HTTPServer::HandleConnection(int clientSocket)
                         std::string clStr = headers.substr(clStart, clEnd - clStart);
                         // Trim whitespace
                         while (!clStr.empty() && clStr[0] == ' ') clStr.erase(0, 1);
-                        contentLength = std::stoul(clStr);
+                        try {
+                            contentLength = std::stoul(clStr);
+                            // Validate against max request size to prevent overflow
+                            if (contentLength > m_config.maxRequestSize) {
+                                contentLength = m_config.maxRequestSize;
+                            }
+                        } catch (...) {
+                            contentLength = 0;
+                        }
                     }
                 }
 
                 // Check if we have enough body data
                 size_t bodyStart = headerEnd + 4;
-                if (requestData.size() >= bodyStart + contentLength) {
+                // Safe comparison: check for overflow before addition
+                if (contentLength <= requestData.size() &&
+                    requestData.size() - contentLength >= bodyStart) {
                     break;  // We have the complete request
                 }
             }
         } else {
             // Check if we have enough body data
             size_t headerEnd = requestData.find("\r\n\r\n");
-            size_t bodyStart = headerEnd + 4;
-            if (requestData.size() >= bodyStart + contentLength) {
-                break;
+            if (headerEnd != std::string::npos) {
+                size_t bodyStart = headerEnd + 4;
+                // Safe comparison: check for overflow before addition
+                if (contentLength <= requestData.size() &&
+                    requestData.size() - contentLength >= bodyStart) {
+                    break;
+                }
             }
         }
     }
