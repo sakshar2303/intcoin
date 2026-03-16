@@ -67,6 +67,7 @@ set(TEST_SOURCES
 
     # Util tests (config, etc.)
     util_tests.cpp
+    util_enhanced_tests.cpp
 
     # Security tests
     security_tests.cpp
@@ -97,6 +98,12 @@ set(TEST_SOURCES
 
     # Self-connection detection tests
     selfconn_tests.cpp
+
+    # Policy tests (CFeeRate, RBF)
+    policy_tests.cpp
+
+    # Checkqueue tests
+    checkqueue_tests.cpp
 )
 
 # Create test executable
@@ -121,6 +128,7 @@ target_link_libraries(test_intcoin
         intcoin_primitives
         intcoin_script
         intcoin_util
+        intcoin_policy
         Boost::unit_test_framework
 )
 
@@ -382,6 +390,28 @@ set_tests_properties(config_tests mempool_persistence_tests PROPERTIES
     LABELS "util;node"
 )
 
+# Util enhanced tests (Result, FeeFrac, Overflow, FastRange)
+add_test(NAME result_tests COMMAND test_intcoin --run_test=result_tests)
+add_test(NAME feefrac_tests COMMAND test_intcoin --run_test=feefrac_tests)
+add_test(NAME overflow_tests COMMAND test_intcoin --run_test=overflow_tests)
+add_test(NAME fastrange_tests COMMAND test_intcoin --run_test=fastrange_tests)
+
+set_tests_properties(result_tests feefrac_tests overflow_tests fastrange_tests PROPERTIES
+    LABELS "util"
+)
+
+# Checkqueue tests
+add_test(NAME checkqueue_tests COMMAND test_intcoin --run_test=checkqueue_tests)
+add_test(NAME checkqueue_basic_tests COMMAND test_intcoin --run_test=checkqueue_tests/basic_tests)
+add_test(NAME checkqueue_threading_tests COMMAND test_intcoin --run_test=checkqueue_tests/threading_tests)
+add_test(NAME checkqueue_control_tests COMMAND test_intcoin --run_test=checkqueue_tests/control_tests)
+add_test(NAME checkqueue_error_tests COMMAND test_intcoin --run_test=checkqueue_tests/error_handling_tests)
+add_test(NAME checkqueue_lifecycle_tests COMMAND test_intcoin --run_test=checkqueue_tests/lifecycle_tests)
+
+set_tests_properties(checkqueue_tests checkqueue_basic_tests checkqueue_threading_tests checkqueue_control_tests checkqueue_error_tests checkqueue_lifecycle_tests PROPERTIES
+    LABELS "util;checkqueue"
+)
+
 # Security tests
 add_test(NAME security_tests COMMAND test_intcoin --run_test=security_tests)
 add_test(NAME signature_safety_tests COMMAND test_intcoin --run_test=security_tests/signature_safety_*)
@@ -461,6 +491,27 @@ add_test(NAME selfconn_peer_consensus_tests COMMAND test_intcoin --run_test=self
 
 set_tests_properties(selfconn_tests selfconn_loopback_tests selfconn_local_tests selfconn_islocal_tests selfconn_outbound_tests selfconn_nonce_tests selfconn_external_tests selfconn_peer_consensus_tests PROPERTIES
     LABELS "net;selfconn"
+)
+
+# Policy tests (CFeeRate, RBF)
+add_test(NAME policy_tests COMMAND test_intcoin --run_test=policy_tests)
+add_test(NAME feerate_tests COMMAND test_intcoin --run_test=policy_tests/feerate_tests)
+add_test(NAME feerate_construction_tests COMMAND test_intcoin --run_test=policy_tests/feerate_tests/feerate_construction)
+add_test(NAME feerate_from_fee_and_size_tests COMMAND test_intcoin --run_test=policy_tests/feerate_tests/feerate_from_fee_and_size)
+add_test(NAME feerate_get_fee_tests COMMAND test_intcoin --run_test=policy_tests/feerate_tests/feerate_get_fee)
+add_test(NAME feerate_comparison_tests COMMAND test_intcoin --run_test=policy_tests/feerate_tests/feerate_comparison)
+add_test(NAME feerate_arithmetic_tests COMMAND test_intcoin --run_test=policy_tests/feerate_tests/feerate_arithmetic)
+add_test(NAME feerate_serialization_tests COMMAND test_intcoin --run_test=policy_tests/feerate_tests/feerate_serialization*)
+add_test(NAME feerate_tostring_tests COMMAND test_intcoin --run_test=policy_tests/feerate_tests/feerate_tostring)
+add_test(NAME policy_rbf_tests COMMAND test_intcoin --run_test=policy_tests/rbf_tests)
+add_test(NAME rbf_sequence_final_tests COMMAND test_intcoin --run_test=policy_tests/rbf_tests/rbf_sequence_final)
+add_test(NAME rbf_sequence_replaceable_tests COMMAND test_intcoin --run_test=policy_tests/rbf_tests/rbf_sequence_replaceable)
+add_test(NAME rbf_opt_in_empty_mempool_tests COMMAND test_intcoin --run_test=policy_tests/rbf_tests/rbf_opt_in_empty_mempool)
+add_test(NAME rbf_pays_for_replacement_tests COMMAND test_intcoin --run_test=policy_tests/rbf_tests/rbf_pays_for_replacement)
+add_test(NAME rbf_pays_insufficient_tests COMMAND test_intcoin --run_test=policy_tests/rbf_tests/rbf_pays_insufficient)
+
+set_tests_properties(policy_tests feerate_tests feerate_construction_tests feerate_from_fee_and_size_tests feerate_get_fee_tests feerate_comparison_tests feerate_arithmetic_tests feerate_serialization_tests feerate_tostring_tests policy_rbf_tests rbf_sequence_final_tests rbf_sequence_replaceable_tests rbf_opt_in_empty_mempool_tests rbf_pays_for_replacement_tests rbf_pays_insufficient_tests PROPERTIES
+    LABELS "policy"
 )
 
 # Layer 10: Qt GUI tests (conditional on Qt6)

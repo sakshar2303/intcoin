@@ -27,6 +27,9 @@ add_subdirectory(rpc)
 # Layer 9: Mining
 add_subdirectory(mining)
 
+# Policy (fee rates, transaction policies)
+add_subdirectory(policy)
+
 # Layer 10: GUI (requires Qt6)
 add_subdirectory(qt)
 
@@ -45,11 +48,15 @@ add_subdirectory(blockfilter)
 # Block Explorer
 add_subdirectory(explorer)
 
+# Blockchain Indexes
+add_subdirectory(index)
+
 # Daemon executable
 add_executable(intcoind intcoind.cpp)
 target_link_libraries(intcoind
     PRIVATE
         intcoin_node
+        intcoin_index
         intcoin_explorer
         intcoin_blockfilter
         intcoin_sync
