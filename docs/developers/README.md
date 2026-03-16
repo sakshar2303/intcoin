@@ -56,22 +56,17 @@ constexpr size_t KYBER1024_SHARED_SECRET_SIZE = 32;
 
 ## Building from Source
 
-### Prerequisites
-
-- C++20 compiler (GCC 11+, Clang 14+, MSVC 2022)
-- CMake 3.20+
-- liboqs 0.15.0+
-- Boost 1.75+
-- Qt 6.2+ (for GUI)
-
 ### Build Steps
 
 ```bash
-# Install dependencies
-./contrib/install-deps.sh
+# Install all dependencies from source (~15 min)
+./scripts/install-deps.sh
 
-# Configure
-cmake -B build -DCMAKE_BUILD_TYPE=Release
+# Check dependency status
+./scripts/install-deps.sh --check
+
+# Configure (use deps from install-deps.sh)
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$HOME/.intcoin-deps"
 
 # Build
 cmake --build build -j$(nproc)
@@ -129,8 +124,8 @@ src/
 │   └── digishield/         # Difficulty adjustment
 │
 ├── net/                    # P2P networking
-│   ├── net.cpp             # Connection management
-│   └── v2transport.cpp     # Encrypted transport
+│   ├── connman.cpp         # Connection management
+│   └── transport.cpp       # V2 encrypted transport (Kyber1024)
 │
 ├── wallet/                 # Wallet functionality
 │   ├── wallet.cpp          # CWallet
@@ -470,7 +465,7 @@ mining::P2PClientConfig config;
 config.host = "51.155.97.192";
 config.port = 2210;
 config.testnet = false;
-config.useV2Transport = true;  // Kyber1024 encrypted
+// V2 encrypted transport (Kyber1024 + ChaCha20-Poly1305) is always used
 
 // Create client
 mining::P2PClient client(config);
@@ -529,14 +524,14 @@ The P2P client implements minimal protocol support:
 
 ### V2 Transport
 
-P2P connections use V2 encrypted transport by default:
+All P2P connections use V2 encrypted transport:
 
 1. Exchange Kyber1024 ephemeral public keys
 2. Encapsulate shared secret using Kyber KEM
 3. Derive ChaCha20-Poly1305 session keys
 4. All subsequent messages are authenticated-encrypted
 
-Disable V2 transport with `config.useV2Transport = false` for compatibility with older nodes.
+Note: V1 (unencrypted) transport is not supported. All nodes must have liboqs installed.
 
 ## AssumeUTXO
 
@@ -648,17 +643,17 @@ enum class SnapshotResult {
 
 ## V2 Transport (Post-Quantum Encrypted P2P)
 
-INTcoin uses V2 Transport for encrypted P2P communication using Kyber1024 key exchange.
+INTcoin uses V2 Transport exclusively for all P2P communication. V1 (unencrypted) transport is not supported.
 
-### V2 vs V1 Transport
+### V2 Transport Features
 
-| Feature | V1 Transport | V2 Transport |
-|---------|--------------|--------------|
-| Encryption | None | ChaCha20-Poly1305 |
-| Key Exchange | N/A | Kyber1024 KEM |
-| Handshake | None | 4-message KEM exchange |
-| Forward Secrecy | No | Yes |
-| Post-Quantum | No | Yes (NIST Level 5) |
+| Feature | V2 Transport |
+|---------|--------------|
+| Encryption | ChaCha20-Poly1305 |
+| Key Exchange | Kyber1024 KEM |
+| Handshake | 4-message KEM exchange |
+| Forward Secrecy | Yes |
+| Post-Quantum | Yes (NIST Level 5) |
 
 ### V2 Handshake Protocol
 
@@ -688,7 +683,7 @@ Both parties derive identical session keys using SHA3-256:
 
 // Create V2 transport (initiator)
 std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
-auto transport = net::CreateTransport(magic, true /* v2 */, true /* initiator */);
+auto transport = net::CreateTransport(magic, true /* initiator */);
 
 // Initiate handshake
 std::vector<uint8_t> handshakeData;
