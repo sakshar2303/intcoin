@@ -9,10 +9,21 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <ostream>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+
+// Forward declarations for hex parsing
+namespace detail {
+    template <class uintN_t>
+    std::optional<uintN_t> FromHex(std::string_view str);
+
+    template <class uintN_t>
+    std::optional<uintN_t> FromUserHex(std::string_view input);
+}
 
 /**
  * Template base class for fixed-size opaque blobs.
@@ -21,6 +32,7 @@ template<unsigned int BITS>
 class base_blob {
 protected:
     static constexpr int WIDTH = BITS / 8;
+    static_assert(BITS % 8 == 0, "BITS must be a multiple of 8");
     std::array<uint8_t, WIDTH> m_data;
 
 public:
@@ -52,14 +64,12 @@ public:
     explicit base_blob(const std::string& hex);
 
     constexpr bool IsNull() const {
-        for (uint8_t b : m_data) {
-            if (b != 0) return false;
-        }
-        return true;
+        return std::all_of(m_data.begin(), m_data.end(),
+                           [](uint8_t b) { return b == 0; });
     }
 
     constexpr void SetNull() {
-        m_data.fill(0);
+        std::fill(m_data.begin(), m_data.end(), 0);
     }
 
     // Comparison operators
@@ -139,6 +149,20 @@ public:
 class uint160 : public base_blob<160> {
 public:
     using base_blob<160>::base_blob;
+
+    /**
+     * Parse from hex string.
+     * @param str 40-character hex string
+     * @return Parsed value, or nullopt if invalid
+     */
+    static std::optional<uint160> FromHex(std::string_view str);
+
+    /**
+     * Parse from user input (allows 0x prefix, shorter strings).
+     * @param str Hex string (may be shorter, may have 0x prefix)
+     * @return Parsed value, or nullopt if invalid
+     */
+    static std::optional<uint160> FromUserHex(std::string_view str);
 };
 
 /**
@@ -152,12 +176,37 @@ public:
     static const uint256 ONE;
 
     /**
+     * Parse from hex string.
+     * @param str 64-character hex string
+     * @return Parsed value, or nullopt if invalid
+     */
+    static std::optional<uint256> FromHex(std::string_view str);
+
+    /**
+     * Parse from user input (allows 0x prefix, shorter strings).
+     * @param str Hex string (may be shorter, may have 0x prefix)
+     * @return Parsed value, or nullopt if invalid
+     */
+    static std::optional<uint256> FromUserHex(std::string_view str);
+
+    /**
      * A cheap hash for use in unordered_map/set.
      * Just returns the first 8 bytes as uint64_t.
      */
     uint64_t GetCheapHash() const {
         uint64_t result;
         std::memcpy(&result, m_data.data(), 8);
+        return result;
+    }
+
+    /**
+     * Get 64-bit value at specified position.
+     * @param pos Position (0-3 for uint256)
+     * @return 64-bit value at that position
+     */
+    uint64_t GetUint64(int pos) const {
+        uint64_t result;
+        std::memcpy(&result, m_data.data() + pos * 8, 8);
         return result;
     }
 
@@ -174,7 +223,9 @@ public:
     }
 };
 
-// Implementation of hex conversion
+// ============================================================================
+// Implementation
+// ============================================================================
 
 namespace {
     constexpr char hexmap[] = "0123456789abcdef";
@@ -185,8 +236,122 @@ namespace {
         if (c >= 'A' && c <= 'F') return c - 'A' + 10;
         return -1;
     }
+
+    /**
+     * Check if a string contains only valid hex characters.
+     */
+    inline bool IsHex(std::string_view str) {
+        for (char c : str) {
+            if (HexDigit(c) < 0) return false;
+        }
+        return true;
+    }
+
+    /**
+     * Remove a prefix from a string_view if present.
+     */
+    inline std::string_view RemovePrefix(std::string_view str, std::string_view prefix) {
+        if (str.size() >= prefix.size() &&
+            str.substr(0, prefix.size()) == prefix) {
+            return str.substr(prefix.size());
+        }
+        return str;
+    }
 }
 
+namespace detail {
+
+/**
+ * Parse a hex string into a uintN_t blob.
+ *
+ * The hex representation is in reverse byte order (most significant byte first).
+ * Returns nullopt if:
+ *   - Input length is not exactly uintN_t::size() * 2
+ *   - Any character is not a valid hex digit
+ *
+ * @tparam uintN_t The blob type (uint160, uint256, etc.)
+ * @param str Hex string (exactly WIDTH*2 characters)
+ * @return Parsed blob or nullopt on failure
+ */
+template <class uintN_t>
+std::optional<uintN_t> FromHex(std::string_view str) {
+    if (uintN_t::size() * 2 != str.size() || !IsHex(str)) {
+        return std::nullopt;
+    }
+
+    uintN_t rv;
+    uint8_t* p1 = rv.begin();
+    uint8_t* pend = rv.end();
+    size_t digits = str.size();
+
+    // Parse from end of string (least significant) to beginning
+    while (digits > 0 && p1 < pend) {
+        *p1 = static_cast<uint8_t>(HexDigit(str[--digits]));
+        if (digits > 0) {
+            *p1 |= static_cast<uint8_t>(HexDigit(str[--digits]) << 4);
+            p1++;
+        }
+    }
+    return rv;
+}
+
+/**
+ * Parse a hex string with user-friendly handling.
+ *
+ * Like FromHex but also:
+ *   - Allows "0x" or "0X" prefix
+ *   - Pads with leading zeros if shorter than expected
+ *
+ * Designed for parsing user input from RPC/CLI.
+ *
+ * @tparam uintN_t The blob type (uint160, uint256, etc.)
+ * @param input Hex string (may be shorter, may have 0x prefix)
+ * @return Parsed blob or nullopt on failure
+ */
+template <class uintN_t>
+std::optional<uintN_t> FromUserHex(std::string_view input) {
+    // Remove optional 0x prefix
+    input = RemovePrefix(input, "0x");
+    input = RemovePrefix(input, "0X");
+
+    constexpr auto expected_size = uintN_t::size() * 2;
+
+    if (input.size() > expected_size) {
+        return std::nullopt;  // Too long
+    }
+
+    if (input.size() < expected_size) {
+        // Pad with leading zeros
+        std::string padded(expected_size, '0');
+        std::copy(input.begin(), input.end(),
+                  padded.begin() + (expected_size - input.size()));
+        return FromHex<uintN_t>(padded);
+    }
+
+    return FromHex<uintN_t>(input);
+}
+
+} // namespace detail
+
+// uint160 static method implementations
+inline std::optional<uint160> uint160::FromHex(std::string_view str) {
+    return detail::FromHex<uint160>(str);
+}
+
+inline std::optional<uint160> uint160::FromUserHex(std::string_view str) {
+    return detail::FromUserHex<uint160>(str);
+}
+
+// uint256 static method implementations
+inline std::optional<uint256> uint256::FromHex(std::string_view str) {
+    return detail::FromHex<uint256>(str);
+}
+
+inline std::optional<uint256> uint256::FromUserHex(std::string_view str) {
+    return detail::FromUserHex<uint256>(str);
+}
+
+// base_blob method implementations
 template<unsigned int BITS>
 std::string base_blob<BITS>::GetHex() const {
     std::string result;

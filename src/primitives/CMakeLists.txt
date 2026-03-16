@@ -1,8 +1,9 @@
 # Layer 2: Primitives library (uint256, transaction, block)
 
 add_library(intcoin_primitives STATIC
-    transaction.cpp
+    arith_uint256.cpp
     block.cpp
+    transaction.cpp
 )
 
 target_include_directories(intcoin_primitives PUBLIC

@@ -150,4 +150,75 @@ uint256 ComputeMerkleRoot(std::vector<uint256> hashes);
  */
 uint256 BlockMerkleRoot(const CBlock& block);
 
+/**
+ * Describes a place in the block chain to another node.
+ *
+ * If the other node doesn't have the same branch, it can use this
+ * to find a recent common trunk. The further back it is, the further
+ * before the fork it may be.
+ *
+ * Used in getblocks and getheaders P2P messages.
+ */
+struct CBlockLocator {
+    /**
+     * Version field for serialization compatibility.
+     * Hard-coded to a fixed value since the field has never been used.
+     */
+    static constexpr int DUMMY_VERSION = 70016;
+
+    /** Block hashes, from tip back towards genesis with exponential spacing. */
+    std::vector<uint256> vHave;
+
+    CBlockLocator() = default;
+
+    explicit CBlockLocator(std::vector<uint256>&& have) : vHave(std::move(have)) {}
+
+    explicit CBlockLocator(const std::vector<uint256>& have) : vHave(have) {}
+
+    SERIALIZE_METHODS(CBlockLocator, obj) {
+        int nVersion = DUMMY_VERSION;
+        READWRITE(nVersion);
+        READWRITE(obj.vHave);
+    }
+
+    void SetNull() {
+        vHave.clear();
+    }
+
+    bool IsNull() const {
+        return vHave.empty();
+    }
+
+    /**
+     * Build a block locator from a chain tip.
+     *
+     * Includes the tip, then exponentially spaced blocks back to genesis:
+     * tip, tip-1, tip-2, tip-3, tip-4, tip-5, tip-6, tip-7, tip-8, tip-9,
+     * tip-11, tip-15, tip-23, tip-39, tip-71, ...
+     *
+     * This gives O(log N) hashes for a chain of length N.
+     *
+     * @param getHash Function that returns block hash at given height
+     * @param tipHeight Height of the chain tip
+     * @return Block locator from tip to genesis
+     */
+    template <typename GetHashFunc>
+    static CBlockLocator Build(GetHashFunc getHash, int tipHeight) {
+        std::vector<uint256> have;
+        int step = 1;
+        for (int height = tipHeight; height >= 0; height -= step) {
+            have.push_back(getHash(height));
+            // After 10 blocks, exponentially increase step
+            if (have.size() > 10) {
+                step *= 2;
+            }
+        }
+        // Always include genesis
+        if (have.empty() || have.back() != getHash(0)) {
+            have.push_back(getHash(0));
+        }
+        return CBlockLocator(std::move(have));
+    }
+};
+
 #endif // INTCOIN_PRIMITIVES_BLOCK_H
