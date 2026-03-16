@@ -251,11 +251,11 @@ void RecentRequestsTableModel::saveToSettings()
         settings.setArrayIndex(static_cast<int>(i));
         const RecentRequestEntry& entry = m_entries[i];
 
-        settings.setValue("id", entry.id);
+        settings.setValue("id", static_cast<qlonglong>(entry.id));
         settings.setValue("date", entry.date);
         settings.setValue("address", entry.address);
         settings.setValue("label", entry.label);
-        settings.setValue("amount", entry.amount);
+        settings.setValue("amount", static_cast<qlonglong>(entry.amount));
         settings.setValue("message", entry.message);
     }
     settings.endArray();
