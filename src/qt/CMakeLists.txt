@@ -1,6 +1,7 @@
 # INTcoin Qt GUI Library (Layer 10)
 
 find_package(Qt6 COMPONENTS Core Gui Widgets Network QUIET)
+find_package(Qt6 COMPONENTS DBus QUIET)
 
 if(NOT Qt6_FOUND)
     message(STATUS "Qt6 not found - skipping GUI build")
@@ -23,6 +24,12 @@ set(GUI_UTIL_SOURCES
     platformstyle.cpp
     networkstyle.h
     networkstyle.cpp
+    intcoinaddressvalidator.h
+    intcoinaddressvalidator.cpp
+    notificator.h
+    notificator.cpp
+    paymentserver.h
+    paymentserver.cpp
 )
 
 # Model sources
@@ -33,6 +40,18 @@ set(MODEL_SOURCES
     transactionrecord.cpp
     transactiontablemodel.h
     transactiontablemodel.cpp
+    walletmodel.h
+    walletmodel.cpp
+    clientmodel.h
+    clientmodel.cpp
+    optionsmodel.h
+    optionsmodel.cpp
+    peertablemodel.h
+    peertablemodel.cpp
+    bantablemodel.h
+    bantablemodel.cpp
+    recentrequeststablemodel.h
+    recentrequeststablemodel.cpp
 )
 
 # Page/widget sources
@@ -77,6 +96,18 @@ set(DIALOG_SOURCES
     signverifymessagedialog.cpp
     startupdialog.h
     startupdialog.cpp
+    addressbookpage.h
+    addressbookpage.cpp
+    editaddressdialog.h
+    editaddressdialog.cpp
+    coincontroldialog.h
+    coincontroldialog.cpp
+    transactiondescdialog.h
+    transactiondescdialog.cpp
+    backupwalledialog.h
+    backupwalledialog.cpp
+    qrcodedialog.h
+    qrcodedialog.cpp
 )
 
 # Node management sources
@@ -128,9 +159,16 @@ target_link_libraries(intcoin_qt PUBLIC
     intcoin_util
     intcoin_net
     intcoin_node
+    intcoin_wallet
     intcoin_rpc
     intcoin_script
 )
+
+# Optional DBus support for Linux notifications
+if(Qt6DBus_FOUND)
+    target_link_libraries(intcoin_qt PUBLIC Qt6::DBus)
+    target_compile_definitions(intcoin_qt PRIVATE USE_DBUS)
+endif()
 
 # Optional QR code support (libqrencode)
 find_library(QRENCODE_LIBRARY NAMES qrencode)
@@ -156,4 +194,9 @@ if(BUILD_GUI)
     )
 
     install(TARGETS intcoin-qt DESTINATION bin)
+endif()
+
+# Add tests subdirectory
+if(BUILD_TESTS)
+    add_subdirectory(test)
 endif()

@@ -49,7 +49,8 @@ public:
         ConfirmationsRole,
         StatusRole,
         RawAmountRole,
-        FormattedAmountRole
+        FormattedAmountRole,
+        TxHexRole  // Raw transaction hex (fetched on demand via node interface)
     };
 
     explicit TransactionTableModel(QObject* parent = nullptr);

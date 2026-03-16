@@ -93,4 +93,7 @@ static constexpr int DEFAULT_FEE_LEVEL = 5;
 
 } // namespace gui
 
+// Message box style flags (compatible with QMessageBox)
+static constexpr unsigned int GUI_MBMASK = 0xFFFF;  // Message type mask
+
 #endif // INTCOIN_QT_GUICONSTANTS_H

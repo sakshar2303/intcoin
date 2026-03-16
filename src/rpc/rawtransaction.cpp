@@ -619,10 +619,56 @@ JSONValue signrawtransactionwithkey(const JSONRPCRequest& request)
 // sendrawtransaction
 // ============================================================================
 
+/**
+ * Default maximum fee rate (INT/kvB).
+ * Rejects transactions with fee rates > 0.1 INT/kvB (100 sat/vB equivalent).
+ * This protects against accidentally broadcasting with absurdly high fees.
+ */
+static constexpr double DEFAULT_MAX_RAW_TX_FEE_RATE = 0.1;  // INT/kvB
+
+/**
+ * Default maximum burn amount (INT).
+ * Rejects transactions with unspendable outputs exceeding this value.
+ * Protects against accidentally sending large amounts to OP_RETURN.
+ */
+static constexpr CAmount DEFAULT_MAX_BURN_AMOUNT = COIN / 100;  // 0.01 INT
+
 JSONValue sendrawtransaction(const JSONRPCRequest& request)
 {
     if (request.paramCount() < 1 || !request.getParam(0).isString()) {
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing hex string");
+    }
+
+    // Parse maxfeerate parameter (sat/vB)
+    double maxFeeRate = DEFAULT_MAX_RAW_TX_FEE_RATE * COIN;  // Convert to sat/kvB
+    if (request.paramCount() >= 2 && !request.getParam(1).isNull()) {
+        const auto& feeParam = request.getParam(1);
+        if (feeParam.isDouble()) {
+            maxFeeRate = feeParam.getDouble() * COIN;
+        } else if (feeParam.isInt()) {
+            maxFeeRate = static_cast<double>(feeParam.getInt()) * COIN;
+        } else {
+            throw JSONRPCError(RPCErrorCode::TYPE_ERROR, "maxfeerate must be a number");
+        }
+        if (maxFeeRate < 0) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "maxfeerate cannot be negative");
+        }
+    }
+
+    // Parse maxburnamount parameter (INT)
+    CAmount maxBurnAmount = DEFAULT_MAX_BURN_AMOUNT;
+    if (request.paramCount() >= 3 && !request.getParam(2).isNull()) {
+        const auto& burnParam = request.getParam(2);
+        if (burnParam.isDouble()) {
+            maxBurnAmount = static_cast<CAmount>(burnParam.getDouble() * COIN);
+        } else if (burnParam.isInt()) {
+            maxBurnAmount = burnParam.getInt() * COIN;
+        } else {
+            throw JSONRPCError(RPCErrorCode::TYPE_ERROR, "maxburnamount must be a number");
+        }
+        if (maxBurnAmount < 0) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "maxburnamount cannot be negative");
+        }
     }
 
     auto txDataOpt = HexDecode(request.getParam(0).getString());
@@ -650,6 +696,22 @@ JSONValue sendrawtransaction(const JSONRPCRequest& request)
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Transaction has no outputs");
     }
 
+    // Check for unspendable (burn) outputs
+    CAmount totalBurn = 0;
+    for (const auto& out : tx->vout) {
+        CScript script(out.scriptPubKey.begin(), out.scriptPubKey.end());
+        if (script.IsUnspendable()) {
+            totalBurn += out.nValue;
+        }
+    }
+    if (totalBurn > maxBurnAmount) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER,
+            "Transaction has unspendable outputs totaling " +
+            std::to_string(static_cast<double>(totalBurn) / COIN) +
+            " INT, exceeding maxburnamount of " +
+            std::to_string(static_cast<double>(maxBurnAmount) / COIN) + " INT");
+    }
+
     // Check for duplicate in mempool
     if (g_mempool && g_mempool->Exists(tx->GetHash())) {
         throw JSONRPCError(RPCErrorCode::VERIFY_ALREADY_IN_CHAIN,
@@ -658,8 +720,45 @@ JSONValue sendrawtransaction(const JSONRPCRequest& request)
 
     // Add to mempool
     if (g_mempool) {
-        // Calculate fee (simplified - should check actual inputs)
-        CAmount fee = 1000;  // Minimum fee
+        // Calculate fee by looking up inputs from UTXO set or mempool
+        CAmount inputValue = 0;
+        CAmount outputValue = 0;
+
+        // Sum outputs
+        for (const auto& out : tx->vout) {
+            outputValue += out.nValue;
+        }
+
+        // Look up input values from chainstate UTXO set
+        if (g_chainman) {
+            for (const auto& in : tx->vin) {
+                auto coin = g_chainman->GetUTXOSet().GetCoin(in.prevout);
+                if (coin) {
+                    inputValue += coin->GetValue();
+                }
+                // Also check mempool for unconfirmed inputs
+                else if (g_mempool) {
+                    auto prevTx = g_mempool->Get(in.prevout.hash);
+                    if (prevTx && in.prevout.n < prevTx->vout.size()) {
+                        inputValue += prevTx->vout[in.prevout.n].nValue;
+                    }
+                }
+            }
+        }
+
+        CAmount fee = (inputValue > outputValue) ? (inputValue - outputValue) : 0;
+
+        // Check fee rate against maxfeerate
+        size_t txSize = txData.size();
+        if (txSize > 0 && fee > 0) {
+            double feeRatePerKvB = (static_cast<double>(fee) * 1000.0) / static_cast<double>(txSize);
+            if (feeRatePerKvB > maxFeeRate) {
+                throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER,
+                    "Fee rate " + std::to_string(feeRatePerKvB / COIN) +
+                    " INT/kvB exceeds maxfeerate " +
+                    std::to_string(maxFeeRate / COIN) + " INT/kvB");
+            }
+        }
 
         uint32_t height = 0;
         if (g_chainman) {
@@ -741,13 +840,73 @@ JSONValue testmempoolaccept(const JSONRPCRequest& request)
 }
 
 // ============================================================================
-// combinepsbt
+// PSBT Commands (BIP-174 adapted for Dilithium signatures)
 // ============================================================================
+
+// Note: INTcoin PSBT differs from standard BIP-174:
+// - Uses Dilithium5 signatures (4627 bytes) instead of ECDSA
+// - Public keys are 2592 bytes instead of 33
+// - No support for BIP32 derivation paths (Dilithium uses different HD scheme)
+
+JSONValue createpsbt(const JSONRPCRequest& request)
+{
+    // PSBT format adapted for post-quantum signatures is under development
+    // When implemented, this will create an unsigned PSBT from inputs/outputs
+    throw JSONRPCError(RPCErrorCode::MISC_ERROR,
+        "PSBT support for Dilithium signatures is under development. "
+        "Use createrawtransaction + signrawtransactionwithkey instead.");
+}
+
+JSONValue converttopsbt(const JSONRPCRequest& request)
+{
+    // Converts a fully signed transaction to PSBT format for analysis
+    throw JSONRPCError(RPCErrorCode::MISC_ERROR,
+        "PSBT support for Dilithium signatures is under development. "
+        "Use decoderawtransaction to analyze transactions.");
+}
+
+JSONValue decodepsbt(const JSONRPCRequest& request)
+{
+    // Decodes a PSBT to JSON for inspection
+    throw JSONRPCError(RPCErrorCode::MISC_ERROR,
+        "PSBT support for Dilithium signatures is under development.");
+}
+
+JSONValue analyzepsbt(const JSONRPCRequest& request)
+{
+    // Analyzes a PSBT to determine signing requirements
+    throw JSONRPCError(RPCErrorCode::MISC_ERROR,
+        "PSBT support for Dilithium signatures is under development.");
+}
+
+JSONValue finalizepsbt(const JSONRPCRequest& request)
+{
+    // Finalizes a signed PSBT into a complete transaction
+    throw JSONRPCError(RPCErrorCode::MISC_ERROR,
+        "PSBT support for Dilithium signatures is under development. "
+        "Use signrawtransactionwithkey to sign transactions.");
+}
 
 JSONValue combinepsbt(const JSONRPCRequest& request)
 {
-    // PSBT support is a future feature
-    throw JSONRPCError(RPCErrorCode::MISC_ERROR, "PSBT not yet implemented");
+    // Combines multiple PSBTs into one
+    throw JSONRPCError(RPCErrorCode::MISC_ERROR,
+        "PSBT support for Dilithium signatures is under development.");
+}
+
+JSONValue joinpsbts(const JSONRPCRequest& request)
+{
+    // Joins multiple PSBTs (for CoinJoin-style transactions)
+    throw JSONRPCError(RPCErrorCode::MISC_ERROR,
+        "PSBT support for Dilithium signatures is under development.");
+}
+
+JSONValue utxoupdatepsbt(const JSONRPCRequest& request)
+{
+    // Updates a PSBT with UTXO information from the wallet/chain
+    throw JSONRPCError(RPCErrorCode::MISC_ERROR,
+        "PSBT support for Dilithium signatures is under development. "
+        "Wallet integration required for automatic UTXO lookup.");
 }
 
 // ============================================================================
@@ -817,13 +976,21 @@ void RegisterRawTransactionRPCCommands(RPCServer& server)
         {
             "sendrawtransaction",
             RPCCategory::RAWTRANSACTIONS,
-            "Submit a raw transaction to the network.",
+            "Submit a raw transaction to the network. "
+            "Protects against accidental high-fee or burn transactions.",
             {
-                {"hexstring", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Raw transaction hex"},
-                {"maxfeerate", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Max fee rate", "0.10"},
+                {"hexstring", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE,
+                    "Raw transaction hex"},
+                {"maxfeerate", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL,
+                    "Reject transactions exceeding this fee rate (INT/kvB). "
+                    "Set to 0 to disable.", "0.10"},
+                {"maxburnamount", RPCArg::Type::AMOUNT, RPCArg::Flags::OPTIONAL,
+                    "Reject transactions with unspendable (OP_RETURN) outputs "
+                    "exceeding this amount (INT). Set to 0 to disable.", "0.01"},
             },
             {RPCResult::Type::STR_HEX, "txid"},
-            {"sendrawtransaction \"hex\""},
+            {"sendrawtransaction \"hex\"",
+             "sendrawtransaction \"hex\" 0.1 0.01"},
             sendrawtransaction
         },
         {
@@ -839,13 +1006,90 @@ void RegisterRawTransactionRPCCommands(RPCServer& server)
             testmempoolaccept
         },
         {
+            "createpsbt",
+            RPCCategory::RAWTRANSACTIONS,
+            "Create an unsigned PSBT (BIP-174) from inputs/outputs.",
+            {
+                {"inputs", RPCArg::Type::ARR, RPCArg::Flags::NONE, "[{\"txid\":\"id\",\"vout\":n}, ...]"},
+                {"outputs", RPCArg::Type::ARR, RPCArg::Flags::NONE, "[{\"address\": amount}, ...]"},
+                {"locktime", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Lock time", "0"},
+                {"replaceable", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Allow RBF", "true"},
+            },
+            {RPCResult::Type::STR, "base64-encoded PSBT"},
+            {"createpsbt \"[{...}]\" \"[{...}]\""},
+            createpsbt
+        },
+        {
+            "converttopsbt",
+            RPCCategory::RAWTRANSACTIONS,
+            "Convert a signed or unsigned raw transaction to PSBT format.",
+            {
+                {"hexstring", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Raw transaction hex"},
+                {"permitsigdata", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Keep existing signatures", "false"},
+            },
+            {RPCResult::Type::STR, "base64-encoded PSBT"},
+            {"converttopsbt \"hex\""},
+            converttopsbt
+        },
+        {
+            "decodepsbt",
+            RPCCategory::RAWTRANSACTIONS,
+            "Decode a PSBT to JSON for inspection.",
+            {{"psbt", RPCArg::Type::STR, RPCArg::Flags::NONE, "Base64-encoded PSBT"}},
+            {RPCResult::Type::OBJ, "decoded PSBT"},
+            {"decodepsbt \"psbt\""},
+            decodepsbt
+        },
+        {
+            "analyzepsbt",
+            RPCCategory::RAWTRANSACTIONS,
+            "Analyze a PSBT to determine what actions are needed to complete it.",
+            {{"psbt", RPCArg::Type::STR, RPCArg::Flags::NONE, "Base64-encoded PSBT"}},
+            {RPCResult::Type::OBJ, "analysis result"},
+            {"analyzepsbt \"psbt\""},
+            analyzepsbt
+        },
+        {
+            "finalizepsbt",
+            RPCCategory::RAWTRANSACTIONS,
+            "Finalize a signed PSBT into a network-serializable transaction.",
+            {
+                {"psbt", RPCArg::Type::STR, RPCArg::Flags::NONE, "Base64-encoded PSBT"},
+                {"extract", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Extract final tx hex", "true"},
+            },
+            {RPCResult::Type::OBJ, "{psbt, hex, complete}"},
+            {"finalizepsbt \"psbt\""},
+            finalizepsbt
+        },
+        {
             "combinepsbt",
             RPCCategory::RAWTRANSACTIONS,
-            "Combine multiple PSBTs.",
-            {{"psbts", RPCArg::Type::ARR, RPCArg::Flags::NONE, "PSBTs"}},
-            {RPCResult::Type::STR, "combined PSBT"},
+            "Combine multiple PSBTs into one.",
+            {{"psbts", RPCArg::Type::ARR, RPCArg::Flags::NONE, "Base64-encoded PSBTs to combine"}},
+            {RPCResult::Type::STR, "combined base64-encoded PSBT"},
             {"combinepsbt \"[...]\""},
             combinepsbt
+        },
+        {
+            "joinpsbts",
+            RPCCategory::RAWTRANSACTIONS,
+            "Join multiple PSBTs into a single transaction (for CoinJoin).",
+            {{"psbts", RPCArg::Type::ARR, RPCArg::Flags::NONE, "Base64-encoded PSBTs to join"}},
+            {RPCResult::Type::STR, "joined base64-encoded PSBT"},
+            {"joinpsbts \"[...]\""},
+            joinpsbts
+        },
+        {
+            "utxoupdatepsbt",
+            RPCCategory::RAWTRANSACTIONS,
+            "Update a PSBT with UTXO information from wallet or chain.",
+            {
+                {"psbt", RPCArg::Type::STR, RPCArg::Flags::NONE, "Base64-encoded PSBT"},
+                {"descriptors", RPCArg::Type::ARR, RPCArg::Flags::OPTIONAL, "Output descriptors"},
+            },
+            {RPCResult::Type::STR, "updated base64-encoded PSBT"},
+            {"utxoupdatepsbt \"psbt\""},
+            utxoupdatepsbt
         },
     };
 

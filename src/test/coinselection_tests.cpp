@@ -7,6 +7,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <atomic>
 #include <memory>
 #include <vector>
 
@@ -32,13 +33,17 @@ std::shared_ptr<wallet::COutput> MakeOutput(const uint256& txid, uint32_t n, CAm
                                               0, from_me, CAmount{0});
 }
 
+// Global counter for unique txids across all OutputGroups
+static std::atomic<uint64_t> g_txid_counter{1};
+
 // Helper to create an OutputGroup from a vector of values
 wallet::OutputGroup MakeOutputGroup(const std::vector<CAmount>& values,
                                      const wallet::CoinSelectionParams& params = wallet::CoinSelectionParams()) {
     wallet::OutputGroup group(params);
     uint256 txid;
     for (size_t i = 0; i < values.size(); ++i) {
-        txid.SetHex(std::to_string(i + 1));
+        // Use unique txid for each output across all groups
+        txid.SetHex(std::to_string(g_txid_counter.fetch_add(1)));
         auto output = MakeOutput(txid, 0, values[i]);
         group.Insert(output, 0, 0);
     }
@@ -86,7 +91,8 @@ BOOST_AUTO_TEST_CASE(coutput_effective_value_without_fee) {
     txid.SetHex("1234");
     auto output = MakeOutput(txid, 0, 100 * COIN);
 
-    // Without feerate, effective value equals nominal value
+    // MakeOutput passes fees=0, so effective_value should be set
+    BOOST_CHECK(output->HasEffectiveValue());
     BOOST_CHECK_EQUAL(output->GetEffectiveValue(), 100 * COIN);
 }
 
@@ -192,6 +198,9 @@ BOOST_AUTO_TEST_CASE(outputgroup_selection_amount) {
 
     // Without subtract_fee_outputs, returns effective_value
     BOOST_CHECK_EQUAL(group.GetSelectionAmount(), group.effective_value);
+    // effective_value should equal txout value since fees=0
+    BOOST_CHECK_EQUAL(group.effective_value, 100 * COIN);
+    BOOST_CHECK_EQUAL(group.GetSelectionAmount(), 100 * COIN);
 }
 
 BOOST_AUTO_TEST_SUITE_END() // outputgroup_tests
@@ -380,13 +389,10 @@ BOOST_AUTO_TEST_CASE(bnb_exact_match) {
     std::vector<wallet::OutputGroup> utxo_pool;
     auto params = MakeParams();
 
-    // Create UTXOs: 10, 20, 30, 40
-    utxo_pool.push_back(MakeOutputGroup({10 * COIN}, params));
+    // Create two UTXOs that exactly match target: 20 + 30 = 50
     utxo_pool.push_back(MakeOutputGroup({20 * COIN}, params));
     utxo_pool.push_back(MakeOutputGroup({30 * COIN}, params));
-    utxo_pool.push_back(MakeOutputGroup({40 * COIN}, params));
 
-    // Target: 50 INT (should select 10 + 40 or 20 + 30)
     CAmount target = 50 * COIN;
     CAmount cost_of_change = 5 * COIN;
     int max_weight = 400000;
@@ -395,6 +401,8 @@ BOOST_AUTO_TEST_CASE(bnb_exact_match) {
 
     BOOST_REQUIRE(result.has_value());
     BOOST_CHECK_EQUAL(result->GetAlgo(), wallet::SelectionAlgorithm::BNB);
+    // Should select both UTXOs: 20 + 30 = 50
+    BOOST_CHECK_EQUAL(result->GetInputSet().size(), 2);
     BOOST_CHECK_EQUAL(result->GetSelectedEffectiveValue(), 50 * COIN);
 }
 

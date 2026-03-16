@@ -9,6 +9,10 @@
 
 namespace gui {
 
+// Static type string constants
+const QString AddressTableModel::Receive = QStringLiteral("R");
+const QString AddressTableModel::Send = QStringLiteral("S");
+
 AddressTableModel::AddressTableModel(QObject* parent)
     : QAbstractTableModel(parent)
 {
@@ -162,6 +166,42 @@ bool AddressTableModel::AddAddress(const QString& label, const QString& address,
 
     Q_EMIT addressAdded(address);
     return true;
+}
+
+QString AddressTableModel::addRow(const QString& type, const QString& label, const QString& address)
+{
+    lastEditStatus_ = OK;
+
+    AddressType addrType = (type == Receive) ? AddressType::Receiving : AddressType::Sending;
+
+    // For receiving addresses with empty address, generate new one
+    QString newAddress = address;
+    if (addrType == AddressType::Receiving && newAddress.isEmpty()) {
+        // In a real implementation, this would call wallet to generate new address
+        // For now, return empty to indicate key generation would be needed
+        lastEditStatus_ = KEY_GENERATION_FAILURE;
+        return QString();
+    }
+
+    // Validate address (basic check - non-empty)
+    if (newAddress.isEmpty()) {
+        lastEditStatus_ = INVALID_ADDRESS;
+        return QString();
+    }
+
+    // Check for duplicate
+    if (ContainsAddress(newAddress)) {
+        lastEditStatus_ = DUPLICATE_ADDRESS;
+        return QString();
+    }
+
+    // Add the address
+    if (!AddAddress(label, newAddress, addrType)) {
+        lastEditStatus_ = DUPLICATE_ADDRESS;
+        return QString();
+    }
+
+    return newAddress;
 }
 
 bool AddressTableModel::RemoveAddress(const QString& address)

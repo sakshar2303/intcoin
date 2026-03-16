@@ -3,9 +3,12 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <qt/signverifymessagedialog.h>
+#include <qt/addressbookpage.h>
 #include <qt/addresstablemodel.h>
 #include <qt/guiconstants.h>
 #include <qt/guiutil.h>
+#include <qt/platformstyle.h>
+#include <qt/walletmodel.h>
 
 #include <QApplication>
 #include <QClipboard>
@@ -226,6 +229,11 @@ void SignVerifyMessageDialog::SetAddressTableModel(AddressTableModel* model)
     m_addressModel = model;
 }
 
+void SignVerifyMessageDialog::SetWalletModel(WalletModel* model)
+{
+    m_walletModel = model;
+}
+
 void SignVerifyMessageDialog::SetSignAddress(const QString& address)
 {
     m_signAddressEdit->setText(address);
@@ -341,22 +349,38 @@ void SignVerifyMessageDialog::OnCopySignatureClicked()
 
 void SignVerifyMessageDialog::OnAddressBookSignClicked()
 {
-    // TODO: Open address book dialog for selection
-    // For now, just show a message
-    if (m_addressModel && m_addressModel->rowCount() > 0) {
-        QModelIndex idx = m_addressModel->index(0, AddressTableModel::Address);
-        QString firstAddress = m_addressModel->data(idx, Qt::DisplayRole).toString();
-        m_signAddressEdit->setText(firstAddress);
+    if (!m_walletModel) {
+        return;
+    }
+
+    // Open address book in selection mode for receiving addresses (we own them)
+    AddressBookPage dlg(gui::PlatformStyle::Instance(),
+                        AddressBookPage::ForSelection,
+                        AddressBookPage::ReceivingTab,
+                        this);
+    dlg.setModel(m_walletModel);
+
+    if (dlg.exec() == QDialog::Accepted) {
+        m_signAddressEdit->setText(dlg.getReturnValue());
     }
 }
 
 void SignVerifyMessageDialog::OnAddressBookVerifyClicked()
 {
-    // TODO: Open address book dialog for selection
-    if (m_addressModel && m_addressModel->rowCount() > 0) {
-        QModelIndex idx = m_addressModel->index(0, AddressTableModel::Address);
-        QString firstAddress = m_addressModel->data(idx, Qt::DisplayRole).toString();
-        m_verifyAddressEdit->setText(firstAddress);
+    if (!m_walletModel) {
+        return;
+    }
+
+    // Open address book in selection mode for sending addresses (contacts)
+    // We verify signatures from other people's addresses
+    AddressBookPage dlg(gui::PlatformStyle::Instance(),
+                        AddressBookPage::ForSelection,
+                        AddressBookPage::SendingTab,
+                        this);
+    dlg.setModel(m_walletModel);
+
+    if (dlg.exec() == QDialog::Accepted) {
+        m_verifyAddressEdit->setText(dlg.getReturnValue());
     }
 }
 

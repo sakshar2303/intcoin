@@ -337,6 +337,14 @@ public:
     bool IsRBFOptIn(const CTransaction& tx) const;
     std::vector<uint256> GetConflictingTxs(const CTransaction& tx) const;
 
+    /**
+     * Get the mempool entry spending a given outpoint.
+     *
+     * @param outpoint The output to check
+     * @return Pointer to entry if outpoint is spent in mempool, nullptr otherwise
+     */
+    const MempoolEntry* GetSpender(const COutPoint& outpoint) const;
+
     // =========================================================================
     // Fee Estimation
     // =========================================================================

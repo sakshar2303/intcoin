@@ -68,6 +68,7 @@ struct WalletTx {
     int64_t timeReceived{0};     // Time we received this tx
     bool fromMe{false};          // Did we create this tx?
     bool inMempool{false};       // Is tx in mempool?
+    bool abandoned{false};       // User marked as abandoned
 
     // Amounts (cached for performance)
     CAmount debit{0};            // Total spent from our addresses
@@ -75,6 +76,7 @@ struct WalletTx {
     CAmount fee{0};              // Fee paid (if fromMe)
 
     bool IsConfirmed() const { return blockHeight >= 0; }
+    bool IsAbandoned() const { return abandoned; }
     int GetDepthInMainChain(int currentHeight) const {
         if (blockHeight < 0) return 0;
         return currentHeight - blockHeight + 1;
@@ -99,6 +101,7 @@ struct WalletTx {
         ::Serialize(s, debit);
         ::Serialize(s, credit);
         ::Serialize(s, fee);
+        ::Serialize(s, abandoned);
     }
 
     template<typename Stream>
@@ -115,6 +118,12 @@ struct WalletTx {
         ::Unserialize(s, debit);
         ::Unserialize(s, credit);
         ::Unserialize(s, fee);
+        // Handle old wallets without abandoned field
+        try {
+            ::Unserialize(s, abandoned);
+        } catch (...) {
+            abandoned = false;
+        }
     }
 };
 

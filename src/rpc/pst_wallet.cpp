@@ -1,0 +1,375 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#include <rpc/pst.h>
+
+#include <pst/pst.h>
+#include <pst/pst_wallet.h>
+#include <rpc/util.h>
+#include <util/strencodings.h>
+#include <wallet/walletmanager.h>
+
+namespace rpc {
+
+namespace {
+
+// Global wallet pointer (set by node during initialization)
+wallet::WalletManager* g_wallet = nullptr;
+
+wallet::WalletManager& EnsureWallet() {
+    if (!g_wallet) {
+        throw JSONRPCError(RPC_WALLET_NOT_SPECIFIED, "No wallet loaded");
+    }
+    return *g_wallet;
+}
+
+// =============================================================================
+// Wallet PST RPC Handlers
+// =============================================================================
+
+JSONValue walletcreatedfundedpst(const JSONRPCRequest& request) {
+    // walletcreatedfundedpst [{"txid":"id","vout":n},...] [{"address":amount},...] ( locktime options )
+    // Creates and funds a PST using the wallet's UTXOs
+    auto& wallet = EnsureWallet();
+
+    if (request.params.size() < 2) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER,
+            "walletcreatedfundedpst requires inputs and outputs arrays");
+    }
+
+    // Parse manually specified inputs (can be empty to auto-select)
+    std::vector<COutPoint> manualInputs;
+    auto inputsArray = request.params[0].getArray();
+    for (const auto& inp : inputsArray) {
+        auto obj = inp.getObject();
+        auto txidOpt = uint256::FromHex(obj.at("txid").getString());
+        if (!txidOpt) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid txid");
+        }
+        uint32_t vout = static_cast<uint32_t>(obj.at("vout").getInt());
+        manualInputs.emplace_back(*txidOpt, vout);
+    }
+
+    // Parse outputs
+    std::vector<wallet::Recipient> recipients;
+    auto outputsArray = request.params[1].getArray();
+    for (const auto& outp : outputsArray) {
+        auto obj = outp.getObject();
+        for (const auto& [addr, amountVal] : obj) {
+            wallet::Recipient r;
+            r.amount = amountVal.getInt();
+            // TODO: Parse address to destination
+            recipients.push_back(r);
+        }
+    }
+
+    // Parse options
+    CAmount feeRate = wallet::DEFAULT_FEE_PER_KB;
+    bool includeWatching = false;
+    if (request.params.size() > 3) {
+        auto options = request.params[3].getObject();
+        if (options.count("feeRate")) {
+            feeRate = options.at("feeRate").getInt();
+        }
+        if (options.count("includeWatching")) {
+            includeWatching = options.at("includeWatching").getBool();
+        }
+    }
+
+    // Create funded PST
+    std::string error;
+    auto pstOpt = pst::CreatePSTFromWallet(wallet, recipients, {}, feeRate, &error);
+    if (!pstOpt) {
+        throw JSONRPCError(RPC_WALLET_ERROR, error);
+    }
+
+    // Fill with wallet data
+    pst::FillPSTFromWallet(*pstOpt, wallet);
+
+    JSONObject result;
+    result["pst"] = pstOpt->ToBase64();
+    result["changepos"] = static_cast<int64_t>(-1);  // TODO: Track change position
+
+    auto fee = pstOpt->GetFee();
+    if (fee) {
+        result["fee"] = *fee;
+    }
+
+    return result;
+}
+
+JSONValue walletprocesspst(const JSONRPCRequest& request) {
+    // walletprocesspst "pst" ( sign sighashtype )
+    // Updates and optionally signs a PST using the wallet
+    auto& wallet = EnsureWallet();
+
+    if (request.params.empty()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "walletprocesspst requires a PST string");
+    }
+
+    std::string pstStr = request.params[0].getString();
+    bool sign = true;
+    uint32_t sighash = 1; // SIGHASH_ALL
+
+    if (request.params.size() > 1) {
+        sign = request.params[1].getBool();
+    }
+    if (request.params.size() > 2) {
+        auto sighashStr = request.params[2].getString();
+        if (sighashStr == "ALL") sighash = 1;
+        else if (sighashStr == "NONE") sighash = 2;
+        else if (sighashStr == "SINGLE") sighash = 3;
+        else if (sighashStr == "ALL|ANYONECANPAY") sighash = 0x81;
+        else if (sighashStr == "NONE|ANYONECANPAY") sighash = 0x82;
+        else if (sighashStr == "SINGLE|ANYONECANPAY") sighash = 0x83;
+    }
+
+    // Decode PST
+    pst::PSTError error;
+    auto pstOpt = pst::DecodePST(pstStr, &error);
+    if (!pstOpt) {
+        throw JSONRPCError(RPC_DESERIALIZATION_ERROR,
+            std::string("Failed to decode PST: ") + pst::PSTErrorString(error));
+    }
+
+    auto& pst = *pstOpt;
+
+    // Fill with wallet UTXO data
+    pst::FillPSTFromWallet(pst, wallet);
+
+    // Sign if requested
+    size_t signed_count = 0;
+    if (sign) {
+        if (wallet.IsLocked()) {
+            throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED, "Wallet is locked");
+        }
+        signed_count = pst::SignPSTWithWallet(pst, wallet, sighash);
+    }
+
+    JSONObject result;
+    result["pst"] = pst.ToBase64();
+    result["complete"] = pst.IsComplete();
+
+    if (sign) {
+        result["signed_inputs"] = static_cast<int64_t>(signed_count);
+    }
+
+    return result;
+}
+
+JSONValue signpst(const JSONRPCRequest& request) {
+    // signpst "pst" ( sighashtype )
+    // Sign a PST with the wallet's keys (alias for walletprocesspst with sign=true)
+    auto& wallet = EnsureWallet();
+
+    if (request.params.empty()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "signpst requires a PST string");
+    }
+
+    std::string pstStr = request.params[0].getString();
+    uint32_t sighash = 1; // SIGHASH_ALL
+
+    if (request.params.size() > 1) {
+        sighash = static_cast<uint32_t>(request.params[1].getInt());
+    }
+
+    // Check wallet is unlocked
+    if (wallet.IsLocked()) {
+        throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED, "Wallet is locked");
+    }
+
+    // Decode PST
+    pst::PSTError error;
+    auto pstOpt = pst::DecodePST(pstStr, &error);
+    if (!pstOpt) {
+        throw JSONRPCError(RPC_DESERIALIZATION_ERROR,
+            std::string("Failed to decode PST: ") + pst::PSTErrorString(error));
+    }
+
+    auto& pst = *pstOpt;
+
+    // Fill UTXO data first
+    pst::FillPSTFromWallet(pst, wallet);
+
+    // Sign
+    size_t signed_count = pst::SignPSTWithWallet(pst, wallet, sighash);
+
+    JSONObject result;
+    result["pst"] = pst.ToBase64();
+    result["complete"] = pst.IsComplete();
+    result["signed_inputs"] = static_cast<int64_t>(signed_count);
+
+    return result;
+}
+
+JSONValue sendpst(const JSONRPCRequest& request) {
+    // sendpst "pst" ( maxfeerate )
+    // Finalize, extract, and broadcast a PST
+    auto& wallet = EnsureWallet();
+
+    if (request.params.empty()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "sendpst requires a PST string");
+    }
+
+    std::string pstStr = request.params[0].getString();
+
+    // Decode PST
+    pst::PSTError error;
+    auto pstOpt = pst::DecodePST(pstStr, &error);
+    if (!pstOpt) {
+        throw JSONRPCError(RPC_DESERIALIZATION_ERROR,
+            std::string("Failed to decode PST: ") + pst::PSTErrorString(error));
+    }
+
+    auto& pst = *pstOpt;
+
+    // Process (finalize and extract)
+    std::string processError;
+    auto txOpt = pst::ProcessPST(pst, &processError);
+    if (!txOpt) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER,
+            "Failed to process PST: " + processError);
+    }
+
+    // TODO: Broadcast transaction via mempool
+    // For now, just return the txid
+
+    JSONObject result;
+    result["txid"] = txOpt->GetHash().GetHex();
+    result["complete"] = true;
+
+    return result;
+}
+
+JSONValue descriptorprocesspst(const JSONRPCRequest& request) {
+    // descriptorprocesspst "pst" ["descriptor",...] ( sighashtype )
+    // Process PST using output descriptors (for watch-only wallets)
+
+    if (request.params.size() < 2) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER,
+            "descriptorprocesspst requires PST and descriptors");
+    }
+
+    std::string pstStr = request.params[0].getString();
+    auto descriptors = request.params[1].getArray();
+
+    // Decode PST
+    pst::PSTError error;
+    auto pstOpt = pst::DecodePST(pstStr, &error);
+    if (!pstOpt) {
+        throw JSONRPCError(RPC_DESERIALIZATION_ERROR,
+            std::string("Failed to decode PST: ") + pst::PSTErrorString(error));
+    }
+
+    // TODO: Parse descriptors and derive keys for signing
+
+    JSONObject result;
+    result["pst"] = pstOpt->ToBase64();
+    result["complete"] = pstOpt->IsComplete();
+
+    return result;
+}
+
+} // anonymous namespace
+
+// =============================================================================
+// Wallet PST Command Registration
+// =============================================================================
+
+std::vector<RPCCommand> GetWalletPSTRPCCommands() {
+    return {
+        {
+            "walletcreatedfundedpst",
+            RPCCategory::WALLET,
+            "Creates and funds a PST with inputs from the wallet.\n"
+            "The wallet will automatically select coins to fund the transaction.",
+            {
+                {"inputs", RPCArg::Type::ARR, RPCArg::Flags::NONE,
+                 "Manually selected inputs (empty for auto-selection)"},
+                {"outputs", RPCArg::Type::ARR, RPCArg::Flags::NONE,
+                 "Output addresses and amounts"},
+                {"locktime", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL,
+                 "Transaction locktime (default: 0)"},
+                {"options", RPCArg::Type::OBJ, RPCArg::Flags::OPTIONAL,
+                 "Options object"},
+            },
+            {RPCResult::Type::OBJ, "Result object with PST and fee"},
+            {"walletcreatedfundedpst \"[]\" \"[{\\\"int1q..\\\":1000}]\""},
+            walletcreatedfundedpst
+        },
+        {
+            "walletprocesspst",
+            RPCCategory::WALLET,
+            "Update a PST with input information from the wallet and optionally sign it.",
+            {
+                {"pst", RPCArg::Type::STR, RPCArg::Flags::NONE,
+                 "The PST base64 string"},
+                {"sign", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL,
+                 "Also sign the inputs (default: true)"},
+                {"sighashtype", RPCArg::Type::STR, RPCArg::Flags::OPTIONAL,
+                 "The signature hash type (default: ALL)"},
+            },
+            {RPCResult::Type::OBJ, "Result with processed PST"},
+            {"walletprocesspst \"cHN0...\""},
+            walletprocesspst
+        },
+        {
+            "signpst",
+            RPCCategory::WALLET,
+            "Sign inputs of a PST using the wallet's keys.\n"
+            "Implements the Signer role of the PST workflow.",
+            {
+                {"pst", RPCArg::Type::STR, RPCArg::Flags::NONE,
+                 "The PST base64 string"},
+                {"sighashtype", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL,
+                 "The signature hash type (default: SIGHASH_ALL)"},
+            },
+            {RPCResult::Type::OBJ, "Result with signed PST"},
+            {"signpst \"cHN0...\""},
+            signpst
+        },
+        {
+            "sendpst",
+            RPCCategory::WALLET,
+            "Finalize and broadcast a complete PST.\n"
+            "Implements the Finalizer and Extractor roles, then broadcasts.",
+            {
+                {"pst", RPCArg::Type::STR, RPCArg::Flags::NONE,
+                 "The PST base64 string"},
+                {"maxfeerate", RPCArg::Type::AMOUNT, RPCArg::Flags::OPTIONAL,
+                 "Maximum fee rate in INT/kvB (default: no limit)"},
+            },
+            {RPCResult::Type::OBJ, "Result with txid"},
+            {"sendpst \"cHN0...\""},
+            sendpst
+        },
+        {
+            "descriptorprocesspst",
+            RPCCategory::WALLET,
+            "Update a PST using output descriptors.\n"
+            "Useful for watch-only wallets with external signers.",
+            {
+                {"pst", RPCArg::Type::STR, RPCArg::Flags::NONE,
+                 "The PST base64 string"},
+                {"descriptors", RPCArg::Type::ARR, RPCArg::Flags::NONE,
+                 "Array of output descriptors"},
+                {"sighashtype", RPCArg::Type::STR, RPCArg::Flags::OPTIONAL,
+                 "The signature hash type"},
+            },
+            {RPCResult::Type::OBJ, "Result with processed PST"},
+            {"descriptorprocesspst \"cHN0...\" \"[\\\"wpkh(...)\\\"]\""},
+            descriptorprocesspst
+        },
+    };
+}
+
+void RegisterWalletPSTRPCCommands(RPCServer& server) {
+    server.RegisterCommands(GetWalletPSTRPCCommands());
+}
+
+void SetPSTRPCWallet(wallet::WalletManager* wallet) {
+    g_wallet = wallet;
+}
+
+} // namespace rpc

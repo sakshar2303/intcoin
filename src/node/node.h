@@ -210,6 +210,26 @@ public:
     bool AcceptTransaction(const CTransactionRef& tx, std::string& error);
 
     /**
+     * Accept a transaction to mempool and relay to peers.
+     *
+     * This is the primary method for wallet-originated transactions.
+     *
+     * @param tx Transaction to accept and relay
+     * @param error Error message if failed
+     * @return true if accepted and queued for relay
+     */
+    bool AcceptAndRelayTransaction(const CTransactionRef& tx, std::string& error);
+
+    /**
+     * Relay a transaction to peers.
+     *
+     * The transaction must already be in the mempool.
+     *
+     * @param txid Transaction hash to relay
+     */
+    void RelayTransaction(const uint256& txid);
+
+    /**
      * Submit a block to the node.
      *
      * @param block Block to submit

@@ -93,6 +93,7 @@ public:
     util::Result<void> AddNode(const QString& address) override;
     util::Result<void> DisconnectNode(const QString& address) override;
     util::Result<void> SetBan(const QString& subnet, bool add, int banTime = 86400) override;
+    std::vector<BanInfo> GetBanList() override;
 
     // Mempool
     util::Result<MempoolInfo> GetMempoolInfo() override;
@@ -110,6 +111,8 @@ public:
     util::Result<QString> SignMessage(const QString& address, const QString& message) override;
     util::Result<bool> VerifyMessage(const QString& address, const QString& signature,
                                       const QString& message) override;
+    util::Result<bool> AbandonTransaction(const QString& txid) override;
+    util::Result<std::vector<ExportedKeyInfo>> DumpPrivateKeys() override;
 
     // Mining
     util::Result<MiningInfo> GetMiningInfo() override;
@@ -123,6 +126,19 @@ public:
     util::Result<QJsonObject> GetRawTransaction(const QString& txid, bool verbose = true) override;
     util::Result<QJsonObject> DecodeRawTransaction(const QString& hexTx) override;
     util::Result<QString> SendRawTransaction(const QString& hexTx) override;
+
+    // PST (Partially Signed Transaction)
+    util::Result<QString> CreateFundedPST(const QJsonArray& outputs, int64_t feeRate = 10000) override;
+    util::Result<QJsonObject> DecodePST(const QString& pstBase64) override;
+    util::Result<PSTAnalysis> AnalyzePST(const QString& pstBase64) override;
+    util::Result<QString> SignPST(const QString& pstBase64) override;
+    util::Result<QString> CombinePSTs(const QStringList& psts) override;
+    util::Result<QString> FinalizePST(const QString& pstBase64) override;
+    util::Result<QString> ExtractPSTTransaction(const QString& pstBase64) override;
+    util::Result<QString> ProcessAndSendPST(const QString& pstBase64) override;
+
+    // Address validation
+    bool ValidateAddress(const std::string& address) override;
 
     // Utility
     util::Result<QJsonValue> ExecuteRpc(const QString& method,

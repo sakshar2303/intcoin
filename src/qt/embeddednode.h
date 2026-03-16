@@ -24,8 +24,9 @@ namespace net {
 enum class ChainType;
 }
 
-// Note: wallet::Wallet and mining::Miner will be added when those
-// modules are integrated with the embedded node
+namespace wallet {
+class WalletManager;
+}
 
 namespace gui {
 
@@ -121,13 +122,14 @@ public:
     util::Result<void> AddNode(const QString& address) override;
     util::Result<void> DisconnectNode(const QString& address) override;
     util::Result<void> SetBan(const QString& subnet, bool add, int banTime = 86400) override;
+    std::vector<BanInfo> GetBanList() override;
 
     // Mempool
     util::Result<MempoolInfo> GetMempoolInfo() override;
     util::Result<QStringList> GetRawMempool() override;
 
-    // Wallet (not yet integrated with embedded node)
-    bool HasWallet() const override { return false; }
+    // Wallet
+    bool HasWallet() const override;
     util::Result<WalletBalance> GetBalance() override;
     util::Result<QString> GetNewAddress(const QString& label = "") override;
     util::Result<QJsonArray> ListAddresses() override;
@@ -138,6 +140,8 @@ public:
     util::Result<QString> SignMessage(const QString& address, const QString& message) override;
     util::Result<bool> VerifyMessage(const QString& address, const QString& signature,
                                       const QString& message) override;
+    util::Result<bool> AbandonTransaction(const QString& txid) override;
+    util::Result<std::vector<ExportedKeyInfo>> DumpPrivateKeys() override;
 
     // Mining
     util::Result<MiningInfo> GetMiningInfo() override;
@@ -151,6 +155,19 @@ public:
     util::Result<QJsonObject> GetRawTransaction(const QString& txid, bool verbose = true) override;
     util::Result<QJsonObject> DecodeRawTransaction(const QString& hexTx) override;
     util::Result<QString> SendRawTransaction(const QString& hexTx) override;
+
+    // PST (Partially Signed Transaction)
+    util::Result<QString> CreateFundedPST(const QJsonArray& outputs, int64_t feeRate = 10000) override;
+    util::Result<QJsonObject> DecodePST(const QString& pstBase64) override;
+    util::Result<PSTAnalysis> AnalyzePST(const QString& pstBase64) override;
+    util::Result<QString> SignPST(const QString& pstBase64) override;
+    util::Result<QString> CombinePSTs(const QStringList& psts) override;
+    util::Result<QString> FinalizePST(const QString& pstBase64) override;
+    util::Result<QString> ExtractPSTTransaction(const QString& pstBase64) override;
+    util::Result<QString> ProcessAndSendPST(const QString& pstBase64) override;
+
+    // Address validation
+    bool ValidateAddress(const std::string& address) override;
 
     // Utility
     util::Result<QJsonValue> ExecuteRpc(const QString& method,
@@ -193,7 +210,7 @@ private:
 
     EmbeddedNodeConfig m_config;
     std::unique_ptr<node::Node> m_node;
-    // Note: m_wallet and m_miner will be added when integrated
+    std::unique_ptr<wallet::WalletManager> m_wallet;
 
     std::thread m_nodeThread;
     std::atomic<bool> m_initialized{false};

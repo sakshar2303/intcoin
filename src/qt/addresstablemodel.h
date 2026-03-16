@@ -60,6 +60,24 @@ public:
         Sending
     };
 
+    /**
+     * Edit status codes (for addRow/setData error reporting).
+     */
+    enum EditStatus {
+        OK = 0,
+        NO_CHANGES,
+        INVALID_ADDRESS,
+        DUPLICATE_ADDRESS,
+        WALLET_UNLOCK_FAILURE,
+        KEY_GENERATION_FAILURE
+    };
+
+    /**
+     * Type strings for filtering.
+     */
+    static const QString Receive;
+    static const QString Send;
+
     explicit AddressTableModel(QObject* parent = nullptr);
     ~AddressTableModel() override = default;
 
@@ -80,6 +98,21 @@ public:
      * @return true on success
      */
     bool AddAddress(const QString& label, const QString& address, AddressType type);
+
+    /**
+     * Add a new address (Bitcoin Core compatible API).
+     *
+     * @param type Type string (Receive or Send)
+     * @param label Address label
+     * @param address Address string (empty for receiving = generate new)
+     * @return New address on success, empty string on failure
+     */
+    QString addRow(const QString& type, const QString& label, const QString& address);
+
+    /**
+     * Get the status of the last edit operation.
+     */
+    EditStatus getEditStatus() const { return lastEditStatus_; }
 
     /**
      * Remove an address.
@@ -154,6 +187,7 @@ Q_SIGNALS:
 
 private:
     QList<AddressEntry> entries_;
+    mutable EditStatus lastEditStatus_{OK};
 
     int FindAddress(const QString& address) const;
 };

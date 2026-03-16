@@ -698,6 +698,23 @@ std::vector<uint256> Mempool::GetConflictingTxs(const CTransaction& tx) const
     return conflicts;
 }
 
+const MempoolEntry* Mempool::GetSpender(const COutPoint& outpoint) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto it = m_outpoint_to_tx.find(outpoint);
+    if (it == m_outpoint_to_tx.end()) {
+        return nullptr;
+    }
+
+    auto entry_it = m_entries.find(it->second);
+    if (entry_it == m_entries.end()) {
+        return nullptr;
+    }
+
+    return entry_it->second.get();
+}
+
 bool Mempool::CheckAncestorLimits(const CTransaction& tx, std::string& error) const
 {
     size_t ancestor_count = 1;  // Self

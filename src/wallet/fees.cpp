@@ -4,10 +4,12 @@
 
 #include <wallet/fees.h>
 
+#include <mempool/mempool.h>
 #include <script/script.h>
 #include <wallet/coincontrol.h>
 
 #include <algorithm>
+#include <cmath>
 
 namespace wallet {
 
@@ -74,6 +76,86 @@ CFeeRate DefaultFeeEstimation::relayDustFee() const {
 }
 
 unsigned int DefaultFeeEstimation::estimateMaxBlocks() const {
+    return MAX_FEE_ESTIMATION_BLOCKS;
+}
+
+// ============================================================================
+// MempoolFeeEstimation Implementation
+// ============================================================================
+
+CFeeRate MempoolFeeEstimation::estimateSmartFee(int conf_target, bool conservative,
+                                                  FeeCalculation* calc) const {
+    if (!m_mempool) {
+        if (calc) {
+            calc->reason = FeeReason::FALLBACK;
+            calc->desiredTarget = conf_target;
+            calc->actualTarget = conf_target;
+            calc->est.reliable = false;
+            calc->est.error = "No mempool available";
+        }
+        return CFeeRate(0);
+    }
+
+    // Get estimate from mempool
+    ::mempool::FeeEstimate estimate = m_mempool->EstimateSmartFee(conf_target, conservative);
+
+    if (calc) {
+        calc->desiredTarget = conf_target;
+        calc->actualTarget = conf_target;
+        calc->est.data_points = 0;  // Could be enhanced with histogram data
+        calc->est.error = estimate.error;
+    }
+
+    if (!estimate.found || estimate.fee_rate <= 0) {
+        if (calc) {
+            calc->reason = FeeReason::FALLBACK;
+            calc->est.reliable = false;
+        }
+        return CFeeRate(0);
+    }
+
+    // Convert from sat/vB to sat/kvB and create CFeeRate
+    CAmount fee_per_kvb = static_cast<CAmount>(estimate.fee_rate * 1000);
+
+    if (calc) {
+        calc->reason = conservative ? FeeReason::CONSERVATIVE : FeeReason::FULL_ESTIMATE;
+        calc->est.reliable = true;
+    }
+
+    // Apply conservative multiplier if requested (1.5x for safety margin)
+    if (conservative) {
+        fee_per_kvb = static_cast<CAmount>(fee_per_kvb * 1.5);
+    }
+
+    return CFeeRate(fee_per_kvb);
+}
+
+CFeeRate MempoolFeeEstimation::mempoolMinFee() const {
+    if (!m_mempool) {
+        return CFeeRate(MIN_RELAY_FEE_PER_KB);
+    }
+
+    // Get mempool statistics to find the minimum fee
+    ::mempool::MempoolStats stats = m_mempool->GetStats();
+
+    // Use the 10th percentile fee rate as the effective minimum
+    // This accounts for the fact that very low fee txs might be evicted
+    CAmount min_fee_per_kvb = static_cast<CAmount>(stats.percentile_10_fee_rate * 1000);
+
+    // Ensure at least the relay minimum
+    return CFeeRate(std::max(min_fee_per_kvb, MIN_RELAY_FEE_PER_KB));
+}
+
+CFeeRate MempoolFeeEstimation::relayMinFee() const {
+    return CFeeRate(MIN_RELAY_FEE_PER_KB);
+}
+
+CFeeRate MempoolFeeEstimation::relayDustFee() const {
+    // For INTcoin with large signatures, use higher dust fee
+    return CFeeRate(MIN_RELAY_FEE_PER_KB * 3);
+}
+
+unsigned int MempoolFeeEstimation::estimateMaxBlocks() const {
     return MAX_FEE_ESTIMATION_BLOCKS;
 }
 

@@ -351,6 +351,151 @@ JSONValue savemempool(const JSONRPCRequest& request)
 }
 
 // ============================================================================
+// gettxspendingprevout
+// ============================================================================
+
+JSONValue gettxspendingprevout(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isArray()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+            "Missing or invalid outputs array");
+    }
+
+    auto& mempool = EnsureMempool();
+    const auto& outputs = request.getParam(0).getArray();
+
+    JSONArray result;
+    for (const auto& output : outputs) {
+        if (!output.isObject()) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+                "Each output must be an object with txid and vout");
+        }
+
+        const auto& obj = output.getObject();
+        std::string txidStr;
+        int vout = -1;
+
+        for (const auto& [key, val] : obj) {
+            if (key == "txid" && val.isString()) {
+                txidStr = val.getString();
+            } else if (key == "vout" && val.isInt()) {
+                vout = static_cast<int>(val.getInt());
+            }
+        }
+
+        if (txidStr.empty() || vout < 0) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+                "Each output must have txid (string) and vout (number)");
+        }
+
+        uint256 txid;
+        txid.SetHex(txidStr);
+        COutPoint outpoint(txid, static_cast<uint32_t>(vout));
+
+        JSONObject entry;
+        entry.emplace_back("txid", JSONValue{txidStr});
+        entry.emplace_back("vout", JSONValue{vout});
+
+        // Check if this outpoint is being spent by a mempool transaction
+        auto* spender = mempool.GetSpender(outpoint);
+        if (spender) {
+            entry.emplace_back("spendingtxid", JSONValue{spender->GetTxId().ToString()});
+        }
+
+        result.push_back(JSONValue{std::move(entry)});
+    }
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// getmempoolcluster (cluster linearization per BIP-431)
+// ============================================================================
+
+JSONValue getmempoolcluster(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing txid");
+    }
+
+    auto& mempool = EnsureMempool();
+
+    uint256 txid;
+    txid.SetHex(request.getParam(0).getString());
+
+    const auto* entry = mempool.GetEntry(txid);
+    if (!entry) {
+        throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY,
+            "Transaction not in mempool");
+    }
+
+    // Collect the cluster: all ancestors and descendants form a connected component
+    // that must be mined together for optimal CPFP evaluation
+    std::set<const mempool::MempoolEntry*> cluster;
+
+    // Recursive helper to collect all connected transactions
+    std::function<void(const mempool::MempoolEntry*)> collectCluster;
+    collectCluster = [&](const mempool::MempoolEntry* e) {
+        if (!cluster.insert(e).second) {
+            return;  // Already visited
+        }
+        // Add parents
+        for (const auto* parent : e->GetParents()) {
+            collectCluster(parent);
+        }
+        // Add children
+        for (const auto* child : e->GetChildren()) {
+            collectCluster(child);
+        }
+    };
+
+    collectCluster(entry);
+
+    // Sort cluster by ancestor feerate for linearization
+    std::vector<const mempool::MempoolEntry*> linearized(cluster.begin(), cluster.end());
+    std::sort(linearized.begin(), linearized.end(),
+        [](const mempool::MempoolEntry* a, const mempool::MempoolEntry* b) {
+            // Sort by ancestor fee rate (descending)
+            double aRate = (a->GetAncestorSize() > 0)
+                ? static_cast<double>(a->GetAncestorFee()) / a->GetAncestorSize()
+                : 0.0;
+            double bRate = (b->GetAncestorSize() > 0)
+                ? static_cast<double>(b->GetAncestorFee()) / b->GetAncestorSize()
+                : 0.0;
+            return aRate > bRate;
+        });
+
+    // Calculate cluster totals
+    CAmount totalFee = 0;
+    size_t totalSize = 0;
+    for (const auto* e : cluster) {
+        totalFee += e->GetFee();
+        totalSize += e->GetTxSize();
+    }
+
+    JSONObject result;
+    result.emplace_back("cluster_size", JSONValue{static_cast<int64_t>(cluster.size())});
+    result.emplace_back("cluster_fee", JSONValue{static_cast<double>(totalFee) / COIN});
+    result.emplace_back("cluster_vsize", JSONValue{static_cast<int64_t>(totalSize)});
+
+    if (totalSize > 0) {
+        double clusterFeeRate = static_cast<double>(totalFee) / totalSize;
+        result.emplace_back("cluster_feerate", JSONValue{clusterFeeRate / COIN});
+    } else {
+        result.emplace_back("cluster_feerate", JSONValue{0.0});
+    }
+
+    // Linearized txids in mining order
+    JSONArray txids;
+    for (const auto* e : linearized) {
+        txids.push_back(JSONValue{e->GetTxId().ToString()});
+    }
+    result.emplace_back("txids", JSONValue{std::move(txids)});
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
 // Registration
 // ============================================================================
 
@@ -431,6 +576,27 @@ void RegisterMempoolRPCCommands(RPCServer& server)
             {RPCResult::Type::OBJ, "result"},
             {"savemempool"},
             savemempool
+        },
+        {
+            "gettxspendingprevout",
+            RPCCategory::BLOCKCHAIN,
+            "Returns mempool transactions spending the given outputs.",
+            {
+                {"outputs", RPCArg::Type::ARR, RPCArg::Flags::NONE,
+                    "Array of {\"txid\":\"hex\",\"vout\":n} objects"},
+            },
+            {RPCResult::Type::ARR, "spending info"},
+            {"gettxspendingprevout [{\"txid\":\"abc...\",\"vout\":0}]"},
+            gettxspendingprevout
+        },
+        {
+            "getmempoolcluster",
+            RPCCategory::BLOCKCHAIN,
+            "Returns cluster of related transactions for CPFP evaluation (BIP-431).",
+            {{"txid", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Transaction ID"}},
+            {RPCResult::Type::OBJ, "cluster info with linearized txids"},
+            {"getmempoolcluster \"txid\""},
+            getmempoolcluster
         },
     };
 

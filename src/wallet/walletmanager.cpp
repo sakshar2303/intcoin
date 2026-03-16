@@ -1,0 +1,1297 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#include <wallet/walletmanager.h>
+
+#include <crypto/interface/random.h>
+#include <crypto/interface/hash.h>
+#include <primitives/address.h>
+#include <util/base64.h>
+
+#include <algorithm>
+#include <chrono>
+#include <iomanip>
+#include <sstream>
+
+namespace wallet {
+
+// ============================================================================
+// Construction / Destruction
+// ============================================================================
+
+WalletManager::WalletManager()
+    : m_db(std::make_unique<WalletDB>())
+    , m_hdMaster(std::make_unique<HDMasterKey>())
+{
+}
+
+WalletManager::~WalletManager()
+{
+    Close();
+}
+
+// ============================================================================
+// Initialization
+// ============================================================================
+
+WalletError WalletManager::Create(const std::string& path, std::string& mnemonic)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (m_open) {
+        return WalletError::ALREADY_EXISTS;
+    }
+
+    // Generate random entropy for mnemonic (256 bits = 24 words)
+    std::array<uint8_t, 32> entropy;
+    crypto::GetStrongRandomBytes(entropy);
+
+    // Convert entropy to mnemonic words
+    mnemonic = EntropyToMnemonic(entropy);
+    if (mnemonic.empty()) {
+        return WalletError::INTERNAL_ERROR;
+    }
+
+    // Convert mnemonic to seed
+    std::array<uint8_t, 64> seed;
+    if (!MnemonicToSeed(mnemonic, "", seed)) {
+        return WalletError::INTERNAL_ERROR;
+    }
+
+    // Open database
+    auto err = m_db->Open(path);
+    if (err != WalletError::OK) {
+        return err;
+    }
+
+    // Initialize from seed
+    err = InitializeFromSeed(std::span<const uint8_t>(seed.data(), MASTER_SEED_SIZE));
+    if (err != WalletError::OK) {
+        m_db->Close();
+        return err;
+    }
+
+    // Store encrypted master seed (TODO: encryption)
+    std::vector<uint8_t> seedVec(seed.begin(), seed.begin() + MASTER_SEED_SIZE);
+    err = m_db->WriteHDMasterSeed(seedVec);
+    if (err != WalletError::OK) {
+        m_db->Close();
+        return err;
+    }
+
+    // Write wallet version
+    m_db->WriteVersion(WALLET_DB_VERSION);
+
+    // Generate initial receiving address
+    GetNewAddress("Default");
+
+    m_path = path;
+    m_open = true;
+    m_state = WalletState::UNENCRYPTED;
+
+    return WalletError::OK;
+}
+
+WalletError WalletManager::CreateFromMnemonic(const std::string& path,
+                                               const std::string& mnemonic,
+                                               const std::string& passphrase)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (m_open) {
+        return WalletError::ALREADY_EXISTS;
+    }
+
+    // Validate mnemonic
+    if (!ValidateMnemonic(mnemonic)) {
+        return WalletError::INVALID_KEY;
+    }
+
+    // Convert mnemonic to seed
+    std::array<uint8_t, 64> seed;
+    if (!MnemonicToSeed(mnemonic, passphrase, seed)) {
+        return WalletError::INTERNAL_ERROR;
+    }
+
+    // Open database
+    auto err = m_db->Open(path);
+    if (err != WalletError::OK) {
+        return err;
+    }
+
+    // Initialize from seed
+    err = InitializeFromSeed(std::span<const uint8_t>(seed.data(), MASTER_SEED_SIZE));
+    if (err != WalletError::OK) {
+        m_db->Close();
+        return err;
+    }
+
+    // Store master seed
+    std::vector<uint8_t> seedVec(seed.begin(), seed.begin() + MASTER_SEED_SIZE);
+    err = m_db->WriteHDMasterSeed(seedVec);
+    if (err != WalletError::OK) {
+        m_db->Close();
+        return err;
+    }
+
+    m_db->WriteVersion(WALLET_DB_VERSION);
+    GetNewAddress("Default");
+
+    m_path = path;
+    m_open = true;
+    m_state = WalletState::UNENCRYPTED;
+
+    return WalletError::OK;
+}
+
+WalletError WalletManager::Open(const std::string& path)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (m_open) {
+        return WalletError::ALREADY_EXISTS;
+    }
+
+    // Open database
+    auto err = m_db->Open(path);
+    if (err != WalletError::OK) {
+        return err;
+    }
+
+    // Read and verify version
+    int version = m_db->ReadVersion();
+    if (version < WALLET_DB_MIN_VERSION) {
+        m_db->Close();
+        return WalletError::DATABASE_ERROR;
+    }
+
+    // Load master seed
+    std::vector<uint8_t> seedVec;
+    err = m_db->ReadHDMasterSeed(seedVec);
+    if (err != WalletError::OK) {
+        m_db->Close();
+        return err;
+    }
+
+    // Initialize HD master
+    if (!m_hdMaster->SetSeed(seedVec)) {
+        m_db->Close();
+        return WalletError::INVALID_KEY;
+    }
+
+    // Load HD path indices
+    m_db->ReadHDPathIndex(0, 0, m_nextExternalIndex);
+    m_db->ReadHDPathIndex(0, 1, m_nextInternalIndex);
+
+    // Load best block
+    m_db->ReadBestBlock(m_bestBlockHash, m_bestBlockHeight);
+
+    // Load keys from database
+    LoadKeysFromDB();
+
+    // Load transactions
+    LoadTransactionsFromDB();
+
+    m_path = path;
+    m_open = true;
+    m_state = WalletState::UNENCRYPTED;
+
+    return WalletError::OK;
+}
+
+void WalletManager::Close()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (!m_open) return;
+
+    // Persist state
+    if (m_db && m_db->IsOpen()) {
+        m_db->WriteHDPathIndex(0, 0, m_nextExternalIndex);
+        m_db->WriteHDPathIndex(0, 1, m_nextInternalIndex);
+        m_db->WriteBestBlock(m_bestBlockHash, m_bestBlockHeight);
+        m_db->Close();
+    }
+
+    // Clear sensitive data
+    m_keys.clear();
+    m_pubkeys.clear();
+    m_addressToKeyId.clear();
+    m_keyIdToAddress.clear();
+    m_transactions.clear();
+    m_utxos.Clear();
+
+    m_hdMaster = std::make_unique<HDMasterKey>();
+    m_open = false;
+    m_state = WalletState::UNINITIALIZED;
+}
+
+bool WalletManager::IsOpen() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_open;
+}
+
+WalletState WalletManager::GetState() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_state;
+}
+
+// ============================================================================
+// Encryption (Placeholder)
+// ============================================================================
+
+WalletError WalletManager::Encrypt(const std::string& passphrase)
+{
+    (void)passphrase;
+    return WalletError::INTERNAL_ERROR;  // Not implemented
+}
+
+WalletError WalletManager::Unlock(const std::string& passphrase)
+{
+    (void)passphrase;
+    return WalletError::INTERNAL_ERROR;  // Not implemented
+}
+
+void WalletManager::Lock()
+{
+    // Not implemented
+}
+
+bool WalletManager::IsLocked() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_state == WalletState::LOCKED;
+}
+
+// ============================================================================
+// Address Management
+// ============================================================================
+
+std::string WalletManager::GetNewAddress(const std::string& label)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (!m_open) return "";
+
+    std::string address = DeriveAddress(0, 0, m_nextExternalIndex);
+    if (address.empty()) return "";
+
+    // Store label
+    auto dest = ParseAddress(address);
+    if (dest) {
+        m_db->WriteAddressLabel(*dest, label);
+        m_db->WriteAddressPurpose(*dest, "receive");
+    }
+
+    m_nextExternalIndex++;
+    m_db->WriteHDPathIndex(0, 0, m_nextExternalIndex);
+
+    return address;
+}
+
+std::string WalletManager::GetNewChangeAddress()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (!m_open) return "";
+
+    std::string address = DeriveAddress(0, 1, m_nextInternalIndex);
+    if (address.empty()) return "";
+
+    auto dest = ParseAddress(address);
+    if (dest) {
+        m_db->WriteAddressPurpose(*dest, "receive");
+    }
+
+    m_nextInternalIndex++;
+    m_db->WriteHDPathIndex(0, 1, m_nextInternalIndex);
+
+    return address;
+}
+
+std::optional<AddressInfo> WalletManager::GetAddressInfo(const std::string& address) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto it = m_addressToKeyId.find(address);
+    if (it == m_addressToKeyId.end()) {
+        return std::nullopt;
+    }
+
+    AddressInfo info;
+    info.address = address;
+    info.ismine = true;
+
+    // Get label from address book
+    auto dest = ParseAddress(address);
+    if (dest) {
+        auto entries = m_db->GetAddressBook();
+        for (const auto& entry : entries) {
+            if (entry.dest == *dest) {
+                info.label = entry.label;
+                info.purpose = entry.purpose;
+                break;
+            }
+        }
+    }
+
+    // Get HD path
+    HDKeyMetadata meta;
+    if (m_db->ReadKeyMetadata(it->second, meta) == WalletError::OK) {
+        info.hdPath = meta.path;
+    }
+
+    return info;
+}
+
+std::vector<AddressInfo> WalletManager::ListAddresses(const std::string& purpose) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    std::vector<AddressInfo> result;
+
+    auto entries = m_db->GetAddressBook();
+    for (const auto& entry : entries) {
+        if (!purpose.empty() && entry.purpose != purpose) {
+            continue;
+        }
+
+        AddressInfo info;
+        info.address = EncodeAddress(entry.dest);
+        info.label = entry.label;
+        info.purpose = entry.purpose;
+        info.ismine = IsMine(entry.dest);
+
+        result.push_back(std::move(info));
+    }
+
+    return result;
+}
+
+WalletError WalletManager::SetAddressLabel(const std::string& address, const std::string& label)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto dest = ParseAddress(address);
+    if (!dest) {
+        return WalletError::INVALID_ADDRESS;
+    }
+
+    return m_db->WriteAddressLabel(*dest, label);
+}
+
+bool WalletManager::IsMine(const std::string& address) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_addressToKeyId.find(address) != m_addressToKeyId.end();
+}
+
+bool WalletManager::IsMine(const CTxDestination& dest) const
+{
+    std::string address = EncodeAddress(dest);
+    return IsMine(address);
+}
+
+// ============================================================================
+// Balance
+// ============================================================================
+
+Balance WalletManager::GetBalance(int currentHeight, int minConf) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    Balance balance;
+
+    m_utxos.ForEachCoin([&](const Coin& coin) {
+        if (!IsMineOutput(coin.txout)) return;
+
+        int confs = currentHeight - coin.nHeight + 1;
+        if (coin.nHeight < 0) confs = 0;
+
+        if (coin.fCoinBase && confs < Coin::COINBASE_MATURITY) {
+            balance.immature += coin.GetValue();
+        } else if (confs >= minConf) {
+            balance.confirmed += coin.GetValue();
+        } else {
+            balance.unconfirmed += coin.GetValue();
+        }
+    });
+
+    balance.total = balance.confirmed + balance.unconfirmed;
+    return balance;
+}
+
+CAmount WalletManager::GetTotalBalance(int currentHeight) const
+{
+    auto balance = GetBalance(currentHeight, 0);
+    return balance.total;
+}
+
+// ============================================================================
+// UTXOs
+// ============================================================================
+
+std::vector<UTXOInfo> WalletManager::ListUnspent(int currentHeight,
+                                                   int minConf,
+                                                   int maxConf) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    std::vector<UTXOInfo> result;
+
+    m_utxos.ForEachCoin([&](const Coin& coin) {
+        if (!IsMineOutput(coin.txout)) return;
+
+        int confs = (coin.nHeight >= 0) ? (currentHeight - coin.nHeight + 1) : 0;
+
+        if (confs < minConf || confs > maxConf) return;
+
+        // Skip immature coinbase
+        if (coin.fCoinBase && confs < Coin::COINBASE_MATURITY) return;
+
+        UTXOInfo info;
+        info.outpoint = coin.outpoint;
+        info.amount = coin.GetValue();
+        info.confirmations = confs;
+        info.spendable = true;
+        info.solvable = true;
+        info.safe = confs > 0;
+
+        // Get address
+        CTxDestination dest;
+        CScript script(coin.txout.scriptPubKey.begin(), coin.txout.scriptPubKey.end());
+        if (ExtractDestination(script, dest)) {
+            info.address = EncodeAddress(dest);
+
+            // Get label
+            auto entries = m_db->GetAddressBook();
+            for (const auto& entry : entries) {
+                if (entry.dest == dest) {
+                    info.label = entry.label;
+                    break;
+                }
+            }
+        }
+
+        result.push_back(std::move(info));
+    });
+
+    return result;
+}
+
+void WalletManager::AddCoin(const COutPoint& outpoint, const CTxOut& txout,
+                             int height, bool coinbase)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_utxos.AddCoin(Coin(outpoint, txout, height, coinbase));
+}
+
+void WalletManager::SpendCoin(const COutPoint& outpoint)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_utxos.SpendCoin(outpoint);
+}
+
+void WalletManager::ReloadUTXOs(int currentHeight)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    (void)currentHeight;
+
+    m_utxos.Clear();
+
+    // Rebuild from transaction history
+    for (const auto& [txid, wtx] : m_transactions) {
+        if (!wtx.tx) continue;
+
+        // Add outputs that pay to us
+        for (uint32_t i = 0; i < wtx.tx->vout.size(); ++i) {
+            if (IsMineOutput(wtx.tx->vout[i])) {
+                COutPoint outpoint(txid, i);
+                m_utxos.AddCoin(Coin(outpoint, wtx.tx->vout[i],
+                                     wtx.blockHeight, wtx.tx->IsCoinBase()));
+            }
+        }
+
+        // Remove spent outputs
+        for (const auto& in : wtx.tx->vin) {
+            m_utxos.SpendCoin(in.prevout);
+        }
+    }
+}
+
+// ============================================================================
+// Transactions
+// ============================================================================
+
+SendResult WalletManager::SendToAddress(const std::string& address,
+                                         CAmount amount,
+                                         const std::string& comment,
+                                         bool subtractFee,
+                                         int currentHeight)
+{
+    SendResult result;
+
+    auto dest = ParseAddress(address);
+    if (!dest) {
+        result.error = "Invalid address";
+        return result;
+    }
+
+    // Build recipient list
+    std::vector<Recipient> recipients;
+    recipients.emplace_back(*dest, amount, subtractFee);
+
+    CAmount fee = 0;
+    std::string error;
+    auto mtx = CreateTransaction(recipients, fee, error, currentHeight);
+    if (!mtx) {
+        result.error = error;
+        return result;
+    }
+
+    if (!SignTransaction(*mtx, error)) {
+        result.error = error;
+        return result;
+    }
+
+    // Create final transaction
+    CTransactionRef tx = MakeTransactionRef(std::move(*mtx));
+    result.txid = tx->GetHash();
+    result.fee = fee;
+    result.tx = tx;  // Include tx for relay
+    result.success = true;
+
+    // Add to wallet
+    AddTransaction(tx, uint256(), -1, -1);
+
+    // Store comment
+    if (!comment.empty()) {
+        m_db->WriteSetting("tx_comment_" + result.txid.ToString(), comment);
+    }
+
+    return result;
+}
+
+std::optional<CMutableTransaction> WalletManager::CreateTransaction(
+    const std::vector<Recipient>& recipients,
+    CAmount& fee,
+    std::string& error,
+    int currentHeight)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (!m_open) {
+        error = "Wallet not open";
+        return std::nullopt;
+    }
+
+    // Validate recipient amounts
+    for (const auto& r : recipients) {
+        if (r.amount <= 0) {
+            error = "Invalid amount";
+            return std::nullopt;
+        }
+    }
+
+    // Get available coins
+    auto utxos = ListUnspent(currentHeight, 1, 9999999);
+    std::vector<Coin> coins;
+    for (const auto& utxo : utxos) {
+        CTxOut txout;
+        auto coinOpt = m_utxos.GetCoin(utxo.outpoint);
+        if (coinOpt) {
+            coins.push_back(*coinOpt);
+        }
+    }
+
+    // Build transaction
+    TransactionBuildOptions opts;
+    opts.feeRatePerKb = m_feeSettings.m_pay_tx_fee.GetFeePerK() > 0
+                        ? m_feeSettings.m_pay_tx_fee.GetFeePerK()
+                        : DEFAULT_FEE_PER_KB;
+    opts.changeAddress = ParseAddress(GetNewChangeAddress()).value_or(CTxDestination{});
+    opts.sign = false;  // We'll sign separately
+
+    auto result = TransactionBuilder::Build(recipients, coins, *this, opts);
+    if (!result.success) {
+        error = result.error;
+        return std::nullopt;
+    }
+
+    fee = result.fee;
+    return CMutableTransaction(*result.tx);
+}
+
+bool WalletManager::SignTransaction(CMutableTransaction& mtx, std::string& error)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    // For each input, find the coin and sign
+    for (size_t i = 0; i < mtx.vin.size(); ++i) {
+        auto coinOpt = m_utxos.GetCoin(mtx.vin[i].prevout);
+        if (!coinOpt) {
+            error = "Input not found in wallet";
+            return false;
+        }
+
+        if (!TransactionBuilder::SignInput(mtx, i, *coinOpt, *this)) {
+            error = "Signing failed";
+            return false;
+        }
+    }
+
+    return true;
+}
+
+std::vector<TransactionInfo> WalletManager::ListTransactions(int count, int skip) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    // Sort transactions by time (newest first)
+    std::vector<std::pair<int64_t, const WalletTx*>> sorted;
+    for (const auto& [txid, wtx] : m_transactions) {
+        sorted.emplace_back(wtx.timeReceived, &wtx);
+    }
+    std::sort(sorted.begin(), sorted.end(),
+              [](const auto& a, const auto& b) { return a.first > b.first; });
+
+    std::vector<TransactionInfo> result;
+
+    int skipped = 0;
+    for (const auto& [time, wtx] : sorted) {
+        if (skipped < skip) {
+            skipped++;
+            continue;
+        }
+        if (static_cast<int>(result.size()) >= count) break;
+
+        TransactionInfo info;
+        info.txid = wtx->tx->GetHash();
+        info.time = wtx->timeReceived;
+        info.confirmations = (wtx->blockHeight >= 0 && m_bestBlockHeight >= 0)
+                            ? (m_bestBlockHeight - wtx->blockHeight + 1) : 0;
+        info.fee = wtx->fee;
+
+        // Calculate net amount
+        info.amount = wtx->credit - wtx->debit;
+
+        // Determine category
+        if (wtx->abandoned) {
+            info.category = "abandoned";
+            info.abandoned = true;
+        } else if (wtx->tx->IsCoinBase()) {
+            info.category = (info.confirmations >= Coin::COINBASE_MATURITY)
+                           ? "generate" : "immature";
+        } else if (wtx->fromMe) {
+            info.category = "send";
+        } else {
+            info.category = "receive";
+        }
+
+        result.push_back(std::move(info));
+    }
+
+    return result;
+}
+
+std::optional<TransactionInfo> WalletManager::GetTransaction(const uint256& txid) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto it = m_transactions.find(txid);
+    if (it == m_transactions.end()) {
+        return std::nullopt;
+    }
+
+    const auto& wtx = it->second;
+    TransactionInfo info;
+    info.txid = txid;
+    info.time = wtx.timeReceived;
+    info.confirmations = (wtx.blockHeight >= 0 && m_bestBlockHeight >= 0)
+                        ? (m_bestBlockHeight - wtx.blockHeight + 1) : 0;
+    info.amount = wtx.credit - wtx.debit;
+    info.fee = wtx.fee;
+    info.abandoned = wtx.abandoned;
+
+    if (wtx.abandoned) {
+        info.category = "abandoned";
+    } else if (wtx.tx->IsCoinBase()) {
+        info.category = (info.confirmations >= Coin::COINBASE_MATURITY)
+                       ? "generate" : "immature";
+    } else if (wtx.fromMe) {
+        info.category = "send";
+    } else {
+        info.category = "receive";
+    }
+
+    return info;
+}
+
+WalletError WalletManager::AddTransaction(const CTransactionRef& tx,
+                                           const uint256& blockHash,
+                                           int blockHeight,
+                                           int blockIndex)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    uint256 txid = tx->GetHash();
+
+    WalletTx wtx;
+    wtx.tx = tx;
+    wtx.blockHash = blockHash;
+    wtx.blockHeight = blockHeight;
+    wtx.blockIndex = blockIndex;
+    wtx.timeReceived = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+
+    // Calculate credit/debit
+    for (const auto& out : tx->vout) {
+        if (IsMineOutput(out)) {
+            wtx.credit += out.nValue;
+        }
+    }
+
+    for (const auto& in : tx->vin) {
+        auto coinOpt = m_utxos.GetCoin(in.prevout);
+        if (coinOpt && IsMineOutput(coinOpt->txout)) {
+            wtx.debit += coinOpt->GetValue();
+            wtx.fromMe = true;
+        }
+    }
+
+    // Calculate fee if we sent
+    if (wtx.fromMe && !tx->IsCoinBase()) {
+        wtx.fee = wtx.debit - wtx.credit;
+        // Adjust for change
+        CAmount totalOut = 0;
+        for (const auto& out : tx->vout) {
+            totalOut += out.nValue;
+        }
+        wtx.fee = wtx.debit - totalOut;
+    }
+
+    m_transactions[txid] = wtx;
+    m_db->WriteTx(wtx);
+
+    // Update UTXOs
+    for (uint32_t i = 0; i < tx->vout.size(); ++i) {
+        if (IsMineOutput(tx->vout[i])) {
+            COutPoint outpoint(txid, i);
+            m_utxos.AddCoin(Coin(outpoint, tx->vout[i], blockHeight, tx->IsCoinBase()));
+        }
+    }
+
+    for (const auto& in : tx->vin) {
+        m_utxos.SpendCoin(in.prevout);
+    }
+
+    // Notify
+    if (m_txCallback) {
+        auto info = GetTransaction(txid);
+        if (info) {
+            m_txCallback(*info);
+        }
+    }
+
+    NotifyBalanceChanged();
+
+    return WalletError::OK;
+}
+
+void WalletManager::UpdateTransactionConfirmation(const uint256& txid,
+                                                   const uint256& blockHash,
+                                                   int blockHeight,
+                                                   int blockIndex)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto it = m_transactions.find(txid);
+    if (it == m_transactions.end()) return;
+
+    it->second.blockHash = blockHash;
+    it->second.blockHeight = blockHeight;
+    it->second.blockIndex = blockIndex;
+
+    m_db->WriteTx(it->second);
+}
+
+bool WalletManager::AbandonTransaction(const uint256& txid)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto it = m_transactions.find(txid);
+    if (it == m_transactions.end()) {
+        return false;  // Transaction not found
+    }
+
+    // Can only abandon unconfirmed transactions
+    if (it->second.IsConfirmed()) {
+        return false;
+    }
+
+    // Already abandoned?
+    if (it->second.abandoned) {
+        return true;
+    }
+
+    // Mark as abandoned
+    it->second.abandoned = true;
+    it->second.inMempool = false;
+
+    // Return inputs to UTXO set so they can be respent
+    // We need to mark the spent outputs as available again
+    for (const auto& in : it->second.tx->vin) {
+        // Find the previous output in our wallet
+        auto prevIt = m_transactions.find(in.prevout.hash);
+        if (prevIt != m_transactions.end() &&
+            in.prevout.n < prevIt->second.tx->vout.size()) {
+            const CTxOut& prevOut = prevIt->second.tx->vout[in.prevout.n];
+            if (IsMineOutput(prevOut)) {
+                // Re-add the coin to our UTXO set
+                Coin coin(in.prevout, prevOut, prevIt->second.blockHeight,
+                         prevIt->second.tx->IsCoinBase());
+                m_utxos.AddCoin(coin);
+            }
+        }
+    }
+
+    // Persist the change
+    m_db->WriteTx(it->second);
+
+    // Notify about balance change
+    NotifyBalanceChanged();
+
+    return true;
+}
+
+bool WalletManager::IsAbandoned(const uint256& txid) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto it = m_transactions.find(txid);
+    if (it == m_transactions.end()) {
+        return false;
+    }
+    return it->second.abandoned;
+}
+
+// ============================================================================
+// Key Export
+// ============================================================================
+
+std::vector<WalletManager::ExportedKey> WalletManager::DumpPrivateKeys()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    std::vector<ExportedKey> result;
+
+    // Iterate through all addresses and export their keys
+    auto addresses = ListAddresses();
+    for (const auto& addrInfo : addresses) {
+        if (!addrInfo.ismine) continue;
+
+        auto keyId = GetKeyIdForAddress(addrInfo.address);
+        if (keyId.IsNull()) continue;
+
+        auto keyIt = m_keys.find(keyId);
+        if (keyIt == m_keys.end()) continue;
+
+        ExportedKey exported;
+        exported.address = addrInfo.address;
+        exported.label = addrInfo.label;
+
+        // Convert private key to hex string
+        const auto& key = keyIt->second;
+        std::ostringstream oss;
+        for (size_t i = 0; i < key.size(); ++i) {
+            oss << std::hex << std::setfill('0') << std::setw(2)
+                << static_cast<int>(key.data()[i]);
+        }
+        exported.privateKeyHex = oss.str();
+
+        result.push_back(std::move(exported));
+    }
+
+    return result;
+}
+
+// ============================================================================
+// Message Signing
+// ============================================================================
+
+WalletError WalletManager::SignMessage(const std::string& address,
+                                        const std::string& message,
+                                        std::string& signature)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto keyId = GetKeyIdForAddress(address);
+    if (keyId.IsNull()) {
+        return WalletError::KEY_NOT_FOUND;
+    }
+
+    auto keyIt = m_keys.find(keyId);
+    if (keyIt == m_keys.end()) {
+        return WalletError::KEY_NOT_FOUND;
+    }
+
+    // Create message hash: SHA3-256("INTcoin Signed Message:\n" + message)
+    std::string prefix = "INTcoin Signed Message:\n";
+    std::vector<uint8_t> data(prefix.begin(), prefix.end());
+    data.insert(data.end(), message.begin(), message.end());
+
+    auto hasher = crypto::CreateSHA3_256();
+    auto hashBytes = hasher->Hash(crypto::ByteSpan(data.data(), data.size()));
+    uint256 hash;
+    std::copy_n(hashBytes.begin(), 32, hash.begin());
+
+    // Sign
+    std::vector<uint8_t> sig;
+    if (!keyIt->second.Sign(hash, sig)) {
+        return WalletError::SIGNING_FAILED;
+    }
+
+    // Base64 encode
+    signature = util::EncodeBase64(sig);
+
+    return WalletError::OK;
+}
+
+bool WalletManager::VerifyMessage(const std::string& address,
+                                   const std::string& signature,
+                                   const std::string& message)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    // Decode signature
+    auto sigOpt = util::DecodeBase64(signature);
+    if (!sigOpt) return false;
+
+    // Get public key for address
+    auto keyId = GetKeyIdForAddress(address);
+    if (keyId.IsNull()) return false;
+
+    auto pkIt = m_pubkeys.find(keyId);
+    if (pkIt == m_pubkeys.end()) return false;
+
+    // Create message hash
+    std::string prefix = "INTcoin Signed Message:\n";
+    std::vector<uint8_t> data(prefix.begin(), prefix.end());
+    data.insert(data.end(), message.begin(), message.end());
+
+    auto hasher = crypto::CreateSHA3_256();
+    auto hashBytes = hasher->Hash(crypto::ByteSpan(data.data(), data.size()));
+    uint256 hash;
+    std::copy_n(hashBytes.begin(), 32, hash.begin());
+
+    // Verify
+    return pkIt->second.Verify(hash, *sigOpt);
+}
+
+// ============================================================================
+// SigningProvider Implementation
+// ============================================================================
+
+std::optional<CKey> WalletManager::GetKey(const CKeyID& keyId) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto it = m_keys.find(keyId);
+    if (it == m_keys.end()) {
+        return std::nullopt;
+    }
+
+    // Create a copy of the key
+    CKey keyCopy;
+    keyCopy.Set(it->second.data(), it->second.size(),
+                it->second.GetPubKey().data(), it->second.GetPubKey().size());
+    return keyCopy;
+}
+
+std::optional<CPubKey> WalletManager::GetPubKey(const CKeyID& keyId) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto it = m_pubkeys.find(keyId);
+    if (it == m_pubkeys.end()) {
+        return std::nullopt;
+    }
+
+    return it->second;
+}
+
+bool WalletManager::HaveKey(const CTxDestination& dest) const
+{
+    return IsMine(dest);
+}
+
+// ============================================================================
+// Chain State Updates
+// ============================================================================
+
+void WalletManager::BlockConnected(int height, const uint256& hash)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    m_bestBlockHeight = height;
+    m_bestBlockHash = hash;
+
+    if (m_db && m_db->IsOpen()) {
+        m_db->WriteBestBlock(hash, height);
+    }
+
+    NotifyBalanceChanged();
+}
+
+void WalletManager::BlockDisconnected(int height, const uint256& hash)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    (void)hash;
+
+    // Revert transactions in disconnected block
+    for (auto& [txid, wtx] : m_transactions) {
+        if (wtx.blockHeight == height) {
+            wtx.blockHeight = -1;
+            wtx.blockHash = uint256();
+            wtx.blockIndex = -1;
+            m_db->WriteTx(wtx);
+        }
+    }
+
+    if (height > 0) {
+        m_bestBlockHeight = height - 1;
+    }
+
+    NotifyBalanceChanged();
+}
+
+void WalletManager::TransactionAddedToMempool(const CTransactionRef& tx)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    // Check if any outputs are ours
+    bool relevant = false;
+    for (const auto& out : tx->vout) {
+        if (IsMineOutput(out)) {
+            relevant = true;
+            break;
+        }
+    }
+
+    // Check if any inputs spend ours
+    for (const auto& in : tx->vin) {
+        if (m_utxos.HaveCoin(in.prevout)) {
+            relevant = true;
+            break;
+        }
+    }
+
+    if (relevant) {
+        AddTransaction(tx, uint256(), -1, -1);
+    }
+}
+
+void WalletManager::TransactionRemovedFromMempool(const uint256& txid)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    (void)txid;
+    // Could mark as abandoned, but we'll keep it for now
+}
+
+// ============================================================================
+// Callbacks
+// ============================================================================
+
+void WalletManager::SetBalanceChangedCallback(BalanceChangedCallback cb)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_balanceCallback = std::move(cb);
+}
+
+void WalletManager::SetTransactionCallback(TransactionCallback cb)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_txCallback = std::move(cb);
+}
+
+// ============================================================================
+// Utility
+// ============================================================================
+
+std::optional<CTxDestination> WalletManager::ParseAddress(const std::string& address)
+{
+    uint160 hash;
+    bool isPubkeyHash;
+
+    if (!DecodeHash160(address, hash, isPubkeyHash)) {
+        return std::nullopt;
+    }
+
+    if (isPubkeyHash) {
+        return CKeyID(hash);
+    } else {
+        return CScriptID(hash);
+    }
+}
+
+std::string WalletManager::EncodeAddress(const CTxDestination& dest, bool mainnet)
+{
+    if (std::holds_alternative<CKeyID>(dest)) {
+        const auto& keyId = std::get<CKeyID>(dest);
+        return EncodeHash160(keyId, mainnet ? "int1q" : "tint1q");
+    }
+    if (std::holds_alternative<CScriptID>(dest)) {
+        const auto& scriptId = std::get<CScriptID>(dest);
+        return EncodeHash160(scriptId, mainnet ? "int1s" : "tint1s");
+    }
+    return "";
+}
+
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+WalletError WalletManager::InitializeFromSeed(std::span<const uint8_t> seed)
+{
+    if (!m_hdMaster->SetSeed(seed)) {
+        return WalletError::INVALID_KEY;
+    }
+    return WalletError::OK;
+}
+
+std::string WalletManager::DeriveAddress(uint32_t account, uint32_t change, uint32_t index)
+{
+    HDPath path = HDPath::BIP44(account, change, index);
+
+    CKey key;
+    if (!m_hdMaster->DeriveKey(path, key)) {
+        return "";
+    }
+
+    CPubKey pubkey = key.GetPubKey();
+    CKeyID keyId(pubkey.GetID());
+
+    // Store key
+    m_keys[keyId] = std::move(key);
+    m_pubkeys[keyId] = pubkey;
+
+    // Persist
+    std::vector<uint8_t> keyData(m_keys[keyId].begin(), m_keys[keyId].end());
+    m_db->WriteKey(keyId, keyData, pubkey);
+
+    HDKeyMetadata meta;
+    meta.path = path;
+    uint32_t fingerprint = GetKeyFingerprint(m_hdMaster->GetSeed().data() ? pubkey : CPubKey());
+    meta.masterFingerprint.SetNull();
+    std::memcpy(meta.masterFingerprint.begin(), &fingerprint, sizeof(fingerprint));
+    m_db->WriteKeyMetadata(keyId, meta);
+
+    // Generate address
+    CTxDestination dest = keyId;
+    std::string address = EncodeAddress(dest);
+
+    m_addressToKeyId[address] = keyId;
+    m_keyIdToAddress[keyId] = address;
+
+    return address;
+}
+
+CKeyID WalletManager::GetKeyIdForAddress(const std::string& address) const
+{
+    auto it = m_addressToKeyId.find(address);
+    if (it != m_addressToKeyId.end()) {
+        return it->second;
+    }
+    return CKeyID();
+}
+
+void WalletManager::LoadKeysFromDB()
+{
+    auto keyIds = m_db->GetKeys();
+
+    for (const auto& keyId : keyIds) {
+        std::vector<uint8_t> keyData;
+        if (m_db->ReadKey(keyId, keyData) != WalletError::OK) {
+            continue;
+        }
+
+        CPubKey pubkey;
+        if (m_db->ReadPubKey(keyId, pubkey) != WalletError::OK) {
+            continue;
+        }
+
+        CKey key;
+        if (!key.Set(keyData.data(), keyData.size(), pubkey.data(), pubkey.size())) {
+            continue;
+        }
+
+        m_keys[keyId] = std::move(key);
+        m_pubkeys[keyId] = pubkey;
+
+        CTxDestination dest = keyId;
+        std::string address = EncodeAddress(dest);
+        m_addressToKeyId[address] = keyId;
+        m_keyIdToAddress[keyId] = address;
+    }
+}
+
+void WalletManager::LoadTransactionsFromDB()
+{
+    auto txIds = m_db->GetTxIds();
+
+    for (const auto& txid : txIds) {
+        WalletTx wtx;
+        if (m_db->ReadTx(txid, wtx) == WalletError::OK) {
+            m_transactions[txid] = std::move(wtx);
+        }
+    }
+
+    // Rebuild UTXOs from transactions
+    for (const auto& [txid, wtx] : m_transactions) {
+        if (!wtx.tx) continue;
+
+        for (uint32_t i = 0; i < wtx.tx->vout.size(); ++i) {
+            if (IsMineOutput(wtx.tx->vout[i])) {
+                COutPoint outpoint(txid, i);
+                m_utxos.AddCoin(Coin(outpoint, wtx.tx->vout[i],
+                                     wtx.blockHeight, wtx.tx->IsCoinBase()));
+            }
+        }
+    }
+
+    // Remove spent outputs
+    for (const auto& [txid, wtx] : m_transactions) {
+        if (!wtx.tx) continue;
+        for (const auto& in : wtx.tx->vin) {
+            m_utxos.SpendCoin(in.prevout);
+        }
+    }
+}
+
+void WalletManager::NotifyBalanceChanged()
+{
+    if (m_balanceCallback && m_bestBlockHeight >= 0) {
+        auto balance = GetBalance(m_bestBlockHeight, 1);
+        m_balanceCallback(balance);
+    }
+}
+
+bool WalletManager::IsMineOutput(const CTxOut& txout) const
+{
+    CScript script(txout.scriptPubKey.begin(), txout.scriptPubKey.end());
+    CTxDestination dest;
+    if (!ExtractDestination(script, dest)) {
+        return false;
+    }
+
+    if (auto* keyId = std::get_if<CKeyID>(&dest)) {
+        return m_pubkeys.find(*keyId) != m_pubkeys.end();
+    }
+
+    return false;
+}
+
+} // namespace wallet

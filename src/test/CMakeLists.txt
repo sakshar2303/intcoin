@@ -33,6 +33,7 @@ set(TEST_SOURCES
     # Layer 8: RPC tests
     rpc_tests.cpp
     rpc_cookie_tests.cpp
+    rpc_util_tests.cpp
 
     # Layer 9: Mining tests
     mining_tests.cpp
@@ -42,6 +43,9 @@ set(TEST_SOURCES
     coincontrol_tests.cpp
     coinselection_tests.cpp
     wallet_fees_tests.cpp
+
+    # PST (Partially Signed Transaction) tests
+    pst_tests.cpp
 
     # Node tests
     node_tests.cpp
@@ -133,6 +137,7 @@ target_link_libraries(test_intcoin
         intcoin_blockfilter
         intcoin_sync
         intcoin_wallet
+        intcoin_pst
         intcoin_mining
         intcoin_rpc
         intcoin_storage
@@ -667,43 +672,20 @@ set_tests_properties(packages_tests packages_topo_sort_tests packages_consistenc
     LABELS "policy;packages"
 )
 
-# Layer 10: Qt GUI tests (conditional on Qt6)
-find_package(Qt6 COMPONENTS Core QUIET)
-if(Qt6_FOUND)
-    add_executable(test_intcoin_qt qt_tests.cpp)
+# PST (Partially Signed Transaction) tests
+add_test(NAME pst_tests COMMAND test_intcoin --run_test=pst_tests)
+add_test(NAME pst_creation_tests COMMAND test_intcoin --run_test=pst_tests/pst_creation)
+add_test(NAME pst_serialization_tests COMMAND test_intcoin --run_test=pst_tests/pst_*_roundtrip)
+add_test(NAME pst_merge_tests COMMAND test_intcoin --run_test=pst_tests/pst_*merge*)
+add_test(NAME pst_analysis_tests COMMAND test_intcoin --run_test=pst_tests/pst_analysis*)
+add_test(NAME pst_fee_tests COMMAND test_intcoin --run_test=pst_tests/pst_fee_*)
 
-    target_link_libraries(test_intcoin_qt
-        PRIVATE
-            intcoin_qt
-            Qt6::Core
-            Boost::unit_test_framework
-    )
+set_tests_properties(pst_tests pst_creation_tests pst_serialization_tests pst_merge_tests pst_analysis_tests pst_fee_tests PROPERTIES
+    LABELS "wallet;pst"
+)
 
-    target_include_directories(test_intcoin_qt
-        PRIVATE
-            ${CMAKE_SOURCE_DIR}/src
-            ${CMAKE_SOURCE_DIR}/src/test
-    )
-
-    target_compile_definitions(test_intcoin_qt
-        PRIVATE
-            BOOST_TEST_DYN_LINK
-    )
-
-    add_test(NAME qt_tests COMMAND test_intcoin_qt)
-    add_test(NAME unit_display_tests COMMAND test_intcoin_qt --run_test=qt_tests/unit_display_tests)
-    add_test(NAME qt_amount_tests COMMAND test_intcoin_qt --run_test=qt_tests/amount_tests)
-    add_test(NAME guiutil_tests COMMAND test_intcoin_qt --run_test=qt_tests/guiutil_tests)
-    add_test(NAME transaction_record_tests COMMAND test_intcoin_qt --run_test=qt_tests/transaction_record_tests)
-    add_test(NAME address_model_tests COMMAND test_intcoin_qt --run_test=qt_tests/address_model_tests)
-    add_test(NAME transaction_model_tests COMMAND test_intcoin_qt --run_test=qt_tests/transaction_model_tests)
-    add_test(NAME platform_style_tests COMMAND test_intcoin_qt --run_test=qt_tests/platform_style_tests)
-    add_test(NAME gui_constants_tests COMMAND test_intcoin_qt --run_test=qt_tests/gui_constants_tests)
-
-    set_tests_properties(qt_tests unit_display_tests qt_amount_tests guiutil_tests transaction_record_tests address_model_tests transaction_model_tests platform_style_tests gui_constants_tests PROPERTIES
-        LABELS "qt"
-    )
-endif()
+# Layer 10: Qt GUI tests are defined in src/qt/test/CMakeLists.txt
+# See add_subdirectory(test) in src/qt/CMakeLists.txt
 
 # Fuzz testing targets (conditional on ENABLE_FUZZING)
 option(ENABLE_FUZZING "Build fuzz testing targets" OFF)

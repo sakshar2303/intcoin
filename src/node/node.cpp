@@ -625,6 +625,24 @@ bool Node::AcceptTransaction(const CTransactionRef& tx, std::string& error) {
     return true;
 }
 
+bool Node::AcceptAndRelayTransaction(const CTransactionRef& tx, std::string& error) {
+    // First accept to mempool
+    if (!AcceptTransaction(tx, error)) {
+        return false;
+    }
+
+    // Then relay to peers
+    RelayTransaction(tx->GetHash());
+
+    return true;
+}
+
+void Node::RelayTransaction(const uint256& txid) {
+    if (m_netProcessing) {
+        m_netProcessing->RelayTransaction(txid, 0);  // 0 = don't exclude any peer
+    }
+}
+
 bool Node::SubmitBlock(const std::shared_ptr<const CBlock>& block, std::string& error) {
     if (!m_chainState) {
         error = "Chain state not initialized";

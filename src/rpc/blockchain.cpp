@@ -10,9 +10,11 @@
 #include <pow/difficulty.h>
 #include <util/serialize.h>
 
+#include <chrono>
 #include <iomanip>
 #include <set>
 #include <sstream>
+#include <thread>
 
 namespace rpc {
 
@@ -599,6 +601,439 @@ JSONValue loadtxoutset(const JSONRPCRequest& request)
 }
 
 // ============================================================================
+// waitfornewblock
+// ============================================================================
+
+/**
+ * Block until a new block is received or timeout.
+ *
+ * This command is useful for applications that need to react to
+ * new blocks without polling.
+ */
+JSONValue waitfornewblock(const JSONRPCRequest& request)
+{
+    // Default timeout: 5 minutes
+    int64_t timeout = 300000;  // milliseconds
+
+    if (request.paramCount() >= 1 && !request.getParam(0).isNull()) {
+        if (!request.getParam(0).isInt()) {
+            throw JSONRPCError(RPCErrorCode::TYPE_ERROR, "timeout must be an integer");
+        }
+        timeout = request.getParam(0).getInt();
+        if (timeout < 0) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "timeout must be non-negative");
+        }
+    }
+
+    auto& chainman = GetChainman();
+    int startHeight = chainman.ActiveHeight();
+    uint256 startHash;
+    if (auto* tip = chainman.ActiveTip()) {
+        startHash = tip->GetBlockHash();
+    }
+
+    // Wait for a new block
+    auto startTime = std::chrono::steady_clock::now();
+    auto deadline = startTime + std::chrono::milliseconds(timeout);
+
+    while (std::chrono::steady_clock::now() < deadline) {
+        int currentHeight = chainman.ActiveHeight();
+        if (currentHeight > startHeight) {
+            // New block received
+            JSONObject result;
+            auto* tip = chainman.ActiveTip();
+            if (tip) {
+                result.emplace_back("hash", JSONValue{tip->GetBlockHash().ToString()});
+                result.emplace_back("height", JSONValue{tip->nHeight});
+            }
+            return JSONValue{std::move(result)};
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+
+    // Timeout - return current state
+    JSONObject result;
+    auto* tip = chainman.ActiveTip();
+    if (tip) {
+        result.emplace_back("hash", JSONValue{tip->GetBlockHash().ToString()});
+        result.emplace_back("height", JSONValue{tip->nHeight});
+    }
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// waitforblock
+// ============================================================================
+
+/**
+ * Block until a specific block is received or timeout.
+ */
+JSONValue waitforblock(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing blockhash parameter");
+    }
+
+    std::string hashStr = request.getParam(0).getString();
+    if (hashStr.length() != 64) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER,
+            "blockhash must be a 64-character hexadecimal string");
+    }
+
+    uint256 targetHash;
+    targetHash.SetHex(hashStr);
+
+    // Default timeout: 5 minutes
+    int64_t timeout = 300000;  // milliseconds
+    if (request.paramCount() >= 2 && !request.getParam(1).isNull()) {
+        if (!request.getParam(1).isInt()) {
+            throw JSONRPCError(RPCErrorCode::TYPE_ERROR, "timeout must be an integer");
+        }
+        timeout = request.getParam(1).getInt();
+        if (timeout < 0) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "timeout must be non-negative");
+        }
+    }
+
+    auto& chainman = GetChainman();
+
+    // Check if we already have it
+    auto* pindex = chainman.GetBlockIndex(targetHash);
+    if (pindex && chainman.ActiveChain().Contains(pindex)) {
+        JSONObject result;
+        result.emplace_back("hash", JSONValue{pindex->GetBlockHash().ToString()});
+        result.emplace_back("height", JSONValue{pindex->nHeight});
+        return JSONValue{std::move(result)};
+    }
+
+    // Wait for the block
+    auto startTime = std::chrono::steady_clock::now();
+    auto deadline = startTime + std::chrono::milliseconds(timeout);
+
+    while (std::chrono::steady_clock::now() < deadline) {
+        pindex = chainman.GetBlockIndex(targetHash);
+        if (pindex && chainman.ActiveChain().Contains(pindex)) {
+            JSONObject result;
+            result.emplace_back("hash", JSONValue{pindex->GetBlockHash().ToString()});
+            result.emplace_back("height", JSONValue{pindex->nHeight});
+            return JSONValue{std::move(result)};
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+
+    // Timeout - return current tip
+    JSONObject result;
+    auto* tip = chainman.ActiveTip();
+    if (tip) {
+        result.emplace_back("hash", JSONValue{tip->GetBlockHash().ToString()});
+        result.emplace_back("height", JSONValue{tip->nHeight});
+    }
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// waitforblockheight
+// ============================================================================
+
+/**
+ * Block until chain reaches a specific height or timeout.
+ */
+JSONValue waitforblockheight(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isInt()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing height parameter");
+    }
+
+    int64_t targetHeight = request.getParam(0).getInt();
+    if (targetHeight < 0) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "height must be non-negative");
+    }
+
+    // Default timeout: 5 minutes
+    int64_t timeout = 300000;  // milliseconds
+    if (request.paramCount() >= 2 && !request.getParam(1).isNull()) {
+        if (!request.getParam(1).isInt()) {
+            throw JSONRPCError(RPCErrorCode::TYPE_ERROR, "timeout must be an integer");
+        }
+        timeout = request.getParam(1).getInt();
+        if (timeout < 0) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "timeout must be non-negative");
+        }
+    }
+
+    auto& chainman = GetChainman();
+
+    // Check if we already have it
+    if (chainman.ActiveHeight() >= targetHeight) {
+        auto* pindex = chainman.ActiveChain()[static_cast<int32_t>(targetHeight)];
+        JSONObject result;
+        if (pindex) {
+            result.emplace_back("hash", JSONValue{pindex->GetBlockHash().ToString()});
+            result.emplace_back("height", JSONValue{pindex->nHeight});
+        }
+        return JSONValue{std::move(result)};
+    }
+
+    // Wait for the height
+    auto startTime = std::chrono::steady_clock::now();
+    auto deadline = startTime + std::chrono::milliseconds(timeout);
+
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (chainman.ActiveHeight() >= targetHeight) {
+            auto* pindex = chainman.ActiveChain()[static_cast<int32_t>(targetHeight)];
+            JSONObject result;
+            if (pindex) {
+                result.emplace_back("hash", JSONValue{pindex->GetBlockHash().ToString()});
+                result.emplace_back("height", JSONValue{pindex->nHeight});
+            }
+            return JSONValue{std::move(result)};
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+
+    // Timeout - return current state
+    JSONObject result;
+    auto* tip = chainman.ActiveTip();
+    if (tip) {
+        result.emplace_back("hash", JSONValue{tip->GetBlockHash().ToString()});
+        result.emplace_back("height", JSONValue{tip->nHeight});
+    }
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// invalidateblock
+// ============================================================================
+
+/**
+ * Mark a block as invalid.
+ *
+ * This causes the node to reject the block and any descendants.
+ * Useful for testing or handling chain splits.
+ */
+JSONValue invalidateblock(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing blockhash parameter");
+    }
+
+    std::string hashStr = request.getParam(0).getString();
+    if (hashStr.length() != 64) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER,
+            "blockhash must be a 64-character hexadecimal string");
+    }
+
+    uint256 hash;
+    hash.SetHex(hashStr);
+
+    auto& chainman = GetChainman();
+    auto* pindex = chainman.GetBlockIndex(hash);
+
+    if (!pindex) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "Block not found");
+    }
+
+    // Mark the block as invalid
+    // Note: Full implementation requires chainstate block invalidation support
+    // For now, return error
+    throw JSONRPCError(RPCErrorCode::INTERNAL_ERROR,
+        "invalidateblock is not yet implemented. "
+        "This requires chainstate invalidation support.");
+
+    return JSONValue{nullptr};
+}
+
+// ============================================================================
+// reconsiderblock
+// ============================================================================
+
+/**
+ * Remove invalid status from a block.
+ *
+ * This allows a previously invalidated block to be reconsidered.
+ */
+JSONValue reconsiderblock(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing blockhash parameter");
+    }
+
+    std::string hashStr = request.getParam(0).getString();
+    if (hashStr.length() != 64) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER,
+            "blockhash must be a 64-character hexadecimal string");
+    }
+
+    uint256 hash;
+    hash.SetHex(hashStr);
+
+    auto& chainman = GetChainman();
+    auto* pindex = chainman.GetBlockIndex(hash);
+
+    if (!pindex) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "Block not found");
+    }
+
+    // Reconsider the block
+    // Note: Full implementation requires chainstate reconsideration support
+    // For now, return error
+    throw JSONRPCError(RPCErrorCode::INTERNAL_ERROR,
+        "reconsiderblock is not yet implemented. "
+        "This requires chainstate reconsideration support.");
+
+    return JSONValue{nullptr};
+}
+
+// ============================================================================
+// getchaintxstats
+// ============================================================================
+
+/**
+ * Get statistics about the total transaction count and rate.
+ */
+JSONValue getchaintxstats(const JSONRPCRequest& request)
+{
+    auto& chainman = GetChainman();
+
+    // Default: last 30 days of blocks (roughly)
+    int nBlocks = 4320;  // ~30 days at 10 min blocks
+    if (request.paramCount() >= 1 && !request.getParam(0).isNull()) {
+        if (!request.getParam(0).isInt()) {
+            throw JSONRPCError(RPCErrorCode::TYPE_ERROR, "nblocks must be an integer");
+        }
+        nBlocks = static_cast<int>(request.getParam(0).getInt());
+        if (nBlocks < 1) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "nblocks must be >= 1");
+        }
+    }
+
+    // Optional: specific block hash
+    const storage::CBlockIndex* pindex = chainman.ActiveTip();
+    if (request.paramCount() >= 2 && !request.getParam(1).isNull()) {
+        if (!request.getParam(1).isString()) {
+            throw JSONRPCError(RPCErrorCode::TYPE_ERROR, "blockhash must be a string");
+        }
+        std::string hashStr = request.getParam(1).getString();
+        uint256 hash;
+        hash.SetHex(hashStr);
+        pindex = chainman.GetBlockIndex(hash);
+        if (!pindex) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "Block not found");
+        }
+    }
+
+    if (!pindex) {
+        throw JSONRPCError(RPCErrorCode::INTERNAL_ERROR, "Chain tip not available");
+    }
+
+    // Clamp nBlocks
+    if (nBlocks > pindex->nHeight) {
+        nBlocks = pindex->nHeight;
+    }
+
+    // Get stats for the window
+    const storage::CBlockIndex* pindexPast = pindex;
+    for (int i = 0; i < nBlocks && pindexPast->pprev; ++i) {
+        pindexPast = pindexPast->pprev;
+    }
+
+    int64_t nTimeDiff = pindex->GetBlockTime() - pindexPast->GetBlockTime();
+    int64_t nTxDiff = pindex->nChainTx - pindexPast->nChainTx;
+
+    JSONObject result;
+    result.emplace_back("time", JSONValue{pindex->GetBlockTime()});
+    result.emplace_back("txcount", JSONValue{static_cast<int64_t>(pindex->nChainTx)});
+    result.emplace_back("window_final_block_hash", JSONValue{pindex->GetBlockHash().ToString()});
+    result.emplace_back("window_final_block_height", JSONValue{pindex->nHeight});
+    result.emplace_back("window_block_count", JSONValue{nBlocks});
+
+    if (nBlocks > 0 && nTimeDiff > 0) {
+        result.emplace_back("window_tx_count", JSONValue{nTxDiff});
+        result.emplace_back("window_interval", JSONValue{nTimeDiff});
+        result.emplace_back("txrate", JSONValue{static_cast<double>(nTxDiff) / nTimeDiff});
+    }
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// getblockstats
+// ============================================================================
+
+/**
+ * Get statistics about a specific block.
+ */
+JSONValue getblockstats(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing hash_or_height parameter");
+    }
+
+    auto& chainman = GetChainman();
+    const storage::CBlockIndex* pindex = nullptr;
+
+    // Parse hash or height
+    const auto& param = request.getParam(0);
+    if (param.isInt()) {
+        int height = static_cast<int>(param.getInt());
+        if (height < 0 || height > chainman.ActiveHeight()) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "Block height out of range");
+        }
+        pindex = chainman.ActiveChain()[height];
+    } else if (param.isString()) {
+        const std::string& str = param.getString();
+        // Check if it's a hash or a height string
+        if (str.length() == 64) {
+            uint256 hash;
+            hash.SetHex(str);
+            pindex = chainman.GetBlockIndex(hash);
+        } else {
+            int height = std::stoi(str);
+            if (height >= 0 && height <= chainman.ActiveHeight()) {
+                pindex = chainman.ActiveChain()[height];
+            }
+        }
+    } else {
+        throw JSONRPCError(RPCErrorCode::TYPE_ERROR, "hash_or_height must be string or integer");
+    }
+
+    if (!pindex) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "Block not found");
+    }
+
+    // Return stats from block index (block data not read from disk)
+    // Full statistics require reading the block which isn't supported yet
+    JSONObject result;
+    result.emplace_back("blockhash", JSONValue{pindex->GetBlockHash().ToString()});
+    result.emplace_back("height", JSONValue{pindex->nHeight});
+    result.emplace_back("time", JSONValue{pindex->GetBlockTime()});
+    result.emplace_back("mediantime", JSONValue{pindex->GetMedianTimePast()});
+
+    // Transaction count: difference between this block's cumulative and parent's
+    int64_t nTx = pindex->nChainTx;
+    if (pindex->pprev) {
+        nTx = pindex->nChainTx - pindex->pprev->nChainTx;
+    }
+    result.emplace_back("txs", JSONValue{nTx});
+
+    // Cumulative stats
+    result.emplace_back("total_txs_cumulative", JSONValue{static_cast<int64_t>(pindex->nChainTx)});
+
+    // Note: Full block stats require reading block from disk
+    // These are placeholders
+    result.emplace_back("total_size", JSONValue{0});
+    result.emplace_back("avgfeerate", JSONValue{0.0});
+    result.emplace_back("ins", JSONValue{0});
+    result.emplace_back("outs", JSONValue{0});
+    result.emplace_back("totalout", JSONValue{0});
+    result.emplace_back("subsidy", JSONValue{0});
+    result.emplace_back("total_fee", JSONValue{0});
+    result.emplace_back("feerate_percentiles", JSONValue{JSONArray{}});
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
 // Registration
 // ============================================================================
 
@@ -739,6 +1174,99 @@ void RegisterBlockchainRPCCommands(RPCServer& server)
             {RPCResult::Type::OBJ, "snapshot metadata"},
             {"loadtxoutset /path/to/utxo.dat"},
             loadtxoutset
+        },
+        {
+            "waitfornewblock",
+            RPCCategory::BLOCKCHAIN,
+            "Block until a new block is received or timeout expires.\n"
+            "Returns the current tip after waiting.",
+            {
+                {"timeout", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL,
+                    "Timeout in milliseconds (0 = no timeout)", "300000"}
+            },
+            {RPCResult::Type::OBJ, "block info (hash, height)"},
+            {"waitfornewblock", "waitfornewblock 60000"},
+            waitfornewblock
+        },
+        {
+            "waitforblock",
+            RPCCategory::BLOCKCHAIN,
+            "Block until a specific block is received or timeout expires.\n"
+            "Returns immediately if block is already in chain.",
+            {
+                {"blockhash", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Target block hash"},
+                {"timeout", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL,
+                    "Timeout in milliseconds (0 = no timeout)", "300000"}
+            },
+            {RPCResult::Type::OBJ, "block info (hash, height)"},
+            {"waitforblock \"blockhash\""},
+            waitforblock
+        },
+        {
+            "waitforblockheight",
+            RPCCategory::BLOCKCHAIN,
+            "Block until chain reaches the specified height or timeout expires.\n"
+            "Returns immediately if height is already reached.",
+            {
+                {"height", RPCArg::Type::NUM, RPCArg::Flags::NONE, "Target block height"},
+                {"timeout", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL,
+                    "Timeout in milliseconds (0 = no timeout)", "300000"}
+            },
+            {RPCResult::Type::OBJ, "block info (hash, height)"},
+            {"waitforblockheight 100", "waitforblockheight 100 60000"},
+            waitforblockheight
+        },
+        {
+            "invalidateblock",
+            RPCCategory::BLOCKCHAIN,
+            "Mark a block as permanently invalid, as if it violated consensus rules.\n"
+            "The block and all its descendants will be rejected.",
+            {
+                {"blockhash", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Block hash to invalidate"}
+            },
+            {RPCResult::Type::NONE, ""},
+            {"invalidateblock \"blockhash\""},
+            invalidateblock
+        },
+        {
+            "reconsiderblock",
+            RPCCategory::BLOCKCHAIN,
+            "Remove invalid status from a block.\n"
+            "Allows a previously invalidated block to be reconsidered.",
+            {
+                {"blockhash", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Block hash to reconsider"}
+            },
+            {RPCResult::Type::NONE, ""},
+            {"reconsiderblock \"blockhash\""},
+            reconsiderblock
+        },
+        {
+            "getchaintxstats",
+            RPCCategory::BLOCKCHAIN,
+            "Compute statistics about transaction count and rate in the chain.",
+            {
+                {"nblocks", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL,
+                    "Window size in blocks (default: 30 days of blocks)", "4320"},
+                {"blockhash", RPCArg::Type::STR_HEX, RPCArg::Flags::OPTIONAL,
+                    "Ending block hash (default: chain tip)"}
+            },
+            {RPCResult::Type::OBJ, "statistics"},
+            {"getchaintxstats", "getchaintxstats 1000"},
+            getchaintxstats
+        },
+        {
+            "getblockstats",
+            RPCCategory::BLOCKCHAIN,
+            "Compute statistics about a specific block.",
+            {
+                {"hash_or_height", RPCArg::Type::STR, RPCArg::Flags::NONE,
+                    "Block hash or height"},
+                {"stats", RPCArg::Type::ARR, RPCArg::Flags::OPTIONAL,
+                    "Specific stats to return (omit for all)"}
+            },
+            {RPCResult::Type::OBJ, "block statistics"},
+            {"getblockstats 1000", "getblockstats \"blockhash\""},
+            getblockstats
         },
     };
 

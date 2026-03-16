@@ -252,6 +252,41 @@ util::Result<void> RpcClient::SetBan(const QString& subnet, bool add, int banTim
     return util::Ok();
 }
 
+std::vector<BanInfo> RpcClient::GetBanList()
+{
+    std::vector<BanInfo> result;
+    auto rpcResult = ExecuteRpc("listbanned");
+    if (!rpcResult) {
+        return result;
+    }
+
+    QJsonArray arr = rpcResult->toArray();
+    for (const auto& item : arr) {
+        QJsonObject json = item.toObject();
+        BanInfo info;
+        info.address = json["address"].toString().toStdString();
+        info.banTime = json["ban_created"].toVariant().toLongLong();
+        info.banUntil = json["banned_until"].toVariant().toLongLong();
+        result.push_back(info);
+    }
+
+    return result;
+}
+
+bool RpcClient::ValidateAddress(const std::string& address)
+{
+    QJsonArray params;
+    params.append(QString::fromStdString(address));
+
+    auto result = ExecuteRpc("validateaddress", params);
+    if (!result) {
+        return false;
+    }
+
+    QJsonObject json = result->toObject();
+    return json["isvalid"].toBool();
+}
+
 util::Result<MempoolInfo> RpcClient::GetMempoolInfo()
 {
     auto result = ExecuteRpc("getmempoolinfo");
@@ -372,10 +407,10 @@ util::Result<std::vector<UnspentOutput>> RpcClient::ListUnspent(int minConf, int
     for (const auto& item : arr) {
         QJsonObject json = item.toObject();
         UnspentOutput utxo;
-        utxo.txid = json["txid"].toString();
+        utxo.txid = json["txid"].toString().toStdString();
         utxo.vout = json["vout"].toInt();
-        utxo.address = json["address"].toString();
-        utxo.label = json["label"].toString();
+        utxo.address = json["address"].toString().toStdString();
+        utxo.label = json["label"].toString().toStdString();
         utxo.amount = static_cast<int64_t>(json["amount"].toDouble() * 10000);
         utxo.confirmations = json["confirmations"].toInt();
         utxo.spendable = json["spendable"].toBool(true);
@@ -463,6 +498,52 @@ util::Result<bool> RpcClient::VerifyMessage(const QString& address, const QStrin
     }
 
     return result->toBool();
+}
+
+util::Result<bool> RpcClient::AbandonTransaction(const QString& txid)
+{
+    QJsonArray params;
+    params.append(txid);
+
+    auto result = ExecuteRpc("abandontransaction", params);
+    if (!result) {
+        return util::Error<bool>(ErrorString(result));
+    }
+
+    // abandontransaction returns null on success
+    return true;
+}
+
+util::Result<std::vector<gui::INodeInterface::ExportedKeyInfo>> RpcClient::DumpPrivateKeys()
+{
+    // Use listaddresses and dumpprivkey for each
+    auto addressesResult = ExecuteRpc("listaddresses");
+    if (!addressesResult) {
+        return util::Error<std::vector<ExportedKeyInfo>>(ErrorString(addressesResult));
+    }
+
+    std::vector<ExportedKeyInfo> result;
+
+    QJsonArray addresses = addressesResult->toArray();
+    for (const auto& addrVal : addresses) {
+        QJsonObject addrObj = addrVal.toObject();
+        QString address = addrObj["address"].toString();
+
+        QJsonArray params;
+        params.append(address);
+        auto keyResult = ExecuteRpc("dumpprivkey", params);
+        if (!keyResult) {
+            continue;  // Skip addresses we can't dump
+        }
+
+        ExportedKeyInfo info;
+        info.address = address;
+        info.privateKeyHex = keyResult->toString();
+        info.label = addrObj["label"].toString();
+        result.push_back(std::move(info));
+    }
+
+    return result;
 }
 
 util::Result<MiningInfo> RpcClient::GetMiningInfo()
@@ -805,13 +886,13 @@ NetworkInfo RpcClient::ParseNetworkInfo(const QJsonObject& json)
 PeerInfo RpcClient::ParsePeerInfo(const QJsonObject& json)
 {
     PeerInfo info;
-    info.id = json["id"].toInt();
-    info.addr = json["addr"].toString();
-    info.addrLocal = json["addrlocal"].toString();
-    info.network = json["network"].toString();
+    info.nodeId = json["id"].toInt();
+    info.address = json["addr"].toString().toStdString();
+    info.addrLocal = json["addrlocal"].toString().toStdString();
+    info.network = json["network"].toString().toStdString();
     info.version = json["version"].toInt();
-    info.subver = json["subver"].toString();
-    info.inbound = json["inbound"].toBool();
+    info.subVersion = json["subver"].toString().toStdString();
+    info.isInbound = json["inbound"].toBool();
     info.connTime = json["conntime"].toVariant().toLongLong();
     info.lastSend = json["lastsend"].toVariant().toLongLong();
     info.lastRecv = json["lastrecv"].toVariant().toLongLong();
@@ -836,6 +917,137 @@ WalletTransaction RpcClient::ParseWalletTransaction(const QJsonObject& json)
     tx.label = json["label"].toString();
     tx.category = json["category"].toString();
     return tx;
+}
+
+// ============================================================================
+// PST (Partially Signed Transaction) Support
+// ============================================================================
+
+util::Result<QString> RpcClient::CreateFundedPST(const QJsonArray& outputs, int64_t feeRate) {
+    QJsonArray params;
+    params.append(QJsonArray{});  // inputs (auto-select)
+    params.append(outputs);
+    QJsonObject options;
+    options["feeRate"] = feeRate / 10000.0;  // Convert to INT/kvB
+    params.append(options);
+
+    auto result = DoRpcCall("walletcreatefundedpst", params);
+    if (!result) return util::Error<QString>(ErrorString(result));
+
+    auto obj = result->toObject();
+    return obj["pst"].toString();
+}
+
+util::Result<QJsonObject> RpcClient::DecodePST(const QString& pstBase64) {
+    QJsonArray params;
+    params.append(pstBase64);
+
+    auto result = DoRpcCall("decodepst", params);
+    if (!result) return util::Error<QJsonObject>(ErrorString(result));
+
+    return result->toObject();
+}
+
+util::Result<INodeInterface::PSTAnalysis> RpcClient::AnalyzePST(const QString& pstBase64) {
+    QJsonArray params;
+    params.append(pstBase64);
+
+    auto result = DoRpcCall("analyzepst", params);
+    if (!result) return util::Error<INodeInterface::PSTAnalysis>(ErrorString(result));
+
+    auto obj = result->toObject();
+    INodeInterface::PSTAnalysis analysis;
+    analysis.isComplete = obj["complete"].toBool();
+    analysis.isSignable = obj["signable"].toBool();
+
+    if (obj.contains("fee")) {
+        analysis.fee = static_cast<int64_t>(obj["fee"].toDouble() * 10000);
+    }
+
+    auto inputs = obj["inputs"].toArray();
+    analysis.inputsTotal = inputs.size();
+    for (size_t i = 0; i < static_cast<size_t>(inputs.size()); ++i) {
+        auto inputObj = inputs[static_cast<int>(i)].toObject();
+        if (inputObj["is_final"].toBool()) {
+            analysis.inputsFinalized++;
+            analysis.inputsSigned++;
+        } else if (inputObj["has_sig"].toBool()) {
+            analysis.inputsSigned++;
+        }
+        if (!inputObj["has_utxo"].toBool(true)) {
+            analysis.missingUtxo.push_back(i);
+        }
+        if (inputObj["missing_sigs"].toArray().size() > 0) {
+            analysis.missingSigs.push_back(i);
+        }
+    }
+
+    return analysis;
+}
+
+util::Result<QString> RpcClient::SignPST(const QString& pstBase64) {
+    QJsonArray params;
+    params.append(pstBase64);
+
+    auto result = DoRpcCall("walletprocesspst", params);
+    if (!result) return util::Error<QString>(ErrorString(result));
+
+    auto obj = result->toObject();
+    return obj["pst"].toString();
+}
+
+util::Result<QString> RpcClient::CombinePSTs(const QStringList& psts) {
+    QJsonArray pstsArray;
+    for (const auto& pst : psts) {
+        pstsArray.append(pst);
+    }
+
+    QJsonArray params;
+    params.append(pstsArray);
+
+    auto result = DoRpcCall("combinepst", params);
+    if (!result) return util::Error<QString>(ErrorString(result));
+
+    return result->toString();
+}
+
+util::Result<QString> RpcClient::FinalizePST(const QString& pstBase64) {
+    QJsonArray params;
+    params.append(pstBase64);
+
+    auto result = DoRpcCall("finalizepst", params);
+    if (!result) return util::Error<QString>(ErrorString(result));
+
+    auto obj = result->toObject();
+    return obj["pst"].toString();
+}
+
+util::Result<QString> RpcClient::ExtractPSTTransaction(const QString& pstBase64) {
+    QJsonArray params;
+    params.append(pstBase64);
+    params.append(true);  // Extract flag
+
+    auto result = DoRpcCall("finalizepst", params);
+    if (!result) return util::Error<QString>(ErrorString(result));
+
+    auto obj = result->toObject();
+    if (!obj["complete"].toBool()) {
+        return util::Error<QString>("PST is not complete - cannot extract transaction");
+    }
+    return obj["hex"].toString();
+}
+
+util::Result<QString> RpcClient::ProcessAndSendPST(const QString& pstBase64) {
+    // Sign
+    auto signResult = SignPST(pstBase64);
+    if (!signResult) return signResult;
+
+    // Finalize and extract
+    auto extractResult = ExtractPSTTransaction(*signResult);
+    if (!extractResult) return extractResult;
+
+    // Broadcast
+    return SendRawTransaction(*extractResult);
 }
 
 } // namespace gui

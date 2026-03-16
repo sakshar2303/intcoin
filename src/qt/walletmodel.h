@@ -1,0 +1,378 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#ifndef INTCOIN_QT_WALLETMODEL_H
+#define INTCOIN_QT_WALLETMODEL_H
+
+#include <qt/nodeinterface.h>
+
+#include <QObject>
+#include <QString>
+
+#include <memory>
+#include <vector>
+
+// Forward declarations
+namespace gui {
+class AddressTableModel;
+class TransactionTableModel;
+class RecentRequestsTableModel;
+}
+class OptionsModel;
+class ClientModel;
+struct SendCoinsRecipient;
+
+/**
+ * Wallet status codes.
+ */
+enum class WalletModelStatus {
+    OK,
+    InvalidAddress,
+    InvalidAmount,
+    AmountExceedsBalance,
+    AmountWithFeeExceedsBalance,
+    DuplicateAddress,
+    TransactionCreationFailed,
+    AbsurdFee,
+    PaymentRequestExpired,
+    WalletLocked,
+    WalletNotAvailable
+};
+
+/**
+ * Unlock context - manages wallet unlock for a scope.
+ */
+class WalletModelUnlockContext
+{
+public:
+    WalletModelUnlockContext(class WalletModel* wallet, bool wasLocked, bool valid);
+    ~WalletModelUnlockContext();
+
+    bool isValid() const { return m_valid; }
+
+    // Move-only
+    WalletModelUnlockContext(const WalletModelUnlockContext&) = delete;
+    WalletModelUnlockContext& operator=(const WalletModelUnlockContext&) = delete;
+    WalletModelUnlockContext(WalletModelUnlockContext&& other);
+
+private:
+    WalletModel* m_wallet;
+    bool m_wasLocked;
+    bool m_valid;
+};
+
+/**
+ * Coin recipient for sending.
+ */
+struct SendCoinsRecipient
+{
+    QString address;
+    QString label;
+    int64_t amount{0};
+    QString message;
+    bool subtractFeeFromAmount{false};
+
+    // For payment requests (BIP-70 style, adapted)
+    QString paymentRequestUrl;
+    QString authenticatedMerchant;
+};
+
+/**
+ * Model for wallet data.
+ *
+ * Provides a Qt model layer over the wallet interface. Contains:
+ * - Balance information
+ * - Transaction history (via TransactionTableModel)
+ * - Address book (via AddressTableModel)
+ * - Payment requests (via RecentRequestsTableModel)
+ * - Send/receive operations
+ * - Encryption status
+ */
+class WalletModel : public QObject
+{
+    Q_OBJECT
+
+public:
+    explicit WalletModel(gui::INodeInterface* node, OptionsModel* optionsModel,
+                         QObject* parent = nullptr);
+    ~WalletModel();
+
+    /**
+     * Encryption status enumeration.
+     */
+    enum EncryptionStatus {
+        Unencrypted,    // Wallet is not encrypted
+        Locked,         // Wallet is encrypted and locked
+        Unlocked        // Wallet is encrypted and unlocked
+    };
+
+    // =========================================================================
+    // Sub-models
+    // =========================================================================
+
+    gui::AddressTableModel* getAddressTableModel() const { return m_addressTableModel; }
+    gui::TransactionTableModel* getTransactionTableModel() const { return m_transactionTableModel; }
+    gui::RecentRequestsTableModel* getRecentRequestsTableModel() const { return m_recentRequestsTableModel; }
+    OptionsModel* getOptionsModel() const { return m_optionsModel; }
+
+    // =========================================================================
+    // Balance
+    // =========================================================================
+
+    /**
+     * Get cached balance.
+     */
+    gui::WalletBalance getBalance() const { return m_cachedBalance; }
+
+    /**
+     * Get confirmed balance.
+     */
+    int64_t getConfirmedBalance() const { return m_cachedBalance.confirmed; }
+
+    /**
+     * Get unconfirmed balance.
+     */
+    int64_t getUnconfirmedBalance() const { return m_cachedBalance.unconfirmed; }
+
+    /**
+     * Get immature balance (coinbase not yet mature).
+     */
+    int64_t getImmatureBalance() const { return m_cachedBalance.immature; }
+
+    /**
+     * Get total balance.
+     */
+    int64_t getTotalBalance() const { return m_cachedBalance.total; }
+
+    // =========================================================================
+    // Encryption
+    // =========================================================================
+
+    /**
+     * Get current encryption status.
+     */
+    EncryptionStatus getEncryptionStatus() const;
+
+    /**
+     * Check if wallet is locked.
+     */
+    bool isLocked() const;
+
+    /**
+     * Encrypt the wallet.
+     *
+     * @param passphrase Encryption passphrase
+     * @return true on success
+     */
+    bool setWalletEncrypted(const QString& passphrase);
+
+    /**
+     * Unlock the wallet.
+     *
+     * @param passphrase Passphrase to unlock
+     * @return true on success
+     */
+    bool setWalletLocked(bool locked, const QString& passphrase = QString());
+
+    /**
+     * Change the wallet passphrase.
+     *
+     * @param oldPass Old passphrase
+     * @param newPass New passphrase
+     * @return true on success
+     */
+    bool changePassphrase(const QString& oldPass, const QString& newPass);
+
+    /**
+     * Request wallet unlock for an operation.
+     *
+     * Returns a context that automatically relocks when destroyed.
+     */
+    WalletModelUnlockContext requestUnlock();
+
+    // =========================================================================
+    // Address Operations
+    // =========================================================================
+
+    /**
+     * Validate an address string.
+     *
+     * @param address Address to validate
+     * @return true if valid
+     */
+    bool validateAddress(const QString& address) const;
+
+    /**
+     * Get a new receiving address.
+     *
+     * @param label Optional label
+     * @return New address, or empty string on error
+     */
+    QString getNewAddress(const QString& label = QString());
+
+    /**
+     * Look up a label for an address.
+     */
+    QString labelForAddress(const QString& address) const;
+
+    /**
+     * Check if we own an address.
+     */
+    bool isMine(const QString& address) const;
+
+    // =========================================================================
+    // Send Operations
+    // =========================================================================
+
+    /**
+     * Prepare a transaction for sending.
+     *
+     * @param recipients List of recipients
+     * @param fee Output: calculated fee
+     * @param outTx Output: transaction hex (for display)
+     * @return Status code
+     */
+    WalletModelStatus prepareTransaction(const QList<SendCoinsRecipient>& recipients,
+                                          int64_t& fee,
+                                          QString& outTx);
+
+    /**
+     * Send a prepared transaction.
+     *
+     * @param recipients Recipients that were prepared
+     * @return Status code
+     */
+    WalletModelStatus sendCoins(const QList<SendCoinsRecipient>& recipients);
+
+    // =========================================================================
+    // Message Signing
+    // =========================================================================
+
+    /**
+     * Sign a message with an address.
+     *
+     * @param address Address to sign with
+     * @param message Message to sign
+     * @param signature Output: base64 signature
+     * @return true on success
+     */
+    bool signMessage(const QString& address, const QString& message, QString& signature);
+
+    /**
+     * Verify a signed message.
+     *
+     * @param address Address that signed
+     * @param message Original message
+     * @param signature Base64 signature
+     * @return true if valid
+     */
+    bool verifyMessage(const QString& address, const QString& message, const QString& signature);
+
+    /**
+     * Abandon an unconfirmed transaction.
+     *
+     * @param txid Transaction ID to abandon
+     * @param error Output: error message if failed
+     * @return true if abandoned successfully
+     */
+    bool abandonTransaction(const QString& txid, QString& error);
+
+    // =========================================================================
+    // Wallet Info
+    // =========================================================================
+
+    /**
+     * Check if wallet is available.
+     */
+    bool hasWallet() const;
+
+    /**
+     * Get wallet name.
+     */
+    QString getWalletName() const;
+
+    /**
+     * Get display name (wallet name or "default").
+     */
+    QString getDisplayName() const;
+
+    /**
+     * Get the node interface.
+     */
+    gui::INodeInterface* node() const { return m_node; }
+
+public Q_SLOTS:
+    /**
+     * Update balance from wallet.
+     */
+    void updateBalance();
+
+    /**
+     * Handle new transaction notification.
+     */
+    void onTransactionReceived(const gui::WalletTransaction& tx);
+
+    /**
+     * Handle balance change notification.
+     */
+    void onBalanceChanged(const gui::WalletBalance& balance);
+
+Q_SIGNALS:
+    /**
+     * Emitted when balance changes.
+     */
+    void balanceChanged(const gui::WalletBalance& balance);
+
+    /**
+     * Emitted when encryption status changes.
+     */
+    void encryptionStatusChanged();
+
+    /**
+     * Emitted to request passphrase entry.
+     */
+    void requireUnlock();
+
+    /**
+     * Emitted when a new address is generated.
+     */
+    void notifyAddressBookChanged(const QString& address, const QString& label,
+                                   bool isMine, const QString& purpose, int status);
+
+    /**
+     * Emitted when transaction list changes.
+     */
+    void notifyTransactionChanged(const QString& txid, int status);
+
+    /**
+     * Emitted when wallet needs attention.
+     */
+    void showProgress(const QString& title, int progress);
+
+    /**
+     * Emitted for status messages.
+     */
+    void message(const QString& title, const QString& message, unsigned int style);
+
+private:
+    gui::INodeInterface* m_node;
+    OptionsModel* m_optionsModel;
+
+    // Sub-models
+    gui::AddressTableModel* m_addressTableModel{nullptr};
+    gui::TransactionTableModel* m_transactionTableModel{nullptr};
+    gui::RecentRequestsTableModel* m_recentRequestsTableModel{nullptr};
+
+    // Cached state
+    gui::WalletBalance m_cachedBalance;
+    EncryptionStatus m_cachedEncryptionStatus{Unencrypted};
+
+    // Wallet name
+    QString m_walletName;
+
+    void subscribeToCoreSignals();
+    void unsubscribeFromCoreSignals();
+};
+
+#endif // INTCOIN_QT_WALLETMODEL_H

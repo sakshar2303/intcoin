@@ -307,6 +307,36 @@ public:
     unsigned int estimateMaxBlocks() const override;
 };
 
+} // namespace wallet
+
+// Forward declaration in global scope
+namespace mempool { class Mempool; }
+
+namespace wallet {
+
+/**
+ * Mempool-backed fee estimation.
+ *
+ * Uses actual mempool data and confirmation history to provide
+ * accurate fee estimates. This is the production implementation
+ * that should be used when a mempool is available.
+ */
+class MempoolFeeEstimation : public FeeEstimationInterface {
+public:
+    explicit MempoolFeeEstimation(const ::mempool::Mempool* mempool)
+        : m_mempool(mempool) {}
+
+    CFeeRate estimateSmartFee(int conf_target, bool conservative,
+                               FeeCalculation* calc = nullptr) const override;
+    CFeeRate mempoolMinFee() const override;
+    CFeeRate relayMinFee() const override;
+    CFeeRate relayDustFee() const override;
+    unsigned int estimateMaxBlocks() const override;
+
+private:
+    const ::mempool::Mempool* m_mempool;
+};
+
 // ============================================================================
 // Fee Calculation Functions
 // ============================================================================

@@ -12,10 +12,12 @@ class QLineEdit;
 class QPushButton;
 class QTabWidget;
 class QTextEdit;
+class WalletModel;
 
 namespace gui {
 
 class AddressTableModel;
+class PlatformStyle;
 
 /**
  * Dialog for signing and verifying messages with Dilithium5 signatures.
@@ -30,6 +32,9 @@ public:
 
     //! Set the address table model for address lookup
     void SetAddressTableModel(AddressTableModel* model);
+
+    //! Set the wallet model for address book dialog
+    void SetWalletModel(WalletModel* model);
 
     //! Set the address to sign with
     void SetSignAddress(const QString& address);
@@ -74,6 +79,7 @@ private:
     void UpdateVerifyUI();
 
     AddressTableModel* m_addressModel;
+    WalletModel* m_walletModel{nullptr};
 
     QTabWidget* m_tabWidget;
 

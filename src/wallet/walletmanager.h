@@ -1,0 +1,527 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#ifndef INTCOIN_WALLET_WALLETMANAGER_H
+#define INTCOIN_WALLET_WALLETMANAGER_H
+
+#include <wallet/wallet.h>
+#include <wallet/walletdb.h>
+#include <wallet/hdchain.h>
+#include <wallet/txbuilder.h>
+#include <wallet/fees.h>
+#include <consensus/amount.h>
+#include <primitives/transaction.h>
+#include <primitives/uint256.h>
+
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace wallet {
+
+/**
+ * Wallet balance breakdown.
+ */
+struct Balance {
+    CAmount confirmed{0};    // Spendable confirmed balance
+    CAmount unconfirmed{0};  // Unconfirmed balance (pending)
+    CAmount immature{0};     // Immature coinbase balance
+    CAmount total{0};        // Total balance (confirmed + unconfirmed)
+
+    Balance() = default;
+    Balance(CAmount c, CAmount u, CAmount i)
+        : confirmed(c), unconfirmed(u), immature(i), total(c + u) {}
+};
+
+/**
+ * Address information.
+ */
+struct AddressInfo {
+    std::string address;      // Bech32 encoded address
+    std::string label;        // User-defined label
+    std::string purpose;      // "receive" or "send"
+    bool ismine{false};       // Do we own this address?
+    bool iswatchonly{false};  // Watch-only address?
+    HDPath hdPath;            // HD derivation path (if HD)
+};
+
+/**
+ * Transaction information for display.
+ */
+struct TransactionInfo {
+    uint256 txid;
+    int64_t time{0};
+    int confirmations{0};
+    CAmount amount{0};        // Net amount change (positive = received)
+    CAmount fee{0};           // Fee paid (if we sent)
+    std::string address;      // Primary address involved
+    std::string label;        // Label for address
+    std::string category;     // "send", "receive", "generate", "immature"
+    bool abandoned{false};
+};
+
+/**
+ * UTXO information for coin control.
+ */
+struct UTXOInfo {
+    COutPoint outpoint;
+    std::string address;
+    std::string label;
+    CAmount amount{0};
+    int confirmations{0};
+    bool spendable{true};
+    bool solvable{true};
+    bool safe{true};
+};
+
+/**
+ * Send result.
+ */
+struct SendResult {
+    bool success{false};
+    uint256 txid;
+    CAmount fee{0};
+    std::string error;
+    CTransactionRef tx;  // The created transaction (for relay)
+};
+
+/**
+ * Wallet state.
+ */
+enum class WalletState {
+    UNINITIALIZED,   // Not yet opened
+    LOCKED,          // Encrypted and locked
+    UNLOCKED,        // Encrypted and unlocked
+    UNENCRYPTED      // Not encrypted
+};
+
+/**
+ * Unified wallet manager.
+ *
+ * High-level interface for wallet operations. Manages:
+ * - Key storage and derivation (HD wallet)
+ * - Address generation and tracking
+ * - UTXO tracking
+ * - Transaction building and signing
+ * - Balance calculation
+ *
+ * Thread Safety:
+ *   All public methods are thread-safe.
+ */
+class WalletManager : public SigningProvider {
+public:
+    WalletManager();
+    ~WalletManager();
+
+    // Non-copyable
+    WalletManager(const WalletManager&) = delete;
+    WalletManager& operator=(const WalletManager&) = delete;
+
+    // =========================================================================
+    // Initialization
+    // =========================================================================
+
+    /**
+     * Create a new wallet.
+     *
+     * @param path     Path to wallet directory
+     * @param mnemonic Output: BIP39 mnemonic phrase (12-24 words)
+     * @return WalletError::OK on success
+     */
+    WalletError Create(const std::string& path, std::string& mnemonic);
+
+    /**
+     * Create wallet from existing mnemonic.
+     *
+     * @param path      Path to wallet directory
+     * @param mnemonic  BIP39 mnemonic phrase
+     * @param passphrase Optional passphrase for mnemonic
+     * @return WalletError::OK on success
+     */
+    WalletError CreateFromMnemonic(const std::string& path,
+                                    const std::string& mnemonic,
+                                    const std::string& passphrase = "");
+
+    /**
+     * Open an existing wallet.
+     *
+     * @param path Path to wallet directory
+     * @return WalletError::OK on success
+     */
+    WalletError Open(const std::string& path);
+
+    /**
+     * Close the wallet.
+     */
+    void Close();
+
+    /**
+     * Check if wallet is open.
+     */
+    bool IsOpen() const;
+
+    /**
+     * Get wallet state.
+     */
+    WalletState GetState() const;
+
+    // =========================================================================
+    // Encryption (Not yet implemented - placeholder)
+    // =========================================================================
+
+    /**
+     * Encrypt the wallet with a passphrase.
+     */
+    WalletError Encrypt(const std::string& passphrase);
+
+    /**
+     * Unlock an encrypted wallet.
+     */
+    WalletError Unlock(const std::string& passphrase);
+
+    /**
+     * Lock an encrypted wallet.
+     */
+    void Lock();
+
+    /**
+     * Check if wallet is locked.
+     */
+    bool IsLocked() const;
+
+    // =========================================================================
+    // Address Management
+    // =========================================================================
+
+    /**
+     * Generate a new receiving address.
+     *
+     * @param label Optional label for the address
+     * @return New address string, or empty on error
+     */
+    std::string GetNewAddress(const std::string& label = "");
+
+    /**
+     * Generate a new change address (internal chain).
+     */
+    std::string GetNewChangeAddress();
+
+    /**
+     * Get address info.
+     */
+    std::optional<AddressInfo> GetAddressInfo(const std::string& address) const;
+
+    /**
+     * List all addresses.
+     *
+     * @param purpose Filter by purpose ("receive", "send", or empty for all)
+     */
+    std::vector<AddressInfo> ListAddresses(const std::string& purpose = "") const;
+
+    /**
+     * Set address label.
+     */
+    WalletError SetAddressLabel(const std::string& address, const std::string& label);
+
+    /**
+     * Check if we own an address.
+     */
+    bool IsMine(const std::string& address) const;
+
+    /**
+     * Check if we own a destination.
+     */
+    bool IsMine(const CTxDestination& dest) const;
+
+    // =========================================================================
+    // Balance
+    // =========================================================================
+
+    /**
+     * Get wallet balance.
+     *
+     * @param currentHeight Current blockchain height
+     * @param minConf Minimum confirmations for confirmed balance
+     */
+    Balance GetBalance(int currentHeight, int minConf = 1) const;
+
+    /**
+     * Get total balance (confirmed + unconfirmed).
+     */
+    CAmount GetTotalBalance(int currentHeight) const;
+
+    // =========================================================================
+    // UTXOs
+    // =========================================================================
+
+    /**
+     * List unspent outputs.
+     *
+     * @param currentHeight Current blockchain height
+     * @param minConf Minimum confirmations
+     * @param maxConf Maximum confirmations
+     */
+    std::vector<UTXOInfo> ListUnspent(int currentHeight,
+                                       int minConf = 1,
+                                       int maxConf = 9999999) const;
+
+    /**
+     * Add a coin to the UTXO set (when we receive).
+     */
+    void AddCoin(const COutPoint& outpoint, const CTxOut& txout,
+                 int height, bool coinbase);
+
+    /**
+     * Mark a coin as spent.
+     */
+    void SpendCoin(const COutPoint& outpoint);
+
+    /**
+     * Clear and reload UTXOs from transaction history.
+     */
+    void ReloadUTXOs(int currentHeight);
+
+    // =========================================================================
+    // Transactions
+    // =========================================================================
+
+    /**
+     * Send to an address.
+     *
+     * @param address   Destination address
+     * @param amount    Amount to send (in base units)
+     * @param comment   Optional comment
+     * @param subtractFee Subtract fee from amount
+     * @param currentHeight Current blockchain height
+     */
+    SendResult SendToAddress(const std::string& address,
+                             CAmount amount,
+                             const std::string& comment,
+                             bool subtractFee,
+                             int currentHeight);
+
+    /**
+     * Create an unsigned transaction.
+     */
+    std::optional<CMutableTransaction> CreateTransaction(
+        const std::vector<Recipient>& recipients,
+        CAmount& fee,
+        std::string& error,
+        int currentHeight);
+
+    /**
+     * Sign a transaction.
+     */
+    bool SignTransaction(CMutableTransaction& mtx, std::string& error);
+
+    /**
+     * List transactions.
+     *
+     * @param count Maximum number to return
+     * @param skip  Number to skip
+     */
+    std::vector<TransactionInfo> ListTransactions(int count = 10, int skip = 0) const;
+
+    /**
+     * Get transaction info.
+     */
+    std::optional<TransactionInfo> GetTransaction(const uint256& txid) const;
+
+    /**
+     * Add a transaction to the wallet.
+     */
+    WalletError AddTransaction(const CTransactionRef& tx,
+                               const uint256& blockHash,
+                               int blockHeight,
+                               int blockIndex);
+
+    /**
+     * Mark transaction confirmed.
+     */
+    void UpdateTransactionConfirmation(const uint256& txid,
+                                       const uint256& blockHash,
+                                       int blockHeight,
+                                       int blockIndex);
+
+    /**
+     * Abandon a transaction.
+     *
+     * Marks an unconfirmed transaction as abandoned, allowing its inputs
+     * to be respent. Only unconfirmed transactions can be abandoned.
+     *
+     * @param txid Transaction to abandon
+     * @return true if transaction was abandoned
+     */
+    bool AbandonTransaction(const uint256& txid);
+
+    /**
+     * Check if a transaction is abandoned.
+     */
+    bool IsAbandoned(const uint256& txid) const;
+
+    // =========================================================================
+    // Key Export
+    // =========================================================================
+
+    /**
+     * Key-address pair for export.
+     */
+    struct ExportedKey {
+        std::string address;
+        std::string privateKeyHex;
+        std::string label;
+    };
+
+    /**
+     * Export all private keys.
+     *
+     * Returns all addresses with their private keys for backup purposes.
+     * The private keys are returned as hex-encoded strings.
+     *
+     * @return Vector of key-address pairs
+     */
+    std::vector<ExportedKey> DumpPrivateKeys();
+
+    // =========================================================================
+    // Message Signing
+    // =========================================================================
+
+    /**
+     * Sign a message with an address.
+     *
+     * @param address Address to sign with (must be ours)
+     * @param message Message to sign
+     * @param signature Output: base64 encoded signature
+     */
+    WalletError SignMessage(const std::string& address,
+                            const std::string& message,
+                            std::string& signature);
+
+    /**
+     * Verify a signed message.
+     *
+     * @param address   Address that signed
+     * @param signature Base64 encoded signature
+     * @param message   Original message
+     * @return true if signature is valid
+     */
+    bool VerifyMessage(const std::string& address,
+                       const std::string& signature,
+                       const std::string& message);
+
+    // =========================================================================
+    // SigningProvider Implementation
+    // =========================================================================
+
+    std::optional<CKey> GetKey(const CKeyID& keyId) const override;
+    std::optional<CPubKey> GetPubKey(const CKeyID& keyId) const override;
+    bool HaveKey(const CTxDestination& dest) const override;
+
+    // =========================================================================
+    // Chain State Updates
+    // =========================================================================
+
+    /**
+     * Notify wallet of new block.
+     */
+    void BlockConnected(int height, const uint256& hash);
+
+    /**
+     * Notify wallet of block disconnection (reorg).
+     */
+    void BlockDisconnected(int height, const uint256& hash);
+
+    /**
+     * Notify wallet of transaction in mempool.
+     */
+    void TransactionAddedToMempool(const CTransactionRef& tx);
+
+    /**
+     * Notify wallet of transaction removed from mempool.
+     */
+    void TransactionRemovedFromMempool(const uint256& txid);
+
+    // =========================================================================
+    // Callbacks
+    // =========================================================================
+
+    using BalanceChangedCallback = std::function<void(const Balance&)>;
+    using TransactionCallback = std::function<void(const TransactionInfo&)>;
+
+    void SetBalanceChangedCallback(BalanceChangedCallback cb);
+    void SetTransactionCallback(TransactionCallback cb);
+
+    // =========================================================================
+    // Utility
+    // =========================================================================
+
+    /**
+     * Parse an address string to destination.
+     */
+    static std::optional<CTxDestination> ParseAddress(const std::string& address);
+
+    /**
+     * Encode a destination to address string.
+     */
+    static std::string EncodeAddress(const CTxDestination& dest, bool mainnet = true);
+
+    /**
+     * Get the wallet database (for advanced operations).
+     */
+    WalletDB* GetDatabase() { return m_db.get(); }
+
+private:
+    mutable std::mutex m_mutex;
+
+    // State
+    bool m_open{false};
+    WalletState m_state{WalletState::UNINITIALIZED};
+    std::string m_path;
+
+    // Components
+    std::unique_ptr<WalletDB> m_db;
+    std::unique_ptr<HDMasterKey> m_hdMaster;
+    WalletUTXOSet m_utxos;
+    WalletFeeSettings m_feeSettings;
+
+    // Key cache (keyid -> key)
+    mutable std::map<CKeyID, CKey> m_keys;
+    mutable std::map<CKeyID, CPubKey> m_pubkeys;
+
+    // Address tracking
+    std::map<std::string, CKeyID> m_addressToKeyId;
+    std::map<CKeyID, std::string> m_keyIdToAddress;
+
+    // Transaction cache
+    std::map<uint256, WalletTx> m_transactions;
+
+    // HD path tracking
+    uint32_t m_nextExternalIndex{0};  // m/44'/2210'/0'/0/N
+    uint32_t m_nextInternalIndex{0};  // m/44'/2210'/0'/1/N
+
+    // Best known block
+    uint256 m_bestBlockHash;
+    int m_bestBlockHeight{-1};
+
+    // Callbacks
+    BalanceChangedCallback m_balanceCallback;
+    TransactionCallback m_txCallback;
+
+    // Internal helpers
+    WalletError InitializeFromSeed(std::span<const uint8_t> seed);
+    std::string DeriveAddress(uint32_t account, uint32_t change, uint32_t index);
+    CKeyID GetKeyIdForAddress(const std::string& address) const;
+    void LoadKeysFromDB();
+    void LoadTransactionsFromDB();
+    void NotifyBalanceChanged();
+    bool IsMineOutput(const CTxOut& txout) const;
+};
+
+} // namespace wallet
+
+#endif // INTCOIN_WALLET_WALLETMANAGER_H

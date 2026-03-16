@@ -15,7 +15,9 @@
 #include <qt/receivepage.h>
 #include <qt/sendcoinspage.h>
 #include <qt/settingsdialog.h>
+#include <qt/signverifymessagedialog.h>
 #include <qt/transactiontablemodel.h>
+#include <qt/walletmodel.h>
 
 #include <QAction>
 #include <QActionGroup>
@@ -143,6 +145,14 @@ void INTcoinGUI::CreateMenuBar()
 
     settingsMenu->addSeparator();
 
+    signMessageAction_ = settingsMenu->addAction(tr("Sign &Message..."));
+    connect(signMessageAction_, &QAction::triggered, this, &INTcoinGUI::ShowSignMessageDialog);
+
+    verifyMessageAction_ = settingsMenu->addAction(tr("&Verify Message..."));
+    connect(verifyMessageAction_, &QAction::triggered, this, &INTcoinGUI::ShowVerifyMessageDialog);
+
+    settingsMenu->addSeparator();
+
     settingsAction_ = settingsMenu->addAction(tr("&Options..."));
     settingsAction_->setShortcut(QKeySequence::Preferences);
     connect(settingsAction_, &QAction::triggered, this, &INTcoinGUI::ShowSettingsDialog);
@@ -267,6 +277,11 @@ void INTcoinGUI::CreateTrayIcon()
     if (settings_.showTrayIcon) {
         trayIcon_->show();
     }
+}
+
+void INTcoinGUI::SetWalletModel(WalletModel* model)
+{
+    walletModel_ = model;
 }
 
 void INTcoinGUI::SetModels(AddressTableModel* addressModel, TransactionTableModel* txModel)
@@ -488,6 +503,61 @@ void INTcoinGUI::ShowDebugWindow()
     // Placeholder for debug/console window
     ShowInfo(this, tr("Debug Window"),
             tr("Debug window not implemented yet."));
+}
+
+void INTcoinGUI::ShowSignMessageDialog()
+{
+    SignVerifyMessageDialog dlg(this);
+    dlg.SetWalletModel(walletModel_);
+    if (walletModel_) {
+        dlg.SetAddressTableModel(walletModel_->getAddressTableModel());
+    }
+    dlg.ShowSignTab();
+
+    // Connect signing signal
+    connect(&dlg, &SignVerifyMessageDialog::signMessageRequested,
+            this, [this, &dlg](const QString& address, const QString& message) {
+        if (!walletModel_) {
+            dlg.SetSignatureResult(QString(), false, tr("Wallet not available"));
+            return;
+        }
+
+        QString signature;
+        if (walletModel_->signMessage(address, message, signature)) {
+            dlg.SetSignatureResult(signature, true, QString());
+        } else {
+            dlg.SetSignatureResult(QString(), false, tr("Failed to sign message. Is the address in your wallet?"));
+        }
+    });
+
+    dlg.exec();
+}
+
+void INTcoinGUI::ShowVerifyMessageDialog()
+{
+    SignVerifyMessageDialog dlg(this);
+    dlg.SetWalletModel(walletModel_);
+    if (walletModel_) {
+        dlg.SetAddressTableModel(walletModel_->getAddressTableModel());
+    }
+    dlg.ShowVerifyTab();
+
+    // Connect verification signal
+    connect(&dlg, &SignVerifyMessageDialog::verifyMessageRequested,
+            this, [this, &dlg](const QString& address, const QString& message, const QString& signature) {
+        if (!walletModel_) {
+            dlg.SetVerificationResult(false, tr("Wallet not available"));
+            return;
+        }
+
+        if (walletModel_->verifyMessage(address, message, signature)) {
+            dlg.SetVerificationResult(true, QString());
+        } else {
+            dlg.SetVerificationResult(false, QString());
+        }
+    });
+
+    dlg.exec();
 }
 
 void INTcoinGUI::OnTrayIconActivated(QSystemTrayIcon::ActivationReason reason)

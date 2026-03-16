@@ -545,14 +545,21 @@ std::optional<SelectionResult> SelectCoinsSRD(const std::vector<OutputGroup>& ut
     // Include change for SRD to avoid making really small change
     target_value += CHANGE_LOWER + change_fee;
 
+    // Handle empty pool
+    if (utxo_pool.empty()) {
+        return std::nullopt;
+    }
+
     // Create shuffled index array
     std::vector<size_t> indexes(utxo_pool.size());
     std::iota(indexes.begin(), indexes.end(), 0);
 
-    // Fisher-Yates shuffle
-    for (size_t i = indexes.size() - 1; i > 0; --i) {
-        size_t j = crypto::GetRandomRange(i + 1);
-        std::swap(indexes[i], indexes[j]);
+    // Fisher-Yates shuffle (only if more than one element)
+    if (indexes.size() > 1) {
+        for (size_t i = indexes.size() - 1; i > 0; --i) {
+            size_t j = crypto::GetRandomRange(i + 1);
+            std::swap(indexes[i], indexes[j]);
+        }
     }
 
     CAmount selected_eff_value = 0;

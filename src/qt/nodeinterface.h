@@ -84,22 +84,52 @@ struct MempoolInfo {
  * Peer information.
  */
 struct PeerInfo {
-    int id{0};
-    QString addr;
-    QString addrLocal;
-    QString network;
+    int64_t nodeId{0};
+    std::string address;
+    std::string addrLocal;
+    std::string network;
     int version{0};
-    QString subver;
-    bool inbound{false};
+    std::string subVersion;
+    bool isInbound{false};
     int64_t connTime{0};
     int64_t lastSend{0};
     int64_t lastRecv{0};
     int64_t bytesSent{0};
     int64_t bytesRecv{0};
     double pingTime{0.0};
+    double pingWait{0.0};
     int startingHeight{0};
+    int currentHeight{0};
     int banScore{0};
     bool bip152HbMode{false};
+};
+
+/**
+ * Ban entry information.
+ */
+struct BanInfo {
+    std::string address;
+    int64_t banTime{0};
+    int64_t banUntil{0};
+};
+
+/**
+ * Address information for wallet.
+ */
+struct AddressInfo {
+    std::string address;
+    std::string label;
+    bool isMine{false};
+    bool isChange{false};
+};
+
+/**
+ * Send result.
+ */
+struct SendResult {
+    bool success{false};
+    std::string txid;
+    std::string error;
 };
 
 /**
@@ -142,12 +172,13 @@ struct WalletTransaction {
  * UTXO information.
  */
 struct UnspentOutput {
-    QString txid;
-    int vout{0};
-    QString address;
-    QString label;
+    std::string txid;
+    uint32_t vout{0};
+    std::string address;
+    std::string label;
     int64_t amount{0};
     int confirmations{0};
+    int64_t timestamp{0};
     bool spendable{true};
     bool solvable{true};
 };
@@ -286,6 +317,11 @@ public:
      */
     virtual util::Result<void> SetBan(const QString& subnet, bool add, int banTime = 86400) = 0;
 
+    /**
+     * Get ban list.
+     */
+    virtual std::vector<BanInfo> GetBanList() = 0;
+
     // =========================================================================
     // Mempool
     // =========================================================================
@@ -315,6 +351,11 @@ public:
     virtual util::Result<WalletBalance> GetBalance() = 0;
 
     /**
+     * Validate an address.
+     */
+    virtual bool ValidateAddress(const std::string& address) = 0;
+
+    /**
      * Get new address.
      */
     virtual util::Result<QString> GetNewAddress(const QString& label = "") = 0;
@@ -338,7 +379,7 @@ public:
      * Send to address.
      */
     virtual util::Result<QString> SendToAddress(const QString& address, int64_t amount,
-                                                 const QString& comment = "") = 0;
+                                                  const QString& comment = "") = 0;
 
     /**
      * Sign a message with an address.
@@ -350,6 +391,34 @@ public:
      */
     virtual util::Result<bool> VerifyMessage(const QString& address, const QString& signature,
                                               const QString& message) = 0;
+
+    /**
+     * Abandon an unconfirmed transaction.
+     *
+     * Allows the inputs to be respent by marking the transaction as abandoned.
+     *
+     * @param txid Transaction ID to abandon
+     * @return true if transaction was abandoned
+     */
+    virtual util::Result<bool> AbandonTransaction(const QString& txid) = 0;
+
+    /**
+     * Exported key information.
+     */
+    struct ExportedKeyInfo {
+        QString address;
+        QString privateKeyHex;
+        QString label;
+    };
+
+    /**
+     * Export all private keys from the wallet.
+     *
+     * Returns all addresses with their private keys for backup purposes.
+     *
+     * @return Vector of key-address pairs
+     */
+    virtual util::Result<std::vector<ExportedKeyInfo>> DumpPrivateKeys() = 0;
 
     // =========================================================================
     // Mining Operations
@@ -403,6 +472,89 @@ public:
      * Send raw transaction.
      */
     virtual util::Result<QString> SendRawTransaction(const QString& hexTx) = 0;
+
+    // =========================================================================
+    // PST (Partially Signed Transaction) Operations
+    // =========================================================================
+
+    /**
+     * PST analysis result.
+     */
+    struct PSTAnalysis {
+        size_t inputsTotal{0};
+        size_t inputsSigned{0};
+        size_t inputsFinalized{0};
+        bool isComplete{false};
+        bool isSignable{false};
+        std::optional<int64_t> fee;
+        std::vector<size_t> missingUtxo;
+        std::vector<size_t> missingSigs;
+    };
+
+    /**
+     * Create a funded PST from wallet UTXOs.
+     *
+     * @param outputs Array of {address: amount} pairs
+     * @param feeRate Fee rate in satoshis per KB
+     * @return Base64-encoded PST
+     */
+    virtual util::Result<QString> CreateFundedPST(const QJsonArray& outputs, int64_t feeRate = 10000) = 0;
+
+    /**
+     * Decode a PST and return its details.
+     *
+     * @param pstBase64 Base64-encoded PST
+     * @return JSON object with PST details
+     */
+    virtual util::Result<QJsonObject> DecodePST(const QString& pstBase64) = 0;
+
+    /**
+     * Analyze a PST to determine signing status.
+     *
+     * @param pstBase64 Base64-encoded PST
+     * @return Analysis result
+     */
+    virtual util::Result<PSTAnalysis> AnalyzePST(const QString& pstBase64) = 0;
+
+    /**
+     * Sign a PST with wallet keys.
+     *
+     * @param pstBase64 Base64-encoded PST to sign
+     * @return Base64-encoded signed PST
+     */
+    virtual util::Result<QString> SignPST(const QString& pstBase64) = 0;
+
+    /**
+     * Combine multiple PSTs for the same transaction.
+     *
+     * @param psts Array of Base64-encoded PSTs
+     * @return Base64-encoded combined PST
+     */
+    virtual util::Result<QString> CombinePSTs(const QStringList& psts) = 0;
+
+    /**
+     * Finalize a PST (prepare scriptSigs).
+     *
+     * @param pstBase64 Base64-encoded PST to finalize
+     * @return Base64-encoded finalized PST
+     */
+    virtual util::Result<QString> FinalizePST(const QString& pstBase64) = 0;
+
+    /**
+     * Extract the final transaction from a complete PST.
+     *
+     * @param pstBase64 Base64-encoded finalized PST
+     * @return Hex-encoded signed transaction
+     */
+    virtual util::Result<QString> ExtractPSTTransaction(const QString& pstBase64) = 0;
+
+    /**
+     * Process a PST: sign, finalize, and broadcast.
+     *
+     * @param pstBase64 Base64-encoded PST
+     * @return Transaction ID if broadcast successful
+     */
+    virtual util::Result<QString> ProcessAndSendPST(const QString& pstBase64) = 0;
 
     // =========================================================================
     // Utility

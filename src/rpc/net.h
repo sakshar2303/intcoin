@@ -9,6 +9,7 @@
 #include <rpc/server.h>
 
 namespace net {
+class AddrMan;
 class BanMan;
 }
 
@@ -29,6 +30,11 @@ void SetConnectionManager(net::ConnectionManager* connman);
  */
 void SetBanManager(net::BanMan* banman);
 
+/**
+ * Set the address manager for network RPC.
+ */
+void SetAddrManager(net::AddrMan* addrman);
+
 // Individual RPC handlers
 JSONValue getnetworkinfo(const JSONRPCRequest& request);
 JSONValue getpeerinfo(const JSONRPCRequest& request);
@@ -41,6 +47,9 @@ JSONValue getnettotals(const JSONRPCRequest& request);
 JSONValue setban(const JSONRPCRequest& request);
 JSONValue listbanned(const JSONRPCRequest& request);
 JSONValue clearbanned(const JSONRPCRequest& request);
+JSONValue getaddrmaninfo(const JSONRPCRequest& request);
+JSONValue addpeeraddress(const JSONRPCRequest& request);
+JSONValue getnodeaddresses(const JSONRPCRequest& request);
 
 } // namespace rpc
 

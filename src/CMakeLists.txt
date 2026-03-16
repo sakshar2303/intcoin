@@ -36,6 +36,9 @@ add_subdirectory(qt)
 # Wallet (key management, address generation, signing)
 add_subdirectory(wallet)
 
+# PST (Partially Signed Transactions)
+add_subdirectory(pst)
+
 # Block Sync (header-first synchronization)
 add_subdirectory(sync)
 
@@ -63,6 +66,7 @@ target_link_libraries(intcoind
         intcoin_explorer
         intcoin_blockfilter
         intcoin_sync
+        intcoin_pst
         intcoin_wallet
         intcoin_mining
         intcoin_rpc

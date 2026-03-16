@@ -8,6 +8,7 @@
 #include <qt/transactionrecord.h>
 #include <qt/guiconstants.h>
 #include <qt/guiutil.h>
+#include <qt/walletmodel.h>
 
 #include <QAction>
 #include <QApplication>
@@ -18,6 +19,7 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -230,6 +232,11 @@ void TransactionView::SetModel(TransactionTableModel* model)
     });
 }
 
+void TransactionView::SetWalletModel(WalletModel* walletModel)
+{
+    m_walletModel = walletModel;
+}
+
 void TransactionView::OnContextMenu(const QPoint& point)
 {
     QModelIndex index = m_transactionView->indexAt(point);
@@ -291,10 +298,34 @@ void TransactionView::OnCopyTxID()
 
 void TransactionView::OnCopyTxHex()
 {
-    // TxHex role not yet implemented in the model
-    // TODO: Add TxHexRole to TransactionTableModel when raw tx support is added
-    Q_EMIT messageRequested(tr("Copy Raw Transaction"),
-        tr("Raw transaction copy not yet implemented."), 0);
+    QModelIndexList selection = m_transactionView->selectionModel()->selectedRows();
+    if (selection.isEmpty()) return;
+
+    QString txid = selection.at(0).data(TransactionTableModel::TxHashRole).toString();
+
+    if (!m_walletModel || !m_walletModel->node()) {
+        Q_EMIT messageRequested(tr("Error"),
+            tr("Node not available."), 0);
+        return;
+    }
+
+    // Get raw transaction from node
+    auto result = m_walletModel->node()->GetRawTransaction(txid, false);
+    if (!result) {
+        Q_EMIT messageRequested(tr("Error"),
+            tr("Failed to get raw transaction."), 0);
+        return;
+    }
+
+    // Get the hex from the response
+    QString hex = result->value("hex").toString();
+    if (hex.isEmpty()) {
+        Q_EMIT messageRequested(tr("Error"),
+            tr("Raw transaction data not available."), 0);
+        return;
+    }
+
+    QApplication::clipboard()->setText(hex);
 }
 
 void TransactionView::OnShowDetails()
@@ -321,10 +352,21 @@ void TransactionView::OnAbandonTx()
         return;
     }
 
-    // TODO: Call wallet to abandon transaction
-    Q_EMIT messageRequested(tr("Transaction Abandoned"),
-        tr("Transaction %1 has been marked as abandoned.").arg(txid.left(16) + "..."),
-        0);
+    // Call wallet to abandon transaction
+    if (!m_walletModel) {
+        Q_EMIT messageRequested(tr("Error"),
+            tr("Wallet not available."), 0);
+        return;
+    }
+
+    QString error;
+    if (m_walletModel->abandonTransaction(txid, error)) {
+        Q_EMIT messageRequested(tr("Transaction Abandoned"),
+            tr("Transaction %1 has been marked as abandoned.").arg(txid.left(16) + "..."), 0);
+    } else {
+        Q_EMIT messageRequested(tr("Error"),
+            tr("Failed to abandon transaction: %1").arg(error), 0);
+    }
 }
 
 void TransactionView::OnBumpFee()
@@ -344,7 +386,23 @@ void TransactionView::OnEditLabel()
     QModelIndexList selection = m_transactionView->selectionModel()->selectedRows();
     if (selection.isEmpty()) return;
 
-    // TODO: Open edit label dialog
+    QModelIndex index = selection.at(0);
+    QString currentLabel = index.data(TransactionTableModel::LabelRole).toString();
+    QString address = index.data(TransactionTableModel::AddressRole).toString();
+
+    bool ok;
+    QString newLabel = QInputDialog::getText(this, tr("Edit Label"),
+        tr("Label for address %1:").arg(address),
+        QLineEdit::Normal, currentLabel, &ok);
+
+    if (ok && newLabel != currentLabel) {
+        // Update the label in the model
+        if (m_model) {
+            QModelIndex labelIndex = m_filterProxy->mapToSource(
+                m_filterProxy->index(index.row(), TransactionTableModel::ToAddress));
+            m_model->setData(labelIndex, newLabel, TransactionTableModel::LabelRole);
+        }
+    }
 }
 
 void TransactionView::OnTypeChanged(int index)

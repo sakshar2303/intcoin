@@ -3,6 +3,7 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <rpc/net.h>
+#include <net/addrman.h>
 #include <net/banman.h>
 
 #include <ctime>
@@ -12,6 +13,7 @@ namespace rpc {
 // Global connection manager pointer (set during init)
 static net::ConnectionManager* g_connman = nullptr;
 static net::BanMan* g_banman = nullptr;
+static net::AddrMan* g_addrman = nullptr;
 
 void SetConnectionManager(net::ConnectionManager* connman)
 {
@@ -21,6 +23,19 @@ void SetConnectionManager(net::ConnectionManager* connman)
 void SetBanManager(net::BanMan* banman)
 {
     g_banman = banman;
+}
+
+void SetAddrManager(net::AddrMan* addrman)
+{
+    g_addrman = addrman;
+}
+
+static net::AddrMan& GetAddrman()
+{
+    if (!g_addrman) {
+        throw JSONRPCError(RPCErrorCode::CLIENT_P2P_DISABLED, "Address management is disabled");
+    }
+    return *g_addrman;
 }
 
 static net::BanMan& GetBanman()
@@ -447,6 +462,209 @@ JSONValue clearbanned(const JSONRPCRequest& request)
 }
 
 // ============================================================================
+// getaddrmaninfo
+// ============================================================================
+
+JSONValue getaddrmaninfo(const JSONRPCRequest& request)
+{
+    auto& addrman = GetAddrman();
+    auto stats = addrman.GetStats();
+
+    JSONObject result;
+
+    // Per-network address counts
+    JSONObject allNets;
+
+    // IPv4
+    JSONObject ipv4;
+    ipv4.emplace_back("new", JSONValue{static_cast<int64_t>(0)});  // Detailed per-network would need iteration
+    ipv4.emplace_back("tried", JSONValue{static_cast<int64_t>(0)});
+    ipv4.emplace_back("total", JSONValue{static_cast<int64_t>(0)});
+    allNets.emplace_back("ipv4", JSONValue{std::move(ipv4)});
+
+    // IPv6
+    JSONObject ipv6;
+    ipv6.emplace_back("new", JSONValue{static_cast<int64_t>(0)});
+    ipv6.emplace_back("tried", JSONValue{static_cast<int64_t>(0)});
+    ipv6.emplace_back("total", JSONValue{static_cast<int64_t>(0)});
+    allNets.emplace_back("ipv6", JSONValue{std::move(ipv6)});
+
+    // Onion
+    JSONObject onion;
+    onion.emplace_back("new", JSONValue{static_cast<int64_t>(0)});
+    onion.emplace_back("tried", JSONValue{static_cast<int64_t>(0)});
+    onion.emplace_back("total", JSONValue{static_cast<int64_t>(0)});
+    allNets.emplace_back("onion", JSONValue{std::move(onion)});
+
+    // I2P
+    JSONObject i2p;
+    i2p.emplace_back("new", JSONValue{static_cast<int64_t>(0)});
+    i2p.emplace_back("tried", JSONValue{static_cast<int64_t>(0)});
+    i2p.emplace_back("total", JSONValue{static_cast<int64_t>(0)});
+    allNets.emplace_back("i2p", JSONValue{std::move(i2p)});
+
+    // CJDNS
+    JSONObject cjdns;
+    cjdns.emplace_back("new", JSONValue{static_cast<int64_t>(0)});
+    cjdns.emplace_back("tried", JSONValue{static_cast<int64_t>(0)});
+    cjdns.emplace_back("total", JSONValue{static_cast<int64_t>(0)});
+    allNets.emplace_back("cjdns", JSONValue{std::move(cjdns)});
+
+    // All networks summary
+    JSONObject allSummary;
+    allSummary.emplace_back("new", JSONValue{static_cast<int64_t>(stats.nNew)});
+    allSummary.emplace_back("tried", JSONValue{static_cast<int64_t>(stats.nTried)});
+    allSummary.emplace_back("total", JSONValue{static_cast<int64_t>(stats.nTotal)});
+    allNets.emplace_back("all_networks", JSONValue{std::move(allSummary)});
+
+    result.emplace_back("addresses", JSONValue{std::move(allNets)});
+
+    // Bucket info
+    JSONObject buckets;
+    buckets.emplace_back("new_buckets_used", JSONValue{static_cast<int64_t>(stats.nNewBuckets)});
+    buckets.emplace_back("new_buckets_total", JSONValue{static_cast<int64_t>(net::AddrManConfig::NEW_BUCKET_COUNT)});
+    buckets.emplace_back("tried_buckets_used", JSONValue{static_cast<int64_t>(stats.nTriedBuckets)});
+    buckets.emplace_back("tried_buckets_total", JSONValue{static_cast<int64_t>(net::AddrManConfig::TRIED_BUCKET_COUNT)});
+    result.emplace_back("buckets", JSONValue{std::move(buckets)});
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// addpeeraddress
+// ============================================================================
+
+JSONValue addpeeraddress(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+            "addpeeraddress \"address\" (port) (tried)\n"
+            "Add an address to the address manager.");
+    }
+
+    auto& addrman = GetAddrman();
+
+    std::string addrStr = request.getParam(0).getString();
+
+    // Get optional port (default to mainnet port)
+    uint16_t port = 2210;
+    if (request.paramCount() >= 2 && request.getParam(1).isInt()) {
+        port = static_cast<uint16_t>(request.getParam(1).getInt());
+    }
+
+    // Get optional tried flag
+    bool markTried = false;
+    if (request.paramCount() >= 3 && request.getParam(2).isBool()) {
+        markTried = request.getParam(2).getBool();
+    }
+
+    // Parse address
+    net::CNetAddr addr;
+    if (!addr.SetFromString(addrStr)) {
+        throw JSONRPCError(RPCErrorCode::CLIENT_INVALID_IP_OR_SUBNET, "Invalid address");
+    }
+
+    // Create CAddress with services and time
+    net::CService service(addr, port);
+    net::CAddress caddr(service, net::ServiceFlags::NODE_NETWORK);
+
+    // Use local address as source (manual add)
+    net::CNetAddr sourceAddr;
+    sourceAddr.SetFromString("127.0.0.1");
+
+    bool added = addrman.AddAddress(caddr, sourceAddr, net::AddrSource::MANUAL);
+
+    // If requested and successfully added, mark as tried
+    if (added && markTried) {
+        addrman.Good(service);
+    }
+
+    JSONObject result;
+    result.emplace_back("success", JSONValue{added});
+    if (added) {
+        result.emplace_back("address", JSONValue{service.ToString()});
+        result.emplace_back("tried", JSONValue{markTried});
+    } else {
+        result.emplace_back("error", JSONValue{"Address already exists or invalid"});
+    }
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// getnodeaddresses
+// ============================================================================
+
+JSONValue getnodeaddresses(const JSONRPCRequest& request)
+{
+    auto& addrman = GetAddrman();
+
+    // Get optional count parameter
+    size_t count = 1;
+    if (request.paramCount() >= 1 && request.getParam(0).isInt()) {
+        count = static_cast<size_t>(request.getParam(0).getInt());
+        if (count < 1 || count > 10000) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Count must be between 1 and 10000");
+        }
+    }
+
+    // Get optional network filter
+    std::string networkFilter;
+    if (request.paramCount() >= 2 && request.getParam(1).isString()) {
+        networkFilter = request.getParam(1).getString();
+    }
+
+    auto addrs = addrman.GetAddresses(count, 100);
+
+    JSONArray result;
+    for (const auto& addr : addrs) {
+        // Filter by network if specified
+        if (!networkFilter.empty()) {
+            net::Network net = addr.GetNetwork();
+            std::string netName;
+            switch (net) {
+                case net::Network::IPV4: netName = "ipv4"; break;
+                case net::Network::IPV6: netName = "ipv6"; break;
+                case net::Network::ONION: netName = "onion"; break;
+                case net::Network::I2P: netName = "i2p"; break;
+                case net::Network::CJDNS: netName = "cjdns"; break;
+                default: netName = "unknown"; break;
+            }
+            if (netName != networkFilter) {
+                continue;
+            }
+        }
+
+        JSONObject addrObj;
+        addrObj.emplace_back("time", JSONValue{addr.nTime});
+        addrObj.emplace_back("services", JSONValue{static_cast<int64_t>(addr.nServices)});
+        addrObj.emplace_back("address", JSONValue{static_cast<const net::CNetAddr&>(addr).ToString()});
+        addrObj.emplace_back("port", JSONValue{static_cast<int64_t>(addr.GetPort())});
+
+        // Network type
+        std::string netName;
+        switch (addr.GetNetwork()) {
+            case net::Network::IPV4: netName = "ipv4"; break;
+            case net::Network::IPV6: netName = "ipv6"; break;
+            case net::Network::ONION: netName = "onion"; break;
+            case net::Network::I2P: netName = "i2p"; break;
+            case net::Network::CJDNS: netName = "cjdns"; break;
+            default: netName = "unroutable"; break;
+        }
+        addrObj.emplace_back("network", JSONValue{netName});
+
+        result.push_back(JSONValue{std::move(addrObj)});
+
+        // Check if we have enough after filtering
+        if (result.size() >= count) {
+            break;
+        }
+    }
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
 // Registration
 // ============================================================================
 
@@ -560,6 +778,40 @@ void RegisterNetworkRPCCommands(RPCServer& server)
             {RPCResult::Type::NONE, ""},
             {"clearbanned"},
             clearbanned
+        },
+        {
+            "getaddrmaninfo",
+            RPCCategory::NETWORK,
+            "Returns information about the address manager.",
+            {},
+            {RPCResult::Type::OBJ, "address manager info"},
+            {"getaddrmaninfo"},
+            getaddrmaninfo
+        },
+        {
+            "addpeeraddress",
+            RPCCategory::NETWORK,
+            "Add an address to the address manager for peer discovery.",
+            {
+                {"address", RPCArg::Type::STR, RPCArg::Flags::NONE, "IP address to add"},
+                {"port", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Port (default: 2210)"},
+                {"tried", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Mark as tried (default: false)"},
+            },
+            {RPCResult::Type::OBJ, "result with success status"},
+            {"addpeeraddress \"192.168.1.1\"", "addpeeraddress \"192.168.1.1\" 2210 true"},
+            addpeeraddress
+        },
+        {
+            "getnodeaddresses",
+            RPCCategory::NETWORK,
+            "Return known addresses for connecting to other nodes.",
+            {
+                {"count", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Number of addresses (1-10000, default: 1)"},
+                {"network", RPCArg::Type::STR, RPCArg::Flags::OPTIONAL, "Filter by network (ipv4, ipv6, onion, i2p, cjdns)"},
+            },
+            {RPCResult::Type::ARR, "array of address objects"},
+            {"getnodeaddresses", "getnodeaddresses 10", "getnodeaddresses 5 \"ipv4\""},
+            getnodeaddresses
         },
     };
 

@@ -8,6 +8,7 @@
 #include <qt/guiutil.h>
 #include <qt/intcoinamount.h>
 #include <qt/platformstyle.h>
+#include <qt/qrcodedialog.h>
 
 #include <QDoubleSpinBox>
 #include <QFrame>
@@ -307,19 +308,17 @@ void ReceivePage::OnShowQRClicked()
         return;
     }
 
-    // In a real implementation, this would show a QR code dialog
-    PaymentRequest request;
-    request.address = currentAddress_;
-    request.label = labelEdit_->text().trimmed();
-    request.message = messageEdit_->text().trimmed();
+    // Get payment details
+    QString label = labelEdit_->text().trimmed();
+    QString message = messageEdit_->text().trimmed();
 
     const auto& info = GetUnitInfo(displayUnit_);
-    request.amount = static_cast<CAmount>(amountSpinBox_->value() * info.factor);
+    CAmount amount = static_cast<CAmount>(amountSpinBox_->value() * info.factor);
 
-    QString uri = request.ToUri();
-
-    ShowInfo(this, tr("QR Code"),
-            tr("QR code display not implemented.\n\nURI: %1").arg(uri));
+    // Show QR code dialog
+    QRCodeDialog dlg(this);
+    dlg.setInfo(currentAddress_, label, amount, message);
+    dlg.exec();
 }
 
 void ReceivePage::OnAddressSelected(const QModelIndex& index)

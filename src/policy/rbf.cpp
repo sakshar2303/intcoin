@@ -254,8 +254,15 @@ std::optional<DiagramCheckError> ImprovesFeerateDiagram(
     // 3. Compare the feerate diagrams
     // 4. Ensure the new diagram is strictly better at all points
 
-    error = "Feerate diagram check not yet implemented";
-    return std::nullopt; // No error - passes by default
+    // CONSERVATIVE DEFAULT: Without cluster mempool, we cannot compute
+    // the feerate diagram. Return UNCALCULABLE to indicate this check
+    // cannot be performed. Callers should rely on BIP125 rules (PaysForRBF)
+    // which are mandatory and sufficient for basic RBF safety.
+    //
+    // Note: This is conservative - it's better to skip an optimization
+    // than to allow potentially harmful replacements through.
+    error = "Feerate diagram check requires cluster mempool (not implemented)";
+    return DiagramCheckError::UNCALCULABLE;
 }
 
 } // namespace policy

@@ -5,7 +5,9 @@ set(WALLET_SOURCES
     wallet.cpp
     hdchain.cpp
     walletdb.cpp
+    walletmanager.cpp
     txbuilder.cpp
+    txstate.cpp
     bip39.cpp
     coincontrol.cpp
     coinselection.cpp
@@ -17,7 +19,9 @@ set(WALLET_HEADERS
     wallet.h
     hdchain.h
     walletdb.h
+    walletmanager.h
     txbuilder.h
+    txstate.h
     bip39.h
     coincontrol.h
     coinselection.h

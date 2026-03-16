@@ -489,7 +489,8 @@ BOOST_AUTO_TEST_CASE(merkle_consistency_many_sizes) {
     for (size_t size = 1; size <= 33; size++) {
         std::vector<uint256> hashes;
         for (uint32_t i = 0; i < size; i++) {
-            hashes.push_back(MakeHash(i));
+            // Use i+1 to avoid MakeHash(0) which returns a null hash
+            hashes.push_back(MakeHash(i + 1));
         }
 
         bool mutated = false;

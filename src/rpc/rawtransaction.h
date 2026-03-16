@@ -90,15 +90,96 @@ JSONValue sendrawtransaction(const JSONRPCRequest& request);
  */
 JSONValue testmempoolaccept(const JSONRPCRequest& request);
 
+// ============================================================================
+// PSBT Commands (BIP-174 adapted for Dilithium signatures)
+// Note: PSBT for post-quantum signatures is under development.
+// ============================================================================
+
+/**
+ * createpsbt - Create an unsigned PSBT from inputs/outputs.
+ *
+ * Arguments:
+ *   1. inputs      (array, required) [{\"txid\":\"id\",\"vout\":n}, ...]
+ *   2. outputs     (array, required) [{\"address\": amount}, ...]
+ *   3. locktime    (number, optional) Lock time (default: 0)
+ *   4. replaceable (bool, optional) Enable RBF (default: true)
+ *
+ * Returns: (string) Base64-encoded PSBT
+ */
+JSONValue createpsbt(const JSONRPCRequest& request);
+
+/**
+ * converttopsbt - Convert a signed or unsigned transaction to PSBT.
+ *
+ * Arguments:
+ *   1. hexstring     (string, required) Raw transaction hex
+ *   2. permitsigdata (bool, optional) Keep existing signatures (default: false)
+ *
+ * Returns: (string) Base64-encoded PSBT
+ */
+JSONValue converttopsbt(const JSONRPCRequest& request);
+
+/**
+ * decodepsbt - Decode a PSBT to JSON.
+ *
+ * Arguments:
+ *   1. psbt       (string, required) Base64-encoded PSBT
+ *
+ * Returns: (object) Decoded PSBT
+ */
+JSONValue decodepsbt(const JSONRPCRequest& request);
+
+/**
+ * analyzepsbt - Analyze a PSBT to determine what's needed.
+ *
+ * Arguments:
+ *   1. psbt       (string, required) Base64-encoded PSBT
+ *
+ * Returns: (object) Analysis result
+ */
+JSONValue analyzepsbt(const JSONRPCRequest& request);
+
+/**
+ * finalizepsbt - Finalize a signed PSBT.
+ *
+ * Arguments:
+ *   1. psbt      (string, required) Base64-encoded PSBT
+ *   2. extract   (bool, optional) Extract final tx hex (default: true)
+ *
+ * Returns: (object) {psbt, hex, complete}
+ */
+JSONValue finalizepsbt(const JSONRPCRequest& request);
+
 /**
  * combinepsbt - Combine multiple PSBTs.
  *
  * Arguments:
- *   1. psbts       (array, required) Array of PSBTs
+ *   1. psbts      (array, required) Base64-encoded PSBTs
  *
  * Returns: (string) Combined PSBT
  */
 JSONValue combinepsbt(const JSONRPCRequest& request);
+
+/**
+ * joinpsbts - Join multiple PSBTs into one.
+ *
+ * Arguments:
+ *   1. psbts      (array, required) Base64-encoded PSBTs
+ *
+ * Returns: (string) Joined PSBT
+ */
+JSONValue joinpsbts(const JSONRPCRequest& request);
+
+/**
+ * utxoupdatepsbt - Update a PSBT with UTXO info.
+ *
+ * Arguments:
+ *   1. psbt        (string, required) Base64-encoded PSBT
+ *   2. descriptors (array, optional) Output descriptors
+ *
+ * Returns: (string) Updated PSBT
+ */
+JSONValue utxoupdatepsbt(const JSONRPCRequest& request);
 
 /**
  * Register raw transaction RPC commands with the server.

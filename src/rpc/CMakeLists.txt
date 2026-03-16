@@ -9,6 +9,7 @@ set(RPC_HEADERS
     httpserver.h
     request.h
     server.h
+    util.h
     blockchain.h
     net.h
     control.h
@@ -23,6 +24,7 @@ set(RPC_SOURCES
     httpserver.cpp
     request.cpp
     server.cpp
+    util.cpp
     blockchain.cpp
     net.cpp
     control.cpp
@@ -53,4 +55,5 @@ target_link_libraries(intcoin_rpc
         intcoin_mining
         intcoin_pow
         intcoin_util
+        intcoin_sync
 )

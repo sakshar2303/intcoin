@@ -15,6 +15,7 @@ class QLineEdit;
 class QMenu;
 class QModelIndex;
 class QTableView;
+class WalletModel;
 
 namespace gui {
 
@@ -35,6 +36,9 @@ public:
 
     //! Set the transaction model
     void SetModel(TransactionTableModel* model);
+
+    //! Set the wallet model (for transaction operations like abandon)
+    void SetWalletModel(WalletModel* walletModel);
 
     //! Transaction type filter options
     enum DateRange {
@@ -121,6 +125,7 @@ private:
     // Models
     TransactionTableModel* m_model;
     TransactionFilterProxy* m_filterProxy;
+    WalletModel* m_walletModel{nullptr};
 };
 
 } // namespace gui

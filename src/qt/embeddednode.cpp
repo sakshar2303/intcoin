@@ -7,6 +7,7 @@
 #include <node/node.h>
 #include <net/params.h>
 #include <sync/ibd.h>
+#include <wallet/walletmanager.h>
 
 #include <QJsonArray>
 #include <QJsonObject>
@@ -83,6 +84,12 @@ void EmbeddedNode::Shutdown()
         m_updateTimer->stop();
     }
 
+    // Close wallet first
+    if (m_wallet) {
+        m_wallet->Close();
+        m_wallet.reset();
+    }
+
     if (m_node) {
         m_node->Stop();
         m_node->Shutdown();
@@ -156,14 +163,74 @@ bool EmbeddedNode::InitializeNode()
         return false;
     }
 
-    m_initProgress = 0.8;
-    Q_EMIT initProgress(0.8, tr("Starting network..."));
+    m_initProgress = 0.7;
+    Q_EMIT initProgress(0.7, tr("Starting network..."));
 
     // Register callbacks
     m_node->RegisterBlockConnected([this](const CBlock& block, int height) {
         QString hash = QString::fromStdString(block.GetHash().ToString());
         Q_EMIT blockConnected(height, hash);
+
+        // Notify wallet of new block
+        if (m_wallet) {
+            m_wallet->BlockConnected(height, block.GetHash());
+        }
     });
+
+    // Initialize wallet if enabled
+    if (m_config.walletEnabled) {
+        m_initProgress = 0.85;
+        Q_EMIT initProgress(0.85, tr("Loading wallet..."));
+
+        m_wallet = std::make_unique<wallet::WalletManager>();
+
+        // Determine wallet path
+        std::filesystem::path walletPath = nodeConfig.datadir / "wallet";
+        if (!m_config.walletFile.isEmpty()) {
+            walletPath = std::filesystem::path(m_config.walletFile.toStdString());
+        }
+
+        // Try to open existing wallet, or create new one
+        auto err = m_wallet->Open(walletPath.string());
+        if (err != wallet::WalletError::OK) {
+            // Create new wallet
+            std::string mnemonic;
+            err = m_wallet->Create(walletPath.string(), mnemonic);
+            if (err == wallet::WalletError::OK) {
+                Q_EMIT logMessage(0, tr("New wallet created. Backup your mnemonic: %1")
+                    .arg(QString::fromStdString(mnemonic)));
+            } else {
+                Q_EMIT logMessage(1, tr("Failed to create wallet: %1")
+                    .arg(QString::fromStdString(wallet::WalletErrorString(err))));
+                m_wallet.reset();
+            }
+        }
+
+        // Set up wallet callbacks
+        if (m_wallet) {
+            m_wallet->SetBalanceChangedCallback([this](const wallet::Balance& balance) {
+                WalletBalance wb;
+                wb.confirmed = balance.confirmed;
+                wb.unconfirmed = balance.unconfirmed;
+                wb.immature = balance.immature;
+                wb.total = balance.total;
+                Q_EMIT balanceChanged(wb);
+            });
+
+            m_wallet->SetTransactionCallback([this](const wallet::TransactionInfo& info) {
+                WalletTransaction tx;
+                tx.txid = QString::fromStdString(info.txid.ToString());
+                tx.time = info.time;
+                tx.amount = info.amount;
+                tx.fee = info.fee;
+                tx.confirmations = info.confirmations;
+                tx.address = QString::fromStdString(info.address);
+                tx.label = QString::fromStdString(info.label);
+                tx.category = QString::fromStdString(info.category);
+                Q_EMIT transactionReceived(tx);
+            });
+        }
+    }
 
     m_initProgress = 1.0;
     Q_EMIT initProgress(1.0, tr("Ready"));
@@ -209,6 +276,21 @@ void EmbeddedNode::PollUpdates()
     // Mining status
     if (m_mining.load()) {
         Q_EMIT miningStatusChanged(true, m_hashRate.load(), m_blocksFound.load());
+    }
+
+    // Check wallet balance changes
+    if (m_wallet && m_wallet->IsOpen()) {
+        int64_t currentBalance = m_wallet->GetTotalBalance(stats.chainHeight);
+        if (currentBalance != m_lastBalance) {
+            m_lastBalance = currentBalance;
+            auto balance = m_wallet->GetBalance(stats.chainHeight, 1);
+            WalletBalance wb;
+            wb.confirmed = balance.confirmed;
+            wb.unconfirmed = balance.unconfirmed;
+            wb.immature = balance.immature;
+            wb.total = balance.total;
+            Q_EMIT balanceChanged(wb);
+        }
     }
 }
 
@@ -355,6 +437,26 @@ util::Result<void> EmbeddedNode::SetBan(const QString& subnet, bool add, int ban
     return util::Error<void>("Not implemented");
 }
 
+std::vector<BanInfo> EmbeddedNode::GetBanList()
+{
+    // TODO: Implement when ban list is exposed through node interface
+    return {};
+}
+
+bool EmbeddedNode::ValidateAddress(const std::string& address)
+{
+    if (!m_node || !m_node->IsRunning()) {
+        return false;
+    }
+    // Basic validation - check address prefix and length
+    // Full validation would require the address validation module
+    if (address.empty() || address.length() < 10) {
+        return false;
+    }
+    // INT addresses start with "int1q" for mainnet
+    return address.substr(0, 5) == "int1q";
+}
+
 // =========================================================================
 // Mempool
 // =========================================================================
@@ -381,62 +483,228 @@ util::Result<QStringList> EmbeddedNode::GetRawMempool()
 }
 
 // =========================================================================
-// Wallet (Stubs - requires wallet integration)
+// Wallet
 // =========================================================================
+
+bool EmbeddedNode::HasWallet() const
+{
+    return m_wallet && m_wallet->IsOpen();
+}
 
 util::Result<WalletBalance> EmbeddedNode::GetBalance()
 {
-    return util::Error<WalletBalance>("Wallet not available in embedded mode yet");
+    if (!m_wallet || !m_wallet->IsOpen()) {
+        return util::Error<WalletBalance>("Wallet not available");
+    }
+
+    int currentHeight = m_node ? m_node->GetStats().chainHeight : 0;
+    auto balance = m_wallet->GetBalance(currentHeight, 1);
+
+    WalletBalance result;
+    result.confirmed = balance.confirmed;
+    result.unconfirmed = balance.unconfirmed;
+    result.immature = balance.immature;
+    result.total = balance.total;
+
+    return result;
 }
 
 util::Result<QString> EmbeddedNode::GetNewAddress(const QString& label)
 {
-    Q_UNUSED(label);
-    return util::Error<QString>("Wallet not available in embedded mode yet");
+    if (!m_wallet || !m_wallet->IsOpen()) {
+        return util::Error<QString>("Wallet not available");
+    }
+
+    std::string address = m_wallet->GetNewAddress(label.toStdString());
+    if (address.empty()) {
+        return util::Error<QString>("Failed to generate address");
+    }
+
+    return QString::fromStdString(address);
 }
 
 util::Result<QJsonArray> EmbeddedNode::ListAddresses()
 {
-    return util::Error<QJsonArray>("Wallet not available in embedded mode yet");
+    if (!m_wallet || !m_wallet->IsOpen()) {
+        return util::Error<QJsonArray>("Wallet not available");
+    }
+
+    auto addresses = m_wallet->ListAddresses();
+
+    QJsonArray result;
+    for (const auto& addr : addresses) {
+        QJsonObject obj;
+        obj["address"] = QString::fromStdString(addr.address);
+        obj["label"] = QString::fromStdString(addr.label);
+        obj["purpose"] = QString::fromStdString(addr.purpose);
+        obj["ismine"] = addr.ismine;
+        result.append(obj);
+    }
+
+    return result;
 }
 
 util::Result<std::vector<UnspentOutput>> EmbeddedNode::ListUnspent(int minConf, int maxConf)
 {
-    Q_UNUSED(minConf);
-    Q_UNUSED(maxConf);
-    return util::Error<std::vector<UnspentOutput>>("Wallet not available in embedded mode yet");
+    if (!m_wallet || !m_wallet->IsOpen()) {
+        return util::Error<std::vector<UnspentOutput>>("Wallet not available");
+    }
+
+    int currentHeight = m_node ? m_node->GetStats().chainHeight : 0;
+    auto utxos = m_wallet->ListUnspent(currentHeight, minConf, maxConf);
+
+    std::vector<UnspentOutput> result;
+    result.reserve(utxos.size());
+
+    for (const auto& utxo : utxos) {
+        UnspentOutput out;
+        out.txid = utxo.outpoint.hash.ToString();
+        out.vout = utxo.outpoint.n;
+        out.address = utxo.address;
+        out.label = utxo.label;
+        out.amount = utxo.amount;
+        out.confirmations = utxo.confirmations;
+        out.spendable = utxo.spendable;
+        out.solvable = utxo.solvable;
+        result.push_back(std::move(out));
+    }
+
+    return result;
 }
 
 util::Result<std::vector<WalletTransaction>> EmbeddedNode::ListTransactions(int count, int skip)
 {
-    Q_UNUSED(count);
-    Q_UNUSED(skip);
-    return util::Error<std::vector<WalletTransaction>>("Wallet not available in embedded mode yet");
+    if (!m_wallet || !m_wallet->IsOpen()) {
+        return util::Error<std::vector<WalletTransaction>>("Wallet not available");
+    }
+
+    auto txList = m_wallet->ListTransactions(count, skip);
+
+    std::vector<WalletTransaction> result;
+    result.reserve(txList.size());
+
+    for (const auto& tx : txList) {
+        WalletTransaction wtx;
+        wtx.txid = QString::fromStdString(tx.txid.ToString());
+        wtx.time = tx.time;
+        wtx.amount = tx.amount;
+        wtx.fee = tx.fee;
+        wtx.confirmations = tx.confirmations;
+        wtx.address = QString::fromStdString(tx.address);
+        wtx.label = QString::fromStdString(tx.label);
+        wtx.category = QString::fromStdString(tx.category);
+        result.push_back(std::move(wtx));
+    }
+
+    return result;
 }
 
 util::Result<QString> EmbeddedNode::SendToAddress(const QString& address, int64_t amount,
                                                    const QString& comment)
 {
-    Q_UNUSED(address);
-    Q_UNUSED(amount);
-    Q_UNUSED(comment);
-    return util::Error<QString>("Wallet not available in embedded mode yet");
+    if (!m_wallet || !m_wallet->IsOpen()) {
+        return util::Error<QString>("Wallet not available");
+    }
+
+    if (IsInIBD()) {
+        return util::Error<QString>("Cannot send during Initial Block Download");
+    }
+
+    int currentHeight = m_node ? m_node->GetStats().chainHeight : 0;
+    auto result = m_wallet->SendToAddress(
+        address.toStdString(),
+        amount,
+        comment.toStdString(),
+        false,  // subtractFee
+        currentHeight);
+
+    if (!result.success) {
+        return util::Error<QString>(result.error);
+    }
+
+    // Broadcast transaction to network
+    if (m_node && result.tx) {
+        std::string broadcastError;
+        if (!m_node->AcceptAndRelayTransaction(result.tx, broadcastError)) {
+            // Transaction was created but broadcast failed
+            // Still return success since tx is in wallet, but log the error
+            qWarning() << "Transaction broadcast failed:" << QString::fromStdString(broadcastError);
+        }
+    }
+
+    return QString::fromStdString(result.txid.ToString());
 }
 
 util::Result<QString> EmbeddedNode::SignMessage(const QString& address, const QString& message)
 {
-    Q_UNUSED(address);
-    Q_UNUSED(message);
-    return util::Error<QString>("Wallet not available in embedded mode yet");
+    if (!m_wallet || !m_wallet->IsOpen()) {
+        return util::Error<QString>("Wallet not available");
+    }
+
+    std::string signature;
+    auto err = m_wallet->SignMessage(address.toStdString(), message.toStdString(), signature);
+
+    if (err != wallet::WalletError::OK) {
+        return util::Error<QString>(wallet::WalletErrorString(err));
+    }
+
+    return QString::fromStdString(signature);
 }
 
 util::Result<bool> EmbeddedNode::VerifyMessage(const QString& address, const QString& signature,
                                                 const QString& message)
 {
-    Q_UNUSED(address);
-    Q_UNUSED(signature);
-    Q_UNUSED(message);
-    return util::Error<bool>("Not implemented");
+    if (!m_wallet || !m_wallet->IsOpen()) {
+        return util::Error<bool>("Wallet not available");
+    }
+
+    bool valid = m_wallet->VerifyMessage(
+        address.toStdString(),
+        signature.toStdString(),
+        message.toStdString());
+
+    return valid;
+}
+
+util::Result<bool> EmbeddedNode::AbandonTransaction(const QString& txid)
+{
+    if (!m_wallet || !m_wallet->IsOpen()) {
+        return util::Error<bool>("Wallet not available");
+    }
+
+    auto hashOpt = uint256::FromHex(txid.toStdString());
+    if (!hashOpt) {
+        return util::Error<bool>("Invalid transaction ID");
+    }
+
+    bool success = m_wallet->AbandonTransaction(*hashOpt);
+    if (!success) {
+        return util::Error<bool>("Transaction not found or already confirmed");
+    }
+
+    return true;
+}
+
+util::Result<std::vector<INodeInterface::ExportedKeyInfo>> EmbeddedNode::DumpPrivateKeys()
+{
+    if (!m_wallet || !m_wallet->IsOpen()) {
+        return util::Error<std::vector<ExportedKeyInfo>>("Wallet not available");
+    }
+
+    auto walletKeys = m_wallet->DumpPrivateKeys();
+
+    std::vector<ExportedKeyInfo> result;
+    result.reserve(walletKeys.size());
+
+    for (const auto& wk : walletKeys) {
+        ExportedKeyInfo info;
+        info.address = QString::fromStdString(wk.address);
+        info.privateKeyHex = QString::fromStdString(wk.privateKeyHex);
+        info.label = QString::fromStdString(wk.label);
+        result.push_back(std::move(info));
+    }
+
+    return result;
 }
 
 // =========================================================================
@@ -569,6 +837,50 @@ util::Result<QJsonValue> EmbeddedNode::ExecuteRpc(const QString& method, const Q
     }
 
     return util::Error<QJsonValue>("Unknown or unsupported RPC method: " + method.toStdString());
+}
+
+// ============================================================================
+// PST (Partially Signed Transaction) Support
+// ============================================================================
+
+util::Result<QString> EmbeddedNode::CreateFundedPST(const QJsonArray& /*outputs*/, int64_t /*feeRate*/) {
+    // TODO: Implement PST creation
+    return util::Error<QString>("PST support not yet implemented in embedded node");
+}
+
+util::Result<QJsonObject> EmbeddedNode::DecodePST(const QString& /*pstBase64*/) {
+    // TODO: Implement PST decoding
+    return util::Error<QJsonObject>("PST support not yet implemented in embedded node");
+}
+
+util::Result<INodeInterface::PSTAnalysis> EmbeddedNode::AnalyzePST(const QString& /*pstBase64*/) {
+    // TODO: Implement PST analysis
+    return util::Error<INodeInterface::PSTAnalysis>("PST support not yet implemented in embedded node");
+}
+
+util::Result<QString> EmbeddedNode::SignPST(const QString& /*pstBase64*/) {
+    // TODO: Implement PST signing
+    return util::Error<QString>("PST support not yet implemented in embedded node");
+}
+
+util::Result<QString> EmbeddedNode::CombinePSTs(const QStringList& /*psts*/) {
+    // TODO: Implement PST combining
+    return util::Error<QString>("PST support not yet implemented in embedded node");
+}
+
+util::Result<QString> EmbeddedNode::FinalizePST(const QString& /*pstBase64*/) {
+    // TODO: Implement PST finalization
+    return util::Error<QString>("PST support not yet implemented in embedded node");
+}
+
+util::Result<QString> EmbeddedNode::ExtractPSTTransaction(const QString& /*pstBase64*/) {
+    // TODO: Implement PST extraction
+    return util::Error<QString>("PST support not yet implemented in embedded node");
+}
+
+util::Result<QString> EmbeddedNode::ProcessAndSendPST(const QString& /*pstBase64*/) {
+    // TODO: Implement PST process and send
+    return util::Error<QString>("PST support not yet implemented in embedded node");
 }
 
 } // namespace gui

@@ -31,6 +31,12 @@ class ReceivePage;
 class SendCoinsPage;
 class TransactionTableModel;
 
+} // namespace gui
+
+class WalletModel;
+
+namespace gui {
+
 /**
  * Main application window.
  */
@@ -45,6 +51,11 @@ public:
      * Set the models for data display.
      */
     void SetModels(AddressTableModel* addressModel, TransactionTableModel* txModel);
+
+    /**
+     * Set the wallet model.
+     */
+    void SetWalletModel(WalletModel* model);
 
     /**
      * Set the node interface for communication with the node.
@@ -142,6 +153,8 @@ private Q_SLOTS:
     void ShowAboutDialog();
     void ShowSettingsDialog();
     void ShowDebugWindow();
+    void ShowSignMessageDialog();
+    void ShowVerifyMessageDialog();
 
     void OnTrayIconActivated(QSystemTrayIcon::ActivationReason reason);
     void OnSettingsChanged(const AppSettings& settings);
@@ -183,6 +196,8 @@ private:
     QAction* backupWalletAction_{nullptr};
     QAction* debugWindowAction_{nullptr};
     QAction* miningAction_{nullptr};
+    QAction* signMessageAction_{nullptr};
+    QAction* verifyMessageAction_{nullptr};
 
     // Status bar elements
     QLabel* connectionCountLabel_{nullptr};
@@ -197,6 +212,7 @@ private:
     // Models
     AddressTableModel* addressModel_{nullptr};
     TransactionTableModel* txModel_{nullptr};
+    WalletModel* walletModel_{nullptr};
 
     // Node interface
     INodeInterface* nodeInterface_{nullptr};

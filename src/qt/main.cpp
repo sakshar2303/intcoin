@@ -270,9 +270,15 @@ private Q_SLOTS:
 
     void OnPeersChanged(int count)
     {
-        if (m_mainWindow) {
-            // TODO: Get inbound/outbound split
-            m_mainWindow->UpdateNetworkInfo(count, 0, count);
+        if (m_mainWindow && m_nodeManager->GetNode()) {
+            // Get inbound/outbound split from network info
+            auto node = m_nodeManager->GetNode();
+            auto netInfo = node->GetNetworkInfo();
+            if (netInfo) {
+                m_mainWindow->UpdateNetworkInfo(count, netInfo->connectionsIn, netInfo->connectionsOut);
+            } else {
+                m_mainWindow->UpdateNetworkInfo(count, 0, count);
+            }
         }
     }
 
@@ -291,10 +297,10 @@ private:
             m_mainWindow->UpdateSyncProgress(percent, remaining);
         }
 
-        // Update network info
-        auto connCount = node->GetConnectionCount();
-        if (connCount) {
-            m_mainWindow->UpdateNetworkInfo(*connCount, 0, *connCount);
+        // Update network info with inbound/outbound split
+        auto netInfo = node->GetNetworkInfo();
+        if (netInfo) {
+            m_mainWindow->UpdateNetworkInfo(netInfo->connections, netInfo->connectionsIn, netInfo->connectionsOut);
         }
 
         // Update wallet balance
@@ -311,7 +317,10 @@ private:
                     auto obj = addr.toObject();
                     QString address = obj["address"].toString();
                     QString label = obj["label"].toString();
-                    // TODO: Add to address model
+                    bool isReceiving = obj["purpose"].toString() == "receive";
+                    m_addressModel->AddAddress(label, address,
+                        isReceiving ? gui::AddressTableModel::AddressType::Receiving
+                                    : gui::AddressTableModel::AddressType::Sending);
                 }
             }
 
