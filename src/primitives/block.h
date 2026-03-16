@@ -142,13 +142,47 @@ void Unserialize(Stream& s, CTransactionRef& txRef) {
  * If the list is empty, returns null hash.
  * If odd number of elements, duplicates the last element.
  * Recursively hashes pairs until a single root remains.
+ *
+ * CVE-2012-2459 mitigation: If mutated is non-null, it will be set to true
+ * if a mutation was detected. A mutation occurs when two identical hashes
+ * are paired at the end of a level, which can allow different transaction
+ * lists to produce the same merkle root.
+ *
+ * @param hashes   Vector of transaction hashes (consumed/moved)
+ * @param mutated  Optional output flag set to true if mutation detected
+ * @return         The computed merkle root
  */
-uint256 ComputeMerkleRoot(std::vector<uint256> hashes);
+uint256 ComputeMerkleRoot(std::vector<uint256> hashes, bool* mutated = nullptr);
 
 /**
  * Compute Merkle root from transactions.
+ *
+ * @param block    Block containing transactions
+ * @param mutated  Optional output flag set to true if mutation detected
+ * @return         The computed merkle root
  */
-uint256 BlockMerkleRoot(const CBlock& block);
+uint256 BlockMerkleRoot(const CBlock& block, bool* mutated = nullptr);
+
+/**
+ * Compute the merkle path (proof) for a transaction at a given position.
+ *
+ * The returned path allows SPV clients to verify that a transaction is
+ * included in a block without downloading all transactions.
+ *
+ * @param block     Block containing the transaction
+ * @param position  Index of the transaction in the block (0 = coinbase)
+ * @return          Vector of sibling hashes from leaf to root
+ */
+std::vector<uint256> BlockMerklePath(const CBlock& block, uint32_t position);
+
+/**
+ * Compute the merkle path for a given position in a list of hashes.
+ *
+ * @param hashes    Vector of hashes (leaves of the merkle tree)
+ * @param position  Index of the target hash
+ * @return          Vector of sibling hashes from leaf to root
+ */
+std::vector<uint256> ComputeMerklePath(const std::vector<uint256>& hashes, uint32_t position);
 
 /**
  * Describes a place in the block chain to another node.

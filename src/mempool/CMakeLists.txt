@@ -5,10 +5,13 @@
 # Transaction Memory Pool
 
 set(MEMPOOL_HEADERS
+    cluster.h
+    limits.h
     mempool.h
 )
 
 set(MEMPOOL_SOURCES
+    cluster.cpp
     mempool.cpp
 )
 

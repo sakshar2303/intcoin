@@ -4,12 +4,14 @@
 set(NODE_SOURCES
     node.cpp
     netprocessing.cpp
+    utxo_snapshot.cpp
 )
 
 # Header files
 set(NODE_HEADERS
     node.h
     netprocessing.h
+    utxo_snapshot.h
 )
 
 # Create static library

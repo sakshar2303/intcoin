@@ -51,6 +51,9 @@ add_subdirectory(explorer)
 # Blockchain Indexes
 add_subdirectory(index)
 
+# Benchmarks
+add_subdirectory(bench)
+
 # Daemon executable
 add_executable(intcoind intcoind.cpp)
 target_link_libraries(intcoind

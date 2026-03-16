@@ -7,6 +7,7 @@
 
 #include <rpc/request.h>
 
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -119,6 +120,7 @@ struct RPCServerOptions {
     uint16_t port{2211};
     std::string rpcuser;
     std::string rpcpassword;
+    std::filesystem::path datadir;  // For cookie authentication
     int threads{4};
     size_t maxRequestSize{1024 * 1024};  // 1 MB
     int64_t timeout{30};  // seconds
@@ -236,6 +238,18 @@ public:
      */
     bool RequiresAuth() const;
 
+    /**
+     * Initialize cookie authentication.
+     * Generates a new cookie file if no rpcuser/rpcpassword is configured.
+     * @return true if cookie was generated or not needed
+     */
+    bool InitCookieAuth();
+
+    /**
+     * Clean up cookie authentication on shutdown.
+     */
+    void CleanupCookieAuth();
+
 private:
     bool CheckAuth(const std::string& authHeader) const;
 
@@ -246,6 +260,11 @@ private:
     bool m_running{false};
     bool m_warmup{true};
     std::string m_warmupStatus{"Starting..."};
+
+    // Cookie authentication
+    std::string m_cookieUser;
+    std::string m_cookiePassword;
+    bool m_useCookieAuth{false};
 
     std::function<bool()> m_onWarmup;
     std::function<void()> m_onStopped;

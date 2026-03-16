@@ -5,6 +5,7 @@
 # Layer 8: RPC
 
 set(RPC_HEADERS
+    cookie.h
     httpserver.h
     request.h
     server.h
@@ -18,6 +19,7 @@ set(RPC_HEADERS
 )
 
 set(RPC_SOURCES
+    cookie.cpp
     httpserver.cpp
     request.cpp
     server.cpp

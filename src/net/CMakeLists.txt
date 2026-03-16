@@ -17,6 +17,7 @@ set(NET_SOURCES
     selfconn.cpp
     bloom.cpp
     p2p_features.cpp
+    txrequest.cpp
 )
 
 # Layer 6: Connection & Transport
@@ -62,6 +63,7 @@ set(NET_HEADERS
     cjdns.h
     i2p.h
     torcontrol.h
+    txrequest.h
 )
 
 # Create static library

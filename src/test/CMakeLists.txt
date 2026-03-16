@@ -8,6 +8,7 @@ set(TEST_SOURCES
 
     # Layer 2: Data structure tests
     primitives_tests.cpp
+    merkle_tests.cpp
 
     # Layer 3: Script Engine tests
     script_tests.cpp
@@ -17,6 +18,7 @@ set(TEST_SOURCES
 
     # Mempool tests
     mempool_tests.cpp
+    mempool_limits_tests.cpp
 
     # Layer 5 & 6: Network & Transport tests
     net_tests.cpp
@@ -30,12 +32,16 @@ set(TEST_SOURCES
 
     # Layer 8: RPC tests
     rpc_tests.cpp
+    rpc_cookie_tests.cpp
 
     # Layer 9: Mining tests
     mining_tests.cpp
 
     # Wallet tests
     wallet_tests.cpp
+    coincontrol_tests.cpp
+    coinselection_tests.cpp
+    wallet_fees_tests.cpp
 
     # Node tests
     node_tests.cpp
@@ -99,11 +105,21 @@ set(TEST_SOURCES
     # Self-connection detection tests
     selfconn_tests.cpp
 
-    # Policy tests (CFeeRate, RBF)
+    # Transaction request tracker tests
+    txrequest_tests.cpp
+
+    # Policy tests (CFeeRate, RBF, packages)
     policy_tests.cpp
+    packages_tests.cpp
 
     # Checkqueue tests
     checkqueue_tests.cpp
+
+    # CuckooCache tests
+    cuckoocache_tests.cpp
+
+    # UTXO Snapshot tests
+    utxo_snapshot_tests.cpp
 )
 
 # Create test executable
@@ -209,7 +225,14 @@ set_tests_properties(crypto_tests dilithium5_tests kyber1024_tests sha3_256_test
     LABELS "crypto"
 )
 
-set_tests_properties(uint256_tests serialization_tests transaction_tests block_tests script_basic_tests layer2_integration_tests PROPERTIES
+# Merkle tree tests (CVE-2012-2459 mitigation)
+add_test(NAME merkle_tests COMMAND test_intcoin --run_test=merkle_tests)
+add_test(NAME merkle_root_tests COMMAND test_intcoin --run_test=merkle_tests/merkle_root_*)
+add_test(NAME merkle_mutation_tests COMMAND test_intcoin --run_test=merkle_tests/mutation_*)
+add_test(NAME merkle_path_tests COMMAND test_intcoin --run_test=merkle_tests/merkle_path_*)
+add_test(NAME block_merkle_tests COMMAND test_intcoin --run_test=merkle_tests/block_merkle_*)
+
+set_tests_properties(uint256_tests serialization_tests transaction_tests block_tests script_basic_tests layer2_integration_tests merkle_tests merkle_root_tests merkle_mutation_tests merkle_path_tests block_merkle_tests PROPERTIES
     LABELS "primitives"
 )
 
@@ -272,6 +295,18 @@ set_tests_properties(mempool_tests mempool_basic_tests mempool_fee_tests mempool
     LABELS "mempool"
 )
 
+# Cluster mempool limits tests (separate test file)
+add_test(NAME cluster_limits_tests COMMAND test_intcoin --run_test=mempool_limits_tests)
+add_test(NAME cluster_limits_struct_tests COMMAND test_intcoin --run_test=mempool_limits_tests/limits_struct_tests)
+add_test(NAME cluster_tests COMMAND test_intcoin --run_test=mempool_limits_tests/cluster_tests)
+add_test(NAME cluster_manager_tests COMMAND test_intcoin --run_test=mempool_limits_tests/cluster_manager_tests)
+add_test(NAME cluster_utility_tests COMMAND test_intcoin --run_test=mempool_limits_tests/utility_tests)
+add_test(NAME cluster_integration_tests COMMAND test_intcoin --run_test=mempool_limits_tests/integration_tests)
+
+set_tests_properties(cluster_limits_tests cluster_limits_struct_tests cluster_tests cluster_manager_tests cluster_utility_tests cluster_integration_tests PROPERTIES
+    LABELS "mempool;cluster"
+)
+
 # Individual test suites - Layer 8: RPC
 add_test(NAME rpc_tests COMMAND test_intcoin --run_test=rpc_tests)
 add_test(NAME json_value_tests COMMAND test_intcoin --run_test=rpc_tests/json_value_tests)
@@ -281,6 +316,18 @@ add_test(NAME control_rpc_tests COMMAND test_intcoin --run_test=rpc_tests/contro
 
 set_tests_properties(rpc_tests json_value_tests jsonrpc_tests rpc_server_tests control_rpc_tests PROPERTIES
     LABELS "rpc"
+)
+
+# RPC Cookie Authentication tests
+add_test(NAME rpc_cookie_tests COMMAND test_intcoin --run_test=rpc_cookie_tests)
+add_test(NAME cookie_generation_tests COMMAND test_intcoin --run_test=rpc_cookie_tests/cookie_generation_tests)
+add_test(NAME cookie_reading_tests COMMAND test_intcoin --run_test=rpc_cookie_tests/cookie_reading_tests)
+add_test(NAME cookie_deletion_tests COMMAND test_intcoin --run_test=rpc_cookie_tests/cookie_deletion_tests)
+add_test(NAME cookie_auth_tests COMMAND test_intcoin --run_test=rpc_cookie_tests/cookie_auth_tests)
+add_test(NAME server_cookie_integration_tests COMMAND test_intcoin --run_test=rpc_cookie_tests/server_cookie_integration_tests)
+
+set_tests_properties(rpc_cookie_tests cookie_generation_tests cookie_reading_tests cookie_deletion_tests cookie_auth_tests server_cookie_integration_tests PROPERTIES
+    LABELS "rpc;cookie"
 )
 
 # Individual test suites - Layer 9: Mining
@@ -308,12 +355,79 @@ set_tests_properties(wallet_tests ckey_tests cpubkey_tests hdwallet_tests destin
     LABELS "wallet"
 )
 
+# Coin control tests
+add_test(NAME coincontrol_tests COMMAND test_intcoin --run_test=coincontrol_tests)
+add_test(NAME coincontrol_basic_tests COMMAND test_intcoin --run_test=coincontrol_tests/coincontrol_basic_tests)
+add_test(NAME coincontrol_selection_tests COMMAND test_intcoin --run_test=coincontrol_tests/coincontrol_selection_tests)
+add_test(NAME coincontrol_order_tests COMMAND test_intcoin --run_test=coincontrol_tests/coincontrol_order_tests)
+add_test(NAME coincontrol_external_tests COMMAND test_intcoin --run_test=coincontrol_tests/coincontrol_external_tests)
+add_test(NAME coincontrol_weight_tests COMMAND test_intcoin --run_test=coincontrol_tests/coincontrol_weight_tests)
+add_test(NAME coincontrol_sequence_tests COMMAND test_intcoin --run_test=coincontrol_tests/coincontrol_sequence_tests)
+add_test(NAME preselected_input_tests COMMAND test_intcoin --run_test=coincontrol_tests/preselected_input_tests)
+add_test(NAME coincontrol_feerate_tests COMMAND test_intcoin --run_test=coincontrol_tests/coincontrol_feerate_tests)
+add_test(NAME coincontrol_rbf_tests COMMAND test_intcoin --run_test=coincontrol_tests/coincontrol_rbf_tests)
+add_test(NAME coincontrol_depth_tests COMMAND test_intcoin --run_test=coincontrol_tests/coincontrol_depth_tests)
+add_test(NAME coincontrol_change_tests COMMAND test_intcoin --run_test=coincontrol_tests/coincontrol_change_tests)
+add_test(NAME coincontrol_reuse_tests COMMAND test_intcoin --run_test=coincontrol_tests/coincontrol_reuse_tests)
+add_test(NAME coincontrol_unsafe_tests COMMAND test_intcoin --run_test=coincontrol_tests/coincontrol_unsafe_tests)
+add_test(NAME coincontrol_tx_properties_tests COMMAND test_intcoin --run_test=coincontrol_tests/coincontrol_tx_properties_tests)
+
+set_tests_properties(coincontrol_tests coincontrol_basic_tests coincontrol_selection_tests coincontrol_order_tests coincontrol_external_tests coincontrol_weight_tests coincontrol_sequence_tests preselected_input_tests coincontrol_feerate_tests coincontrol_rbf_tests coincontrol_depth_tests coincontrol_change_tests coincontrol_reuse_tests coincontrol_unsafe_tests coincontrol_tx_properties_tests PROPERTIES
+    LABELS "wallet;coincontrol"
+)
+
+# Coin selection tests (BnB, SRD, CoinGrinder)
+add_test(NAME coinselection_tests COMMAND test_intcoin --run_test=coinselection_tests)
+add_test(NAME coutput_tests COMMAND test_intcoin --run_test=coinselection_tests/coutput_tests)
+add_test(NAME outputgroup_tests COMMAND test_intcoin --run_test=coinselection_tests/outputgroup_tests)
+add_test(NAME selectionresult_tests COMMAND test_intcoin --run_test=coinselection_tests/selectionresult_tests)
+add_test(NAME waste_tests COMMAND test_intcoin --run_test=coinselection_tests/waste_tests)
+add_test(NAME bnb_tests COMMAND test_intcoin --run_test=coinselection_tests/bnb_tests)
+add_test(NAME srd_tests COMMAND test_intcoin --run_test=coinselection_tests/srd_tests)
+add_test(NAME coingrinder_tests COMMAND test_intcoin --run_test=coinselection_tests/coingrinder_tests)
+add_test(NAME coinselection_edgecase_tests COMMAND test_intcoin --run_test=coinselection_tests/edgecase_tests)
+add_test(NAME eligibility_tests COMMAND test_intcoin --run_test=coinselection_tests/eligibility_tests)
+
+set_tests_properties(coinselection_tests coutput_tests outputgroup_tests selectionresult_tests waste_tests bnb_tests srd_tests coingrinder_tests coinselection_edgecase_tests eligibility_tests PROPERTIES
+    LABELS "wallet;coinselection"
+)
+
+# Wallet fees tests
+add_test(NAME wallet_fees_tests COMMAND test_intcoin --run_test=wallet_fees_tests)
+add_test(NAME wallet_fee_reason_tests COMMAND test_intcoin --run_test=wallet_fees_tests/fee_reason_tests)
+add_test(NAME wallet_fee_calculation_tests COMMAND test_intcoin --run_test=wallet_fees_tests/fee_calculation_tests)
+add_test(NAME wallet_fee_settings_tests COMMAND test_intcoin --run_test=wallet_fees_tests/wallet_fee_settings_tests)
+add_test(NAME wallet_get_required_fee_tests COMMAND test_intcoin --run_test=wallet_fees_tests/get_required_fee_tests)
+add_test(NAME wallet_get_minimum_fee_tests COMMAND test_intcoin --run_test=wallet_fees_tests/get_minimum_fee_tests)
+add_test(NAME wallet_get_minimum_fee_rate_tests COMMAND test_intcoin --run_test=wallet_fees_tests/get_minimum_fee_rate_tests)
+add_test(NAME wallet_get_discard_rate_tests COMMAND test_intcoin --run_test=wallet_fees_tests/get_discard_rate_tests)
+add_test(NAME wallet_fee_limit_tests COMMAND test_intcoin --run_test=wallet_fees_tests/fee_limit_tests)
+add_test(NAME wallet_dust_threshold_tests COMMAND test_intcoin --run_test=wallet_fees_tests/dust_threshold_tests)
+add_test(NAME wallet_default_fee_estimation_tests COMMAND test_intcoin --run_test=wallet_fees_tests/default_fee_estimation_tests)
+add_test(NAME wallet_fee_constants_tests COMMAND test_intcoin --run_test=wallet_fees_tests/constants_tests)
+
+set_tests_properties(wallet_fees_tests wallet_fee_reason_tests wallet_fee_calculation_tests wallet_fee_settings_tests wallet_get_required_fee_tests wallet_get_minimum_fee_tests wallet_get_minimum_fee_rate_tests wallet_get_discard_rate_tests wallet_fee_limit_tests wallet_dust_threshold_tests wallet_default_fee_estimation_tests wallet_fee_constants_tests PROPERTIES
+    LABELS "wallet;fees"
+)
+
 # Node tests
 add_test(NAME node_tests COMMAND test_intcoin --run_test=node_tests)
 add_test(NAME netprocessing_tests COMMAND test_intcoin --run_test=netprocessing_tests)
 
 set_tests_properties(node_tests netprocessing_tests PROPERTIES
     LABELS "node"
+)
+
+# UTXO Snapshot tests
+add_test(NAME utxo_snapshot_tests COMMAND test_intcoin --run_test=utxo_snapshot_tests)
+add_test(NAME assumeutxo_hash_tests COMMAND test_intcoin --run_test=utxo_snapshot_tests/assumeutxo_hash_*)
+add_test(NAME assumeutxo_data_tests COMMAND test_intcoin --run_test=utxo_snapshot_tests/assumeutxo_data_*)
+add_test(NAME snapshot_metadata_tests COMMAND test_intcoin --run_test=utxo_snapshot_tests/snapshot_metadata_*)
+add_test(NAME snapshot_file_tests COMMAND test_intcoin --run_test=utxo_snapshot_tests/*blockhash* --run_test=utxo_snapshot_tests/*chainstate*)
+add_test(NAME snapshot_validation_tests COMMAND test_intcoin --run_test=utxo_snapshot_tests/validate_*)
+
+set_tests_properties(utxo_snapshot_tests assumeutxo_hash_tests assumeutxo_data_tests snapshot_metadata_tests snapshot_file_tests snapshot_validation_tests PROPERTIES
+    LABELS "node;snapshot"
 )
 
 # CLI tests
@@ -412,6 +526,18 @@ set_tests_properties(checkqueue_tests checkqueue_basic_tests checkqueue_threadin
     LABELS "util;checkqueue"
 )
 
+# CuckooCache tests
+add_test(NAME cuckoocache_tests COMMAND test_intcoin --run_test=cuckoocache_tests)
+add_test(NAME cuckoocache_basic_tests COMMAND test_intcoin --run_test=cuckoocache_tests/basic_*)
+add_test(NAME cuckoocache_eviction_tests COMMAND test_intcoin --run_test=cuckoocache_tests/*eviction*)
+add_test(NAME cuckoocache_thread_tests COMMAND test_intcoin --run_test=cuckoocache_tests/concurrent_*)
+add_test(NAME cuckoocache_memory_tests COMMAND test_intcoin --run_test=cuckoocache_tests/memory_*)
+add_test(NAME cuckoocache_bitflags_tests COMMAND test_intcoin --run_test=cuckoocache_tests/bit_packed_*)
+
+set_tests_properties(cuckoocache_tests cuckoocache_basic_tests cuckoocache_eviction_tests cuckoocache_thread_tests cuckoocache_memory_tests cuckoocache_bitflags_tests PROPERTIES
+    LABELS "util;cuckoocache"
+)
+
 # Security tests
 add_test(NAME security_tests COMMAND test_intcoin --run_test=security_tests)
 add_test(NAME signature_safety_tests COMMAND test_intcoin --run_test=security_tests/signature_safety_*)
@@ -493,6 +619,16 @@ set_tests_properties(selfconn_tests selfconn_loopback_tests selfconn_local_tests
     LABELS "net;selfconn"
 )
 
+# Transaction request tracker tests
+add_test(NAME txrequest_tests COMMAND test_intcoin --run_test=txrequest_tests)
+add_test(NAME txrequest_basic_tests COMMAND test_intcoin --run_test=txrequest_tests/txrequest_*)
+add_test(NAME txrequest_priority_tests COMMAND test_intcoin --run_test=txrequest_tests/*priority*)
+add_test(NAME txrequest_peer_tests COMMAND test_intcoin --run_test=txrequest_tests/*peer*)
+
+set_tests_properties(txrequest_tests txrequest_basic_tests txrequest_priority_tests txrequest_peer_tests PROPERTIES
+    LABELS "net;txrequest"
+)
+
 # Policy tests (CFeeRate, RBF)
 add_test(NAME policy_tests COMMAND test_intcoin --run_test=policy_tests)
 add_test(NAME feerate_tests COMMAND test_intcoin --run_test=policy_tests/feerate_tests)
@@ -512,6 +648,23 @@ add_test(NAME rbf_pays_insufficient_tests COMMAND test_intcoin --run_test=policy
 
 set_tests_properties(policy_tests feerate_tests feerate_construction_tests feerate_from_fee_and_size_tests feerate_get_fee_tests feerate_comparison_tests feerate_arithmetic_tests feerate_serialization_tests feerate_tostring_tests policy_rbf_tests rbf_sequence_final_tests rbf_sequence_replaceable_tests rbf_opt_in_empty_mempool_tests rbf_pays_for_replacement_tests rbf_pays_insufficient_tests PROPERTIES
     LABELS "policy"
+)
+
+# Package validation tests (BIP331-style)
+add_test(NAME packages_tests COMMAND test_intcoin --run_test=packages_tests)
+add_test(NAME packages_topo_sort_tests COMMAND test_intcoin --run_test=packages_tests/topo_sort_tests)
+add_test(NAME packages_consistency_tests COMMAND test_intcoin --run_test=packages_tests/consistency_tests)
+add_test(NAME packages_wellformed_tests COMMAND test_intcoin --run_test=packages_tests/wellformed_tests)
+add_test(NAME packages_cwp_tests COMMAND test_intcoin --run_test=packages_tests/child_with_parents_tests)
+add_test(NAME packages_cwp_tree_tests COMMAND test_intcoin --run_test=packages_tests/cwp_tree_tests)
+add_test(NAME packages_hash_tests COMMAND test_intcoin --run_test=packages_tests/package_hash_tests)
+add_test(NAME packages_tx_weight_tests COMMAND test_intcoin --run_test=packages_tests/tx_weight_tests)
+add_test(NAME packages_hasher_tests COMMAND test_intcoin --run_test=packages_tests/hasher_tests)
+add_test(NAME packages_edge_case_tests COMMAND test_intcoin --run_test=packages_tests/edge_case_tests)
+add_test(NAME packages_validation_state_tests COMMAND test_intcoin --run_test=packages_tests/validation_state_tests)
+
+set_tests_properties(packages_tests packages_topo_sort_tests packages_consistency_tests packages_wellformed_tests packages_cwp_tests packages_cwp_tree_tests packages_hash_tests packages_tx_weight_tests packages_hasher_tests packages_edge_case_tests packages_validation_state_tests PROPERTIES
+    LABELS "policy;packages"
 )
 
 # Layer 10: Qt GUI tests (conditional on Qt6)

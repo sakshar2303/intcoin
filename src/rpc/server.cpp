@@ -3,6 +3,7 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <rpc/server.h>
+#include <rpc/cookie.h>
 
 #include <util/logging.h>
 
@@ -319,7 +320,56 @@ std::string RPCServer::ExecuteRequest(const std::string& requestStr, const std::
 
 bool RPCServer::RequiresAuth() const
 {
-    return !m_options.rpcuser.empty() || !m_options.rpcpassword.empty();
+    // Auth is required if explicit credentials or cookie auth is configured
+    return !m_options.rpcuser.empty() || !m_options.rpcpassword.empty() || m_useCookieAuth;
+}
+
+bool RPCServer::InitCookieAuth()
+{
+    // If explicit credentials are configured, don't use cookie auth
+    if (!IsCookieAuthEnabled(m_options.rpcuser, m_options.rpcpassword)) {
+        m_useCookieAuth = false;
+        return true;
+    }
+
+    // Need datadir for cookie file
+    if (m_options.datadir.empty()) {
+        logging::GetLogger().Warning(
+            logging::Category::RPC,
+            "server.cpp:InitCookieAuth",
+            "No data directory configured for cookie authentication");
+        return false;
+    }
+
+    // Generate the cookie
+    auto result = GenerateAuthCookie(m_options.datadir, m_cookieUser, m_cookiePassword);
+    if (result == GenerateAuthCookieResult::OK) {
+        m_useCookieAuth = true;
+        logging::GetLogger().Info(
+            logging::Category::RPC,
+            "server.cpp:InitCookieAuth",
+            "Cookie authentication enabled");
+        return true;
+    } else if (result == GenerateAuthCookieResult::DISABLED) {
+        m_useCookieAuth = false;
+        return true;
+    } else {
+        logging::GetLogger().Error(
+            logging::Category::RPC,
+            "server.cpp:InitCookieAuth",
+            "Failed to generate authentication cookie");
+        return false;
+    }
+}
+
+void RPCServer::CleanupCookieAuth()
+{
+    if (m_useCookieAuth && !m_options.datadir.empty()) {
+        DeleteAuthCookie(m_options.datadir);
+        m_useCookieAuth = false;
+        m_cookieUser.clear();
+        m_cookiePassword.clear();
+    }
 }
 
 RPCServerStats RPCServer::GetStats() const
@@ -412,8 +462,8 @@ static std::optional<std::string> Base64DecodeAuth(const std::string& encoded)
 
 bool RPCServer::CheckAuth(const std::string& authHeader) const
 {
-    // If no credentials configured, auth is not required
-    if (m_options.rpcuser.empty() && m_options.rpcpassword.empty()) {
+    // If no credentials configured and no cookie auth, auth is not required
+    if (m_options.rpcuser.empty() && m_options.rpcpassword.empty() && !m_useCookieAuth) {
         return true;
     }
 
@@ -453,24 +503,44 @@ bool RPCServer::CheckAuth(const std::string& authHeader) const
     std::string user = decoded.substr(0, colonPos);
     std::string password = decoded.substr(colonPos + 1);
 
+    // Determine which credentials to check against
+    std::string expectedUser;
+    std::string expectedPassword;
+
+    if (m_useCookieAuth && user == COOKIE_AUTH_USER) {
+        // Cookie authentication
+        expectedUser = m_cookieUser;
+        expectedPassword = m_cookiePassword;
+    } else if (!m_options.rpcuser.empty()) {
+        // Explicit RPC credentials
+        expectedUser = m_options.rpcuser;
+        expectedPassword = m_options.rpcpassword;
+    } else if (m_useCookieAuth) {
+        // Only cookie auth is available, but wrong username
+        return false;
+    } else {
+        // No authentication configured
+        return true;
+    }
+
     // Constant-time comparison to prevent timing attacks
-    bool userMatch = (user.size() == m_options.rpcuser.size());
-    bool passMatch = (password.size() == m_options.rpcpassword.size());
+    bool userMatch = (user.size() == expectedUser.size());
+    bool passMatch = (password.size() == expectedPassword.size());
 
     // XOR each byte to avoid timing leaks
     volatile uint8_t userDiff = 0;
-    for (size_t i = 0; i < m_options.rpcuser.size(); ++i) {
+    for (size_t i = 0; i < expectedUser.size(); ++i) {
         if (i < user.size()) {
-            userDiff |= static_cast<uint8_t>(user[i] ^ m_options.rpcuser[i]);
+            userDiff |= static_cast<uint8_t>(user[i] ^ expectedUser[i]);
         } else {
             userDiff |= 1;
         }
     }
 
     volatile uint8_t passDiff = 0;
-    for (size_t i = 0; i < m_options.rpcpassword.size(); ++i) {
+    for (size_t i = 0; i < expectedPassword.size(); ++i) {
         if (i < password.size()) {
-            passDiff |= static_cast<uint8_t>(password[i] ^ m_options.rpcpassword[i]);
+            passDiff |= static_cast<uint8_t>(password[i] ^ expectedPassword[i]);
         } else {
             passDiff |= 1;
         }

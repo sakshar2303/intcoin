@@ -7,6 +7,9 @@ set(WALLET_SOURCES
     walletdb.cpp
     txbuilder.cpp
     bip39.cpp
+    coincontrol.cpp
+    coinselection.cpp
+    fees.cpp
 )
 
 # Header files
@@ -16,6 +19,9 @@ set(WALLET_HEADERS
     walletdb.h
     txbuilder.h
     bip39.h
+    coincontrol.h
+    coinselection.h
+    fees.h
 )
 
 # Create static library
@@ -29,6 +35,7 @@ target_link_libraries(intcoin_wallet
         intcoin_script
         intcoin_storage
         intcoin_util
+        intcoin_policy
 )
 
 # Include directories
