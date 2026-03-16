@@ -7,7 +7,7 @@ project(INTcoin
 )
 
 # C++20 required
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
@@ -61,9 +61,9 @@ endif()
 
 # Qt6 (for GUI)
 if(BUILD_GUI)
-    find_package(Qt6 COMPONENTS Core Widgets Gui Network QUIET)
+    find_package(Qt6 6.10.1 COMPONENTS Core Widgets Gui Network QUIET)
     if(NOT Qt6_FOUND)
-        message(STATUS "Qt6 not found, GUI will not be built")
+        message(STATUS "Qt6 6.10.1+ not found, GUI will not be built")
         set(BUILD_GUI OFF)
     endif()
 endif()
