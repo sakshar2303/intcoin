@@ -1,0 +1,88 @@
+# INTcoin Windows Cross-Compilation Docker Image (Qt Desktop Wallet)
+# Builds all dependencies including liboqs and Qt for post-quantum crypto GUI
+
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Install MinGW-w64 toolchain, build tools, and Python for aqtinstall
+RUN apt-get update && apt-get install -y \
+    build-essential \
+    cmake \
+    ninja-build \
+    git \
+    curl \
+    wget \
+    zip \
+    unzip \
+    tar \
+    pkg-config \
+    mingw-w64 \
+    g++-mingw-w64-x86-64-posix \
+    gcc-mingw-w64-x86-64-posix \
+    python3 \
+    python3-pip \
+    python3-venv \
+    p7zip-full \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /opt/win-deps
+
+# Build OpenSSL from source for MinGW
+RUN wget -q https://www.openssl.org/source/openssl-3.0.13.tar.gz && \
+    tar xzf openssl-3.0.13.tar.gz && \
+    cd openssl-3.0.13 && \
+    ./Configure mingw64 --cross-compile-prefix=x86_64-w64-mingw32- \
+        --prefix=/opt/win-deps/openssl \
+        no-shared no-asm no-tests && \
+    make -j$(nproc) && \
+    make install_sw && \
+    cd .. && rm -rf openssl-3.0.13*
+
+# Build zlib for MinGW
+RUN wget -q https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz && \
+    tar xzf zlib-1.3.1.tar.gz && \
+    cd zlib-1.3.1 && \
+    CC=x86_64-w64-mingw32-gcc AR=x86_64-w64-mingw32-ar RANLIB=x86_64-w64-mingw32-ranlib \
+        ./configure --prefix=/opt/win-deps/zlib --static && \
+    make -j$(nproc) && \
+    make install && \
+    cd .. && rm -rf zlib-1.3.1*
+
+# Build liboqs for MinGW
+RUN git clone --depth 1 --branch 0.12.0 https://github.com/open-quantum-safe/liboqs.git && \
+    cd liboqs && \
+    mkdir build && cd build && \
+    cmake .. \
+        -DCMAKE_SYSTEM_NAME=Windows \
+        -DCMAKE_SYSTEM_PROCESSOR=x86_64 \
+        -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc \
+        -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-g++ \
+        -DCMAKE_INSTALL_PREFIX=/opt/win-deps/liboqs \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DOQS_BUILD_ONLY_LIB=ON \
+        -DOQS_USE_OPENSSL=OFF \
+        -DOQS_PERMIT_UNSUPPORTED_ARCHITECTURE=ON \
+        -DOQS_MINIMAL_BUILD="KEM_kyber_1024;SIG_dilithium_5" \
+        -G Ninja && \
+    ninja -j$(nproc) && \
+    ninja install && \
+    cd ../.. && rm -rf liboqs
+
+# Install Qt 6.8.6 for Windows using aqtinstall
+RUN python3 -m venv /opt/aqt-venv && \
+    /opt/aqt-venv/bin/pip install aqtinstall && \
+    /opt/aqt-venv/bin/aqt install-qt windows desktop 6.8.6 win64_mingw \
+        --outputdir /opt/Qt && \
+    rm -rf /root/.cache/pip
+
+ENV Qt6_DIR=/opt/Qt/6.8.6/mingw_64
+ENV PATH="${Qt6_DIR}/bin:${PATH}"
+
+WORKDIR /build
+
+# Build script
+COPY build-windows-qt.sh /opt/build-windows-qt.sh
+RUN chmod +x /opt/build-windows-qt.sh
+
+ENTRYPOINT ["/opt/build-windows-qt.sh"]

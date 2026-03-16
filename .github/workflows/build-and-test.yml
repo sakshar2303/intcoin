@@ -515,34 +515,63 @@ jobs:
         if-no-files-found: error
 
   # ============================================================================
-  # Windows Build (Self-hosted cross-compilation)
+  # Windows Build - CLI Tools (Self-hosted cross-compilation)
   # ============================================================================
   build-windows:
-    name: Windows x64 (Cross-compile)
+    name: Windows x64 CLI (Cross-compile)
     runs-on: [self-hosted, windows-cross]
 
     steps:
     - name: Clean up previous build (Docker creates root-owned files)
       run: |
-        docker run --rm -v ${{ github.workspace }}:/src alpine rm -rf /src/build-windows /src/intcoin-*.zip 2>/dev/null || true
+        docker run --rm -v ${{ github.workspace }}:/src alpine rm -rf /src/build-windows /src/output /src/intcoin-*.zip 2>/dev/null || true
 
     - name: Checkout code
       uses: actions/checkout@v4
       with:
         submodules: recursive
 
-    - name: Build Windows binaries via Docker
+    - name: Build Windows CLI binaries via Docker
       run: |
         docker run --rm \
           -v ${{ github.workspace }}:/src \
-          -v intcoin-win-deps:/opt/win-deps \
           intcoin-windows:x64
 
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
         name: intcoin-windows-x64
-        path: intcoin-*.zip
+        path: output/intcoin-*.zip
+        if-no-files-found: error
+
+  # ============================================================================
+  # Windows Build - Qt Desktop Wallet (Self-hosted cross-compilation)
+  # ============================================================================
+  build-windows-qt:
+    name: Windows x64 Qt Wallet (Cross-compile)
+    runs-on: [self-hosted, windows-cross]
+
+    steps:
+    - name: Clean up previous build (Docker creates root-owned files)
+      run: |
+        docker run --rm -v ${{ github.workspace }}:/src alpine rm -rf /src/build-windows-qt /src/output /src/intcoin-*.zip 2>/dev/null || true
+
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Build Windows Qt wallet via Docker
+      run: |
+        docker run --rm \
+          -v ${{ github.workspace }}:/src \
+          intcoin-windows:qt
+
+    - name: Upload artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: intcoin-windows-x64-qt
+        path: output/intcoin-*-qt.zip
         if-no-files-found: error
 
   # ============================================================================
@@ -586,7 +615,7 @@ jobs:
     runs-on: ubuntu-24.04
     # Run if tag push AND all required builds succeeded (Windows optional)
     if: startsWith(github.ref, 'refs/tags/v') && !cancelled()
-    needs: [build-ubuntu, build-macos, build-fedora, build-debian, build-windows]
+    needs: [build-ubuntu, build-macos, build-fedora, build-debian, build-windows, build-windows-qt]
     permissions:
       contents: write
 
@@ -610,16 +639,28 @@ jobs:
         tar -czf ../intcoin-${{ github.ref_name }}-debian-13.tar.gz *
         cd ..
 
-        # Windows cross-compiled build (already zipped by Docker)
+        # Windows CLI cross-compiled build (already zipped by Docker)
         if [ -d intcoin-windows-x64 ]; then
           for f in intcoin-windows-x64/intcoin-*.zip; do
             if [ -f "$f" ]; then
               cp "$f" "intcoin-${{ github.ref_name }}-windows-x64.zip"
-              echo "Windows build found: $f"
+              echo "Windows CLI build found: $f"
             fi
           done
         else
-          echo "Warning: Windows build artifacts not found"
+          echo "Warning: Windows CLI build artifacts not found"
+        fi
+
+        # Windows Qt wallet cross-compiled build
+        if [ -d intcoin-windows-x64-qt ]; then
+          for f in intcoin-windows-x64-qt/intcoin-*-qt.zip; do
+            if [ -f "$f" ]; then
+              cp "$f" "intcoin-${{ github.ref_name }}-windows-x64-qt.zip"
+              echo "Windows Qt wallet build found: $f"
+            fi
+          done
+        else
+          echo "Warning: Windows Qt wallet build artifacts not found"
         fi
 
     - name: List release archives
@@ -634,6 +675,7 @@ jobs:
           intcoin-${{ github.ref_name }}-fedora-40.tar.gz
           intcoin-${{ github.ref_name }}-debian-13.tar.gz
           intcoin-${{ github.ref_name }}-windows-x64.zip
+          intcoin-${{ github.ref_name }}-windows-x64-qt.zip
         fail_on_unmatched_files: false
         draft: false
         prerelease: ${{ contains(github.ref, 'alpha') || contains(github.ref, 'beta') || contains(github.ref, 'rc') }}
