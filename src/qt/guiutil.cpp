@@ -16,7 +16,6 @@
 #include <QMessageBox>
 #include <QStandardPaths>
 #include <QTableView>
-#include <QTimeZone>
 #include <QUrl>
 
 namespace gui {
@@ -83,7 +82,7 @@ QString FormatTimeOffset(int64_t offsetSecs)
 
 QDateTime UnixTimestampToDateTime(int64_t timestamp)
 {
-    return QDateTime::fromSecsSinceEpoch(timestamp, QTimeZone::UTC);
+    return QDateTime::fromSecsSinceEpoch(timestamp, Qt::UTC);
 }
 
 QString FormatBytes(uint64_t bytes)
