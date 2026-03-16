@@ -106,7 +106,7 @@ src/
 
 ## Documentation
 
-- [CLAUDE.md](CLAUDE.md) - Developer reference
+- [docs/developers/](docs/developers/) - Developer documentation
 - [docs/](docs/) - Additional documentation
 
 ## Resources
