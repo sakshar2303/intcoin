@@ -50,8 +50,8 @@ RUN wget -q https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.t
     cd .. && rm -rf zlib-1.3.1*
 
 # Build liboqs for MinGW
-RUN git clone --depth 1 --branch 0.12.0 https://github.com/open-quantum-safe/liboqs.git && \
-    cd liboqs && \
+RUN git clone --depth 1 --branch 0.12.0 https://github.com/open-quantum-safe/liboqs.git liboqs-src && \
+    cd liboqs-src && \
     mkdir build && cd build && \
     cmake .. \
         -DCMAKE_SYSTEM_NAME=Windows \
@@ -67,7 +67,7 @@ RUN git clone --depth 1 --branch 0.12.0 https://github.com/open-quantum-safe/lib
         -G Ninja && \
     ninja -j$(nproc) && \
     ninja install && \
-    cd ../.. && rm -rf liboqs
+    cd ../.. && rm -rf liboqs-src
 
 # Install Qt 6.8.3 LTS for Windows using aqtinstall
 RUN python3 -m venv /opt/aqt-venv && \
