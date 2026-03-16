@@ -69,14 +69,14 @@ RUN git clone --depth 1 --branch 0.12.0 https://github.com/open-quantum-safe/lib
     ninja install && \
     cd ../.. && rm -rf liboqs
 
-# Install Qt 6.8.6 for Windows using aqtinstall
+# Install Qt 6.8.3 LTS for Windows using aqtinstall
 RUN python3 -m venv /opt/aqt-venv && \
     /opt/aqt-venv/bin/pip install aqtinstall && \
-    /opt/aqt-venv/bin/aqt install-qt windows desktop 6.8.6 win64_mingw \
+    /opt/aqt-venv/bin/aqt install-qt windows desktop 6.8.3 win64_mingw \
         --outputdir /opt/Qt && \
     rm -rf /root/.cache/pip
 
-ENV Qt6_DIR=/opt/Qt/6.8.6/mingw_64
+ENV Qt6_DIR=/opt/Qt/6.8.3/mingw_64
 ENV PATH="${Qt6_DIR}/bin:${PATH}"
 
 WORKDIR /build

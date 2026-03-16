@@ -23,7 +23,7 @@ set(CMAKE_RC_COMPILER x86_64-w64-mingw32-windres)
 
 # Dependencies location
 set(DEPS_PREFIX /opt/win-deps)
-set(QT_PREFIX /opt/Qt/6.8.6/mingw_64)
+set(QT_PREFIX /opt/Qt/6.8.3/mingw_64)
 
 set(CMAKE_FIND_ROOT_PATH
     ${DEPS_PREFIX}/openssl
@@ -95,7 +95,7 @@ mkdir -p /src/output
 cp bin/intcoin-qt.exe /src/output/
 
 # Copy Qt DLLs
-QT_DIR=/opt/Qt/6.8.6/mingw_64
+QT_DIR=/opt/Qt/6.8.3/mingw_64
 cp ${QT_DIR}/bin/Qt6Core.dll /src/output/
 cp ${QT_DIR}/bin/Qt6Gui.dll /src/output/
 cp ${QT_DIR}/bin/Qt6Widgets.dll /src/output/
