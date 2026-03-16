@@ -203,6 +203,16 @@ public:
     virtual QString GetStatusString() const = 0;
 
     /**
+     * Check if node is in Initial Block Download (syncing).
+     *
+     * During IBD:
+     * - Mining is disabled (would mine on outdated chain)
+     * - Fee estimation is unreliable
+     * - Transaction relay is limited
+     */
+    virtual bool IsInIBD() const = 0;
+
+    /**
      * Shutdown the node/disconnect.
      */
     virtual void Shutdown() = 0;
@@ -419,6 +429,13 @@ Q_SIGNALS:
      * Emitted when sync progress updates.
      */
     void syncProgressChanged(double progress, int currentHeight, int totalHeight);
+
+    /**
+     * Emitted when IBD (Initial Block Download) state changes.
+     *
+     * @param inIBD true if node is syncing, false when caught up
+     */
+    void ibdStateChanged(bool inIBD);
 
     /**
      * Emitted when wallet balance changes.

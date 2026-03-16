@@ -103,6 +103,7 @@ public:
     bool IsConnected() const override { return m_initialized.load(); }
     NetworkType GetNetwork() const override { return m_config.network; }
     QString GetStatusString() const override;
+    bool IsInIBD() const override;
     void Shutdown() override;
 
     // Blockchain
@@ -206,6 +207,7 @@ private:
     QString m_lastBlockHash;
     int64_t m_lastBalance{-1};
     int m_lastPeerCount{-1};
+    bool m_lastInIBD{true};
 
     // Mining state
     std::atomic<bool> m_mining{false};

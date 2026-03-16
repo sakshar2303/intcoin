@@ -61,6 +61,19 @@ void MiningPage::SetupUI()
     descLabel->setWordWrap(true);
     mainLayout_->addWidget(descLabel);
 
+    // IBD Warning (hidden by default, shown during sync)
+    ibdWarningLabel_ = new QLabel(
+        tr("Mining is disabled during Initial Block Download. "
+           "Please wait until the blockchain is fully synchronized."),
+        this);
+    ibdWarningLabel_->setWordWrap(true);
+    ibdWarningLabel_->setStyleSheet(
+        QString("QLabel { background-color: %1; color: %2; padding: 12px; "
+                "border-radius: 6px; font-weight: bold; }")
+        .arg(colors::WARNING_BG, colors::WARNING));
+    ibdWarningLabel_->setVisible(inIBD_);
+    mainLayout_->addWidget(ibdWarningLabel_);
+
     // === Address Selection Group ===
     QGroupBox* addressGroup = new QGroupBox(tr("Mining Address"), this);
     QVBoxLayout* addressLayout = new QVBoxLayout(addressGroup);
@@ -289,11 +302,48 @@ void MiningPage::RefreshAddresses()
     PopulateAddressCombo();
 }
 
+void MiningPage::SetIBDState(bool inIBD)
+{
+    inIBD_ = inIBD;
+
+    // Show/hide warning
+    if (ibdWarningLabel_) {
+        ibdWarningLabel_->setVisible(inIBD);
+    }
+
+    // Enable/disable mining controls
+    if (addressCombo_) addressCombo_->setEnabled(!inIBD);
+    if (generateAddressBtn_) generateAddressBtn_->setEnabled(!inIBD);
+    if (threadSpinBox_) threadSpinBox_->setEnabled(!inIBD && !isMining_);
+
+    // Update start button state
+    if (startStopBtn_) {
+        if (inIBD) {
+            startStopBtn_->setEnabled(false);
+            startStopBtn_->setText(tr("Mining Disabled (Syncing)"));
+            startStopBtn_->setToolTip(tr("Mining is disabled during Initial Block Download"));
+        } else if (!isMining_) {
+            startStopBtn_->setEnabled(true);
+            startStopBtn_->setText(tr("Start Mining"));
+            startStopBtn_->setToolTip(tr("Start mining with the selected address"));
+        }
+        // Don't change button if already mining
+    }
+}
+
 void MiningPage::OnStartStopClicked()
 {
     QString address = addressCombo_->currentText().trimmed();
 
     if (!isMining_) {
+        // Prevent starting during IBD
+        if (inIBD_) {
+            ShowWarning(this, tr("Mining Disabled"),
+                       tr("Mining is disabled during Initial Block Download. "
+                          "Please wait until the blockchain is fully synchronized."));
+            return;
+        }
+
         // Validate address before starting
         if (address.isEmpty()) {
             ShowWarning(this, tr("Mining Error"),

@@ -6,6 +6,7 @@
 
 #include <node/node.h>
 #include <net/params.h>
+#include <sync/ibd.h>
 
 #include <QJsonArray>
 #include <QJsonObject>
@@ -63,6 +64,15 @@ QString EmbeddedNode::GetStatusString() const
     }
 
     return tr("Full node running (%1)").arg(network);
+}
+
+bool EmbeddedNode::IsInIBD() const
+{
+    if (!m_initialized.load() || !m_node) {
+        return true;  // Assume IBD during initialization
+    }
+
+    return blocksync::IsInitialBlockDownload();
 }
 
 void EmbeddedNode::Shutdown()
@@ -173,6 +183,13 @@ void EmbeddedNode::PollUpdates()
     if (!m_node || !m_node->IsRunning()) return;
 
     auto stats = m_node->GetStats();
+
+    // Check IBD state
+    bool currentInIBD = blocksync::IsInitialBlockDownload();
+    if (currentInIBD != m_lastInIBD) {
+        m_lastInIBD = currentInIBD;
+        Q_EMIT ibdStateChanged(currentInIBD);
+    }
 
     // Check for new blocks
     if (stats.chainHeight != m_lastBlockHeight) {
@@ -460,6 +477,12 @@ util::Result<void> EmbeddedNode::SubmitBlock(const QString& hexData)
 
 util::Result<void> EmbeddedNode::StartMining(const QString& address, int threads)
 {
+    // Prevent mining during IBD - would mine on outdated chain
+    if (IsInIBD()) {
+        return util::Error<void>("Cannot mine during Initial Block Download. "
+                                  "Please wait until synchronization is complete.");
+    }
+
     m_miningAddress = address;
     m_miningThreads = threads;
     m_mining = true;

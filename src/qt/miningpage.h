@@ -92,6 +92,15 @@ public Q_SLOTS:
      */
     void RefreshAddresses();
 
+    /**
+     * Update IBD (Initial Block Download) state.
+     *
+     * When in IBD, mining is disabled to prevent mining on an outdated chain.
+     *
+     * @param inIBD True if node is syncing, false when caught up
+     */
+    void SetIBDState(bool inIBD);
+
 Q_SIGNALS:
     /**
      * Emitted when user requests to start/stop mining.
@@ -144,6 +153,9 @@ private:
     // Control buttons
     QPushButton* startStopBtn_{nullptr};
 
+    // IBD warning
+    QLabel* ibdWarningLabel_{nullptr};
+
     // Status display
     QLabel* statusLabel_{nullptr};
     QLabel* hashRateLabel_{nullptr};
@@ -169,6 +181,7 @@ private:
 
     // State
     bool isMining_{false};
+    bool inIBD_{true};  // Assume IBD until told otherwise
     double currentHashRate_{0.0};
     double networkHashRate_{0.0};
     int blocksFound_{0};

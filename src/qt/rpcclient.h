@@ -75,6 +75,7 @@ public:
     bool IsConnected() const override { return m_connected; }
     NetworkType GetNetwork() const override { return m_config.network; }
     QString GetStatusString() const override;
+    bool IsInIBD() const override { return m_inIBD; }
     void Shutdown() override;
 
     // Blockchain
@@ -172,6 +173,7 @@ private:
 
     bool m_connected{false};
     bool m_hasWallet{false};
+    bool m_inIBD{true};  // Assume IBD until proven otherwise
 
     // Cached state for change detection
     int m_lastBlockHeight{-1};

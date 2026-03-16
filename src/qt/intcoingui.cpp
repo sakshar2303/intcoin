@@ -316,6 +316,13 @@ void INTcoinGUI::SetNodeInterface(INodeInterface* node)
                 }
             }
         });
+
+        // Connect IBD state changes to mining page
+        connect(node, &INodeInterface::ibdStateChanged,
+                miningPage_, &MiningPage::SetIBDState);
+
+        // Initialize mining page with current IBD state
+        miningPage_->SetIBDState(node->IsInIBD());
     }
 }
 

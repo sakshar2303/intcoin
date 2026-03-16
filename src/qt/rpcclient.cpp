@@ -731,6 +731,13 @@ void RpcClient::PollUpdates()
     // Check for new blocks
     auto blockInfo = GetBlockchainInfo();
     if (blockInfo) {
+        // Update IBD state
+        bool wasInIBD = m_inIBD;
+        m_inIBD = blockInfo->initialBlockDownload;
+        if (wasInIBD != m_inIBD) {
+            Q_EMIT ibdStateChanged(m_inIBD);
+        }
+
         if (blockInfo->blocks != m_lastBlockHeight) {
             m_lastBlockHeight = blockInfo->blocks;
             m_lastBlockHash = blockInfo->bestBlockHash;
