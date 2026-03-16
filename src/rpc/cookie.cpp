@@ -8,6 +8,7 @@
 
 #include <openssl/rand.h>
 
+#include <cstring>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
