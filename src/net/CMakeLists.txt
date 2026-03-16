@@ -83,6 +83,7 @@ target_link_libraries(intcoin_net
         intcoin_primitives
         intcoin_crypto
         intcoin_util
+        Boost::headers
 )
 
 # Link OpenSSL if found

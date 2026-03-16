@@ -675,8 +675,8 @@ set_tests_properties(packages_tests packages_topo_sort_tests packages_consistenc
 # PST (Partially Signed Transaction) tests
 add_test(NAME pst_tests COMMAND test_intcoin --run_test=pst_tests)
 add_test(NAME pst_creation_tests COMMAND test_intcoin --run_test=pst_tests/pst_creation)
-add_test(NAME pst_serialization_tests COMMAND test_intcoin --run_test=pst_tests/pst_*_roundtrip)
-add_test(NAME pst_merge_tests COMMAND test_intcoin --run_test=pst_tests/pst_*merge*)
+add_test(NAME pst_serialization_tests COMMAND test_intcoin --run_test=pst_tests/pst_serialization_roundtrip --run_test=pst_tests/pst_base64_roundtrip --run_test=pst_tests/pst_invalid_magic)
+add_test(NAME pst_merge_tests COMMAND test_intcoin --run_test=pst_tests/pst_input_merge --run_test=pst_tests/pst_merge --run_test=pst_tests/pst_combine_function)
 add_test(NAME pst_analysis_tests COMMAND test_intcoin --run_test=pst_tests/pst_analysis*)
 add_test(NAME pst_fee_tests COMMAND test_intcoin --run_test=pst_tests/pst_fee_*)
 
