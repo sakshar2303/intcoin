@@ -40,8 +40,6 @@ MiningPage::MiningPage(QWidget* parent)
 
 void MiningPage::SetupUI()
 {
-    const PlatformStyle* style = PlatformStyle::Instance();
-
     mainLayout_ = new QVBoxLayout(this);
     mainLayout_->setSpacing(20);
     mainLayout_->setContentsMargins(30, 30, 30, 30);

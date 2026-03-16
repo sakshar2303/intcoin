@@ -9,6 +9,7 @@
 #include <qt/guiutil.h>
 #include <qt/intcoinamount.h>
 #include <qt/miningpage.h>
+#include <qt/nodeinterface.h>
 #include <qt/overviewpage.h>
 #include <qt/platformstyle.h>
 #include <qt/receivepage.h>
@@ -282,6 +283,39 @@ void INTcoinGUI::SetModels(AddressTableModel* addressModel, TransactionTableMode
     QTableView* txTable = transactionsPage_->property("txTable").value<QTableView*>();
     if (txTable && txModel) {
         txTable->setModel(txModel);
+    }
+}
+
+void INTcoinGUI::SetNodeInterface(INodeInterface* node)
+{
+    nodeInterface_ = node;
+
+    // Connect mining signals if node supports it
+    if (node) {
+        connect(this, &INTcoinGUI::miningRequested,
+                this, [this, node](bool enable, const QString& address, int threads) {
+            if (enable) {
+                auto result = node->StartMining(address, threads);
+                if (!result) {
+                    ShowNotification(tr("Mining Error"),
+                                     QString::fromStdString(ErrorString(result)));
+                }
+            } else {
+                node->StopMining();
+            }
+        });
+
+        connect(this, &INTcoinGUI::generateMiningAddressRequested,
+                this, [this, node]() {
+            if (node->HasWallet()) {
+                auto result = node->GetNewAddress(tr("Mining"));
+                if (result) {
+                    miningPage_->RefreshAddresses();
+                    ShowNotification(tr("Address Generated"),
+                                     tr("New mining address: %1").arg(*result));
+                }
+            }
+        });
     }
 }
 

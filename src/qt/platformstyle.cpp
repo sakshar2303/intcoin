@@ -258,8 +258,9 @@ QString PlatformStyle::GenerateStylesheet() const
     QString warning = WarningColor().name();
     QString error = ErrorColor().name();
 
-    int margin = Margin();
-    int padding = Padding();
+    // Used for sizing
+    (void)warning;  // Reserved for future use
+    (void)error;    // Reserved for future use
     int btnHeight = ButtonHeight();
     int inputHeight = InputHeight();
 

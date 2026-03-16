@@ -24,6 +24,7 @@ class QTimer;
 namespace gui {
 
 class AddressTableModel;
+class INodeInterface;
 class MiningPage;
 class OverviewPage;
 class ReceivePage;
@@ -44,6 +45,16 @@ public:
      * Set the models for data display.
      */
     void SetModels(AddressTableModel* addressModel, TransactionTableModel* txModel);
+
+    /**
+     * Set the node interface for communication with the node.
+     */
+    void SetNodeInterface(INodeInterface* node);
+
+    /**
+     * Get the node interface.
+     */
+    INodeInterface* GetNodeInterface() const { return nodeInterface_; }
 
     /**
      * Set the display unit.
@@ -186,6 +197,9 @@ private:
     // Models
     AddressTableModel* addressModel_{nullptr};
     TransactionTableModel* txModel_{nullptr};
+
+    // Node interface
+    INodeInterface* nodeInterface_{nullptr};
 
     // State
     AppSettings settings_;

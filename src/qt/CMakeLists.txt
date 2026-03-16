@@ -1,6 +1,6 @@
 # INTcoin Qt GUI Library (Layer 10)
 
-find_package(Qt6 COMPONENTS Core Gui Widgets QUIET)
+find_package(Qt6 COMPONENTS Core Gui Widgets Network QUIET)
 
 if(NOT Qt6_FOUND)
     message(STATUS "Qt6 not found - skipping GUI build")
@@ -75,6 +75,21 @@ set(DIALOG_SOURCES
     settingsdialog.cpp
     signverifymessagedialog.h
     signverifymessagedialog.cpp
+    startupdialog.h
+    startupdialog.cpp
+)
+
+# Node management sources
+set(NODE_SOURCES
+    nodeinterface.h
+    nodedetector.h
+    nodedetector.cpp
+    rpcclient.h
+    rpcclient.cpp
+    embeddednode.h
+    embeddednode.cpp
+    nodemanager.h
+    nodemanager.cpp
 )
 
 # Main window sources
@@ -94,6 +109,7 @@ add_library(intcoin_qt STATIC
     ${MODEL_SOURCES}
     ${PAGE_SOURCES}
     ${DIALOG_SOURCES}
+    ${NODE_SOURCES}
     ${MAIN_SOURCES}
     ${QT_RESOURCES}
 )
@@ -106,10 +122,14 @@ target_link_libraries(intcoin_qt PUBLIC
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
+    Qt6::Network
     intcoin_consensus
     intcoin_primitives
     intcoin_util
     intcoin_net
+    intcoin_node
+    intcoin_rpc
+    intcoin_script
 )
 
 # Optional QR code support (libqrencode)

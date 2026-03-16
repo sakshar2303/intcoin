@@ -71,8 +71,8 @@ RPCConsole::RPCConsole(QWidget* parent)
 
     // Stats update timer
     m_statsTimer = new QTimer(this);
-    connect(m_statsTimer, &QTimer::timeout, this, [this]() {
-        // Request stats update from parent
+    connect(m_statsTimer, &QTimer::timeout, this, []() {
+        // Request stats update from parent (placeholder)
     });
     m_statsTimer->start(1000);
 }

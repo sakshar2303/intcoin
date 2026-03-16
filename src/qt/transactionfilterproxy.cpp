@@ -24,37 +24,43 @@ void TransactionFilterProxy::SetDateRange(const QDateTime& from, const QDateTime
 {
     m_dateFrom = from;
     m_dateTo = to;
-    invalidateFilter();
+    beginFilterChange();
+    endFilterChange();
 }
 
 void TransactionFilterProxy::SetTypeFilter(quint32 types)
 {
     m_typeFilter = types;
-    invalidateFilter();
+    beginFilterChange();
+    endFilterChange();
 }
 
 void TransactionFilterProxy::SetAddressFilter(const QString& address)
 {
     m_addressFilter = address;
-    invalidateFilter();
+    beginFilterChange();
+    endFilterChange();
 }
 
 void TransactionFilterProxy::SetMinAmount(qint64 minimum)
 {
     m_minAmount = minimum;
-    invalidateFilter();
+    beginFilterChange();
+    endFilterChange();
 }
 
 void TransactionFilterProxy::SetShowWatchOnly(bool show)
 {
     m_showWatchOnly = show;
-    invalidateFilter();
+    beginFilterChange();
+    endFilterChange();
 }
 
 void TransactionFilterProxy::SetSearchString(const QString& search)
 {
     m_searchString = search;
-    invalidateFilter();
+    beginFilterChange();
+    endFilterChange();
 }
 
 void TransactionFilterProxy::SetLimit(int limit)

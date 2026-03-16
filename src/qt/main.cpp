@@ -5,13 +5,18 @@
 #include <qt/addresstablemodel.h>
 #include <qt/guiconstants.h>
 #include <qt/intcoingui.h>
+#include <qt/nodemanager.h>
 #include <qt/platformstyle.h>
+#include <qt/startupdialog.h>
 #include <qt/transactiontablemodel.h>
 
 #include <QApplication>
+#include <QCommandLineParser>
 #include <QIcon>
 #include <QMessageBox>
 #include <QSettings>
+#include <QSplashScreen>
+#include <QTimer>
 #include <QTranslator>
 
 #include <exception>
@@ -21,6 +26,337 @@
 void InitResources() {
     Q_INIT_RESOURCE(intcoin);
 }
+
+/**
+ * Parse command line arguments.
+ */
+struct CommandLineOptions {
+    gui::NetworkType network{gui::NetworkType::MAINNET};
+    gui::StartupMode startupMode{gui::StartupMode::AUTO_DETECT};
+    QString dataDir;
+    QString rpcConnect;
+    QString rpcUser;
+    QString rpcPassword;
+    bool testnet{false};
+    bool signet{false};
+    bool regtest{false};
+};
+
+CommandLineOptions ParseCommandLine(const QApplication& app)
+{
+    QCommandLineParser parser;
+    parser.setApplicationDescription("INTcoin Core - Post-Quantum Cryptocurrency");
+    parser.addHelpOption();
+    parser.addVersionOption();
+
+    // Network options
+    QCommandLineOption testnetOption("testnet", "Use testnet network");
+    QCommandLineOption signetOption("signet", "Use signet network");
+    QCommandLineOption regtestOption("regtest", "Use regtest network");
+    parser.addOption(testnetOption);
+    parser.addOption(signetOption);
+    parser.addOption(regtestOption);
+
+    // Data directory
+    QCommandLineOption datadirOption("datadir", "Data directory path", "path");
+    parser.addOption(datadirOption);
+
+    // RPC connection
+    QCommandLineOption rpcconnectOption("rpcconnect", "Connect to RPC server", "host");
+    QCommandLineOption rpcuserOption("rpcuser", "RPC username", "user");
+    QCommandLineOption rpcpasswordOption("rpcpassword", "RPC password", "password");
+    parser.addOption(rpcconnectOption);
+    parser.addOption(rpcuserOption);
+    parser.addOption(rpcpasswordOption);
+
+    // Startup mode
+    QCommandLineOption embeddedOption("embedded", "Force embedded node mode");
+    QCommandLineOption rpcOnlyOption("rpconly", "RPC client only (no embedded node)");
+    parser.addOption(embeddedOption);
+    parser.addOption(rpcOnlyOption);
+
+    parser.process(app);
+
+    CommandLineOptions opts;
+
+    // Network
+    if (parser.isSet(testnetOption)) {
+        opts.network = gui::NetworkType::TESTNET;
+        opts.testnet = true;
+    } else if (parser.isSet(signetOption)) {
+        opts.network = gui::NetworkType::SIGNET;
+        opts.signet = true;
+    } else if (parser.isSet(regtestOption)) {
+        opts.network = gui::NetworkType::REGTEST;
+        opts.regtest = true;
+    }
+
+    // Data directory
+    if (parser.isSet(datadirOption)) {
+        opts.dataDir = parser.value(datadirOption);
+    }
+
+    // RPC
+    if (parser.isSet(rpcconnectOption)) {
+        opts.rpcConnect = parser.value(rpcconnectOption);
+    }
+    if (parser.isSet(rpcuserOption)) {
+        opts.rpcUser = parser.value(rpcuserOption);
+    }
+    if (parser.isSet(rpcpasswordOption)) {
+        opts.rpcPassword = parser.value(rpcpasswordOption);
+    }
+
+    // Startup mode
+    if (parser.isSet(embeddedOption)) {
+        opts.startupMode = gui::StartupMode::EMBEDDED_ONLY;
+    } else if (parser.isSet(rpcOnlyOption)) {
+        opts.startupMode = gui::StartupMode::RPC_ONLY;
+    } else if (!opts.rpcConnect.isEmpty()) {
+        opts.startupMode = gui::StartupMode::RPC_ONLY;
+    }
+
+    return opts;
+}
+
+/**
+ * Application class that handles startup and node management.
+ */
+class INTcoinApplication : public QObject {
+    Q_OBJECT
+
+public:
+    INTcoinApplication(const CommandLineOptions& opts, QObject* parent = nullptr)
+        : QObject(parent)
+        , m_opts(opts)
+        , m_nodeManager(new gui::NodeManager(this))
+        , m_addressModel(new gui::AddressTableModel(this))
+        , m_txModel(new gui::TransactionTableModel(this))
+    {
+        // Configure node manager
+        m_nodeManager->SetNetwork(opts.network);
+        m_nodeManager->SetStartupMode(opts.startupMode);
+
+        if (!opts.dataDir.isEmpty()) {
+            m_nodeManager->SetDataDir(opts.dataDir);
+        }
+
+        if (!opts.rpcUser.isEmpty()) {
+            m_nodeManager->SetRpcCredentials(opts.rpcUser, opts.rpcPassword);
+        }
+
+        // Connect signals
+        connect(m_nodeManager, &gui::NodeManager::initialized,
+                this, &INTcoinApplication::OnNodeInitialized);
+        connect(m_nodeManager, &gui::NodeManager::initFailed,
+                this, &INTcoinApplication::OnNodeInitFailed);
+        connect(m_nodeManager, &gui::NodeManager::detectedNodes,
+                this, &INTcoinApplication::OnNodesDetected);
+        connect(m_nodeManager, &gui::NodeManager::noNodesFound,
+                this, &INTcoinApplication::OnNoNodesFound);
+        connect(m_nodeManager, &gui::NodeManager::progress,
+                this, &INTcoinApplication::OnProgress);
+        connect(m_nodeManager, &gui::NodeManager::balanceChanged,
+                this, &INTcoinApplication::OnBalanceChanged);
+        connect(m_nodeManager, &gui::NodeManager::blockConnected,
+                this, &INTcoinApplication::OnBlockConnected);
+        connect(m_nodeManager, &gui::NodeManager::peersChanged,
+                this, &INTcoinApplication::OnPeersChanged);
+    }
+
+    void Start()
+    {
+        // Show startup dialog or auto-detect
+        if (m_opts.startupMode == gui::StartupMode::USER_CHOICE ||
+            m_opts.startupMode == gui::StartupMode::AUTO_DETECT) {
+
+            m_startupDialog = new gui::StartupDialog();
+            m_startupDialog->SetNetwork(m_opts.network);
+
+            connect(m_startupDialog, &gui::StartupDialog::connectRequested,
+                    this, [this](const gui::DetectedNode& node) {
+                        m_nodeManager->ConnectToNode(node);
+                    });
+            connect(m_startupDialog, &gui::StartupDialog::embeddedRequested,
+                    this, [this]() {
+                        m_nodeManager->StartEmbeddedNode();
+                    });
+            connect(m_startupDialog, &gui::StartupDialog::cancelRequested,
+                    this, []() {
+                        QApplication::quit();
+                    });
+            connect(m_nodeManager, &gui::NodeManager::progress,
+                    m_startupDialog, &gui::StartupDialog::ShowProgress);
+
+            m_startupDialog->show();
+        }
+
+        // Start node detection/initialization
+        m_nodeManager->Initialize();
+    }
+
+private Q_SLOTS:
+    void OnNodeInitialized()
+    {
+        // Close startup dialog
+        if (m_startupDialog) {
+            m_startupDialog->accept();
+            m_startupDialog->deleteLater();
+            m_startupDialog = nullptr;
+        }
+
+        // Create and show main window
+        m_mainWindow = new gui::INTcoinGUI();
+        m_mainWindow->SetModels(m_addressModel, m_txModel);
+        m_mainWindow->SetNodeInterface(m_nodeManager->GetNode());
+
+        // Update initial state
+        UpdateFromNode();
+
+        m_mainWindow->show();
+    }
+
+    void OnNodeInitFailed(const QString& error)
+    {
+        if (m_startupDialog) {
+            m_startupDialog->ShowError(error);
+        } else {
+            QMessageBox::critical(nullptr, tr("Initialization Failed"), error);
+            QApplication::quit();
+        }
+    }
+
+    void OnNodesDetected(const std::vector<gui::DetectedNode>& nodes)
+    {
+        if (m_startupDialog) {
+            m_startupDialog->SetDetectedNodes(nodes);
+        }
+    }
+
+    void OnNoNodesFound()
+    {
+        if (m_startupDialog && m_opts.startupMode == gui::StartupMode::USER_CHOICE) {
+            m_startupDialog->SetDetectedNodes({});
+        }
+    }
+
+    void OnProgress(double percent, const QString& message)
+    {
+        if (m_startupDialog) {
+            m_startupDialog->ShowProgress(percent, message);
+        }
+    }
+
+    void OnBalanceChanged(const gui::WalletBalance& balance)
+    {
+        if (m_mainWindow) {
+            m_mainWindow->UpdateBalance(balance.confirmed, balance.unconfirmed, balance.immature);
+        }
+    }
+
+    void OnBlockConnected(int height, const QString& hash)
+    {
+        Q_UNUSED(hash);
+        if (m_mainWindow && m_nodeManager->GetNode()) {
+            auto node = m_nodeManager->GetNode();
+            auto info = node->GetBlockchainInfo();
+            if (info) {
+                int percent = static_cast<int>(info->verificationProgress * 100);
+                int remaining = info->headers - info->blocks;
+                m_mainWindow->UpdateSyncProgress(percent, remaining);
+            }
+        }
+    }
+
+    void OnPeersChanged(int count)
+    {
+        if (m_mainWindow) {
+            // TODO: Get inbound/outbound split
+            m_mainWindow->UpdateNetworkInfo(count, 0, count);
+        }
+    }
+
+private:
+    void UpdateFromNode()
+    {
+        if (!m_nodeManager->GetNode()) return;
+
+        auto node = m_nodeManager->GetNode();
+
+        // Update blockchain info
+        auto chainInfo = node->GetBlockchainInfo();
+        if (chainInfo) {
+            int percent = static_cast<int>(chainInfo->verificationProgress * 100);
+            int remaining = chainInfo->headers - chainInfo->blocks;
+            m_mainWindow->UpdateSyncProgress(percent, remaining);
+        }
+
+        // Update network info
+        auto connCount = node->GetConnectionCount();
+        if (connCount) {
+            m_mainWindow->UpdateNetworkInfo(*connCount, 0, *connCount);
+        }
+
+        // Update wallet balance
+        if (node->HasWallet()) {
+            auto balance = node->GetBalance();
+            if (balance) {
+                m_mainWindow->UpdateBalance(balance->confirmed, balance->unconfirmed, balance->immature);
+            }
+
+            // Load addresses
+            auto addresses = node->ListAddresses();
+            if (addresses) {
+                for (const auto& addr : *addresses) {
+                    auto obj = addr.toObject();
+                    QString address = obj["address"].toString();
+                    QString label = obj["label"].toString();
+                    // TODO: Add to address model
+                }
+            }
+
+            // Load transactions
+            auto txs = node->ListTransactions(50, 0);
+            if (txs) {
+                for (const auto& wtx : *txs) {
+                    gui::TransactionRecord record;
+                    record.txid = wtx.txid;
+                    record.time = wtx.time;
+                    record.amount = wtx.amount;
+                    record.fee = wtx.fee;
+                    record.address = wtx.address;
+                    record.label = wtx.label;
+
+                    if (wtx.category == "send") {
+                        record.type = gui::TransactionRecord::Type::SendToAddress;
+                    } else if (wtx.category == "receive") {
+                        record.type = gui::TransactionRecord::Type::RecvWithAddress;
+                    } else if (wtx.category == "generate" || wtx.category == "immature") {
+                        record.type = gui::TransactionRecord::Type::Generated;
+                    }
+
+                    record.status.depth = wtx.confirmations;
+                    if (wtx.confirmations >= 6) {
+                        record.status.status = gui::TransactionStatus::Confirmed;
+                    } else if (wtx.confirmations > 0) {
+                        record.status.status = gui::TransactionStatus::Confirming;
+                    } else {
+                        record.status.status = gui::TransactionStatus::Unconfirmed;
+                    }
+
+                    m_txModel->AddTransaction(record);
+                }
+            }
+        }
+    }
+
+    CommandLineOptions m_opts;
+    gui::NodeManager* m_nodeManager{nullptr};
+    gui::StartupDialog* m_startupDialog{nullptr};
+    gui::INTcoinGUI* m_mainWindow{nullptr};
+    gui::AddressTableModel* m_addressModel{nullptr};
+    gui::TransactionTableModel* m_txModel{nullptr};
+};
 
 /**
  * INTcoin Qt GUI application entry point.
@@ -53,64 +389,12 @@ int main(int argc, char* argv[])
     app.setStyleSheet(style->GenerateStylesheet());
 
     try {
-        // Create models
-        gui::AddressTableModel addressModel;
-        gui::TransactionTableModel txModel;
+        // Parse command line
+        CommandLineOptions opts = ParseCommandLine(app);
 
-        // Create main window
-        gui::INTcoinGUI mainWindow;
-        mainWindow.SetModels(&addressModel, &txModel);
-
-        // Add some demo data for testing
-        addressModel.AddAddress("My Wallet", "int1qtest1234567890abcdefghijklmnopqrstuvwxyz",
-                               gui::AddressTableModel::AddressType::Receiving);
-        addressModel.AddAddress("Savings", "int1qsave1234567890abcdefghijklmnopqrstuvwxyz",
-                               gui::AddressTableModel::AddressType::Receiving);
-        addressModel.AddAddress("Alice", "int1qalice234567890abcdefghijklmnopqrstuvwxyz",
-                               gui::AddressTableModel::AddressType::Sending);
-
-        // Add demo transactions
-        gui::TransactionRecord tx1;
-        tx1.txid = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef";
-        tx1.time = QDateTime::currentSecsSinceEpoch() - 3600;
-        tx1.type = gui::TransactionRecord::Type::RecvWithAddress;
-        tx1.address = "int1qtest1234567890abcdefghijklmnopqrstuvwxyz";
-        tx1.label = "My Wallet";
-        tx1.amount = 1000000;  // 100 INT
-        tx1.status.status = gui::TransactionStatus::Confirmed;
-        tx1.status.depth = 10;
-        txModel.AddTransaction(tx1);
-
-        gui::TransactionRecord tx2;
-        tx2.txid = "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890";
-        tx2.time = QDateTime::currentSecsSinceEpoch() - 1800;
-        tx2.type = gui::TransactionRecord::Type::SendToAddress;
-        tx2.address = "int1qalice234567890abcdefghijklmnopqrstuvwxyz";
-        tx2.label = "Alice";
-        tx2.amount = -50000;  // -5 INT
-        tx2.fee = 100;
-        tx2.status.status = gui::TransactionStatus::Confirmed;
-        tx2.status.depth = 5;
-        txModel.AddTransaction(tx2);
-
-        gui::TransactionRecord tx3;
-        tx3.txid = "fedcba0987654321fedcba0987654321fedcba0987654321fedcba0987654321";
-        tx3.time = QDateTime::currentSecsSinceEpoch() - 600;
-        tx3.type = gui::TransactionRecord::Type::Generated;
-        tx3.address = "int1qtest1234567890abcdefghijklmnopqrstuvwxyz";
-        tx3.label = "Mining Reward";
-        tx3.amount = 500000;  // 50 INT
-        tx3.status.status = gui::TransactionStatus::Confirming;
-        tx3.status.depth = 2;
-        txModel.AddTransaction(tx3);
-
-        // Set demo balance
-        mainWindow.UpdateBalance(1450000, 500000, 0);  // 145 + 50 pending
-        mainWindow.UpdateNetworkInfo(8, 3, 5);
-        mainWindow.UpdateSyncProgress(100, 0);
-
-        // Show main window
-        mainWindow.show();
+        // Create application controller
+        INTcoinApplication intcoinApp(opts);
+        intcoinApp.Start();
 
         // Run event loop
         return app.exec();
@@ -121,3 +405,5 @@ int main(int argc, char* argv[])
         return 1;
     }
 }
+
+#include "main.moc"
