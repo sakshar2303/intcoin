@@ -14,6 +14,9 @@ Post-quantum cryptocurrency using ML-DSA-87 signatures, Kyber1024 key exchange, 
 - **ASIC-Resistant Mining**: RandomX CPU-optimized proof-of-work
 - **Encrypted P2P**: V2 transport protocol with forward secrecy
 - **HD Wallets**: BIP44-style hierarchical deterministic wallets
+- **PST Support**: Partially Signed Transactions for multisig and hardware wallets
+- **Smart Coin Selection**: Branch-and-Bound, Single Random Draw, and CoinGrinder algorithms
+- **Fee Estimation**: Dynamic fee estimation with RBF (Replace-By-Fee) support
 - **Block Explorer**: Built-in web-based block explorer
 - **Lightning Network**: Layer 2 payment channels (experimental)
 - **Cross-Chain**: Atomic swaps with other chains
@@ -97,7 +100,8 @@ src/
 ├── storage/         # LevelDB persistence (blocks, UTXO set, chainstate)
 ├── sync/            # Block synchronization (IBD, headers-first)
 ├── node/            # Full node integration
-├── wallet/          # HD wallet with BIP39 mnemonics
+├── wallet/          # HD wallet with BIP39 mnemonics and coin selection
+├── pst/             # Partially Signed Transactions
 ├── mining/          # Block template and miner
 ├── rpc/             # JSON-RPC server
 ├── explorer/        # Block explorer HTTP server
