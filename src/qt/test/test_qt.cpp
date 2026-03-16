@@ -13,6 +13,17 @@
 #include <QApplication>
 #include <QString>
 
+// Use gui namespace for amount/unit types
+using gui::INTcoinAmount;
+using gui::UnitDisplayType;
+
+// Boost.Test helper for QString output
+namespace boost { namespace test_tools { namespace tt_detail {
+inline std::ostream& operator<<(std::ostream& os, const QString& str) {
+    return os << str.toStdString();
+}
+}}} // namespace boost::test_tools::tt_detail
+
 // Global fixture to initialize Qt
 struct QtTestFixture
 {
@@ -210,37 +221,34 @@ BOOST_AUTO_TEST_SUITE(amount_formatting_tests)
 BOOST_AUTO_TEST_CASE(format_int)
 {
     // 1 INT = 10000 base units
-    QString result = INTcoinAmount::format(UnitDisplayType::INT, 10000);
+    QString result = INTcoinAmount::Format(10000, UnitDisplayType::INT);
     BOOST_CHECK(result.contains("1"));
 }
 
 BOOST_AUTO_TEST_CASE(format_with_unit)
 {
-    QString result = INTcoinAmount::formatWithUnit(UnitDisplayType::INT, 10000);
+    QString result = INTcoinAmount::FormatWithUnit(10000, UnitDisplayType::INT);
     BOOST_CHECK(result.contains("INT"));
 }
 
 BOOST_AUTO_TEST_CASE(parse_amount)
 {
-    bool ok;
-    int64_t amount = INTcoinAmount::parse(UnitDisplayType::INT, "1.0", &ok);
-    BOOST_CHECK(ok);
-    BOOST_CHECK_EQUAL(amount, 10000);
+    auto amount = INTcoinAmount::Parse("1.0", UnitDisplayType::INT);
+    BOOST_CHECK(amount.has_value());
+    BOOST_CHECK_EQUAL(*amount, 10000);
 }
 
 BOOST_AUTO_TEST_CASE(parse_amount_with_decimals)
 {
-    bool ok;
-    int64_t amount = INTcoinAmount::parse(UnitDisplayType::INT, "0.5", &ok);
-    BOOST_CHECK(ok);
-    BOOST_CHECK_EQUAL(amount, 5000);
+    auto amount = INTcoinAmount::Parse("0.5", UnitDisplayType::INT);
+    BOOST_CHECK(amount.has_value());
+    BOOST_CHECK_EQUAL(*amount, 5000);
 }
 
 BOOST_AUTO_TEST_CASE(parse_invalid_amount)
 {
-    bool ok;
-    INTcoinAmount::parse(UnitDisplayType::INT, "invalid", &ok);
-    BOOST_CHECK(!ok);
+    auto amount = INTcoinAmount::Parse("invalid", UnitDisplayType::INT);
+    BOOST_CHECK(!amount.has_value());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
