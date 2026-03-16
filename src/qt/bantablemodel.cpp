@@ -99,9 +99,9 @@ QVariant BanTableModel::data(const QModelIndex& index, int role) const
     if (role == Qt::UserRole) {
         switch (index.column()) {
         case BanTime:
-            return entry.banTime;
+            return static_cast<qlonglong>(entry.banTime);
         case BanUntil:
-            return entry.banUntil;
+            return static_cast<qlonglong>(entry.banUntil);
         default:
             return data(index, Qt::DisplayRole);
         }

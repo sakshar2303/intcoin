@@ -113,13 +113,13 @@ QVariant PeerTableModel::data(const QModelIndex& index, int role) const
     if (role == Qt::UserRole) {
         switch (index.column()) {
         case NodeId:
-            return peer.nodeId;
+            return static_cast<qlonglong>(peer.nodeId);
         case Ping:
             return peer.pingTime;
         case Sent:
-            return peer.bytesSent;
+            return static_cast<qlonglong>(peer.bytesSent);
         case Received:
-            return peer.bytesRecv;
+            return static_cast<qlonglong>(peer.bytesRecv);
         default:
             return data(index, Qt::DisplayRole);
         }

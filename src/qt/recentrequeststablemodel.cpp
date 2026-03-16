@@ -76,13 +76,13 @@ QVariant RecentRequestsTableModel::data(const QModelIndex& index, int role) cons
     // Custom roles
     switch (role) {
     case IdRole:
-        return entry.id;
+        return static_cast<qlonglong>(entry.id);
     case AddressRole:
         return entry.address;
     case LabelRole:
         return entry.label;
     case AmountRole:
-        return entry.amount;
+        return static_cast<qlonglong>(entry.amount);
     case MessageRole:
         return entry.message;
     case DateRole:
