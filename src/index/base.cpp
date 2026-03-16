@@ -30,8 +30,24 @@ BaseIndex::BaseIndex() = default;
 
 BaseIndex::~BaseIndex() {
     // Ensure stopped before destruction
+    // Note: Cannot call LogIndex() here as GetName() is pure virtual
+    // and the derived class has already been destroyed
     if (m_sync_thread.joinable()) {
-        Stop();
+        // Signal stop
+        {
+            std::lock_guard<std::mutex> lock(m_sync_mutex);
+            m_stop_requested = true;
+        }
+        m_sync_cv.notify_one();
+
+        // Wait for thread
+        m_sync_thread.join();
+
+        // Save state and close database (no virtual calls)
+        SaveBestBlock();
+        if (m_db) {
+            m_db->Close();
+        }
     }
 }
 
