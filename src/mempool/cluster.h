@@ -9,6 +9,8 @@
 #include <primitives/uint256.h>
 
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
