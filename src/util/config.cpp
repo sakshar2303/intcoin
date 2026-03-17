@@ -75,7 +75,6 @@ bool Config::ParseFileInternal(const std::filesystem::path& path,
     std::string line;
     int lineNum = 0;
     std::string currentSection;
-    bool inTargetSection = network.empty();
 
     while (std::getline(file, line)) {
         lineNum++;
@@ -95,18 +94,15 @@ bool Config::ParseFileInternal(const std::filesystem::path& path,
             // Convert to lowercase for comparison
             std::transform(currentSection.begin(), currentSection.end(),
                            currentSection.begin(), ::tolower);
-
-            // Check if we're in the target network section
-            if (network.empty()) {
-                inTargetSection = true;
-            } else {
-                inTargetSection = (currentSection == network);
-            }
             continue;
         }
 
-        // Skip lines not in target section
-        if (!inTargetSection && !network.empty()) continue;
+        // Skip lines in wrong network section
+        // Global settings (before any section) are always read
+        // Network-specific settings are only read if section matches
+        if (!currentSection.empty() && !network.empty() && currentSection != network) {
+            continue;
+        }
 
         // Parse key=value
         size_t eqPos = line.find('=');
