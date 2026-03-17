@@ -621,12 +621,40 @@ size_t ConnectionManager::ProcessPeerMessages(PeerId id)
             break;
         }
 
-        // In a real implementation, send over socket
-        peer->GetStats().nBytesSent += data.size();
-        peer->GetStats().nMessagesSent++;
-        peer->UpdateLastSend();
+        // Send encrypted message over socket
+        Socket* sock = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(m_socketMutex);
+            sock = GetSocket(id);
+        }
+        if (sock) {
+            size_t offset = 0;
+            while (offset < data.size()) {
+                size_t bytesSent;
+                SocketError err = sock->Send(data.data() + offset, data.size() - offset, bytesSent);
 
-        m_totalBytesSent.fetch_add(data.size());
+                if (err == SocketError::WOULD_BLOCK) {
+                    // TODO: Queue remaining data for later send
+                    // For now, just retry on next ProcessPeerData call
+                    break;
+                }
+
+                if (err != SocketError::SUCCESS) {
+                    peer->RequestDisconnect(DisconnectReason::NETWORK_ERROR);
+                    break;
+                }
+
+                offset += bytesSent;
+            }
+
+            if (offset == data.size()) {
+                // All data sent successfully
+                peer->GetStats().nBytesSent += data.size();
+                peer->GetStats().nMessagesSent++;
+                peer->UpdateLastSend();
+                m_totalBytesSent.fetch_add(data.size());
+            }
+        }
         ++messageCount;
     }
 
