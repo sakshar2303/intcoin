@@ -3,6 +3,7 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <node/node.h>
+#include <util/config.h>
 #include <util/logging.h>
 
 #include <csignal>
@@ -61,104 +62,71 @@ void PrintVersion() {
     std::cout << "Copyright (c) 2024-2026 The INTcoin Core developers\n";
 }
 
-bool ParseArg(const std::string& arg, const std::string& prefix, std::string& value) {
-    if (arg.find(prefix + "=") == 0) {
-        value = arg.substr(prefix.length() + 1);
-        return true;
-    }
-    return false;
-}
-
 } // namespace
 
 int main(int argc, char* argv[]) {
-    node::NodeConfig config;
-    std::string value;
-
-    // Parse command line arguments
+    // Check for help/version first (before loading config)
     for (int i = 1; i < argc; i++) {
         std::string arg = argv[i];
-
         if (arg == "-help" || arg == "--help" || arg == "-h") {
             PrintUsage(argv[0]);
             return EXIT_SUCCESS;
         }
-
         if (arg == "-version" || arg == "--version" || arg == "-v") {
             PrintVersion();
             return EXIT_SUCCESS;
         }
-
-        if (arg == "-testnet") {
-            config.network = net::ChainType::TESTNET;
-            continue;
-        }
-
-        if (arg == "-regtest") {
-            config.network = net::ChainType::REGTEST;
-            continue;
-        }
-
-        if (arg == "-signet") {
-            config.network = net::ChainType::SIGNET;
-            continue;
-        }
-
-        if (arg == "-debug") {
-            config.debug = true;
-            continue;
-        }
-
-        if (ParseArg(arg, "-datadir", value)) {
-            config.datadir = value;
-            continue;
-        }
-
-        if (ParseArg(arg, "-port", value)) {
-            config.port = static_cast<uint16_t>(std::stoi(value));
-            continue;
-        }
-
-        if (ParseArg(arg, "-rpcport", value)) {
-            config.rpcPort = static_cast<uint16_t>(std::stoi(value));
-            continue;
-        }
-
-        if (ParseArg(arg, "-rpcuser", value)) {
-            config.rpcUser = value;
-            continue;
-        }
-
-        if (ParseArg(arg, "-rpcpassword", value)) {
-            config.rpcPassword = value;
-            continue;
-        }
-
-        if (ParseArg(arg, "-maxconnections", value)) {
-            config.maxConnections = std::stoi(value);
-            continue;
-        }
-
-        if (ParseArg(arg, "-externalip", value)) {
-            config.externalIP.push_back(value);
-            continue;
-        }
-
-        std::cerr << "Unknown option: " << arg << std::endl;
-        PrintUsage(argv[0]);
-        return EXIT_FAILURE;
     }
 
-    // Set default data directory if not specified
-    if (config.datadir.empty()) {
+    // Initialize configuration from config file and command line
+    // This reads intcoin.conf from data directory and merges with command line args
+    std::vector<std::string> configErrors;
+    util::InitConfig(argc, argv, node::GetDefaultDataDir(net::ChainType::MAINNET), configErrors);
+
+    // Log any config warnings (non-fatal)
+    for (const auto& warning : configErrors) {
+        std::cerr << "Config warning: " << warning << std::endl;
+    }
+
+    util::Config& cfg = util::GetConfig();
+
+    // Build NodeConfig from util::Config
+    node::NodeConfig config;
+
+    // Network selection
+    if (cfg.GetBool("testnet")) {
+        config.network = net::ChainType::TESTNET;
+    } else if (cfg.GetBool("regtest")) {
+        config.network = net::ChainType::REGTEST;
+    } else if (cfg.GetBool("signet")) {
+        config.network = net::ChainType::SIGNET;
+    }
+
+    // Data directory
+    if (auto datadir = cfg.Get("datadir")) {
+        config.datadir = *datadir;
+    } else {
         config.datadir = node::GetDefaultDataDir(config.network);
     }
 
-    // Set default ports based on network
+    // Network settings
     const auto& netParams = node::GetNetworkParams(config.network);
-    if (config.port == 2210 && config.network != net::ChainType::MAINNET) {
-        config.port = netParams.nDefaultPort;
+    config.port = static_cast<uint16_t>(cfg.GetInt("port", netParams.nDefaultPort));
+    config.rpcPort = static_cast<uint16_t>(cfg.GetInt("rpcport", netParams.nDefaultPort + 1));
+    config.maxConnections = static_cast<int>(cfg.GetInt("maxconnections", 125));
+
+    // RPC authentication - read from config file
+    config.rpcUser = cfg.GetOr("rpcuser", "");
+    config.rpcPassword = cfg.GetOr("rpcpassword", "");
+
+    // External IPs
+    auto externalIPs = cfg.GetMulti("externalip");
+    for (const auto& ip : externalIPs) {
+        config.externalIP.push_back(ip);
     }
+
+    // Debug mode
+    config.debug = cfg.GetBool("debug");
 
     // Set up signal handlers
     std::signal(SIGINT, SignalHandler);
