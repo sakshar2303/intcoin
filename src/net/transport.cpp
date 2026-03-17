@@ -252,11 +252,6 @@ TransportResult V2Transport::ProcessHandshake(
         return TransportResult::HANDSHAKE_FAILED;
     }
 
-    logging::GetLogger().Debug(logging::Category::NET, "transport.cpp:ProcessHandshake",
-        "Processing " + std::to_string(data.size()) + " bytes, state=" +
-        std::to_string(static_cast<int>(m_state)) +
-        ", initiator=" + (m_handshake.isInitiator ? "true" : "false"));
-
     if (m_handshake.isInitiator) {
         // Initiator flow:
         // 1. KEY_SENT -> receive responder's public key -> AWAITING_CIPHERTEXT

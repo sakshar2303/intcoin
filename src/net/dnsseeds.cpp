@@ -4,10 +4,11 @@
 
 #include <net/dnsseeds.h>
 
+#include <util/logging.h>
+
 #include <algorithm>
 #include <array>
 #include <cstring>
-#include <iostream>
 #include <random>
 
 #ifdef _WIN32
@@ -51,8 +52,8 @@ bool DNSSeeder::Initialize(ChainType chain)
             m_initialized.store(true);
             return true;
         }
-        std::cerr << "[dnsseeds] Warning: No DNS seeds configured for "
-                  << params.networkName << std::endl;
+        logging::GetLogger().Warning(logging::Category::NET, "dnsseeds.cpp:Initialize",
+            "No DNS seeds configured for " + params.networkName);
     }
 
     m_initialized.store(true);
@@ -68,7 +69,8 @@ std::vector<std::string> DNSSeeder::GetSeedHostnames() const
 std::vector<CService> DNSSeeder::LookupSeeds()
 {
     if (!m_initialized.load()) {
-        std::cerr << "[dnsseeds] Error: DNSSeeder not initialized" << std::endl;
+        logging::GetLogger().Error(logging::Category::NET, "dnsseeds.cpp:LookupSeeds",
+            "DNSSeeder not initialized");
         return {};
     }
 
@@ -98,8 +100,8 @@ std::vector<CService> DNSSeeder::LookupSeeds()
 
         std::vector<CService> addresses;
         if (ResolveHostname(hostname, addresses)) {
-            std::cout << "[dnsseeds] Resolved " << addresses.size()
-                      << " addresses from " << hostname << std::endl;
+            logging::GetLogger().Debug(logging::Category::NET, "dnsseeds.cpp:LookupSeeds",
+                "Resolved " + std::to_string(addresses.size()) + " addresses from " + hostname);
 
             // Update stats
             {
@@ -110,7 +112,8 @@ std::vector<CService> DNSSeeder::LookupSeeds()
 
             allAddresses.insert(allAddresses.end(), addresses.begin(), addresses.end());
         } else {
-            std::cerr << "[dnsseeds] Failed to resolve " << hostname << std::endl;
+            logging::GetLogger().Debug(logging::Category::NET, "dnsseeds.cpp:LookupSeeds",
+                "Failed to resolve " + hostname);
         }
 
         // Update total lookups
@@ -133,8 +136,8 @@ std::vector<CService> DNSSeeder::LookupSeeds()
         allAddresses.resize(MAX_DNS_ADDRESSES);
     }
 
-    std::cout << "[dnsseeds] Total unique addresses discovered: "
-              << allAddresses.size() << std::endl;
+    logging::GetLogger().Info(logging::Category::NET, "dnsseeds.cpp:LookupSeeds",
+        "Total unique addresses discovered: " + std::to_string(allAddresses.size()));
 
     return allAddresses;
 }
@@ -174,7 +177,8 @@ void DNSSeeder::LookupSeedsAsync(std::function<void(const std::vector<CService>&
     // If lookup already in progress, don't start another
     bool expected = false;
     if (!m_lookupInProgress.compare_exchange_strong(expected, true)) {
-        std::cerr << "[dnsseeds] DNS lookup already in progress" << std::endl;
+        logging::GetLogger().Debug(logging::Category::NET, "dnsseeds.cpp:LookupSeedsAsync",
+            "DNS lookup already in progress");
         return;
     }
 
@@ -230,8 +234,8 @@ bool DNSSeeder::ResolveHostname(const std::string& hostname, std::vector<CServic
 
     int ret = getaddrinfo(hostname.c_str(), portStr.c_str(), &hints, &result);
     if (ret != 0) {
-        std::cerr << "[dnsseeds] getaddrinfo failed for " << hostname
-                  << ": " << gai_strerror(ret) << std::endl;
+        logging::GetLogger().Debug(logging::Category::NET, "dnsseeds.cpp:ResolveHostname",
+            "getaddrinfo failed for " + hostname + ": " + std::string(gai_strerror(ret)));
         return false;
     }
 

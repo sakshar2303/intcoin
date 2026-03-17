@@ -131,11 +131,9 @@ int main(int argc, char* argv[]) {
     std::signal(SIGPIPE, SIG_IGN);
 #endif
 
-    // Initialize logging
+    // Initialize logging (Initialize adds default ConsoleSink automatically)
     if (config.debug) {
         logging::GetLogger().Initialize(logging::Level::DEBUG, logging::Category::ALL);
-        logging::GetLogger().AddSink(std::make_shared<logging::ConsoleSink>());
-        std::cout << "Debug logging enabled" << std::endl;
     } else {
         logging::GetLogger().Initialize(logging::Level::WARNING, logging::Category::ALL);
     }

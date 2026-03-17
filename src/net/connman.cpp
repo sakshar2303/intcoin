@@ -139,8 +139,10 @@ bool ConnectionManager::Start()
     // Register external IPs for self-connection detection (for NAT traversal)
     for (const auto& addr : m_options.vExternalIP) {
         GetSelfConnectionDetector().AddExternalAddress(addr, ExternalIPSource::MANUAL);
-        logging::GetLogger().Info(logging::Category::NET, "connman.cpp:Start",
-            "Registered external IP for self-connection detection: " + addr.ToString());
+    }
+    if (!m_options.vExternalIP.empty()) {
+        logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:Start",
+            "Registered " + std::to_string(m_options.vExternalIP.size()) + " external IP(s) for self-connection detection");
     }
 
     // Start I/O thread
