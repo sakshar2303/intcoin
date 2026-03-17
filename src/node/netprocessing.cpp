@@ -1817,6 +1817,12 @@ void NetProcessing::SendInv(uint64_t peerId, const std::vector<net::CInv>& inv) 
 void NetProcessing::SendGetData(uint64_t peerId, const std::vector<net::CInv>& inv) {
     if (!m_connman || inv.empty()) return;
 
+    // SECURITY: Don't send data messages before handshake is complete
+    auto* peer = m_connman->GetPeer(peerId);
+    if (!peer || !peer->IsHandshakeComplete()) {
+        return;
+    }
+
     DataStream ss;
     ::Serialize(ss, inv);
     std::vector<uint8_t> payload(ss.begin(), ss.end());
@@ -1839,6 +1845,15 @@ void NetProcessing::SendGetData(uint64_t peerId, const std::vector<net::CInv>& i
 void NetProcessing::SendGetHeaders(uint64_t peerId, const std::vector<uint256>& locator,
                                     const uint256& stop) {
     if (!m_connman) return;
+
+    // SECURITY: Don't send data messages before handshake is complete
+    // This prevents protocol violations that cause the peer to disconnect us
+    auto* peer = m_connman->GetPeer(peerId);
+    if (!peer || !peer->IsHandshakeComplete()) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:SendGetHeaders",
+            "Skipping getheaders to peer " + std::to_string(peerId) + " - handshake not complete");
+        return;
+    }
 
     DataStream ss;
     ::Serialize(ss, static_cast<int32_t>(net::PROTOCOL_VERSION));
