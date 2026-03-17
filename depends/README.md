@@ -1,6 +1,6 @@
 # INTcoin Depends Build System
 
-Deterministic dependency build system for INTcoin, based on Bitcoin Core's approach.
+Deterministic dependency build system for INTcoin.
 
 ## Quick Start
 

@@ -176,7 +176,7 @@ intcoin-qt
 
 ### Ubuntu 24.04+ (Recommended)
 
-INTcoin uses a Bitcoin-style `depends` system for reproducible, statically-linked builds.
+INTcoin uses a `depends` system for reproducible, statically-linked builds.
 
 **Step 1: Install Build Tools**
 ```bash

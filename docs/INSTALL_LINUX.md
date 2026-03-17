@@ -38,7 +38,7 @@
 
 ## Quick Start
 
-INTcoin uses a Bitcoin-style `depends` system that builds all dependencies from source for reproducible, statically-linked binaries.
+INTcoin uses a `depends` system that builds all dependencies from source for reproducible, statically-linked binaries.
 
 ```bash
 # Install build tools

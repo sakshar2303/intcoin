@@ -82,7 +82,7 @@ cd intcoin
 
 ### Build Dependencies
 
-INTcoin uses a Bitcoin-style `depends` system for reproducible, statically-linked builds:
+INTcoin uses a `depends` system for reproducible, statically-linked builds:
 
 ```bash
 cd depends

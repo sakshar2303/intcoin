@@ -95,7 +95,7 @@ cmake --build build -j$(sysctl -n hw.ncpu)
 
 ## Dependencies
 
-INTcoin uses a Bitcoin-style `depends` build system that builds all dependencies from source. This ensures:
+INTcoin uses a `depends` build system that builds all dependencies from source. This ensures:
 
 - **Reproducible builds**: Same source + same recipe = same output
 - **Static linking**: All dependencies built as static libraries

@@ -1,5 +1,5 @@
 # INTcoin Depends Build System
-# Based on Bitcoin Core's deterministic build system
+# Deterministic build system for reproducible static binaries
 #
 # Usage:
 #   make                          # Build all dependencies for current host
