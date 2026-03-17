@@ -1,0 +1,27 @@
+#!/bin/sh
+# Simplified config.guess for INTcoin depends
+
+UNAME_MACHINE=$(uname -m 2>/dev/null) || UNAME_MACHINE=unknown
+UNAME_SYSTEM=$(uname -s 2>/dev/null) || UNAME_SYSTEM=unknown
+
+case $UNAME_MACHINE in
+    x86_64|amd64) ARCH=x86_64 ;;
+    aarch64|arm64) ARCH=aarch64 ;;
+    i*86) ARCH=i686 ;;
+    *) ARCH=$UNAME_MACHINE ;;
+esac
+
+case $UNAME_SYSTEM in
+    Linux)
+        echo "${ARCH}-pc-linux-gnu"
+        ;;
+    Darwin)
+        echo "${ARCH}-apple-darwin"
+        ;;
+    MINGW*|MSYS*|CYGWIN*)
+        echo "${ARCH}-w64-mingw32"
+        ;;
+    *)
+        echo "${ARCH}-unknown-${UNAME_SYSTEM}"
+        ;;
+esac
