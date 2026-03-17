@@ -3,7 +3,9 @@
 
 boost_version := 1.86.0
 boost_version_underscore := $(subst .,_,$(boost_version))
-boost_download_path := https://boostorg.jfrog.io/artifactory/main/release/$(boost_version)/source
+# Primary: archives.boost.io (official Boost archive)
+# Backup: https://github.com/boostorg/boost/releases/download/boost-$(boost_version)/boost-$(boost_version)-b2-nodocs.tar.gz
+boost_download_path := https://archives.boost.io/release/$(boost_version)/source
 boost_file_name := boost_$(boost_version_underscore).tar.gz
 boost_sha256_hash := 2575e74ffc3ef1f3ed4e5eb4c25e3896908c0d5a1d686df4d61b6e01c0678c5e
 
