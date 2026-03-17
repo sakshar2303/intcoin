@@ -383,7 +383,7 @@ int main(int argc, char* argv[])
 
     // Set application metadata
     app.setApplicationName(gui::APP_NAME);
-    app.setApplicationVersion(gui::APP_VERSION);
+    app.setApplicationVersion(gui::APP_VERSION());
     app.setOrganizationName(gui::ORG_NAME);
     app.setOrganizationDomain(gui::ORG_DOMAIN);
 

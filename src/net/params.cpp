@@ -168,12 +168,8 @@ const ChainParams& GetActiveChainParams() {
 }
 
 std::string GetUserAgent() {
-    std::ostringstream ss;
-    ss << "/" << CLIENT_NAME << ":"
-       << CLIENT_VERSION_MAJOR << "."
-       << CLIENT_VERSION_MINOR << "."
-       << CLIENT_VERSION_REVISION << "/";
-    return ss.str();
+    // Use centralized version from version.h
+    return version::GetUserAgent();
 }
 
 } // namespace net

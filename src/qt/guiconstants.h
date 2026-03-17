@@ -5,16 +5,24 @@
 #ifndef INTCOIN_QT_GUICONSTANTS_H
 #define INTCOIN_QT_GUICONSTANTS_H
 
+#include <version.h>
+
 #include <chrono>
 #include <cstdint>
+#include <string>
 
 namespace gui {
 
-// Application info
-static constexpr const char* APP_NAME = "INTcoin Core";
-static constexpr const char* APP_VERSION = "1.0.0";
+// Application info (version defined in version.h)
+static constexpr const char* APP_NAME = version::CLIENT_NAME;
 static constexpr const char* ORG_NAME = "INTcoin";
 static constexpr const char* ORG_DOMAIN = "international-coin.org";
+
+// Version string helper for Qt (cannot use constexpr std::string)
+inline const char* APP_VERSION() {
+    static std::string ver = version::GetVersionString();
+    return ver.c_str();
+}
 
 // Window dimensions
 static constexpr int DEFAULT_WINDOW_WIDTH = 1024;

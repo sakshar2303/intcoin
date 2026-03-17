@@ -7,6 +7,7 @@
 
 #include <net/netaddress.h>
 #include <primitives/uint256.h>
+#include <version.h>
 
 #include <array>
 #include <cstdint>
@@ -99,13 +100,8 @@ const ChainParams& GetActiveChainParams();
  */
 std::string GetUserAgent();
 
-/**
- * Format user agent with version info.
- */
-constexpr const char* CLIENT_NAME = "INTcoin Core";
-constexpr int CLIENT_VERSION_MAJOR = 1;
-constexpr int CLIENT_VERSION_MINOR = 0;
-constexpr int CLIENT_VERSION_REVISION = 0;
+// Client version constants are defined in version.h
+// Use version::CLIENT_NAME, version::MAJOR, version::MINOR, version::REVISION
 
 /**
  * Maximum number of outbound connections.

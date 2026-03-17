@@ -5,6 +5,8 @@
 #ifndef INTCOIN_WALLET_BSMS_H
 #define INTCOIN_WALLET_BSMS_H
 
+#include <version.h>
+
 #include <string>
 #include <vector>
 #include <optional>
@@ -14,8 +16,8 @@
 namespace wallet {
 namespace bsms {
 
-// BIP-129: BSMS specification version
-static constexpr const char* BSMS_VERSION = "BSMS 1.0";
+// BIP-129: BSMS specification version (defined in version.h)
+static constexpr const char* BSMS_VERSION = version::BSMS_VERSION_STRING;
 static constexpr const char* BSMS_FILE_EXTENSION = ".bsms";
 static constexpr const char* BSMS_ENCRYPTED_EXTENSION = ".dat";
 

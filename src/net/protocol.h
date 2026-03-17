@@ -7,6 +7,7 @@
 
 #include <primitives/uint256.h>
 #include <util/serialize.h>
+#include <version.h>
 
 #include <array>
 #include <cstdint>
@@ -15,29 +16,13 @@
 
 namespace net {
 
-/**
- * Protocol version history:
- *
- * 70001 - Initial INTcoin protocol
- * 70002 - Added post-quantum handshake
- * 70003 - Added compact blocks
- */
-static constexpr int PROTOCOL_VERSION = 70003;
-
-/**
- * Minimum protocol version we will connect to.
- */
-static constexpr int MIN_PEER_PROTO_VERSION = 70001;
-
-/**
- * Version when post-quantum handshake became mandatory.
- */
-static constexpr int PQ_HANDSHAKE_VERSION = 70002;
-
-/**
- * Version when compact blocks were introduced.
- */
-static constexpr int COMPACT_BLOCKS_VERSION = 70003;
+// Protocol versions are defined in version.h
+// Use version::PROTOCOL_VERSION, version::MIN_PEER_PROTO_VERSION, etc.
+// These aliases maintain backward compatibility within the net namespace.
+static constexpr int PROTOCOL_VERSION = version::PROTOCOL_VERSION;
+static constexpr int MIN_PEER_PROTO_VERSION = version::MIN_PEER_PROTO_VERSION;
+static constexpr int PQ_HANDSHAKE_VERSION = version::PQ_HANDSHAKE_VERSION;
+static constexpr int COMPACT_BLOCKS_VERSION = version::COMPACT_BLOCKS_VERSION;
 
 /**
  * Service flags - capabilities advertised by nodes.

@@ -748,7 +748,7 @@ BOOST_AUTO_TEST_CASE(app_info)
     using namespace gui;
 
     BOOST_CHECK(strlen(APP_NAME) > 0);
-    BOOST_CHECK(strlen(APP_VERSION) > 0);
+    BOOST_CHECK(strlen(APP_VERSION()) > 0);
     BOOST_CHECK(strlen(ORG_NAME) > 0);
     BOOST_CHECK(strlen(ORG_DOMAIN) > 0);
 }

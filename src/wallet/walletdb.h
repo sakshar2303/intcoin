@@ -11,6 +11,7 @@
 #include <storage/db.h>
 #include <primitives/transaction.h>
 #include <primitives/uint256.h>
+#include <version.h>
 
 #include <cstdint>
 #include <memory>
@@ -386,15 +387,9 @@ private:
     static std::vector<uint8_t> MakeKey(const char* prefix);
 };
 
-/**
- * Current wallet database version.
- */
-constexpr int WALLET_DB_VERSION = 1;
-
-/**
- * Minimum version required to read the wallet.
- */
-constexpr int WALLET_DB_MIN_VERSION = 1;
+// Wallet database versions are defined in version.h
+constexpr int WALLET_DB_VERSION = version::WALLET_DB_VERSION;
+constexpr int WALLET_DB_MIN_VERSION = version::WALLET_DB_MIN_VERSION;
 
 } // namespace wallet
 

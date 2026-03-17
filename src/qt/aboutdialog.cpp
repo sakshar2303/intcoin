@@ -65,7 +65,7 @@ void AboutDialog::SetupUI()
     layout->addWidget(titleLabel_);
 
     // Version
-    versionLabel_ = new QLabel(QString("Version %1").arg(APP_VERSION), this);
+    versionLabel_ = new QLabel(QString("Version %1").arg(APP_VERSION()), this);
     versionLabel_->setObjectName("secondaryLabel");
     versionLabel_->setAlignment(Qt::AlignCenter);
     layout->addWidget(versionLabel_);

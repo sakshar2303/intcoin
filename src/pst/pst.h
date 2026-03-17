@@ -9,6 +9,7 @@
 #include <primitives/transaction.h>
 #include <script/script.h>
 #include <util/serialize.h>
+#include <version.h>
 #include <wallet/wallet.h>
 #include <wallet/txbuilder.h>
 
@@ -38,8 +39,8 @@ namespace pst {
 // Magic bytes: "pst\xff"
 static constexpr uint8_t PST_MAGIC_BYTES[5] = {'p', 's', 't', 0xff, 0x00};
 
-// PST version
-static constexpr uint32_t PST_VERSION = 0;
+// PST version (defined in version.h)
+static constexpr uint32_t PST_VERSION = version::PST_FORMAT_VERSION;
 
 // Global PST field types
 enum class GlobalType : uint8_t {

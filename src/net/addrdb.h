@@ -6,6 +6,7 @@
 #define INTCOIN_NET_ADDRDB_H
 
 #include <net/netaddress.h>
+#include <version.h>
 
 #include <cstdint>
 #include <filesystem>
@@ -117,10 +118,8 @@ void DumpAnchors(const std::filesystem::path& anchors_db_path,
  */
 std::vector<CAddress> ReadAnchors(const std::filesystem::path& anchors_db_path);
 
-/**
- * File data format version.
- */
-constexpr uint32_t ADDRDB_FORMAT_VERSION = 1;
+// Address database format version is defined in version.h
+constexpr uint32_t ADDRDB_FORMAT_VERSION = version::ADDRDB_FORMAT_VERSION;
 
 /**
  * Maximum size for address database files (32 MB).

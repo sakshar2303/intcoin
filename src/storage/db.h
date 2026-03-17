@@ -5,6 +5,8 @@
 #ifndef INTCOIN_STORAGE_DB_H
 #define INTCOIN_STORAGE_DB_H
 
+#include <version.h>
+
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -67,11 +69,8 @@ struct DBOptions {
     bool obfuscate{false};
 };
 
-/**
- * Database format version.
- * Increment when making incompatible changes to database format.
- */
-static constexpr uint32_t DB_FORMAT_VERSION = 1;
+// Database format version is defined in version.h
+static constexpr uint32_t DB_FORMAT_VERSION = version::DB_FORMAT_VERSION;
 
 /**
  * Obfuscation key size in bytes.

@@ -28,7 +28,7 @@ SplashScreen::SplashScreen(const NetworkStyle* networkStyle)
     }
 
     // Set up version and copyright text
-    m_versionText = QString("Version %1").arg(APP_VERSION);
+    m_versionText = QString("Version %1").arg(APP_VERSION());
     m_copyrightText = QString("Copyright (c) 2024-2026 The INTcoin Core developers");
 
     // Apply network style
