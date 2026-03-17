@@ -81,14 +81,18 @@ int main(int argc, char* argv[]) {
     // Initialize configuration from config file and command line
     // This reads intcoin.conf from data directory and merges with command line args
     std::vector<std::string> configErrors;
-    util::InitConfig(argc, argv, node::GetDefaultDataDir(net::ChainType::MAINNET), configErrors);
+    std::filesystem::path defaultDataDir = node::GetDefaultDataDir(net::ChainType::MAINNET);
+    std::cout << "Config: default datadir=" << defaultDataDir.string() << std::endl;
+    util::InitConfig(argc, argv, defaultDataDir, configErrors);
+
+    util::Config& cfg = util::GetConfig();
+    std::cout << "Config: loaded from datadir=" << cfg.GetDataDir().string() << std::endl;
+    std::cout << "Config: rpcuser value present=" << (cfg.HasKey("rpcuser") ? "yes" : "no") << std::endl;
 
     // Log any config warnings (non-fatal)
     for (const auto& warning : configErrors) {
         std::cerr << "Config warning: " << warning << std::endl;
     }
-
-    util::Config& cfg = util::GetConfig();
 
     // Build NodeConfig from util::Config
     node::NodeConfig config;
