@@ -109,14 +109,14 @@ $(SOURCES_DIR)/%:
 	@echo "Downloading $*..."
 	@curl -L -o $@ $(call get_download_url,$*)
 	@echo "Verifying checksum..."
-	@echo "$(call get_sha256,$*) $@" | sha256sum -c -
+	@echo "$(call get_sha256,$*)  $@" | sha256sum -c -
 
-# Helper to get download URL from filename
+# Helper to get download URL from filename (strip whitespace from foreach)
 define get_download_url
-$(foreach pkg,$(PACKAGES),$(if $(filter $($(pkg)_file_name),$1),$($(pkg)_download_path)/$($(pkg)_file_name)))
+$(strip $(foreach pkg,$(PACKAGES),$(if $(filter $($(pkg)_file_name),$1),$($(pkg)_download_path)/$($(pkg)_file_name))))
 endef
 
-# Helper to get SHA256 from filename
+# Helper to get SHA256 from filename (strip whitespace from foreach)
 define get_sha256
-$(foreach pkg,$(PACKAGES),$(if $(filter $($(pkg)_file_name),$1),$($(pkg)_sha256_hash)))
+$(strip $(foreach pkg,$(PACKAGES),$(if $(filter $($(pkg)_file_name),$1),$($(pkg)_sha256_hash))))
 endef
