@@ -3,6 +3,7 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <net/addrman.h>
+#include <net/asmap.h>
 #include <net/peer.h>
 #include <crypto/crypto.h>
 #include <util/serialize.h>
@@ -147,6 +148,12 @@ uint64_t AddrMan::GetAddrKey(const CService& addr) const
 
 std::vector<uint8_t> AddrMan::GetGroup(const CNetAddr& addr) const
 {
+    // Use ASMAP-based grouping if available for IPv4/IPv6
+    if (!m_asmap.empty() && (addr.IsIPv4() || addr.IsIPv6())) {
+        return GetASMapGroup(addr);
+    }
+
+    // Fall back to prefix-based grouping
     std::vector<uint8_t> group;
     const auto& bytes = addr.GetAddrBytes();
 
@@ -181,6 +188,41 @@ std::vector<uint8_t> AddrMan::GetGroup(const CNetAddr& addr) const
             // Unroutable - put in single group
             group.push_back(static_cast<uint8_t>(Network::UNROUTABLE));
             break;
+    }
+
+    return group;
+}
+
+std::vector<uint8_t> AddrMan::GetASMapGroup(const CNetAddr& addr) const
+{
+    std::vector<uint8_t> group;
+
+    // Get AS number using the ASMAP
+    uint32_t asn = ASMap::Interpret(m_asmap, ASMap::AddressToBits(addr));
+
+    if (asn != 0) {
+        // Use AS number as group identifier
+        // Prefix with 0xFF to distinguish from network-based groups
+        group.push_back(0xFF);
+        group.push_back(static_cast<uint8_t>(asn >> 24));
+        group.push_back(static_cast<uint8_t>(asn >> 16));
+        group.push_back(static_cast<uint8_t>(asn >> 8));
+        group.push_back(static_cast<uint8_t>(asn));
+    } else {
+        // AS not found - fall back to prefix-based grouping
+        const auto& bytes = addr.GetAddrBytes();
+        if (addr.IsIPv4()) {
+            group.push_back(static_cast<uint8_t>(Network::IPV4));
+            if (bytes.size() >= 2) {
+                group.push_back(bytes[0]);
+                group.push_back(bytes[1]);
+            }
+        } else {
+            group.push_back(static_cast<uint8_t>(Network::IPV6));
+            for (size_t i = 0; i < std::min<size_t>(4, bytes.size()); i++) {
+                group.push_back(bytes[i]);
+            }
+        }
     }
 
     return group;
@@ -1125,7 +1167,42 @@ AddrMan::Stats AddrMan::GetStats() const
         if (hasEntry) stats.nTriedBuckets++;
     }
 
+    stats.asmapEnabled = !m_asmap.empty();
+
     return stats;
+}
+
+void AddrMan::SetASMap(std::vector<bool> asmap)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_asmap = std::move(asmap);
+}
+
+bool AddrMan::HasASMap() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return !m_asmap.empty();
+}
+
+uint32_t AddrMan::GetMappedAS(const CNetAddr& addr) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (m_asmap.empty()) {
+        return 0;
+    }
+
+    // Privacy networks don't have AS numbers
+    if (addr.IsTor() || addr.IsI2P()) {
+        return 0;
+    }
+
+    std::vector<bool> ip = ASMap::AddressToBits(addr);
+    if (ip.empty()) {
+        return 0;
+    }
+
+    return ASMap::Interpret(m_asmap, ip);
 }
 
 } // namespace net

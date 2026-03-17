@@ -314,8 +314,33 @@ public:
         size_t nTotal{0};         // Total unique addresses
         size_t nNewBuckets{0};    // Non-empty NEW buckets
         size_t nTriedBuckets{0};  // Non-empty TRIED buckets
+        bool asmapEnabled{false}; // Whether ASMAP is loaded
     };
     Stats GetStats() const;
+
+    /**
+     * Set the ASMAP for AS-aware peer selection.
+     *
+     * When ASMAP is set, GetGroup() returns AS-based groups instead of
+     * IP prefix-based groups. This improves eclipse attack resistance
+     * by ensuring peer diversity across autonomous systems.
+     *
+     * @param asmap  ASMAP data (bit vector from ASMap::GetData())
+     */
+    void SetASMap(std::vector<bool> asmap);
+
+    /**
+     * Check if ASMAP is enabled.
+     */
+    bool HasASMap() const;
+
+    /**
+     * Get the AS number for an address using the loaded ASMAP.
+     *
+     * @param addr  Address to look up
+     * @return AS number (0 if no ASMAP or not found)
+     */
+    uint32_t GetMappedAS(const CNetAddr& addr) const;
 
 private:
     AddrManConfig m_config;
@@ -336,6 +361,9 @@ private:
     // Counters
     size_t m_nNew{0};
     size_t m_nTried{0};
+
+    // ASMAP for AS-aware grouping (optional)
+    std::vector<bool> m_asmap;
 
     // Internal methods (must hold m_mutex)
 
@@ -366,11 +394,20 @@ private:
     /**
      * Get group identifier for an address.
      *
-     * IPv4: /16 network (first 2 bytes)
-     * IPv6: /32 network (first 4 bytes)
-     * Tor/I2P: First 4 bytes of hash
+     * When ASMAP is loaded:
+     * - IPv4/IPv6: AS number
+     *
+     * When ASMAP is not loaded (fallback):
+     * - IPv4: /16 network (first 2 bytes)
+     * - IPv6: /32 network (first 4 bytes)
+     * - Tor/I2P: First 4 bytes of hash
      */
     std::vector<uint8_t> GetGroup(const CNetAddr& addr) const;
+
+    /**
+     * Get group using ASMAP (internal).
+     */
+    std::vector<uint8_t> GetASMapGroup(const CNetAddr& addr) const;
 
     /**
      * Make room in a bucket by evicting an address.

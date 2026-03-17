@@ -16,12 +16,19 @@
  * 5. Replacement does not evict more than 100 transactions
  *
  * Reference: https://github.com/bitcoin/bips/blob/master/bip-0125.mediawiki
+ *
+ * Additionally, this module implements feerate diagram analysis for more
+ * accurate RBF evaluation of transaction packages. A feerate diagram plots
+ * cumulative size vs cumulative fee for a set of transactions sorted by
+ * feerate descending. A replacement is valid if its diagram is strictly
+ * better (higher fee at every size point) than the original.
  */
 
 #include <consensus/amount.h>
 #include <primitives/transaction.h>
 #include <primitives/uint256.h>
 
+#include <algorithm>
 #include <optional>
 #include <set>
 #include <string>
@@ -259,6 +266,188 @@ size_t GetVirtualTransactionSize(const CTransaction& tx);
  * @return Minimum incremental fee required
  */
 CAmount GetIncrementalRelayFee(size_t vsize, CAmount relay_fee_rate);
+
+// ============================================================================
+// Feerate Diagram Analysis
+// ============================================================================
+
+/**
+ * Transaction information for feerate diagram construction.
+ *
+ * Contains the minimal information needed to build and compare
+ * feerate diagrams: size and fee.
+ */
+struct TxInfo {
+    /** Transaction ID (for debugging/logging) */
+    uint256 txid;
+
+    /** Virtual size in bytes */
+    size_t vsize{0};
+
+    /** Fee in base units */
+    CAmount fee{0};
+
+    /** Computed feerate (fee / vsize), cached for sorting */
+    double feerate{0.0};
+
+    /** Default constructor */
+    TxInfo() = default;
+
+    /** Construct from components */
+    TxInfo(const uint256& id, size_t size, CAmount f)
+        : txid(id), vsize(size), fee(f) {
+        feerate = (vsize > 0) ? static_cast<double>(fee) / static_cast<double>(vsize) : 0.0;
+    }
+
+    /** Construct from mempool entry */
+    explicit TxInfo(const mempool::MempoolEntry* entry);
+};
+
+/**
+ * A point on the feerate diagram.
+ *
+ * Represents (cumulative_size, cumulative_fee) when transactions
+ * are processed in feerate-descending order.
+ */
+struct DiagramPoint {
+    /** Cumulative size up to this point (x-axis) */
+    size_t cumulative_size{0};
+
+    /** Cumulative fee up to this point (y-axis) */
+    CAmount cumulative_fee{0};
+
+    DiagramPoint() = default;
+    DiagramPoint(size_t size, CAmount fee)
+        : cumulative_size(size), cumulative_fee(fee) {}
+};
+
+/**
+ * Feerate diagram for a set of transactions.
+ *
+ * A feerate diagram is a piecewise linear curve that plots cumulative
+ * fee against cumulative size when transactions are sorted by feerate
+ * descending. It provides a complete picture of how fees accumulate
+ * as block space is filled.
+ *
+ * For RBF analysis, a replacement is strictly better if its diagram
+ * lies above the original at every point. This ensures that miners
+ * would prefer the replacement regardless of how much block space
+ * remains.
+ *
+ * Example:
+ *   Transactions: A (100 vB, 500 fee), B (200 vB, 400 fee)
+ *   Feerates: A = 5.0, B = 2.0
+ *   Sorted: A, B
+ *   Points: (0, 0), (100, 500), (300, 900)
+ */
+struct FeeDiagram {
+    /** Points on the diagram, sorted by cumulative_size ascending */
+    std::vector<DiagramPoint> points;
+
+    /** Total size of all transactions */
+    size_t total_size{0};
+
+    /** Total fee of all transactions */
+    CAmount total_fee{0};
+
+    /** Number of transactions in the diagram */
+    size_t tx_count{0};
+
+    /** Default constructor creates empty diagram with origin point */
+    FeeDiagram() {
+        points.emplace_back(0, 0);
+    }
+
+    /**
+     * Check if diagram is empty (no transactions).
+     */
+    bool IsEmpty() const { return tx_count == 0; }
+
+    /**
+     * Get the fee at a given cumulative size.
+     *
+     * Linearly interpolates between diagram points if needed.
+     *
+     * @param size Cumulative size to query
+     * @return Interpolated fee at that size
+     */
+    CAmount GetFeeAtSize(size_t size) const;
+};
+
+/**
+ * Result of feerate diagram comparison.
+ */
+enum class DiagramCompareResult {
+    /** Diagram A is strictly better than B (A above B at all points) */
+    A_BETTER,
+
+    /** Diagram B is strictly better than A */
+    B_BETTER,
+
+    /** Diagrams are equivalent (same at all points) */
+    EQUAL,
+
+    /** Neither diagram dominates (they cross) */
+    INCOMPARABLE
+};
+
+/**
+ * Build a feerate diagram from a set of transactions.
+ *
+ * Sorts transactions by feerate descending, then accumulates size
+ * and fee to create diagram points.
+ *
+ * @param txs Vector of transaction info
+ * @return Constructed feerate diagram
+ */
+FeeDiagram BuildFeeDiagram(const std::vector<TxInfo>& txs);
+
+/**
+ * Build a feerate diagram from mempool entries.
+ *
+ * Convenience overload that extracts TxInfo from entries.
+ *
+ * @param entries Set of mempool entries
+ * @return Constructed feerate diagram
+ */
+FeeDiagram BuildFeeDiagram(const std::set<const mempool::MempoolEntry*>& entries);
+
+/**
+ * Compare two feerate diagrams.
+ *
+ * Determines if one diagram strictly dominates the other by comparing
+ * fees at critical points (every point where either diagram changes slope).
+ *
+ * @param a First diagram
+ * @param b Second diagram
+ * @return Comparison result
+ */
+DiagramCompareResult CompareDiagrams(const FeeDiagram& a, const FeeDiagram& b);
+
+/**
+ * Check if replacement diagram is strictly better than original.
+ *
+ * A replacement diagram is "strictly better" if at every size point,
+ * it pays at least as much fee, and pays strictly more at the final
+ * point (total size).
+ *
+ * @param original Diagram of transactions being replaced
+ * @param replacement Diagram of replacement transaction(s)
+ * @return true if replacement is strictly better
+ */
+bool IsReplacementBetter(const FeeDiagram& original, const FeeDiagram& replacement);
+
+/**
+ * Get all critical size points from two diagrams.
+ *
+ * Returns sorted unique set of all cumulative_size values where
+ * either diagram has a point. Used for comparison.
+ *
+ * @param a First diagram
+ * @param b Second diagram
+ * @return Sorted vector of critical sizes
+ */
+std::vector<size_t> GetCriticalSizes(const FeeDiagram& a, const FeeDiagram& b);
 
 } // namespace policy
 

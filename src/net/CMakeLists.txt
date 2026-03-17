@@ -14,6 +14,7 @@ set(NET_SOURCES
     netgroup.cpp
     addrman.cpp
     addrdb.cpp
+    asmap.cpp
     selfconn.cpp
     bloom.cpp
     p2p_features.cpp
@@ -49,6 +50,7 @@ set(NET_HEADERS
     netgroup.h
     addrman.h
     addrdb.h
+    asmap.h
     selfconn.h
     transport.h
     peer.h

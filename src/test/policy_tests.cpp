@@ -533,4 +533,443 @@ BOOST_AUTO_TEST_CASE(rbf_max_replacement_candidates)
 
 BOOST_AUTO_TEST_SUITE_END() // rbf_tests
 
+// ============================================================================
+// Feerate Diagram Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(feerate_diagram_tests)
+
+// Helper to create a transaction with specific sequence number
+static CTransactionRef MakeDiagramTestTx(uint32_t sequence, uint32_t prevout_n = 0)
+{
+    CMutableTransaction mtx;
+    mtx.nVersion = 2;
+
+    uint256 prevhash;
+    prevhash.SetHex("1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef");
+    CTxIn txin(COutPoint(prevhash, prevout_n), std::vector<uint8_t>{0x00});
+    txin.nSequence = sequence;
+    mtx.vin.push_back(std::move(txin));
+
+    mtx.vout.emplace_back(50 * COIN, std::vector<uint8_t>{0x76, 0xa9});
+
+    return MakeTransactionRef(mtx);
+}
+
+BOOST_AUTO_TEST_CASE(txinfo_construction)
+{
+    // Test TxInfo construction
+    uint256 hash;
+    hash.SetHex("1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef");
+
+    policy::TxInfo tx1(hash, 100, 500);
+    BOOST_CHECK_EQUAL(tx1.vsize, 100u);
+    BOOST_CHECK_EQUAL(tx1.fee, 500);
+    BOOST_CHECK_CLOSE(tx1.feerate, 5.0, 0.001);
+    BOOST_CHECK(tx1.txid == hash);
+
+    // Zero size should result in zero feerate
+    policy::TxInfo tx2(hash, 0, 500);
+    BOOST_CHECK_EQUAL(tx2.feerate, 0.0);
+
+    // Zero fee
+    policy::TxInfo tx3(hash, 100, 0);
+    BOOST_CHECK_EQUAL(tx3.feerate, 0.0);
+}
+
+BOOST_AUTO_TEST_CASE(empty_diagram)
+{
+    // Empty diagram should have just the origin point
+    policy::FeeDiagram diagram;
+    BOOST_CHECK(diagram.IsEmpty());
+    BOOST_CHECK_EQUAL(diagram.tx_count, 0u);
+    BOOST_CHECK_EQUAL(diagram.total_size, 0u);
+    BOOST_CHECK_EQUAL(diagram.total_fee, 0);
+    BOOST_CHECK_EQUAL(diagram.points.size(), 1u);
+    BOOST_CHECK_EQUAL(diagram.points[0].cumulative_size, 0u);
+    BOOST_CHECK_EQUAL(diagram.points[0].cumulative_fee, 0);
+
+    // Fee at any size should be 0 for empty diagram
+    BOOST_CHECK_EQUAL(diagram.GetFeeAtSize(0), 0);
+    BOOST_CHECK_EQUAL(diagram.GetFeeAtSize(100), 0);
+    BOOST_CHECK_EQUAL(diagram.GetFeeAtSize(1000), 0);
+}
+
+BOOST_AUTO_TEST_CASE(single_tx_diagram)
+{
+    uint256 hash;
+    hash.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+
+    std::vector<policy::TxInfo> txs;
+    txs.emplace_back(hash, 100, 500);
+
+    policy::FeeDiagram diagram = policy::BuildFeeDiagram(txs);
+
+    BOOST_CHECK(!diagram.IsEmpty());
+    BOOST_CHECK_EQUAL(diagram.tx_count, 1u);
+    BOOST_CHECK_EQUAL(diagram.total_size, 100u);
+    BOOST_CHECK_EQUAL(diagram.total_fee, 500);
+
+    // Should have origin + 1 point
+    BOOST_CHECK_EQUAL(diagram.points.size(), 2u);
+    BOOST_CHECK_EQUAL(diagram.points[0].cumulative_size, 0u);
+    BOOST_CHECK_EQUAL(diagram.points[0].cumulative_fee, 0);
+    BOOST_CHECK_EQUAL(diagram.points[1].cumulative_size, 100u);
+    BOOST_CHECK_EQUAL(diagram.points[1].cumulative_fee, 500);
+
+    // Test interpolation
+    BOOST_CHECK_EQUAL(diagram.GetFeeAtSize(0), 0);
+    BOOST_CHECK_EQUAL(diagram.GetFeeAtSize(50), 250);  // Linear interpolation
+    BOOST_CHECK_EQUAL(diagram.GetFeeAtSize(100), 500);
+    BOOST_CHECK_EQUAL(diagram.GetFeeAtSize(200), 500);  // Beyond total
+}
+
+BOOST_AUTO_TEST_CASE(multi_tx_diagram_sorting)
+{
+    // Test that transactions are sorted by feerate descending
+    uint256 hash1, hash2, hash3;
+    hash1.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+    hash2.SetHex("2222222222222222222222222222222222222222222222222222222222222222");
+    hash3.SetHex("3333333333333333333333333333333333333333333333333333333333333333");
+
+    std::vector<policy::TxInfo> txs;
+    // Add in non-sorted order
+    txs.emplace_back(hash1, 100, 200);  // feerate = 2.0
+    txs.emplace_back(hash2, 200, 1000); // feerate = 5.0 (highest)
+    txs.emplace_back(hash3, 150, 150);  // feerate = 1.0 (lowest)
+
+    policy::FeeDiagram diagram = policy::BuildFeeDiagram(txs);
+
+    BOOST_CHECK_EQUAL(diagram.tx_count, 3u);
+    BOOST_CHECK_EQUAL(diagram.total_size, 450u);
+    BOOST_CHECK_EQUAL(diagram.total_fee, 1350);
+
+    // Points should be: (0,0), (200, 1000), (300, 1200), (450, 1350)
+    // Order: tx2 (5.0), tx1 (2.0), tx3 (1.0)
+    BOOST_CHECK_EQUAL(diagram.points.size(), 4u);
+    BOOST_CHECK_EQUAL(diagram.points[1].cumulative_size, 200u);   // tx2
+    BOOST_CHECK_EQUAL(diagram.points[1].cumulative_fee, 1000);
+    BOOST_CHECK_EQUAL(diagram.points[2].cumulative_size, 300u);   // tx2 + tx1
+    BOOST_CHECK_EQUAL(diagram.points[2].cumulative_fee, 1200);
+    BOOST_CHECK_EQUAL(diagram.points[3].cumulative_size, 450u);   // all
+    BOOST_CHECK_EQUAL(diagram.points[3].cumulative_fee, 1350);
+}
+
+BOOST_AUTO_TEST_CASE(diagram_interpolation)
+{
+    uint256 hash1, hash2;
+    hash1.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+    hash2.SetHex("2222222222222222222222222222222222222222222222222222222222222222");
+
+    std::vector<policy::TxInfo> txs;
+    txs.emplace_back(hash1, 100, 500);  // feerate = 5.0
+    txs.emplace_back(hash2, 100, 200);  // feerate = 2.0
+
+    policy::FeeDiagram diagram = policy::BuildFeeDiagram(txs);
+
+    // Points: (0,0), (100, 500), (200, 700)
+    BOOST_CHECK_EQUAL(diagram.GetFeeAtSize(0), 0);
+    BOOST_CHECK_EQUAL(diagram.GetFeeAtSize(50), 250);   // Halfway in first segment
+    BOOST_CHECK_EQUAL(diagram.GetFeeAtSize(100), 500);  // Exact point
+    BOOST_CHECK_EQUAL(diagram.GetFeeAtSize(150), 600);  // Halfway in second segment
+    BOOST_CHECK_EQUAL(diagram.GetFeeAtSize(200), 700);  // Final point
+    BOOST_CHECK_EQUAL(diagram.GetFeeAtSize(300), 700);  // Beyond total
+}
+
+BOOST_AUTO_TEST_CASE(compare_diagrams_a_better)
+{
+    uint256 hash;
+    hash.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+
+    // A: higher fee at same size
+    std::vector<policy::TxInfo> txsA;
+    txsA.emplace_back(hash, 100, 600);
+    policy::FeeDiagram diagramA = policy::BuildFeeDiagram(txsA);
+
+    // B: lower fee at same size
+    std::vector<policy::TxInfo> txsB;
+    txsB.emplace_back(hash, 100, 400);
+    policy::FeeDiagram diagramB = policy::BuildFeeDiagram(txsB);
+
+    auto result = policy::CompareDiagrams(diagramA, diagramB);
+    BOOST_CHECK(result == policy::DiagramCompareResult::A_BETTER);
+}
+
+BOOST_AUTO_TEST_CASE(compare_diagrams_b_better)
+{
+    uint256 hash;
+    hash.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+
+    // A: lower fee
+    std::vector<policy::TxInfo> txsA;
+    txsA.emplace_back(hash, 100, 300);
+    policy::FeeDiagram diagramA = policy::BuildFeeDiagram(txsA);
+
+    // B: higher fee
+    std::vector<policy::TxInfo> txsB;
+    txsB.emplace_back(hash, 100, 500);
+    policy::FeeDiagram diagramB = policy::BuildFeeDiagram(txsB);
+
+    auto result = policy::CompareDiagrams(diagramA, diagramB);
+    BOOST_CHECK(result == policy::DiagramCompareResult::B_BETTER);
+}
+
+BOOST_AUTO_TEST_CASE(compare_diagrams_equal)
+{
+    uint256 hash;
+    hash.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+
+    std::vector<policy::TxInfo> txsA;
+    txsA.emplace_back(hash, 100, 500);
+    policy::FeeDiagram diagramA = policy::BuildFeeDiagram(txsA);
+
+    std::vector<policy::TxInfo> txsB;
+    txsB.emplace_back(hash, 100, 500);
+    policy::FeeDiagram diagramB = policy::BuildFeeDiagram(txsB);
+
+    auto result = policy::CompareDiagrams(diagramA, diagramB);
+    BOOST_CHECK(result == policy::DiagramCompareResult::EQUAL);
+}
+
+BOOST_AUTO_TEST_CASE(compare_diagrams_incomparable)
+{
+    uint256 hash1, hash2;
+    hash1.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+    hash2.SetHex("2222222222222222222222222222222222222222222222222222222222222222");
+
+    // A: high feerate first, then low
+    // Points: (0,0), (100, 800), (300, 1000)
+    std::vector<policy::TxInfo> txsA;
+    txsA.emplace_back(hash1, 100, 800);  // 8.0 feerate
+    txsA.emplace_back(hash2, 200, 200);  // 1.0 feerate
+
+    // B: medium feerate, but ends up with more fee
+    // Points: (0,0), (300, 1200)
+    std::vector<policy::TxInfo> txsB;
+    txsB.emplace_back(hash1, 300, 1200);  // 4.0 feerate
+
+    policy::FeeDiagram diagramA = policy::BuildFeeDiagram(txsA);
+    policy::FeeDiagram diagramB = policy::BuildFeeDiagram(txsB);
+
+    // A is better at size 100: A=800, B~400
+    // B is better at size 300: A=1000, B=1200
+    auto result = policy::CompareDiagrams(diagramA, diagramB);
+    BOOST_CHECK(result == policy::DiagramCompareResult::INCOMPARABLE);
+}
+
+BOOST_AUTO_TEST_CASE(compare_empty_diagrams)
+{
+    policy::FeeDiagram emptyA;
+    policy::FeeDiagram emptyB;
+
+    auto result = policy::CompareDiagrams(emptyA, emptyB);
+    BOOST_CHECK(result == policy::DiagramCompareResult::EQUAL);
+}
+
+BOOST_AUTO_TEST_CASE(is_replacement_better_simple)
+{
+    uint256 hash;
+    hash.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+
+    // Original: 100 vB, 500 fee
+    std::vector<policy::TxInfo> original;
+    original.emplace_back(hash, 100, 500);
+    policy::FeeDiagram origDiagram = policy::BuildFeeDiagram(original);
+
+    // Replacement: same size, higher fee - should be better
+    std::vector<policy::TxInfo> repl1;
+    repl1.emplace_back(hash, 100, 600);
+    policy::FeeDiagram replDiagram1 = policy::BuildFeeDiagram(repl1);
+    BOOST_CHECK(policy::IsReplacementBetter(origDiagram, replDiagram1));
+
+    // Replacement: same size, same fee - NOT better (must be strictly more)
+    std::vector<policy::TxInfo> repl2;
+    repl2.emplace_back(hash, 100, 500);
+    policy::FeeDiagram replDiagram2 = policy::BuildFeeDiagram(repl2);
+    BOOST_CHECK(!policy::IsReplacementBetter(origDiagram, replDiagram2));
+
+    // Replacement: same size, lower fee - NOT better
+    std::vector<policy::TxInfo> repl3;
+    repl3.emplace_back(hash, 100, 400);
+    policy::FeeDiagram replDiagram3 = policy::BuildFeeDiagram(repl3);
+    BOOST_CHECK(!policy::IsReplacementBetter(origDiagram, replDiagram3));
+}
+
+BOOST_AUTO_TEST_CASE(is_replacement_better_smaller_tx)
+{
+    uint256 hash;
+    hash.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+
+    // Original: 200 vB, 400 fee (2.0 feerate)
+    std::vector<policy::TxInfo> original;
+    original.emplace_back(hash, 200, 400);
+    policy::FeeDiagram origDiagram = policy::BuildFeeDiagram(original);
+
+    // Replacement: smaller but higher total fee - should be better
+    // 100 vB, 500 fee (5.0 feerate)
+    std::vector<policy::TxInfo> repl;
+    repl.emplace_back(hash, 100, 500);
+    policy::FeeDiagram replDiagram = policy::BuildFeeDiagram(repl);
+    BOOST_CHECK(policy::IsReplacementBetter(origDiagram, replDiagram));
+}
+
+BOOST_AUTO_TEST_CASE(is_replacement_better_larger_tx)
+{
+    uint256 hash;
+    hash.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+
+    // Original: 100 vB, 500 fee (5.0 feerate)
+    std::vector<policy::TxInfo> original;
+    original.emplace_back(hash, 100, 500);
+    policy::FeeDiagram origDiagram = policy::BuildFeeDiagram(original);
+
+    // Replacement: larger with higher total fee and dominating at all points
+    // 200 vB, 1200 fee (6.0 feerate) - better everywhere
+    std::vector<policy::TxInfo> repl1;
+    repl1.emplace_back(hash, 200, 1200);
+    policy::FeeDiagram replDiagram1 = policy::BuildFeeDiagram(repl1);
+    BOOST_CHECK(policy::IsReplacementBetter(origDiagram, replDiagram1));
+
+    // Replacement: larger with higher total fee but NOT dominating
+    // 200 vB, 600 fee (3.0 feerate) - at size 100: original=500, replacement~300
+    // This should NOT be better because it doesn't dominate at all points
+    std::vector<policy::TxInfo> repl2;
+    repl2.emplace_back(hash, 200, 600);
+    policy::FeeDiagram replDiagram2 = policy::BuildFeeDiagram(repl2);
+    BOOST_CHECK(!policy::IsReplacementBetter(origDiagram, replDiagram2));
+}
+
+BOOST_AUTO_TEST_CASE(is_replacement_better_multi_tx_package)
+{
+    uint256 hash1, hash2;
+    hash1.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+    hash2.SetHex("2222222222222222222222222222222222222222222222222222222222222222");
+
+    // Original: two transactions, total 300 vB, 600 fee
+    std::vector<policy::TxInfo> original;
+    original.emplace_back(hash1, 100, 400);  // 4.0 feerate
+    original.emplace_back(hash2, 200, 200);  // 1.0 feerate
+    policy::FeeDiagram origDiagram = policy::BuildFeeDiagram(original);
+    // Points: (0,0), (100, 400), (300, 600)
+
+    // Replacement: single tx that dominates
+    // 250 vB, 800 fee (3.2 feerate)
+    // At size 100: replacement = 320 (3.2 * 100), original = 400 - NOT better
+    std::vector<policy::TxInfo> repl1;
+    repl1.emplace_back(hash1, 250, 800);
+    policy::FeeDiagram replDiagram1 = policy::BuildFeeDiagram(repl1);
+    BOOST_CHECK(!policy::IsReplacementBetter(origDiagram, replDiagram1));
+
+    // Replacement: single tx with higher feerate that dominates
+    // 250 vB, 1250 fee (5.0 feerate)
+    // At size 100: replacement = 500, original = 400 - better
+    // At size 250: replacement = 1250, original ~533 - better
+    std::vector<policy::TxInfo> repl2;
+    repl2.emplace_back(hash1, 250, 1250);
+    policy::FeeDiagram replDiagram2 = policy::BuildFeeDiagram(repl2);
+    BOOST_CHECK(policy::IsReplacementBetter(origDiagram, replDiagram2));
+}
+
+BOOST_AUTO_TEST_CASE(is_replacement_better_empty_original)
+{
+    uint256 hash;
+    hash.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+
+    policy::FeeDiagram emptyOriginal;
+
+    // Any non-zero replacement should be better than empty
+    std::vector<policy::TxInfo> repl;
+    repl.emplace_back(hash, 100, 100);
+    policy::FeeDiagram replDiagram = policy::BuildFeeDiagram(repl);
+    BOOST_CHECK(policy::IsReplacementBetter(emptyOriginal, replDiagram));
+
+    // Zero-fee replacement should not be "better" even vs empty
+    std::vector<policy::TxInfo> repl0;
+    repl0.emplace_back(hash, 100, 0);
+    policy::FeeDiagram replDiagram0 = policy::BuildFeeDiagram(repl0);
+    BOOST_CHECK(!policy::IsReplacementBetter(emptyOriginal, replDiagram0));
+}
+
+BOOST_AUTO_TEST_CASE(get_critical_sizes)
+{
+    uint256 hash1, hash2;
+    hash1.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+    hash2.SetHex("2222222222222222222222222222222222222222222222222222222222222222");
+
+    std::vector<policy::TxInfo> txsA;
+    txsA.emplace_back(hash1, 100, 500);
+    txsA.emplace_back(hash2, 150, 300);
+    policy::FeeDiagram diagramA = policy::BuildFeeDiagram(txsA);
+
+    std::vector<policy::TxInfo> txsB;
+    txsB.emplace_back(hash1, 200, 600);
+    policy::FeeDiagram diagramB = policy::BuildFeeDiagram(txsB);
+
+    auto sizes = policy::GetCriticalSizes(diagramA, diagramB);
+
+    // Should contain: 0, 100, 200, 250 (sorted, unique)
+    BOOST_CHECK_EQUAL(sizes.size(), 4u);
+    BOOST_CHECK_EQUAL(sizes[0], 0u);
+    BOOST_CHECK_EQUAL(sizes[1], 100u);
+    BOOST_CHECK_EQUAL(sizes[2], 200u);
+    BOOST_CHECK_EQUAL(sizes[3], 250u);
+}
+
+BOOST_AUTO_TEST_CASE(improves_feerate_diagram_integration)
+{
+    // Test the main ImprovesFeerateDiagram function
+    mempool::Mempool pool;
+
+    // Create a transaction to be replaced
+    auto txOrig = MakeDiagramTestTx(0xFFFFFFFD, 0);
+    pool.AddTx(txOrig, 500, 100);  // 500 fee
+
+    // Get the entry
+    const mempool::MempoolEntry* origEntry = pool.GetEntry(txOrig->GetHash());
+    BOOST_REQUIRE(origEntry != nullptr);
+
+    std::set<const mempool::MempoolEntry*> conflicts;
+    conflicts.insert(origEntry);
+
+    // Create replacement that pays more
+    auto txRepl = MakeDiagramTestTx(0xFFFFFFFD, 0);
+    std::string error;
+
+    // Note: We need replacement_fee > original_fee for the diagram check
+    // The actual fee depends on tx size, but we pass it directly
+    auto result = policy::ImprovesFeerateDiagram(pool, *txRepl, 1000, conflicts, error);
+
+    // Should succeed (nullopt means no error)
+    BOOST_CHECK(!result.has_value());
+    BOOST_CHECK(error.empty());
+}
+
+BOOST_AUTO_TEST_CASE(improves_feerate_diagram_failure)
+{
+    mempool::Mempool pool;
+
+    // Create a transaction to be replaced
+    auto txOrig = MakeDiagramTestTx(0xFFFFFFFD, 0);
+    pool.AddTx(txOrig, 1000, 100);  // 1000 fee
+
+    const mempool::MempoolEntry* origEntry = pool.GetEntry(txOrig->GetHash());
+    BOOST_REQUIRE(origEntry != nullptr);
+
+    std::set<const mempool::MempoolEntry*> conflicts;
+    conflicts.insert(origEntry);
+
+    // Create replacement that pays LESS
+    auto txRepl = MakeDiagramTestTx(0xFFFFFFFD, 0);
+    std::string error;
+
+    auto result = policy::ImprovesFeerateDiagram(pool, *txRepl, 500, conflicts, error);
+
+    // Should fail
+    BOOST_CHECK(result.has_value());
+    BOOST_CHECK(result.value() == policy::DiagramCheckError::FAILURE);
+    BOOST_CHECK(!error.empty());
+}
+
+BOOST_AUTO_TEST_SUITE_END() // feerate_diagram_tests
+
 BOOST_AUTO_TEST_SUITE_END() // policy_tests

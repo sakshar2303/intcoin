@@ -233,36 +233,271 @@ RBFFeeResult PaysForRBF(
 
 std::optional<DiagramCheckError> ImprovesFeerateDiagram(
     const mempool::Mempool& /*mempool*/,
-    const CTransaction& /*replacement*/,
-    CAmount /*replacement_fee*/,
-    const std::set<const mempool::MempoolEntry*>& /*conflicts*/,
+    const CTransaction& replacement,
+    CAmount replacement_fee,
+    const std::set<const mempool::MempoolEntry*>& conflicts,
     std::string& error)
 {
-    // TODO: Implement feerate diagram comparison.
-    //
-    // This is a sophisticated check that compares the feerate "diagram"
-    // (cumulative fee vs cumulative size when sorted by feerate) of the
-    // mempool before and after replacement.
-    //
-    // For now, we rely on the simpler BIP125 rules (PaysForRBF) which
-    // are sufficient for most cases. The diagram check is an enhancement
-    // that can be added when cluster mempool is implemented.
-    //
-    // When implemented, this should:
-    // 1. Get the cluster containing the conflicting transactions
-    // 2. Linearize the cluster with and without the replacement
-    // 3. Compare the feerate diagrams
-    // 4. Ensure the new diagram is strictly better at all points
+    // Build feerate diagram for conflicting transactions
+    FeeDiagram originalDiagram = BuildFeeDiagram(conflicts);
 
-    // CONSERVATIVE DEFAULT: Without cluster mempool, we cannot compute
-    // the feerate diagram. Return UNCALCULABLE to indicate this check
-    // cannot be performed. Callers should rely on BIP125 rules (PaysForRBF)
-    // which are mandatory and sufficient for basic RBF safety.
+    // Build feerate diagram for replacement
+    std::vector<TxInfo> replacementTxs;
+    replacementTxs.emplace_back(replacement.GetHash(),
+                                 GetVirtualTransactionSize(replacement),
+                                 replacement_fee);
+    FeeDiagram replacementDiagram = BuildFeeDiagram(replacementTxs);
+
+    // Check if replacement diagram is strictly better
+    if (!IsReplacementBetter(originalDiagram, replacementDiagram)) {
+        std::ostringstream oss;
+        oss << "Replacement does not improve feerate diagram. "
+            << "Original: " << originalDiagram.total_size << " vB, "
+            << originalDiagram.total_fee << " fee. "
+            << "Replacement: " << replacementDiagram.total_size << " vB, "
+            << replacementDiagram.total_fee << " fee.";
+        error = oss.str();
+        return DiagramCheckError::FAILURE;
+    }
+
+    // Diagram check passed
+    return std::nullopt;
+}
+
+// ============================================================================
+// TxInfo Implementation
+// ============================================================================
+
+TxInfo::TxInfo(const mempool::MempoolEntry* entry)
+{
+    if (entry) {
+        txid = entry->GetTxId();
+        vsize = entry->GetTxSize();
+        fee = entry->GetFee();
+        feerate = (vsize > 0) ? static_cast<double>(fee) / static_cast<double>(vsize) : 0.0;
+    }
+}
+
+// ============================================================================
+// FeeDiagram Implementation
+// ============================================================================
+
+CAmount FeeDiagram::GetFeeAtSize(size_t size) const
+{
+    if (points.empty()) {
+        return 0;
+    }
+
+    // Handle size beyond diagram
+    if (size >= total_size) {
+        return total_fee;
+    }
+
+    // Binary search for the segment containing this size
+    // Find first point with cumulative_size > size
+    auto it = std::upper_bound(points.begin(), points.end(), size,
+        [](size_t s, const DiagramPoint& p) {
+            return s < p.cumulative_size;
+        });
+
+    if (it == points.begin()) {
+        // Size is before first point (which should be origin)
+        return 0;
+    }
+
+    // Get the segment [prev, it)
+    auto prev = std::prev(it);
+
+    // If we're exactly on a point, return that fee
+    if (prev->cumulative_size == size) {
+        return prev->cumulative_fee;
+    }
+
+    // Linear interpolation between prev and it
+    if (it == points.end()) {
+        // Past the last point, return total
+        return total_fee;
+    }
+
+    // Interpolate: fee = prev_fee + (size - prev_size) * slope
+    // slope = (it_fee - prev_fee) / (it_size - prev_size)
+    size_t size_delta = it->cumulative_size - prev->cumulative_size;
+    if (size_delta == 0) {
+        return prev->cumulative_fee;
+    }
+
+    CAmount fee_delta = it->cumulative_fee - prev->cumulative_fee;
+    size_t size_offset = size - prev->cumulative_size;
+
+    // Use integer math with rounding to avoid precision issues
+    // fee = prev_fee + (size_offset * fee_delta) / size_delta
+    return prev->cumulative_fee +
+           (static_cast<CAmount>(size_offset) * fee_delta) / static_cast<CAmount>(size_delta);
+}
+
+// ============================================================================
+// Feerate Diagram Functions
+// ============================================================================
+
+FeeDiagram BuildFeeDiagram(const std::vector<TxInfo>& txs)
+{
+    FeeDiagram diagram;
+
+    if (txs.empty()) {
+        return diagram;
+    }
+
+    // Sort transactions by feerate descending
+    std::vector<TxInfo> sorted = txs;
+    std::sort(sorted.begin(), sorted.end(),
+        [](const TxInfo& a, const TxInfo& b) {
+            // Higher feerate comes first
+            // For equal feerates, larger transactions first (more fee)
+            if (a.feerate != b.feerate) {
+                return a.feerate > b.feerate;
+            }
+            return a.fee > b.fee;
+        });
+
+    // Build cumulative points
+    size_t cumulative_size = 0;
+    CAmount cumulative_fee = 0;
+
+    for (const TxInfo& tx : sorted) {
+        cumulative_size += tx.vsize;
+        cumulative_fee += tx.fee;
+        diagram.points.emplace_back(cumulative_size, cumulative_fee);
+    }
+
+    diagram.total_size = cumulative_size;
+    diagram.total_fee = cumulative_fee;
+    diagram.tx_count = txs.size();
+
+    return diagram;
+}
+
+FeeDiagram BuildFeeDiagram(const std::set<const mempool::MempoolEntry*>& entries)
+{
+    std::vector<TxInfo> txs;
+    txs.reserve(entries.size());
+
+    for (const mempool::MempoolEntry* entry : entries) {
+        if (entry) {
+            txs.emplace_back(entry);
+        }
+    }
+
+    return BuildFeeDiagram(txs);
+}
+
+std::vector<size_t> GetCriticalSizes(const FeeDiagram& a, const FeeDiagram& b)
+{
+    std::set<size_t> sizes;
+
+    for (const auto& p : a.points) {
+        sizes.insert(p.cumulative_size);
+    }
+    for (const auto& p : b.points) {
+        sizes.insert(p.cumulative_size);
+    }
+
+    return std::vector<size_t>(sizes.begin(), sizes.end());
+}
+
+DiagramCompareResult CompareDiagrams(const FeeDiagram& a, const FeeDiagram& b)
+{
+    // Get all critical sizes where we need to compare
+    std::vector<size_t> sizes = GetCriticalSizes(a, b);
+
+    if (sizes.empty()) {
+        // Both empty diagrams
+        return DiagramCompareResult::EQUAL;
+    }
+
+    bool a_better_somewhere = false;
+    bool b_better_somewhere = false;
+
+    for (size_t size : sizes) {
+        CAmount fee_a = a.GetFeeAtSize(size);
+        CAmount fee_b = b.GetFeeAtSize(size);
+
+        if (fee_a > fee_b) {
+            a_better_somewhere = true;
+        } else if (fee_b > fee_a) {
+            b_better_somewhere = true;
+        }
+
+        // Early exit if we've found both better at some point
+        if (a_better_somewhere && b_better_somewhere) {
+            return DiagramCompareResult::INCOMPARABLE;
+        }
+    }
+
+    if (a_better_somewhere && !b_better_somewhere) {
+        return DiagramCompareResult::A_BETTER;
+    }
+    if (b_better_somewhere && !a_better_somewhere) {
+        return DiagramCompareResult::B_BETTER;
+    }
+    if (!a_better_somewhere && !b_better_somewhere) {
+        return DiagramCompareResult::EQUAL;
+    }
+
+    return DiagramCompareResult::INCOMPARABLE;
+}
+
+bool IsReplacementBetter(const FeeDiagram& original, const FeeDiagram& replacement)
+{
+    // A replacement is "strictly better" if:
+    // 1. At every critical size point, replacement fee >= original fee
+    // 2. Replacement total fee > original total fee (strictly more)
     //
-    // Note: This is conservative - it's better to skip an optimization
-    // than to allow potentially harmful replacements through.
-    error = "Feerate diagram check requires cluster mempool (not implemented)";
-    return DiagramCheckError::UNCALCULABLE;
+    // This is a slight relaxation of "strictly better everywhere" to handle
+    // the common case where replacement is smaller but pays more fee.
+
+    // Empty original is trivially improved
+    if (original.IsEmpty()) {
+        return replacement.total_fee > 0;
+    }
+
+    // Empty replacement cannot be better (unless original was also empty)
+    if (replacement.IsEmpty()) {
+        return false;
+    }
+
+    // Must pay strictly more total fee
+    if (replacement.total_fee <= original.total_fee) {
+        return false;
+    }
+
+    // Get all critical sizes from both diagrams
+    std::vector<size_t> sizes = GetCriticalSizes(original, replacement);
+
+    // At each critical point, replacement must be >= original
+    // (with the strict inequality at the end ensured above)
+    for (size_t size : sizes) {
+        CAmount orig_fee = original.GetFeeAtSize(size);
+        CAmount repl_fee = replacement.GetFeeAtSize(size);
+
+        // For sizes beyond replacement, we still need replacement >= original
+        // This is automatically handled by GetFeeAtSize returning total_fee
+        // for sizes beyond the diagram
+
+        // However, for true "strictly better" semantics, we need to be careful:
+        // If the replacement is smaller, at sizes beyond replacement but within
+        // original, we compare replacement.total_fee vs original fee at that size.
+        // Since we already ensured replacement.total_fee > original.total_fee,
+        // and original fee at any size <= original.total_fee, this works.
+
+        // The key insight: replacement must dominate at all points UP TO
+        // the maximum of both total sizes.
+        size_t max_size = std::max(original.total_size, replacement.total_size);
+        if (size <= max_size && repl_fee < orig_fee) {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 } // namespace policy

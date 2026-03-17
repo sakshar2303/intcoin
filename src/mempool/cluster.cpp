@@ -197,6 +197,23 @@ void ClusterManager::RemoveTx(const uint256& txid, int64_t vsize,
                               const std::vector<uint256>& parents,
                               const std::vector<uint256>& children)
 {
+    // Use simple removal without accurate splitting
+    // For accurate cluster splitting, use RemoveTxWithNeighbors
+    auto get_neighbors = [](const uint256&) -> std::vector<uint256> {
+        return {};
+    };
+    auto get_vsize = [](const uint256&) -> int64_t {
+        return 0;
+    };
+    RemoveTxWithNeighbors(txid, vsize, parents, children, get_neighbors, get_vsize);
+}
+
+void ClusterManager::RemoveTxWithNeighbors(const uint256& txid, int64_t vsize,
+                                            const std::vector<uint256>& parents,
+                                            const std::vector<uint256>& children,
+                                            std::function<std::vector<uint256>(const uint256&)> get_neighbors,
+                                            std::function<int64_t(const uint256&)> get_vsize)
+{
     auto it = m_tx_to_cluster.find(txid);
     if (it == m_tx_to_cluster.end()) {
         return;
@@ -222,16 +239,13 @@ void ClusterManager::RemoveTx(const uint256& txid, int64_t vsize,
     // Check if cluster needs to split
     // This happens if the removed tx was the only connection between parts
     if (!parents.empty() || !children.empty()) {
-        // Build neighbor function from remaining cluster members
-        auto get_neighbors = [this, &parents, &children](const uint256& tx) -> std::vector<uint256> {
-            std::vector<uint256> neighbors;
-            // We don't have direct access to the full graph here, so we use
-            // the parent/child info passed in. In practice, the caller would
-            // need to provide a full neighbor function for accurate splitting.
-            return neighbors;
-        };
-
         SplitClusterIfNeeded(cluster, txid, parents, children, get_neighbors);
+
+        // Recalculate sizes for split clusters using get_vsize callback
+        // Only do this if we actually have vsize info
+        if (get_vsize) {
+            RecalculateClusterSizes(cluster, get_vsize);
+        }
     }
 }
 
@@ -352,15 +366,158 @@ void ClusterManager::SplitClusterIfNeeded(Cluster* cluster,
                                           const std::vector<uint256>& children,
                                           std::function<std::vector<uint256>(const uint256&)> get_neighbors)
 {
-    // Simple implementation: For now, we don't split clusters after removal.
-    // This is conservative - clusters may be larger than necessary until
-    // all transactions are removed. A full implementation would use BFS
-    // from each remaining connected component to determine if split occurred.
-    //
-    // The cost of this simplification is that clusters may remain larger than
-    // necessary, but this is safe (overly restrictive, not permissive).
-    //
-    // TODO: Implement proper cluster splitting for optimal memory usage
+    // If the cluster has 0 or 1 transactions, no split is possible
+    if (!cluster || cluster->GetTxCount() <= 1) {
+        return;
+    }
+
+    // Collect potential split points: the removed transaction's neighbors
+    // that are still in the cluster
+    std::vector<uint256> split_candidates;
+    for (const auto& parent : parents) {
+        if (cluster->Contains(parent)) {
+            split_candidates.push_back(parent);
+        }
+    }
+    for (const auto& child : children) {
+        if (cluster->Contains(child)) {
+            split_candidates.push_back(child);
+        }
+    }
+
+    // If no split candidates (removed tx had no connections in cluster), nothing to do
+    if (split_candidates.empty()) {
+        return;
+    }
+
+    // Use BFS to find connected components starting from each split candidate
+    // that hasn't been visited yet
+    std::unordered_set<uint256, ClusterUint256Hasher> visited;
+    std::vector<std::vector<uint256>> components;
+
+    for (const auto& start_txid : split_candidates) {
+        if (visited.count(start_txid)) {
+            continue;
+        }
+
+        // BFS to find all reachable transactions from start_txid
+        std::vector<uint256> component;
+        std::queue<uint256> bfs_queue;
+        bfs_queue.push(start_txid);
+        visited.insert(start_txid);
+
+        while (!bfs_queue.empty()) {
+            uint256 current = bfs_queue.front();
+            bfs_queue.pop();
+            component.push_back(current);
+
+            // Get neighbors and explore unvisited ones in the same cluster
+            for (const auto& neighbor : get_neighbors(current)) {
+                if (!visited.count(neighbor) && cluster->Contains(neighbor)) {
+                    visited.insert(neighbor);
+                    bfs_queue.push(neighbor);
+                }
+            }
+        }
+
+        if (!component.empty()) {
+            components.push_back(std::move(component));
+        }
+    }
+
+    // Also need to find any cluster members not reachable from split candidates
+    // (this handles the case where there are isolated subgraphs)
+    for (const auto& txid : cluster->GetTxIds()) {
+        if (!visited.count(txid)) {
+            std::vector<uint256> component;
+            std::queue<uint256> bfs_queue;
+            bfs_queue.push(txid);
+            visited.insert(txid);
+
+            while (!bfs_queue.empty()) {
+                uint256 current = bfs_queue.front();
+                bfs_queue.pop();
+                component.push_back(current);
+
+                for (const auto& neighbor : get_neighbors(current)) {
+                    if (!visited.count(neighbor) && cluster->Contains(neighbor)) {
+                        visited.insert(neighbor);
+                        bfs_queue.push(neighbor);
+                    }
+                }
+            }
+
+            if (!component.empty()) {
+                components.push_back(std::move(component));
+            }
+        }
+    }
+
+    // If only one component, no split occurred
+    if (components.size() <= 1) {
+        return;
+    }
+
+    // Find the largest component (keep it in the original cluster)
+    size_t largest_idx = 0;
+    size_t largest_size = 0;
+    for (size_t i = 0; i < components.size(); ++i) {
+        if (components[i].size() > largest_size) {
+            largest_size = components[i].size();
+            largest_idx = i;
+        }
+    }
+
+    // Move smaller components to new clusters
+    uint64_t original_cluster_id = cluster->GetId();
+    for (size_t i = 0; i < components.size(); ++i) {
+        if (i == largest_idx) {
+            continue;  // Keep largest in original cluster
+        }
+
+        // Create new cluster for this component
+        Cluster* new_cluster = CreateCluster();
+
+        // Move transactions to new cluster
+        for (const auto& txid : components[i]) {
+            // We don't have vsize here, so we need to handle this carefully
+            // The cluster's total size tracking won't be perfectly accurate
+            // without vsize info, but the tx count will be correct.
+            // In practice, this method should be called with vsize available
+            // through a callback or by recomputing from entries.
+            cluster->RemoveTx(txid, 0);  // Size will be recalculated after split
+            new_cluster->AddTx(txid, 0);
+            m_tx_to_cluster[txid] = new_cluster->GetId();
+        }
+    }
+}
+
+void ClusterManager::RecalculateClusterSizes(Cluster* cluster,
+                                              std::function<int64_t(const uint256&)> get_vsize)
+{
+    if (!cluster || !get_vsize) {
+        return;
+    }
+
+    // Recalculate for all clusters that may have been affected
+    // (the original cluster and any newly created ones)
+    for (auto& [id, clust] : m_clusters) {
+        if (clust) {
+            // Reset total size and recalculate
+            int64_t new_total_size = 0;
+            for (const auto& txid : clust->GetTxIds()) {
+                int64_t vsize = get_vsize(txid);
+                new_total_size += vsize;
+            }
+            // Update the cluster's internal size tracking
+            // We need to adjust by removing all with zero and re-adding with correct sizes
+            auto txids_copy = clust->GetTxIds();  // Copy since we modify
+            clust->Clear();
+            for (const auto& txid : txids_copy) {
+                clust->AddTx(txid, get_vsize(txid));
+            }
+        }
+    }
 }
 
 void ClusterManager::Rebuild(const std::vector<uint256>& txids,

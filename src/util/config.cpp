@@ -587,6 +587,7 @@ void RegisterAllConfigKeys(Config& config) {
     config.RegisterKey("bantime");
     config.RegisterKey("timeout");
     config.RegisterKey("peerbloomfilters");
+    config.RegisterKey("asmap");  // ASMAP file for AS-aware peer selection
 
     // RPC
     config.RegisterKey("server");

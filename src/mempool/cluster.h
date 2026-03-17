@@ -186,6 +186,26 @@ public:
                   const std::vector<uint256>& children);
 
     /**
+     * Remove a transaction from cluster tracking with full neighbor info.
+     *
+     * This overload accepts a neighbor function to accurately determine
+     * cluster splits. Use this when you have access to full transaction
+     * relationship information for proper cluster maintenance.
+     *
+     * @param txid Transaction ID to remove
+     * @param vsize Virtual size of the transaction
+     * @param parents Parent transaction IDs
+     * @param children Child transaction IDs
+     * @param get_neighbors Function returning all connected txids for a given txid
+     * @param get_vsize Function returning vsize for a given txid
+     */
+    void RemoveTxWithNeighbors(const uint256& txid, int64_t vsize,
+                               const std::vector<uint256>& parents,
+                               const std::vector<uint256>& children,
+                               std::function<std::vector<uint256>(const uint256&)> get_neighbors,
+                               std::function<int64_t(const uint256&)> get_vsize);
+
+    /**
      * Get the cluster containing a transaction.
      *
      * @param txid Transaction ID
@@ -294,6 +314,18 @@ private:
                               const std::vector<uint256>& parents,
                               const std::vector<uint256>& children,
                               std::function<std::vector<uint256>(const uint256&)> get_neighbors);
+
+    /**
+     * Recalculate cluster sizes after a split.
+     *
+     * Since splits may result in inaccurate size tracking, this method
+     * recalculates sizes using the provided vsize callback.
+     *
+     * @param cluster Cluster to recalculate (and any newly created clusters)
+     * @param get_vsize Function to get vsize of a txid
+     */
+    void RecalculateClusterSizes(Cluster* cluster,
+                                  std::function<int64_t(const uint256&)> get_vsize);
 
     uint64_t m_next_cluster_id{1};  //!< Next cluster ID to assign
     std::unordered_map<uint64_t, std::unique_ptr<Cluster>> m_clusters;  //!< All clusters by ID

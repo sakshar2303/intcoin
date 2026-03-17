@@ -19,6 +19,7 @@ set(TEST_SOURCES
     # Mempool tests
     mempool_tests.cpp
     mempool_limits_tests.cpp
+    cluster_tests.cpp
 
     # Layer 5 & 6: Network & Transport tests
     net_tests.cpp
@@ -111,6 +112,9 @@ set(TEST_SOURCES
 
     # Transaction request tracker tests
     txrequest_tests.cpp
+
+    # ASMAP (Autonomous System mapping) tests
+    asmap_tests.cpp
 
     # Policy tests (CFeeRate, RBF, packages)
     policy_tests.cpp
@@ -309,6 +313,20 @@ add_test(NAME cluster_utility_tests COMMAND test_intcoin --run_test=mempool_limi
 add_test(NAME cluster_integration_tests COMMAND test_intcoin --run_test=mempool_limits_tests/integration_tests)
 
 set_tests_properties(cluster_limits_tests cluster_limits_struct_tests cluster_tests cluster_manager_tests cluster_utility_tests cluster_integration_tests PROPERTIES
+    LABELS "mempool;cluster"
+)
+
+# Cluster splitting and merging tests (dedicated cluster_tests.cpp)
+add_test(NAME cluster_splitting_tests COMMAND test_intcoin --run_test=cluster_tests)
+add_test(NAME cluster_basic_tests COMMAND test_intcoin --run_test=cluster_tests/basic_cluster_tests)
+add_test(NAME cluster_manager_basic_tests COMMAND test_intcoin --run_test=cluster_tests/cluster_manager_tests)
+add_test(NAME cluster_split_tests COMMAND test_intcoin --run_test=cluster_tests/cluster_splitting_tests)
+add_test(NAME cluster_merge_tests COMMAND test_intcoin --run_test=cluster_tests/cluster_merging_tests)
+add_test(NAME cluster_edge_tests COMMAND test_intcoin --run_test=cluster_tests/edge_case_tests)
+add_test(NAME cluster_cpfp_tests COMMAND test_intcoin --run_test=cluster_tests/cpfp_tests)
+add_test(NAME cluster_utility_fn_tests COMMAND test_intcoin --run_test=cluster_tests/utility_tests)
+
+set_tests_properties(cluster_splitting_tests cluster_basic_tests cluster_manager_basic_tests cluster_split_tests cluster_merge_tests cluster_edge_tests cluster_cpfp_tests cluster_utility_fn_tests PROPERTIES
     LABELS "mempool;cluster"
 )
 
@@ -633,6 +651,17 @@ add_test(NAME txrequest_peer_tests COMMAND test_intcoin --run_test=txrequest_tes
 
 set_tests_properties(txrequest_tests txrequest_basic_tests txrequest_priority_tests txrequest_peer_tests PROPERTIES
     LABELS "net;txrequest"
+)
+
+# ASMAP tests
+add_test(NAME asmap_tests COMMAND test_intcoin --run_test=asmap_tests)
+add_test(NAME asmap_loading_tests COMMAND test_intcoin --run_test=asmap_tests/asmap_load_*)
+add_test(NAME asmap_decode_tests COMMAND test_intcoin --run_test=asmap_tests/asmap_decode_*)
+add_test(NAME asmap_interpret_tests COMMAND test_intcoin --run_test=asmap_tests/asmap_interpret_*)
+add_test(NAME asmap_addrman_tests COMMAND test_intcoin --run_test=asmap_tests/addrman_*)
+
+set_tests_properties(asmap_tests asmap_loading_tests asmap_decode_tests asmap_interpret_tests asmap_addrman_tests PROPERTIES
+    LABELS "net;asmap"
 )
 
 # Policy tests (CFeeRate, RBF)
