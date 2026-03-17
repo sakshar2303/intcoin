@@ -20,6 +20,7 @@ $(PREFIX)/.stamp_openssl: $(SOURCES_DIR)/$(openssl_file_name)
 		./Configure \
 			--prefix=$(PREFIX) \
 			--openssldir=$(PREFIX)/ssl \
+			--libdir=lib \
 			no-shared \
 			no-dso \
 			no-tests \
@@ -29,6 +30,6 @@ $(PREFIX)/.stamp_openssl: $(SOURCES_DIR)/$(openssl_file_name)
 			$(if $(findstring darwin,$(HOST)),darwin64-x86_64-cc,linux-x86_64)
 	@cd $(BUILD_DIR)/openssl && \
 		$(MAKE) -j$(JOBS) && \
-		$(MAKE) install_sw install_ssldirs
+		$(MAKE) install_sw install_ssldirs install_dev
 	@touch $@
 	@echo "OpenSSL $(openssl_version) installed to $(PREFIX)"
