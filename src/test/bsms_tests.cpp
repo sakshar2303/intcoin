@@ -41,13 +41,14 @@ struct BSMSTestFixture {
         return extPub.Encode(true);  // mainnet
     }
 
-    // Generate a valid fingerprint string
+    // Generate a valid fingerprint string (key's own fingerprint, not parent)
     std::string GenerateValidFingerprint(uint8_t seedByte = 0x42) {
         CExtKey extKey;
         std::vector<uint8_t> seed(32, seedByte);
         extKey.SetMaster(seed);
         CExtPubKey extPub = extKey.GetExtPubKey();
-        auto fp = extPub.GetFingerprint();
+        // Use CalculateFingerprint for the key's own fingerprint
+        auto fp = wallet::CalculateFingerprint(extPub.GetPubKey());
         std::ostringstream oss;
         for (auto b : fp) {
             oss << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(b);
@@ -158,9 +159,9 @@ BOOST_AUTO_TEST_CASE(descriptor_record_format) {
 
     std::string serialized = record.ToString();
 
-    // Check BIP-129 format: 4 lines
+    // Check BIP-129 format: version + descriptor + 2 path restrictions + address = 5 lines
     size_t lineCount = std::count(serialized.begin(), serialized.end(), '\n') + 1;
-    BOOST_CHECK_EQUAL(lineCount, 4);
+    BOOST_CHECK_EQUAL(lineCount, 5);
 
     // First line should be version
     BOOST_CHECK(serialized.find(BSMS_VERSION) == 0);
@@ -645,6 +646,7 @@ BOOST_AUTO_TEST_CASE(encrypted_key_record_workflow) {
     keyRecord.ixpub = GenerateValidIxpub(0x90);
     keyRecord.fingerprint = GenerateValidFingerprint(0x90);
     keyRecord.keyName = "SecureSigner";
+    keyRecord.derivationPath = "m/48'/2210'/0'/2'";
 
     std::string serialized = keyRecord.ToString();
     auto encrypted = BSMSEncryption::Encrypt(serialized, token);
