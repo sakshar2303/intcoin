@@ -8,9 +8,7 @@ liboqs_sha256_hash := 3983f7cd1247f37fb76a040e6fd684894d44a84cecdcfbdb90559b3216
 
 liboqs_dependencies := openssl
 
-# Only build required algorithms to reduce binary size
-LIBOQS_ALGS := ML-DSA-87,ML-KEM-1024,SHA3
-
+# Build all algorithms (minimal build is fragile)
 $(PREFIX)/.stamp_liboqs: $(SOURCES_DIR)/$(liboqs_file_name) $(PREFIX)/.stamp_openssl
 	@echo "========================================"
 	@echo "Building liboqs $(liboqs_version)"
@@ -26,9 +24,7 @@ $(PREFIX)/.stamp_liboqs: $(SOURCES_DIR)/$(liboqs_file_name) $(PREFIX)/.stamp_ope
 			-DBUILD_SHARED_LIBS=OFF \
 			-DOQS_BUILD_ONLY_LIB=ON \
 			-DOQS_USE_OPENSSL=ON \
-			-DOPENSSL_ROOT_DIR=$(PREFIX) \
-			-DOQS_MINIMAL_BUILD="$(LIBOQS_ALGS)" \
-			-DOQS_DIST_BUILD=OFF
+			-DOPENSSL_ROOT_DIR=$(PREFIX)
 	@cd $(BUILD_DIR)/liboqs/build && \
 		$(MAKE) -j$(JOBS) && \
 		$(MAKE) install

@@ -68,6 +68,14 @@ else()
     endif()
 endif()
 
+# liboqs depends on OpenSSL - ensure it's linked
+if(TARGET OpenSSL::Crypto)
+    target_link_libraries(intcoin_crypto PUBLIC OpenSSL::Crypto)
+else()
+    find_package(OpenSSL REQUIRED)
+    target_link_libraries(intcoin_crypto PUBLIC OpenSSL::Crypto)
+endif()
+
 # Platform-specific libraries for RNG
 if(WIN32)
     target_link_libraries(intcoin_crypto PRIVATE bcrypt)

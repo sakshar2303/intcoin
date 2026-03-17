@@ -188,10 +188,10 @@ target_include_directories(test_intcoin
         ${CMAKE_SOURCE_DIR}/src/test
 )
 
-# Boost test settings
+# Boost test settings - use static library mode
 target_compile_definitions(test_intcoin
     PRIVATE
-        BOOST_TEST_DYN_LINK
+        $<$<NOT:$<BOOL:${BUILD_SHARED_LIBS}>>:BOOST_TEST_NO_LIB>
 )
 
 # Register with CTest

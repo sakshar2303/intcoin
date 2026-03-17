@@ -1,7 +1,7 @@
 # INTcoin Developer Guide
 
-**Version**: 1.5.4
-**Last Updated**: March 1, 2026
+**Version**: 1.6.0
+**Last Updated**: March 17, 2026
 **Status**: Production
 
 This guide provides comprehensive development practices, debugging techniques, and workflow guidance for INTcoin contributors.
@@ -26,8 +26,8 @@ This guide provides comprehensive development practices, debugging techniques, a
 
 | Tool | Minimum Version | Purpose |
 |------|-----------------|---------|
-| C++ Compiler | GCC 13+ / Clang 16+ / MSVC 19.35+ | C++23 support |
-| CMake | 3.28+ | Build system |
+| C++ Compiler | GCC 11+ / Clang 14+ / Apple Clang 14+ | C++20 support |
+| CMake | 3.20+ | Build system |
 | Git | 2.30+ | Version control |
 | Python | 3.10+ | Scripts and testing |
 
@@ -37,7 +37,7 @@ This guide provides comprehensive development practices, debugging techniques, a
 ```json
 // .vscode/settings.json
 {
-  "C_Cpp.default.cppStandard": "c++23",
+  "C_Cpp.default.cppStandard": "c++20",
   "C_Cpp.default.compileCommands": "${workspaceFolder}/build/compile_commands.json",
   "editor.formatOnSave": true,
   "files.associations": {
@@ -62,30 +62,32 @@ This guide provides comprehensive development practices, debugging techniques, a
 git clone https://github.com/INT-devs/intcoin.git
 cd intcoin
 
-# Create build directory
-mkdir build && cd build
+# Build dependencies (~20-40 min first time)
+cd depends
+make -j$(nproc)
+cd ..
 
 # Configure (Debug for development)
-cmake .. -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake -B build --toolchain depends/$(depends/config.guess)/toolchain.cmake \
+    -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 
 # Build (parallel)
-make -j$(nproc)
+cmake --build build -j$(nproc)
 
 # Run tests
-ctest --output-on-failure
+./build/bin/test_intcoin
 ```
 
 ### Debug Build Options
 
 ```bash
 # Debug with sanitizers
-cmake .. -DCMAKE_BUILD_TYPE=Debug \
-         -DENABLE_ASAN=ON \
-         -DENABLE_UBSAN=ON
+cmake -B build --toolchain depends/$(depends/config.guess)/toolchain.cmake \
+    -DCMAKE_BUILD_TYPE=Debug -DENABLE_ASAN=ON -DENABLE_UBSAN=ON
 
 # Debug with coverage
-cmake .. -DCMAKE_BUILD_TYPE=Debug \
-         -DENABLE_COVERAGE=ON
+cmake -B build --toolchain depends/$(depends/config.guess)/toolchain.cmake \
+    -DCMAKE_BUILD_TYPE=Debug -DENABLE_COVERAGE=ON
 ```
 
 ---
@@ -547,14 +549,18 @@ Result<void> ValidateBlock(const Block& block, const Block& prev_block);
 
 **Missing dependencies**:
 ```bash
-# Re-run dependency installation
-./scripts/install-deps.sh
+# Rebuild dependencies
+cd depends
+make clean
+make -j$(nproc)
+cd ..
 ```
 
 **CMake cache issues**:
 ```bash
-rm -rf build/CMakeCache.txt build/CMakeFiles
-cmake .. -DCMAKE_BUILD_TYPE=Debug
+rm -rf build/
+cmake -B build --toolchain depends/$(depends/config.guess)/toolchain.cmake \
+    -DCMAKE_BUILD_TYPE=Debug
 ```
 
 **Linker errors**:
@@ -589,5 +595,5 @@ env -i HOME=$HOME PATH=/usr/bin:/bin ./tests/test_wallet
 
 ---
 
-**Last Updated**: March 1, 2026
+**Last Updated**: March 17, 2026
 **Maintainer**: INTcoin Development Team

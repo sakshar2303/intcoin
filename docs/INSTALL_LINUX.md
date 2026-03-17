@@ -1,8 +1,8 @@
 # INTcoin - Linux Installation Guide
 
-**Version**: 1.5.2
+**Version**: 1.6.0
 **Platform**: Linux (Debian, Ubuntu, Fedora, Arch, etc.)
-**Last Updated**: February 28, 2026
+**Last Updated**: March 17, 2026
 
 ---
 
@@ -38,25 +38,31 @@
 
 ## Quick Start
 
-Dependencies are installed automatically when you run CMake!
+INTcoin uses a Bitcoin-style `depends` system that builds all dependencies from source for reproducible, statically-linked binaries.
 
 ```bash
-# Install minimal build tools
-sudo apt install -y build-essential cmake git autoconf automake libtool
+# Install build tools
+sudo apt install -y build-essential cmake git curl autoconf automake libtool
 
-# Clone and build
+# Clone repository
 git clone https://github.com/INT-devs/intcoin.git
 cd intcoin
-mkdir build && cd build
-cmake -DCMAKE_BUILD_TYPE=Release ..
+
+# Build dependencies (~20-40 minutes first time)
+cd depends
 make -j$(nproc)
+cd ..
+
+# Build INTcoin
+cmake -B build --toolchain depends/$(depends/config.guess)/toolchain.cmake
+cmake --build build -j$(nproc)
 
 # Run tests
-ctest --output-on-failure
+./build/bin/test_intcoin
 ```
 
-**First build**: Dependencies are downloaded and built from source (~20-40 minutes).
-**Subsequent builds**: Dependencies are cached in `~/.intcoin-deps` (fast).
+**First build**: Dependencies are downloaded and compiled (~20-40 minutes).
+**Subsequent builds**: Dependencies are cached in `depends/<host>/` (fast).
 
 ---
 
@@ -68,13 +74,7 @@ ctest --output-on-failure
 
 ```bash
 sudo apt update
-sudo apt install -y \
-    build-essential \
-    cmake \
-    git \
-    autoconf \
-    automake \
-    libtool
+sudo apt install -y build-essential cmake git curl autoconf automake libtool
 
 # Optional: Qt6 for GUI wallet
 sudo apt install -y qt6-base-dev qt6-tools-dev libqt6charts6-dev
@@ -83,7 +83,7 @@ sudo apt install -y qt6-base-dev qt6-tools-dev libqt6charts6-dev
 #### Fedora / RHEL / CentOS
 
 ```bash
-sudo dnf install -y gcc-c++ cmake make git autoconf automake libtool
+sudo dnf install -y gcc-c++ cmake make git curl autoconf automake libtool
 
 # Optional: Qt6 for GUI wallet
 sudo dnf install -y qt6-qtbase-devel qt6-qttools-devel
@@ -92,7 +92,7 @@ sudo dnf install -y qt6-qtbase-devel qt6-qttools-devel
 #### Arch Linux
 
 ```bash
-sudo pacman -S base-devel cmake git
+sudo pacman -S base-devel cmake git curl
 
 # Optional: Qt6 for GUI wallet
 sudo pacman -S qt6-base qt6-tools
@@ -105,52 +105,44 @@ git clone https://github.com/INT-devs/intcoin.git
 cd intcoin
 ```
 
-### 3. Build
+### 3. Build Dependencies
+
+The `depends` system builds all dependencies from source with reproducible builds:
 
 ```bash
-# Create build directory
-mkdir build && cd build
+cd depends
+make -j$(nproc)
+cd ..
+```
 
-# Configure (dependencies installed automatically)
-cmake -DCMAKE_BUILD_TYPE=Release ..
+This builds OpenSSL, Boost, LevelDB, Snappy, and liboqs into `depends/<host>/`.
+
+### 4. Build INTcoin
+
+```bash
+# Configure with depends toolchain
+cmake -B build --toolchain depends/$(depends/config.guess)/toolchain.cmake
 
 # Build
-make -j$(nproc)
+cmake --build build -j$(nproc)
 
 # Run tests
-ctest --output-on-failure
+./build/bin/test_intcoin
 ```
 
 ### Build Options
 
 ```bash
+# Debug build
+cmake -B build --toolchain depends/$(depends/config.guess)/toolchain.cmake \
+    -DCMAKE_BUILD_TYPE=Debug
+
 # With Qt6 GUI wallet
-cmake .. -DBUILD_WALLET_QT=ON
-
-# Disable automatic dependency installation
-cmake .. -DAUTO_INSTALL_DEPS=OFF
-
-# Custom dependency prefix
-cmake .. -DDEPS_PREFIX=/opt/intcoin-deps
+cmake -B build --toolchain depends/$(depends/config.guess)/toolchain.cmake \
+    -DBUILD_WALLET_QT=ON
 
 # View all build binaries
-ls -lh bin/
-```
-
-### Manual Dependency Installation
-
-If you prefer to install dependencies manually:
-
-```bash
-# Install all dependencies
-./scripts/install-deps.sh
-
-# Check status
-./scripts/install-deps.sh --check
-
-# Build with auto-install disabled
-cmake .. -DAUTO_INSTALL_DEPS=OFF
-make -j$(nproc)
+ls -lh build/bin/
 ```
 
 ### 4. Install
@@ -246,18 +238,24 @@ wsl --set-version Ubuntu 2
 
 ### Install Dependencies (WSL2 Ubuntu)
 
-Follow the standard build process - dependencies are installed automatically:
+Follow the standard build process using the depends system:
 
 ```bash
 # Install build tools
-sudo apt install -y build-essential cmake git autoconf automake libtool
+sudo apt install -y build-essential cmake git curl autoconf automake libtool
 
 # Clone and build
 git clone https://github.com/INT-devs/intcoin.git
 cd intcoin
-mkdir build && cd build
-cmake -DCMAKE_BUILD_TYPE=Release ..
+
+# Build dependencies
+cd depends
 make -j$(nproc)
+cd ..
+
+# Build INTcoin
+cmake -B build --toolchain depends/$(depends/config.guess)/toolchain.cmake
+cmake --build build -j$(nproc)
 ```
 
 ### GUI Support (Qt Wallet)
@@ -614,18 +612,24 @@ sudo apt install libqt6core6 libqt6gui6 libqt6widgets6
 sudo ldconfig
 ```
 
-### Issue: Build fails with "C++23 required"
+### Issue: Build fails with "C++20 required"
 
 **Solution**:
 ```bash
 # Install newer GCC
-sudo apt install gcc-13 g++-13
+sudo apt install gcc-11 g++-11
 
-# Or use Clang 16+
-sudo apt install clang-16
+# Or use Clang 14+
+sudo apt install clang-14
 
-# Configure with specific compiler
-cmake .. -DCMAKE_CXX_COMPILER=g++-13
+# Rebuild depends with specific compiler
+cd depends
+make clean
+CC=gcc-11 CXX=g++-11 make -j$(nproc)
+cd ..
+
+# Reconfigure
+cmake -B build --toolchain depends/$(depends/config.guess)/toolchain.cmake
 ```
 
 ### Issue: Qt6 not found
@@ -635,25 +639,22 @@ cmake .. -DCMAKE_CXX_COMPILER=g++-13
 # Debian/Ubuntu
 sudo apt install qt6-base-dev qt6-tools-dev
 
-# Set Qt6 path explicitly
-cmake .. -DCMAKE_PREFIX_PATH=/usr/lib/x86_64-linux-gnu/cmake/Qt6
+# Set Qt6 path explicitly when building
+cmake -B build --toolchain depends/$(depends/config.guess)/toolchain.cmake \
+    -DBUILD_WALLET_QT=ON
 ```
 
-### Issue: RocksDB too old
+### Issue: Dependency build fails
 
 **Solution**:
 ```bash
-# Build RocksDB from source
-git clone https://github.com/facebook/rocksdb.git
-cd rocksdb
-git checkout v9.0.0
-mkdir build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release
-make -j$(nproc)
-sudo make install
+# Check for missing system tools
+which curl tar make cmake autoconf
 
-# Point CMake to it
-cmake .. -DRocksDB_ROOT=/usr/local
+# Clean and retry
+cd depends
+make clean
+make -j$(nproc)
 ```
 
 ### Issue: Blockchain won't sync
@@ -785,7 +786,7 @@ rm -rf ~/.intcoin
 
 ---
 
-**Installation Guide Version**: 1.2
-**For INTcoin**: v1.5.3
+**Installation Guide Version**: 1.3
+**For INTcoin**: v1.6.0
 **Platform**: Linux
-**Last Updated**: February 28, 2026
+**Last Updated**: March 17, 2026

@@ -59,20 +59,19 @@ constexpr size_t KYBER1024_SHARED_SECRET_SIZE = 32;
 ### Build Steps
 
 ```bash
-# Install all dependencies from source (~15 min)
-./scripts/install-deps.sh
+# Build all dependencies from source (~20-40 min)
+cd depends
+make -j$(nproc)
+cd ..
 
-# Check dependency status
-./scripts/install-deps.sh --check
-
-# Configure (use deps from install-deps.sh)
-cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$HOME/.intcoin-deps"
+# Configure with depends toolchain
+cmake -B build --toolchain depends/$(depends/config.guess)/toolchain.cmake
 
 # Build
 cmake --build build -j$(nproc)
 
 # Run tests
-ctest --test-dir build
+./build/bin/test_intcoin
 
 # Install
 cmake --install build

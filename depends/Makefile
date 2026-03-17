@@ -28,7 +28,7 @@ BASE_CACHE := $(BASE_DIR)/built
 JOBS ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 
 # Package list (in dependency order)
-PACKAGES := openssl boost leveldb liboqs
+PACKAGES := openssl boost snappy leveldb liboqs
 
 # Include package definitions
 include packages/*.mk
@@ -99,6 +99,15 @@ $(PREFIX)/toolchain.cmake: $(foreach pkg,$(PACKAGES),$(PREFIX)/.stamp_$(pkg))
 	@echo "set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)" >> $@
 	@echo "set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)" >> $@
 	@echo "set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)" >> $@
+	@echo "" >> $@
+	@echo "# Static C++ runtime for portable binaries (Linux only)" >> $@
+	@echo "if(CMAKE_SYSTEM_NAME STREQUAL \"Linux\")" >> $@
+	@echo "  set(CMAKE_EXE_LINKER_FLAGS \"\$${CMAKE_EXE_LINKER_FLAGS} -static-libgcc -static-libstdc++\")" >> $@
+	@echo "endif()" >> $@
+	@echo "" >> $@
+	@echo "# Snappy for LevelDB compression" >> $@
+	@echo "set(Snappy_DIR \"$(PREFIX)/lib/cmake/Snappy\")" >> $@
+	@echo "set(SNAPPY_ROOT \"$(PREFIX)\")" >> $@
 	@echo "Toolchain generated: $@"
 
 # Download all sources

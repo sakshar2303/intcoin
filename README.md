@@ -30,25 +30,20 @@ Post-quantum cryptocurrency using ML-DSA-87 signatures, Kyber1024 key exchange, 
 
 ## Building
 
-### Install Dependencies
+### Build Dependencies
 
 ```bash
-# Builds all dependencies from source (~15 min)
-./scripts/install-deps.sh
-
-# Check status
-./scripts/install-deps.sh --check
-
-# See all options
-./scripts/install-deps.sh --help
+# Build all dependencies (~15 min first time)
+cd depends
+make -j$(nproc)
+cd ..
 ```
 
-### Build
+### Build INTcoin
 
 ```bash
-mkdir -p build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$HOME/.intcoin-deps"
-cmake --build . -j$(nproc)
+cmake -B build --toolchain depends/$(depends/config.guess)/toolchain.cmake
+cmake --build build -j$(nproc)
 ```
 
 ### Run Tests

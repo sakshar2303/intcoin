@@ -1,7 +1,7 @@
 # Getting Started with INTcoin
 
-**Version**: 1.5.4
-**Last Updated**: March 1, 2026
+**Version**: 1.6.0
+**Last Updated**: March 17, 2026
 **Status**: Production Ready
 **RPC Methods**: 192 | **Test Suites**: 57 (100% passing)
 
@@ -80,25 +80,31 @@ git clone https://github.com/INT-devs/intcoin.git
 cd intcoin
 ```
 
-### Build
+### Build Dependencies
 
-Dependencies are installed automatically when you run CMake!
+INTcoin uses a Bitcoin-style `depends` system for reproducible, statically-linked builds:
 
 ```bash
-# Create build directory
-mkdir build && cd build
-
-# Configure (dependencies installed automatically)
-cmake .. -DCMAKE_BUILD_TYPE=Release
-
-# Build
-make -j$(nproc)  # Linux
+cd depends
+make -j$(nproc)       # Linux
 gmake -j$(sysctl -n hw.ncpu)  # FreeBSD
-make -j$(sysctl -n hw.ncpu)  # macOS
+make -j$(sysctl -n hw.ncpu)   # macOS
+cd ..
 ```
 
-**First build**: ~20-40 minutes (dependencies downloaded and built from source)
-**Subsequent builds**: Fast (dependencies cached in `~/.intcoin-deps`)
+**First build**: ~20-40 minutes (dependencies downloaded and compiled)
+**Subsequent builds**: Fast (dependencies cached in `depends/<host>/`)
+
+### Build INTcoin
+
+```bash
+# Configure with depends toolchain
+cmake -B build --toolchain depends/$(depends/config.guess)/toolchain.cmake
+
+# Build
+cmake --build build -j$(nproc)       # Linux
+cmake --build build -j$(sysctl -n hw.ncpu)  # FreeBSD/macOS
+```
 
 ### Verify Build
 

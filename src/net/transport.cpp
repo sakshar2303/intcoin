@@ -12,6 +12,7 @@
 #include <util/memory_safety.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 namespace net {
@@ -488,6 +489,9 @@ TransportResult V2Transport::DecryptMessage(
 
     // Parse decrypted message
     if (plaintext.size() < MESSAGE_HEADER_SIZE) {
+        logging::GetLogger().Warning(logging::Category::NET, "transport.cpp:DecryptMessage",
+            "Protocol error - plaintext too small (" + std::to_string(plaintext.size()) +
+            " < " + std::to_string(MESSAGE_HEADER_SIZE) + ")");
         return TransportResult::PROTOCOL_ERROR;
     }
 
@@ -499,11 +503,23 @@ TransportResult V2Transport::DecryptMessage(
 
     // Validate
     if (!msg.header.IsValid(m_magic)) {
+        char buf[256];
+        snprintf(buf, sizeof(buf),
+            "Protocol error - invalid header. Magic: %02x%02x%02x%02x (expected %02x%02x%02x%02x), "
+            "Command: %.12s, PayloadLen: %u",
+            msg.header.pchMagic[0], msg.header.pchMagic[1],
+            msg.header.pchMagic[2], msg.header.pchMagic[3],
+            m_magic[0], m_magic[1], m_magic[2], m_magic[3],
+            msg.header.pchCommand.data(), msg.header.nPayloadLength);
+        logging::GetLogger().Warning(logging::Category::NET, "transport.cpp:DecryptMessage", buf);
         return TransportResult::PROTOCOL_ERROR;
     }
 
     // Extract payload
     if (plaintext.size() < MESSAGE_HEADER_SIZE + msg.header.nPayloadLength) {
+        logging::GetLogger().Warning(logging::Category::NET, "transport.cpp:DecryptMessage",
+            "Protocol error - payload size mismatch (plaintext " + std::to_string(plaintext.size()) +
+            " < header+payload " + std::to_string(MESSAGE_HEADER_SIZE + msg.header.nPayloadLength) + ")");
         return TransportResult::PROTOCOL_ERROR;
     }
 
@@ -513,6 +529,15 @@ TransportResult V2Transport::DecryptMessage(
 
     // Verify checksum
     if (!msg.VerifyChecksum()) {
+        auto expected = ComputeChecksum(msg.payload);
+        char buf[256];
+        snprintf(buf, sizeof(buf),
+            "Protocol error - checksum mismatch for '%s'. Got: %02x%02x%02x%02x, Expected: %02x%02x%02x%02x",
+            msg.header.GetCommand().c_str(),
+            msg.header.pchChecksum[0], msg.header.pchChecksum[1],
+            msg.header.pchChecksum[2], msg.header.pchChecksum[3],
+            expected[0], expected[1], expected[2], expected[3]);
+        logging::GetLogger().Warning(logging::Category::NET, "transport.cpp:DecryptMessage", buf);
         return TransportResult::PROTOCOL_ERROR;
     }
 

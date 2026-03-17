@@ -1,7 +1,7 @@
 # INTcoin Quick Start Guide
 
-**Version**: 1.5.4
-**Last Updated**: February 28, 2026
+**Version**: 1.6.0
+**Last Updated**: March 17, 2026
 **Difficulty**: Beginner
 **Time Required**: 30 minutes
 
@@ -176,25 +176,30 @@ intcoin-qt
 
 ### Ubuntu 24.04+ (Recommended)
 
-Dependencies are installed automatically - just run CMake!
+INTcoin uses a Bitcoin-style `depends` system for reproducible, statically-linked builds.
 
 **Step 1: Install Build Tools**
 ```bash
 sudo apt update
-sudo apt install -y build-essential cmake git autoconf automake libtool
+sudo apt install -y build-essential cmake git curl autoconf automake libtool
 ```
 
-**Step 2: Build INTcoin**
+**Step 2: Build Dependencies**
 ```bash
 git clone https://github.com/INT-devs/intcoin.git ~/intcoin
-cd ~/intcoin
-mkdir build && cd build
-cmake -DCMAKE_BUILD_TYPE=Release ..
+cd ~/intcoin/depends
 make -j$(nproc)
+cd ..
 ```
 
-**First build**: Dependencies are downloaded and built from source (~20-40 min).
-**Subsequent builds**: Dependencies are cached in `~/.intcoin-deps` (fast).
+**Step 3: Build INTcoin**
+```bash
+cmake -B build --toolchain depends/$(depends/config.guess)/toolchain.cmake
+cmake --build build -j$(nproc)
+```
+
+**First build**: Dependencies are downloaded and compiled (~20-40 min).
+**Subsequent builds**: Dependencies are cached in `depends/<host>/` (fast).
 
 **Step 3: Install (Optional)**
 ```bash
@@ -476,4 +481,4 @@ See: [PRIVACY.md](PRIVACY.md), [SECURITY.md](../SECURITY.md)
 
 **Congratulations!** You're now part of the INTcoin network!
 
-**Last Updated**: February 28, 2026
+**Last Updated**: March 17, 2026

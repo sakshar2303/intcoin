@@ -8,6 +8,15 @@ openssl_sha256_hash := 2e8a40b01979afe8be0bbfb3de5dc1c6709fedb46d6c89c10da114ab5
 
 openssl_dependencies :=
 
+# Platform detection for OpenSSL Configure
+# HOST format: <arch>-<vendor>-<os> or <arch>-<os>-<abi>
+define openssl_target
+$(if $(findstring mingw,$(HOST)),mingw64,\
+$(if $(findstring darwin,$(HOST)),$(if $(findstring aarch64,$(HOST)),darwin64-arm64-cc,darwin64-x86_64-cc),\
+$(if $(findstring freebsd,$(HOST)),BSD-x86_64,\
+$(if $(findstring aarch64,$(HOST)),linux-aarch64,linux-x86_64))))
+endef
+
 # Stamp file indicates package is installed
 $(PREFIX)/.stamp_openssl: $(SOURCES_DIR)/$(openssl_file_name)
 	@echo "========================================"
@@ -27,7 +36,7 @@ $(PREFIX)/.stamp_openssl: $(SOURCES_DIR)/$(openssl_file_name)
 			no-legacy \
 			no-zlib \
 			no-comp \
-			$(if $(findstring darwin,$(HOST)),darwin64-x86_64-cc,linux-x86_64)
+			$(openssl_target)
 	@cd $(BUILD_DIR)/openssl && \
 		$(MAKE) -j$(JOBS) && \
 		$(MAKE) install_sw install_ssldirs install_dev
