@@ -499,7 +499,8 @@ jobs:
       timeout-minutes: 30
       # Note: MetricsServerTest requires binding to network ports (fails in sandboxed CI)
       # IBDIntegrationTest runs multi-threaded performance tests (timeouts on slow runners)
-      run: ctest --output-on-failure -C $BUILD_TYPE --timeout 300 -E "(MetricsServerTest|IBDIntegrationTest)"
+      # checkqueue_tests has threading tests that timeout on slow containerized runners
+      run: ctest --output-on-failure -C $BUILD_TYPE --timeout 300 -E "(MetricsServerTest|IBDIntegrationTest|checkqueue_tests)"
 
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
@@ -520,11 +521,13 @@ jobs:
   build-windows:
     name: Windows x64 CLI (Cross-compile)
     runs-on: [self-hosted, windows-cross]
+    # Run after Qt build to avoid workspace conflicts (same runner)
+    needs: build-windows-qt
 
     steps:
     - name: Clean up previous build (Docker creates root-owned files)
       run: |
-        docker run --rm -v ${{ github.workspace }}:/src alpine rm -rf /src/build-windows /src/output /src/intcoin-*.zip 2>/dev/null || true
+        docker run --rm -v ${{ github.workspace }}:/src alpine rm -rf /src/build-windows /src/build-windows-qt /src/output /src/intcoin-*.zip 2>/dev/null || true
 
     - name: Checkout code
       uses: actions/checkout@v4
@@ -554,7 +557,7 @@ jobs:
     steps:
     - name: Clean up previous build (Docker creates root-owned files)
       run: |
-        docker run --rm -v ${{ github.workspace }}:/src alpine rm -rf /src/build-windows-qt /src/output /src/intcoin-*.zip 2>/dev/null || true
+        docker run --rm -v ${{ github.workspace }}:/src alpine rm -rf /src/build-windows /src/build-windows-qt /src/output /src/intcoin-*.zip 2>/dev/null || true
 
     - name: Checkout code
       uses: actions/checkout@v4

@@ -529,6 +529,7 @@ add_test(NAME checkqueue_lifecycle_tests COMMAND test_intcoin --run_test=checkqu
 
 set_tests_properties(checkqueue_tests checkqueue_basic_tests checkqueue_threading_tests checkqueue_control_tests checkqueue_error_tests checkqueue_lifecycle_tests PROPERTIES
     LABELS "util;checkqueue"
+    TIMEOUT 60
 )
 
 # CuckooCache tests
