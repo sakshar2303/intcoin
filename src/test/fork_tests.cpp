@@ -752,13 +752,18 @@ BOOST_AUTO_TEST_CASE(checkpoint_binary_search_correctness) {
     BOOST_CHECK(result == consensus::ForkResult::CHECKPOINT_VIOLATION);
 
     // Edge case: fork exactly at checkpoint height (fork at 300, tip at 480)
-    // Should NOT be a violation since checkpoint at 300 is at fork point, not orphaned
+    // Checkpoint at 300 is NOT orphaned (at fork point), but checkpoint at 400 IS orphaned
     result = fp.ValidateReorg(current_tip, 480, new_tip, 485, 300);
-    BOOST_CHECK(result != consensus::ForkResult::CHECKPOINT_VIOLATION);
+    BOOST_CHECK(result == consensus::ForkResult::CHECKPOINT_VIOLATION);
 
     // Edge case: fork just after checkpoint (fork at 301, tip at 480)
-    // Checkpoint at 300 is not orphaned
+    // Checkpoint at 300 is not orphaned, but checkpoint at 400 IS orphaned
     result = fp.ValidateReorg(current_tip, 480, new_tip, 485, 301);
+    BOOST_CHECK(result == consensus::ForkResult::CHECKPOINT_VIOLATION);
+
+    // Fork after last checkpoint in range (fork at 401, tip at 480)
+    // No checkpoints in range (401, 480] - should NOT be a violation
+    result = fp.ValidateReorg(current_tip, 480, new_tip, 485, 401);
     BOOST_CHECK(result != consensus::ForkResult::CHECKPOINT_VIOLATION);
 
     // Edge case: current height exactly at checkpoint (tip at 400, fork at 350)

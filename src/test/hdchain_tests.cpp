@@ -460,24 +460,25 @@ BOOST_AUTO_TEST_CASE(extpubkey_invalid_decode) {
 }
 
 BOOST_AUTO_TEST_CASE(extpubkey_equality) {
-    CKey key;
-    BOOST_REQUIRE(key.MakeNewKey());
+    // Test equality using serialization round-trip (uses internal fields)
+    CExtKey extKey1;
+    std::vector<uint8_t> seed(32, 0x42);
+    extKey1.SetMaster(seed);
 
-    CExtPubKey pub1, pub2;
-    pub1.nDepth = 1;
-    pub1.nFingerprint = 0x12345678;
-    pub1.nChild = 0;
-    pub1.pubkey = key.GetPubKey();
-    std::fill(pub1.chaincode.begin(), pub1.chaincode.end(), 0xCC);
+    CExtPubKey pub1 = extKey1.GetExtPubKey();
 
-    pub2 = pub1;
-
+    // Copy should be equal
+    CExtPubKey pub2 = pub1;
     BOOST_CHECK(pub1 == pub2);
     BOOST_CHECK(!(pub1 != pub2));
 
-    // Modify one field
-    pub2.nDepth = 2;
-    BOOST_CHECK(pub1 != pub2);
+    // Different key should be unequal
+    CExtKey extKey2;
+    std::vector<uint8_t> seed2(32, 0x43);
+    extKey2.SetMaster(seed2);
+    CExtPubKey pub3 = extKey2.GetExtPubKey();
+
+    BOOST_CHECK(pub1 != pub3);
 }
 
 BOOST_AUTO_TEST_SUITE_END() // extpubkey_tests

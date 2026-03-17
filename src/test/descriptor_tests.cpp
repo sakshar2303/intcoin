@@ -119,8 +119,9 @@ BOOST_AUTO_TEST_CASE(key_origin_parse_simple) {
 }
 
 BOOST_AUTO_TEST_CASE(key_origin_parse_with_brackets) {
-    // Parse key origin with surrounding brackets
-    auto origin = KeyOrigin::Parse("[12345678/44'/2210'/0']");
+    // KeyOrigin::Parse expects content WITHOUT brackets
+    // Brackets are stripped by ParseOrigin() in descriptor parsing
+    auto origin = KeyOrigin::Parse("12345678/44'/2210'/0'");
     BOOST_REQUIRE(origin.has_value());
     BOOST_CHECK(origin->IsValid());
 }

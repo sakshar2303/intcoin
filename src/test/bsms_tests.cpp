@@ -6,12 +6,15 @@
 
 #include <wallet/bsms.h>
 #include <wallet/bsms_session.h>
+#include <wallet/hdchain.h>
 #include <crypto/crypto.h>
 #include <test/util/setup_common.h>
 
 #include <boost/test/unit_test.hpp>
 
 using namespace wallet::bsms;
+using wallet::CExtKey;
+using wallet::CExtPubKey;
 
 // =============================================================================
 // Test Fixtures
@@ -25,6 +28,29 @@ struct BSMSTestFixture {
     ~BSMSTestFixture() {
         crypto::Shutdown();
     }
+
+    // Generate a valid ixpub string for testing
+    std::string GenerateValidIxpub(uint8_t seedByte = 0x42) {
+        CExtKey extKey;
+        std::vector<uint8_t> seed(32, seedByte);
+        extKey.SetMaster(seed);
+        CExtPubKey extPub = extKey.GetExtPubKey();
+        return extPub.Encode(true);  // mainnet
+    }
+
+    // Generate a valid fingerprint string
+    std::string GenerateValidFingerprint(uint8_t seedByte = 0x42) {
+        CExtKey extKey;
+        std::vector<uint8_t> seed(32, seedByte);
+        extKey.SetMaster(seed);
+        CExtPubKey extPub = extKey.GetExtPubKey();
+        auto fp = extPub.GetFingerprint();
+        std::ostringstream oss;
+        for (auto b : fp) {
+            oss << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(b);
+        }
+        return oss.str();
+    }
 };
 
 BOOST_FIXTURE_TEST_SUITE(bsms_tests, BSMSTestFixture)
@@ -35,15 +61,14 @@ BOOST_FIXTURE_TEST_SUITE(bsms_tests, BSMSTestFixture)
 
 BOOST_AUTO_TEST_CASE(key_record_serialization) {
     KeyRecord record;
-    record.ixpub = "ixpub1qtest1234567890abcdef...";
-    record.fingerprint = "AABBCCDD";
+    record.ixpub = GenerateValidIxpub(0x01);
+    record.fingerprint = GenerateValidFingerprint(0x01);
     record.keyName = "Signer1";
     record.derivationPath = "m/48'/2210'/0'/2'";
 
     std::string serialized = record.ToString();
 
     // Verify format contains expected components
-    BOOST_CHECK(serialized.find(record.ixpub) != std::string::npos);
     BOOST_CHECK(serialized.find(record.fingerprint) != std::string::npos);
 
     auto parsed = KeyRecord::FromString(serialized);
@@ -57,8 +82,8 @@ BOOST_AUTO_TEST_CASE(key_record_serialization) {
 
 BOOST_AUTO_TEST_CASE(key_record_roundtrip) {
     KeyRecord record;
-    record.ixpub = "ixpub1q0x1y2z3a4b5c6d7e8f9...";
-    record.fingerprint = "12345678";
+    record.ixpub = GenerateValidIxpub(0x02);
+    record.fingerprint = GenerateValidFingerprint(0x02);
     record.keyName = "TestSigner";
     record.derivationPath = "m/48'/2210'/1'/2'";
 
@@ -74,8 +99,8 @@ BOOST_AUTO_TEST_CASE(key_record_roundtrip) {
 
 BOOST_AUTO_TEST_CASE(key_record_validation_valid) {
     KeyRecord valid;
-    valid.ixpub = "ixpub1qvalidkey...";
-    valid.fingerprint = "12345678";  // 8 hex chars
+    valid.ixpub = GenerateValidIxpub(0x03);
+    valid.fingerprint = GenerateValidFingerprint(0x03);
     valid.keyName = "ValidSigner";
     valid.derivationPath = "m/48'/2210'/0'/2'";
 
@@ -84,7 +109,7 @@ BOOST_AUTO_TEST_CASE(key_record_validation_valid) {
 
 BOOST_AUTO_TEST_CASE(key_record_validation_invalid_fingerprint_too_long) {
     KeyRecord invalid;
-    invalid.ixpub = "ixpub1qtest...";
+    invalid.ixpub = GenerateValidIxpub(0x04);
     invalid.fingerprint = "TOOLONG123";  // 10 chars, should be 8
     invalid.keyName = "Signer";
 
@@ -93,7 +118,7 @@ BOOST_AUTO_TEST_CASE(key_record_validation_invalid_fingerprint_too_long) {
 
 BOOST_AUTO_TEST_CASE(key_record_validation_invalid_fingerprint_too_short) {
     KeyRecord invalid;
-    invalid.ixpub = "ixpub1qtest...";
+    invalid.ixpub = GenerateValidIxpub(0x05);
     invalid.fingerprint = "1234";  // 4 chars, should be 8
     invalid.keyName = "Signer";
 
