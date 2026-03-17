@@ -24,6 +24,8 @@ $(PREFIX)/.stamp_openssl: $(SOURCES_DIR)/$(openssl_file_name)
 			no-dso \
 			no-tests \
 			no-legacy \
+			no-zlib \
+			no-comp \
 			$(if $(findstring darwin,$(HOST)),darwin64-x86_64-cc,linux-x86_64)
 	@cd $(BUILD_DIR)/openssl && \
 		$(MAKE) -j$(JOBS) && \
