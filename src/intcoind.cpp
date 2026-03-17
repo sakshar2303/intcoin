@@ -85,6 +85,18 @@ int main(int argc, char* argv[]) {
 
     util::Config& cfg = util::GetConfig();
 
+    // Debug: show all config keys loaded
+    std::cout << "Config keys: ";
+    for (const auto& key : cfg.GetKeys()) {
+        std::cout << key << " ";
+    }
+    std::cout << std::endl;
+    auto extIps = cfg.GetMulti("externalip");
+    std::cout << "External IPs from config: " << extIps.size() << std::endl;
+    for (const auto& ip : extIps) {
+        std::cout << "  - " << ip << std::endl;
+    }
+
     // Build NodeConfig from util::Config
     node::NodeConfig config;
 
