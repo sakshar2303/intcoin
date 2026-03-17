@@ -53,7 +53,7 @@ VERSION_minisketch="0.0.1"
 # These are verified checksums from official release sources
 # To update: download tarball and run `sha256sum <file>`
 # Note: Update checksums when changing versions
-CHECKSUM_leveldb="9a37f8a6174f09bd622bc723b55571c8513f8571f6f7629a19e82e1dc8e8f77d"
+CHECKSUM_leveldb="9a37f8a6174f09bd622bc723b55881dc541cd50747cbd08831c2a82d620f6d76"
 CHECKSUM_liboqs="3983f7cd1247f37fb76a040e6fd684894d44a84cecdcfbdb90559b3216684b5c"
 CHECKSUM_randomx="2e6dd3bed96479332c4c8e4cab2505699ade418a07797f64ee0d4fa394555032"
 CHECKSUM_libsodium="9e4285c7a419e82dedb0be63a72eea357d6943bc3e28e6735bf600dd4883feaf"
