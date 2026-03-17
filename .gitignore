@@ -18,9 +18,15 @@ CLAUDE.md
 *.so
 *.dylib
 
-# Dependencies
+# Dependencies (depends build system)
 /depends/built/
 /depends/work/
+/depends/sources/
+/depends/x86_64-*/
+/depends/aarch64-*/
+/depends/arm-*/
+/depends/i686-*/
+/depends/riscv*/
 
 # macOS
 .DS_Store
