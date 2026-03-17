@@ -4,7 +4,7 @@
 openssl_version := 3.3.2
 openssl_download_path := https://www.openssl.org/source
 openssl_file_name := openssl-$(openssl_version).tar.gz
-openssl_sha256_hash := 2e8a40b01979571f22c8d124e6119a78b90a11c2e8a4a1b3e8c5d3b47c8bce4e
+openssl_sha256_hash := 2e8a40b01979afe8be0bbfb3de5dc1c6709fedb46d6c89c10da114ab5fc3d281
 
 openssl_dependencies :=
 

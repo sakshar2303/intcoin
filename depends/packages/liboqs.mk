@@ -4,7 +4,7 @@
 liboqs_version := 0.15.0
 liboqs_download_path := https://github.com/open-quantum-safe/liboqs/archive/refs/tags
 liboqs_file_name := $(liboqs_version).tar.gz
-liboqs_sha256_hash := 9a3cf3e09bc5707d93c37f7f5f3bb2e8efcfe5f0e3cf0b8e51f8ec1e8cf7e5a8
+liboqs_sha256_hash := 3983f7cd1247f37fb76a040e6fd684894d44a84cecdcfbdb90559b3216684b5c
 
 liboqs_dependencies := openssl
 
