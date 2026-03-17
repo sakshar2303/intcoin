@@ -11,6 +11,12 @@
 #include <type_traits>
 #include <vector>
 
+// Suppress pedantic warning for __int128 (GCC/Clang extension for 128-bit arithmetic)
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpedantic"
+#endif
+
 namespace util {
 
 /**
@@ -457,5 +463,9 @@ using FeePerWeight = FeePerUnit<WeightTag>;
 int CompareChunks(const std::vector<FeeFrac>& chunks_a, const std::vector<FeeFrac>& chunks_b);
 
 } // namespace util
+
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 #endif // INTCOIN_UTIL_FEEFRAC_H
