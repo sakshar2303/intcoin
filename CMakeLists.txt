@@ -6,6 +6,23 @@ project(INTcoin
     LANGUAGES CXX C
 )
 
+# Check for minimum compiler versions
+# GCC 15+ recommended for full C++23 support
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "14.0")
+        message(WARNING "GCC ${CMAKE_CXX_COMPILER_VERSION} detected. GCC 15+ recommended for best C++23 support. "
+                        "Run ./scripts/install-deps.sh to build GCC 15.2.")
+    elseif(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "15.0")
+        message(STATUS "GCC ${CMAKE_CXX_COMPILER_VERSION} detected. GCC 15+ available for improved C++23 support.")
+    else()
+        message(STATUS "GCC ${CMAKE_CXX_COMPILER_VERSION} detected. Full C++23 support available.")
+    endif()
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "17.0")
+        message(WARNING "Clang ${CMAKE_CXX_COMPILER_VERSION} detected. Clang 17+ recommended for C++23 support.")
+    endif()
+endif()
+
 # C++23 with C++20 fallback for compatibility
 # Try C++23 first, fall back to C++20 if not available
 include(CheckCXXCompilerFlag)

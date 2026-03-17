@@ -34,7 +34,8 @@ set -euo pipefail
 # =============================================================================
 
 # Dependency versions - update these to get newer releases
-# Last updated: February 2026 - latest stable versions
+# Last updated: March 2026 - latest stable versions
+VERSION_gcc="15.2.0"
 VERSION_leveldb="1.23"
 VERSION_liboqs="0.15.0"
 VERSION_randomx="1.2.1"
@@ -53,6 +54,7 @@ VERSION_minisketch="0.0.1"
 # These are verified checksums from official release sources
 # To update: download tarball and run `sha256sum <file>`
 # Note: Update checksums when changing versions
+CHECKSUM_gcc="SKIP"  # GCC uses GPG signatures; verify manually if needed
 CHECKSUM_leveldb="9a37f8a6174f09bd622bc723b55881dc541cd50747cbd08831c2a82d620f6d76"
 CHECKSUM_liboqs="3983f7cd1247f37fb76a040e6fd684894d44a84cecdcfbdb90559b3216684b5c"
 CHECKSUM_randomx="2e6dd3bed96479332c4c8e4cab2505699ade418a07797f64ee0d4fa394555032"
@@ -68,6 +70,7 @@ CHECKSUM_sqlite="fbd89f866b1403bb66a143065440089dd76100f2238314d92274a082d4f2b7b
 CHECKSUM_minisketch="SKIP" # HEAD checkout, no fixed checksum
 
 # Estimated build times (seconds) for progress display
+EST_TIME_gcc=2400
 EST_TIME_openssl=120
 EST_TIME_boost=300
 EST_TIME_libsodium=60
@@ -86,7 +89,8 @@ EST_TIME_randomx=60
 MIN_DISK_SPACE_MB=5000
 
 # Build order (dependencies first)
-DEP_ORDER="openssl boost libsodium libevent zeromq jsoncpp sqlite minisketch qrencode hidapi leveldb liboqs randomx"
+# GCC is optional - only built if system GCC is too old (< 14.0)
+DEP_ORDER="gcc openssl boost libsodium libevent zeromq jsoncpp sqlite minisketch qrencode hidapi leveldb liboqs randomx"
 
 # Default settings
 DEFAULT_PREFIX="${HOME}/.intcoin-deps"
@@ -119,6 +123,7 @@ declare -A BUILD_STATUS
 get_checksum() {
     local dep="$1"
     case "$dep" in
+        gcc)       echo "$CHECKSUM_gcc" ;;
         leveldb)   echo "$CHECKSUM_leveldb" ;;
         liboqs)    echo "$CHECKSUM_liboqs" ;;
         randomx)   echo "$CHECKSUM_randomx" ;;
@@ -140,6 +145,7 @@ get_checksum() {
 get_est_time() {
     local dep="$1"
     case "$dep" in
+        gcc)       echo "$EST_TIME_gcc" ;;
         openssl)   echo "$EST_TIME_openssl" ;;
         boost)     echo "$EST_TIME_boost" ;;
         libsodium) echo "$EST_TIME_libsodium" ;;
@@ -287,6 +293,7 @@ save_build_log() {
 get_version() {
     local dep="$1"
     case "$dep" in
+        gcc)       echo "$VERSION_gcc" ;;
         leveldb)   echo "$VERSION_leveldb" ;;
         liboqs)    echo "$VERSION_liboqs" ;;
         randomx)   echo "$VERSION_randomx" ;;
@@ -309,6 +316,7 @@ get_url() {
     local ver
     ver=$(get_version "$dep")
     case "$dep" in
+        gcc)       echo "https://ftp.gnu.org/gnu/gcc/gcc-${ver}/gcc-${ver}.tar.xz" ;;
         leveldb)   echo "https://github.com/google/leveldb/archive/refs/tags/${ver}.tar.gz" ;;
         liboqs)    echo "https://github.com/open-quantum-safe/liboqs/archive/refs/tags/${ver}.tar.gz" ;;
         randomx)   echo "https://github.com/tevador/RandomX/archive/refs/tags/v${ver}.tar.gz" ;;
@@ -440,6 +448,21 @@ check_dependency() {
     required_version=$(get_version "$dep")
 
     case "$dep" in
+        gcc)
+            # Check if our GCC is installed, or if system GCC is new enough
+            if [[ -f "$prefix/bin/gcc" ]]; then
+                return 0  # Our GCC is installed
+            fi
+            # Check system GCC version - skip if >= 14.0
+            local sys_gcc_ver
+            sys_gcc_ver=$(gcc --version 2>/dev/null | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || echo "0.0.0")
+            local major_ver
+            major_ver=$(echo "$sys_gcc_ver" | cut -d. -f1)
+            if [[ "$major_ver" -ge 14 ]]; then
+                return 0  # System GCC is new enough
+            fi
+            return 1
+            ;;
         leveldb)
             [[ -f "$prefix/lib/libleveldb.a" ]] || return 1
             ;;
@@ -509,6 +532,45 @@ mark_installed() {
 # =============================================================================
 # Build Functions
 # =============================================================================
+
+build_gcc() {
+    local prefix="$1"
+    local jobs="$2"
+    local src_dir="$3"
+
+    log_step "Building GCC $(get_version gcc)"
+
+    cd "$src_dir"
+
+    # Download prerequisites (GMP, MPFR, MPC, ISL)
+    log_step "Downloading GCC prerequisites..."
+    ./contrib/download_prerequisites
+
+    # Create separate build directory (required for GCC)
+    mkdir -p build
+    cd build
+
+    # Configure GCC - build C and C++ compilers only
+    ../configure \
+        --prefix="$prefix" \
+        --enable-languages=c,c++ \
+        --disable-multilib \
+        --disable-bootstrap \
+        --disable-nls \
+        --enable-default-pie \
+        --enable-default-ssp \
+        --with-system-zlib \
+        --enable-plugin \
+        --enable-lto \
+        --enable-checking=release
+
+    # Build GCC (this takes a while)
+    make -j"$jobs"
+    make install
+
+    # Create version marker
+    log_step "GCC $(get_version gcc) installed to $prefix"
+}
 
 build_openssl() {
     local prefix="$1"
@@ -834,6 +896,14 @@ uninstall_dependency() {
 
     # Remove library files
     case "$dep" in
+        gcc)
+            rm -rf "$prefix/bin/gcc"* "$prefix/bin/g++"* "$prefix/bin/c++"*
+            rm -rf "$prefix/bin/cpp" "$prefix/bin/gcov"*
+            rm -rf "$prefix/lib/gcc"
+            rm -rf "$prefix/libexec/gcc"
+            rm -rf "$prefix/include/c++"
+            rm -rf "$prefix/share/gcc-"*
+            ;;
         leveldb)
             rm -f "$prefix/lib/libleveldb"*
             rm -rf "$prefix/include/leveldb"
@@ -1022,6 +1092,7 @@ build_dependency() {
 
     if [[ "$VERBOSE_MODE" == "true" ]]; then
         case "$dep" in
+            gcc)       build_gcc "$prefix" "$jobs" "$src_dir" 2>&1 | tee "$build_log" ;;
             openssl)   build_openssl "$prefix" "$jobs" "$src_dir" 2>&1 | tee "$build_log" ;;
             boost)     build_boost "$prefix" "$jobs" "$src_dir" 2>&1 | tee "$build_log" ;;
             libsodium) build_libsodium "$prefix" "$jobs" "$src_dir" 2>&1 | tee "$build_log" ;;
@@ -1039,6 +1110,7 @@ build_dependency() {
         esac
     else
         case "$dep" in
+            gcc)       build_gcc "$prefix" "$jobs" "$src_dir" > "$build_log" 2>&1 ;;
             openssl)   build_openssl "$prefix" "$jobs" "$src_dir" > "$build_log" 2>&1 ;;
             boost)     build_boost "$prefix" "$jobs" "$src_dir" > "$build_log" 2>&1 ;;
             libsodium) build_libsodium "$prefix" "$jobs" "$src_dir" > "$build_log" 2>&1 ;;
@@ -1208,6 +1280,7 @@ check_dependencies() {
 
             # Estimate installed size
             case "$dep" in
+                gcc)       size="~800MB" ;;
                 leveldb)   size="~20MB" ;;
                 boost)     size="~200MB" ;;
                 liboqs)    size="~50MB" ;;
