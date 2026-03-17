@@ -69,7 +69,26 @@ $(PREFIX)/toolchain.cmake: $(foreach pkg,$(PACKAGES),$(PREFIX)/.stamp_$(pkg))
 	@echo "" >> $@
 	@echo "# Package-specific hints" >> $@
 	@echo "set(OPENSSL_ROOT_DIR \"$(PREFIX)\")" >> $@
+	@echo "set(OPENSSL_INCLUDE_DIR \"$(PREFIX)/include\")" >> $@
+	@echo "set(OPENSSL_CRYPTO_LIBRARY \"$(PREFIX)/lib/libcrypto.a\")" >> $@
+	@echo "set(OPENSSL_SSL_LIBRARY \"$(PREFIX)/lib/libssl.a\")" >> $@
 	@echo "set(OPENSSL_USE_STATIC_LIBS ON)" >> $@
+	@echo "" >> $@
+	@echo "# Pre-define OpenSSL targets to avoid FindOpenSSL adding ZLIB" >> $@
+	@echo "if(NOT TARGET OpenSSL::Crypto)" >> $@
+	@echo "  add_library(OpenSSL::Crypto STATIC IMPORTED)" >> $@
+	@echo "  set_target_properties(OpenSSL::Crypto PROPERTIES" >> $@
+	@echo "    IMPORTED_LOCATION \"$(PREFIX)/lib/libcrypto.a\"" >> $@
+	@echo "    INTERFACE_INCLUDE_DIRECTORIES \"$(PREFIX)/include\")" >> $@
+	@echo "endif()" >> $@
+	@echo "if(NOT TARGET OpenSSL::SSL)" >> $@
+	@echo "  add_library(OpenSSL::SSL STATIC IMPORTED)" >> $@
+	@echo "  set_target_properties(OpenSSL::SSL PROPERTIES" >> $@
+	@echo "    IMPORTED_LOCATION \"$(PREFIX)/lib/libssl.a\"" >> $@
+	@echo "    INTERFACE_INCLUDE_DIRECTORIES \"$(PREFIX)/include\"" >> $@
+	@echo "    INTERFACE_LINK_LIBRARIES OpenSSL::Crypto)" >> $@
+	@echo "endif()" >> $@
+	@echo "set(OPENSSL_FOUND TRUE)" >> $@
 	@echo "set(Boost_USE_STATIC_LIBS ON)" >> $@
 	@echo "set(Boost_USE_STATIC_RUNTIME OFF)" >> $@
 	@echo "set(LEVELDB_ROOT \"$(PREFIX)\")" >> $@
