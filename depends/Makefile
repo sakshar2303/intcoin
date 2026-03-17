@@ -30,10 +30,7 @@ JOBS ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 # Package list (in dependency order)
 PACKAGES := openssl boost snappy leveldb liboqs
 
-# Include package definitions
-include packages/*.mk
-
-# Default target
+# Default target - MUST be before includes so it's the first rule
 all: $(PREFIX)/toolchain.cmake
 	@echo ""
 	@echo "=========================================="
@@ -44,6 +41,9 @@ all: $(PREFIX)/toolchain.cmake
 	@echo "  cmake -B build --toolchain $(PREFIX)/toolchain.cmake"
 	@echo "  cmake --build build"
 	@echo "=========================================="
+
+# Include package definitions (after default target)
+include packages/*.mk
 
 # Build toolchain file after all packages
 $(PREFIX)/toolchain.cmake: $(foreach pkg,$(PACKAGES),$(PREFIX)/.stamp_$(pkg))
