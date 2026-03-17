@@ -71,11 +71,11 @@ RUN git clone --depth 1 --branch 0.12.0 https://github.com/open-quantum-safe/lib
 
 # Download Boost headers (header-only libs: multi_index, tuple)
 # No compilation needed - just extract headers
-RUN curl -L -o boost.tar.bz2 https://boostorg.jfrog.io/artifactory/main/release/1.84.0/source/boost_1_84_0.tar.bz2 && \
+RUN curl -L -o boost.tar.bz2 https://boostorg.jfrog.io/artifactory/main/release/1.90.0/source/boost_1_90_0.tar.bz2 && \
     tar xjf boost.tar.bz2 && \
     mkdir -p /opt/win-deps/boost/include && \
-    cp -r boost_1_84_0/boost /opt/win-deps/boost/include/ && \
-    rm -rf boost.tar.bz2 boost_1_84_0
+    cp -r boost_1_90_0/boost /opt/win-deps/boost/include/ && \
+    rm -rf boost.tar.bz2 boost_1_90_0
 
 # Install Qt 6.8.3 LTS for Windows using aqtinstall
 RUN python3 -m venv /opt/aqt-venv && \
