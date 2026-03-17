@@ -119,6 +119,14 @@ int main(int argc, char* argv[]) {
     config.rpcUser = cfg.GetOr("rpcuser", "");
     config.rpcPassword = cfg.GetOr("rpcpassword", "");
 
+    // Debug: print config values
+    if (!config.rpcUser.empty()) {
+        std::cout << "RPC auth: user=" << config.rpcUser << " (password set: "
+                  << (!config.rpcPassword.empty() ? "yes" : "no") << ")" << std::endl;
+    } else {
+        std::cout << "RPC auth: using cookie authentication" << std::endl;
+    }
+
     // External IPs
     auto externalIPs = cfg.GetMulti("externalip");
     for (const auto& ip : externalIPs) {
