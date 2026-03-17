@@ -29,12 +29,18 @@ set(CMAKE_FIND_ROOT_PATH
     ${DEPS_PREFIX}/openssl
     ${DEPS_PREFIX}/zlib
     ${DEPS_PREFIX}/liboqs
+    ${DEPS_PREFIX}/boost
     ${QT_PREFIX}
     /usr/x86_64-w64-mingw32
 )
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+
+# Boost (header-only)
+set(BOOST_ROOT ${DEPS_PREFIX}/boost)
+set(Boost_INCLUDE_DIR ${DEPS_PREFIX}/boost/include)
+set(Boost_NO_SYSTEM_PATHS ON)
 
 # OpenSSL
 set(OPENSSL_ROOT_DIR ${DEPS_PREFIX}/openssl)

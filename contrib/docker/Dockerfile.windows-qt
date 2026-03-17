@@ -69,6 +69,15 @@ RUN git clone --depth 1 --branch 0.12.0 https://github.com/open-quantum-safe/lib
     ninja install && \
     cd ../.. && rm -rf liboqs-src
 
+# Download Boost headers (header-only libs: multi_index, tuple)
+# No compilation needed - just extract headers
+RUN curl -L -o boost.tar.gz https://github.com/boostorg/boost/releases/download/boost-1.84.0/boost-1.84.0-cmake.tar.gz && \
+    tar xzf boost.tar.gz && \
+    mkdir -p /opt/win-deps/boost/include && \
+    cp -r boost-1.84.0/libs/*/include/boost /opt/win-deps/boost/include/ 2>/dev/null || true && \
+    cp -r boost-1.84.0/boost /opt/win-deps/boost/include/ 2>/dev/null || true && \
+    rm -rf boost.tar.gz boost-1.84.0
+
 # Install Qt 6.8.3 LTS for Windows using aqtinstall
 RUN python3 -m venv /opt/aqt-venv && \
     /opt/aqt-venv/bin/pip install aqtinstall && \
