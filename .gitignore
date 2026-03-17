@@ -27,3 +27,4 @@ CLAUDE.md
 
 # Test artifacts
 Testing/
+*.pch
