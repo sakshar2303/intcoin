@@ -5,6 +5,7 @@
 #include <sync/staletip.h>
 
 #include <algorithm>
+#include <cmath>
 #include <numeric>
 
 namespace blocksync {

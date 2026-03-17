@@ -344,7 +344,7 @@ IBDState::SpeedStats IBDState::GetSpeedStats() const
     if (m_ema_blocks_per_second > 0 && stats.blocksRemaining > 0) {
         // Round up to ensure at least 1 second when there are blocks remaining
         double eta = static_cast<double>(stats.blocksRemaining) / m_ema_blocks_per_second;
-        stats.estimatedSecondsRemaining = std::max(1LL, static_cast<int64_t>(eta + 0.5));
+        stats.estimatedSecondsRemaining = std::max(int64_t{1}, static_cast<int64_t>(eta + 0.5));
     }
 
     return stats;
