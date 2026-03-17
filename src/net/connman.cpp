@@ -347,18 +347,11 @@ void ConnectionManager::Disconnect(PeerId id, DisconnectReason reason)
 {
     auto peer = m_peerManager.GetPeer(id);
     if (peer) {
-        // Remove from netgroup tracking
-        m_netGroupManager.RemoveConnection(peer->GetAddress(), peer->IsInbound());
-
-        // Remove connection type tracking
-        {
-            std::lock_guard<std::mutex> lock(m_connTypeMutex);
-            m_connectionTypes.erase(id);
-        }
-
+        // Mark for disconnection - netgroup tracking is removed in CleanupDisconnectedPeers()
+        // to avoid double-decrement if both Disconnect() and cleanup run
         peer->RequestDisconnect(reason);
 
-        // Close socket
+        // Close socket immediately to stop I/O
         {
             std::lock_guard<std::mutex> lock(m_socketMutex);
             auto it = m_sockets.find(id);
