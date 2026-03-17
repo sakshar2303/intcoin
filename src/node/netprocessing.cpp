@@ -142,12 +142,18 @@ bool NetProcessing::ProcessMessage(uint64_t peerId, const std::string& command,
         return ProcessVerackMessage(peerId);
     }
 
-    // All other messages require completed handshake
-    if (!peer->IsHandshakeComplete()) {
-        // Misbehaving: sent data message before completing handshake
+    // Must have received VERSION before any other messages (like Bitcoin Core)
+    // This is the only hard requirement - once VERSION is received, other messages are allowed
+    if (!peer->GetHandshakeState().versionReceived.load()) {
+        logging::GetLogger().Warning(logging::Category::NET, "netprocessing.cpp:ProcessMessage",
+            "Peer " + std::to_string(peerId) + " sent '" + command + "' before VERSION - misbehaving");
         Misbehaving(peerId, 10);
         return false;
     }
+
+    // Note: We allow messages after VERSION is received, even before VERACK exchange completes.
+    // This matches Bitcoin Core's behavior and handles the race condition where both sides
+    // may complete their handshake at slightly different times and start sending data messages.
 
     // Process data messages (handshake complete)
     if (command == net::msg::INV) {
@@ -241,6 +247,17 @@ void NetProcessing::SendMessages() {
 
     std::lock_guard<std::mutex> lock(m_peersMutex);
     for (auto& [peerId, state] : m_peers) {
+        // Skip peers that haven't completed protocol handshake (VERSION/VERACK exchange)
+        // Sending messages before VERSION violates the P2P protocol and will cause
+        // the remote peer to mark us as misbehaving.
+        auto* peer = m_connman ? m_connman->GetPeer(peerId) : nullptr;
+        if (!peer) continue;
+
+        const auto& handshake = peer->GetHandshakeState();
+        if (!handshake.versionSent.load() || !handshake.versionReceived.load()) {
+            continue;  // Handshake not complete - don't send any messages yet
+        }
+
         // Process transaction relay
         if (!txInv.empty()) {
             std::vector<net::CInv> toSend;
