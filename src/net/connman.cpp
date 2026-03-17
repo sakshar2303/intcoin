@@ -1273,13 +1273,15 @@ CAddress ConnectionManager::SelectAddressToTry()
         return CAddress();
     }
 
-    // Get list of currently connected addresses to avoid duplicates
-    std::set<std::string> connectedAddrs;
+    // Get list of all peer addresses (connected or connecting) to avoid duplicates
+    std::set<std::string> peerAddrs;
     auto peerIds = m_peerManager.GetPeerIds();
     for (PeerId id : peerIds) {
         auto* peer = m_peerManager.GetPeer(id);
-        if (peer && peer->IsConnected()) {
-            connectedAddrs.insert(peer->GetAddress().ToString());
+        if (peer) {
+            // Exclude all peers, not just connected - prevents multiple connection
+            // attempts to the same address while previous attempt is still pending
+            peerAddrs.insert(peer->GetAddress().ToString());
         }
     }
 
@@ -1297,8 +1299,8 @@ CAddress ConnectionManager::SelectAddressToTry()
     for (size_t idx : indices) {
         const CAddress& addr = m_addressBook[idx];
 
-        // Skip if already connected
-        if (connectedAddrs.count(addr.ToString())) {
+        // Skip if we already have a peer for this address (connected or connecting)
+        if (peerAddrs.count(addr.ToString())) {
             continue;
         }
 
@@ -1367,17 +1369,39 @@ size_t ConnectionManager::MaintainOutboundConnections()
 
         if (!addr.IsValid()) {
             // Still no addresses, use hardcoded fixed seeds
+            // Build set of addresses we already have peers for
+            std::set<std::string> existingPeerAddrs;
+            auto peerIds = m_peerManager.GetPeerIds();
+            for (PeerId pid : peerIds) {
+                auto* peer = m_peerManager.GetPeer(pid);
+                if (peer) {
+                    existingPeerAddrs.insert(peer->GetAddress().ToString());
+                }
+            }
+
             const auto& seeds = m_chainParams.vFixedSeeds;
             logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:MakeConnections",
                 "Using fixed seeds, count=" + std::to_string(seeds.size()));
-            if (!seeds.empty()) {
-                size_t idx = static_cast<size_t>(GetRandNonce() % seeds.size());
-                int64_t now = GetTime();
-                const auto& seed = seeds[idx];
-                logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:MakeConnections",
-                    "Selected seed[" + std::to_string(idx) + "]: " + seed.ToString() +
-                    " valid=" + (seed.IsValid() ? "true" : "false"));
+
+            // Try each seed, skipping ones we already have connections to
+            int64_t now = GetTime();
+            for (const auto& seed : seeds) {
+                if (!seed.IsValid()) continue;
+
+                // Skip if we already have a peer for this address
+                if (existingPeerAddrs.count(seed.ToString())) {
+                    continue;
+                }
+
+                // Skip self
+                if (GetSelfConnectionDetector().ShouldRejectOutbound(static_cast<const CNetAddr&>(seed))) {
+                    continue;
+                }
+
                 addr = CAddress(seed, NODE_NETWORK, now);
+                logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:MakeConnections",
+                    "Selected seed: " + seed.ToString());
+                break;
             }
         }
 
