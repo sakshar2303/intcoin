@@ -6,6 +6,7 @@
 
 #include <mempool/mempool.h>
 #include <script/script.h>
+#include <sync/ibd.h>
 #include <wallet/coincontrol.h>
 
 #include <algorithm>
@@ -359,6 +360,25 @@ bool IsDust(const CTxOut& txout, const CFeeRate& dust_relay_fee) {
     }
 
     return txout.nValue < GetDustThreshold(txout, dust_relay_fee);
+}
+
+// ============================================================================
+// IBD-Aware Fee Estimation
+// ============================================================================
+
+bool IsCurrentForFeeEstimation() {
+    // Fee estimation is unreliable during IBD - tip may be old/behind
+    // and mempool contents may not reflect current network state
+    if (blocksync::IsInitialBlockDownload()) {
+        return false;
+    }
+
+    // Additional checks could be added here:
+    // - Check tip age (e.g., tip should be within 1 hour)
+    // - Check mempool size (empty mempool = no data)
+    // For now, IBD check is sufficient
+
+    return true;
 }
 
 } // namespace wallet

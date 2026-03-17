@@ -10,7 +10,9 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <mutex>
+#include <vector>
 
 namespace blocksync {
 
@@ -20,6 +22,11 @@ namespace blocksync {
  * If the chain tip is older than this, we're in IBD.
  */
 constexpr int64_t DEFAULT_MAX_TIP_AGE = 24 * 60 * 60;
+
+/**
+ * Default progress milestones for callbacks.
+ */
+const std::vector<double> DEFAULT_PROGRESS_MILESTONES = {0.10, 0.25, 0.50, 0.75, 0.90, 1.0};
 
 /**
  * Initial Block Download state tracker.
@@ -35,6 +42,13 @@ constexpr int64_t DEFAULT_MAX_TIP_AGE = 24 * 60 * 60;
  * 1. Chain tip is recent (within max_tip_age)
  * 2. Chain work exceeds minimum (nMinimumChainWork)
  * 3. Headers are synced with peers
+ *
+ * Features:
+ * - Progress callbacks at configurable milestones
+ * - Chain work-based progress calculation
+ * - Exponential moving average for ETA calculation
+ * - Sync speed tracking (blocks/second)
+ * - Reset capability for testing
  *
  * Thread Safety: All public methods are thread-safe.
  */
@@ -61,6 +75,22 @@ class IBDState {
     std::chrono::steady_clock::time_point m_ibd_start_time;
     std::chrono::steady_clock::time_point m_ibd_end_time;
     bool m_ever_completed{false};
+
+    // Progress callbacks
+    std::function<void(double)> m_progress_callback;
+    std::vector<double> m_milestones{DEFAULT_PROGRESS_MILESTONES};
+    size_t m_next_milestone_index{0};
+
+    // Sync speed tracking (exponential moving average)
+    static constexpr double EMA_ALPHA = 0.1;  // Smoothing factor
+    double m_ema_blocks_per_second{0.0};
+    int m_last_height_for_speed{0};
+    std::chrono::steady_clock::time_point m_last_speed_update;
+    bool m_speed_initialized{false};
+
+    // Work-based progress
+    uint256 m_target_chain_work;  // Expected final chain work (estimated)
+    bool m_use_work_progress{false};
 
 public:
     IBDState();
@@ -146,6 +176,115 @@ public:
 
     Stats GetStats() const;
 
+    // =========================================================================
+    // Progress Callbacks
+    // =========================================================================
+
+    /**
+     * Set callback for progress milestones.
+     *
+     * The callback receives the current progress (0.0 to 1.0).
+     * Called when progress crosses configured milestones.
+     *
+     * @param callback  Function to call at milestones
+     */
+    void SetProgressCallback(std::function<void(double)> callback);
+
+    /**
+     * Set custom milestones for progress callbacks.
+     *
+     * Milestones should be sorted ascending and in range [0.0, 1.0].
+     *
+     * @param milestones  Vector of progress values to trigger callbacks
+     */
+    void SetMilestones(std::vector<double> milestones);
+
+    /**
+     * Get configured milestones.
+     *
+     * @return Vector of milestone progress values
+     */
+    std::vector<double> GetMilestones() const;
+
+    // =========================================================================
+    // Work-Based Progress
+    // =========================================================================
+
+    /**
+     * Set target chain work for work-based progress calculation.
+     *
+     * This enables more accurate progress estimation that accounts
+     * for difficulty changes throughout the chain.
+     *
+     * @param work  Expected total chain work at sync completion
+     */
+    void SetTargetChainWork(const uint256& work);
+
+    /**
+     * Get progress based on chain work instead of height.
+     *
+     * More accurate than height-based progress as it accounts for
+     * varying block difficulty throughout the chain.
+     *
+     * @return Progress as fraction of target work (0.0 to 1.0)
+     */
+    double GetWorkProgress() const;
+
+    /**
+     * Enable or disable work-based progress calculation.
+     *
+     * When enabled, GetProgress() uses chain work instead of height.
+     *
+     * @param enabled  true to use work-based progress
+     */
+    void SetUseWorkProgress(bool enabled);
+
+    // =========================================================================
+    // Sync Speed Tracking
+    // =========================================================================
+
+    /**
+     * Get current sync speed.
+     *
+     * Uses exponential moving average for smooth estimates.
+     *
+     * @return Blocks per second (smoothed), or 0.0 if not enough data
+     */
+    double GetSyncSpeed() const;
+
+    /**
+     * Get sync speed statistics.
+     */
+    struct SpeedStats {
+        double blocksPerSecond{0.0};      // Current EMA speed
+        int64_t blocksRemaining{0};       // Blocks until caught up
+        int64_t estimatedSecondsRemaining{0};  // ETA in seconds
+    };
+
+    SpeedStats GetSpeedStats() const;
+
+    // =========================================================================
+    // Reset Capability
+    // =========================================================================
+
+    /**
+     * Reset IBD state for testing.
+     *
+     * Allows re-entering IBD after exit. This should NOT be called
+     * in production - it's primarily for unit tests.
+     *
+     * WARNING: Calling this on a live node can cause incorrect behavior
+     * (e.g., not relaying transactions, fee estimation issues).
+     */
+    void Reset();
+
+    /**
+     * Check if IBD has ever completed.
+     *
+     * @return true if IBD completed at least once
+     */
+    bool HasEverCompleted() const;
+
 private:
     /**
      * Recalculate IBD state based on current data.
@@ -163,6 +302,16 @@ private:
      * Check if tip is recent enough.
      */
     bool TipIsRecent() const;
+
+    /**
+     * Update sync speed tracking.
+     */
+    void UpdateSyncSpeed(int newHeight);
+
+    /**
+     * Check and trigger milestone callbacks.
+     */
+    void CheckMilestones(double progress);
 };
 
 /**

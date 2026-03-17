@@ -78,6 +78,29 @@ constexpr int NumDeployments() {
 }
 
 /**
+ * Get the version bit for a deployment position.
+ *
+ * Returns the bit number (0-28) used for signaling this deployment,
+ * or -1 if the deployment is not configured.
+ *
+ * Note: The actual bit values are stored in consensus params, but
+ * for a quick check without access to params, this returns the
+ * position as the bit (matching the typical configuration pattern).
+ *
+ * @param pos Deployment position
+ * @return Bit number (0-28) or -1 if invalid
+ */
+inline int GetDeploymentBit(DeploymentPos pos) {
+    int posInt = static_cast<int>(pos);
+    if (posInt < 0 || posInt >= NumDeployments()) {
+        return -1;
+    }
+    // By convention, deployment position maps to bit number
+    // This can be overridden by actual params when available
+    return posInt;
+}
+
+/**
  * Parameters for a single softfork deployment.
  *
  * Based on BIP 9 with modifications:

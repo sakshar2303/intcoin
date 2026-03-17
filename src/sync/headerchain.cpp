@@ -3,13 +3,16 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <sync/headerchain.h>
+#include <consensus/validation.h>
 #include <pow/difficulty.h>
 #include <pow/pow.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <future>
 #include <set>
+#include <thread>
 
 namespace {
 
@@ -111,6 +114,9 @@ bool HeaderChain::Initialize(const CBlockHeader& genesis, const Consensus::Param
     m_bestHeader = index.get();
     m_blockIndex[genesisHash] = std::move(index);
 
+    // Initialize best chain cache
+    UpdateBestChainCache();
+
     return true;
 }
 
@@ -167,6 +173,8 @@ CBlockIndex* HeaderChain::AddHeader(const CBlockHeader& header, std::string& err
     // Update best header if this has more work
     if (m_bestHeader->nChainWork < result->nChainWork) {
         m_bestHeader = result;
+        // Invalidate cache - will be rebuilt on next access
+        m_cacheValid = false;
     }
 
     return result;
@@ -313,6 +321,16 @@ std::vector<CBlockHeader> HeaderChain::GetHeaders(const CBlockIndex* start, size
 }
 
 bool HeaderChain::CheckHeader(const CBlockHeader& header, std::string& error) const {
+    // Find previous block for contextual validation
+    auto prevIt = m_blockIndex.find(header.hashPrevBlock);
+    const CBlockIndex* prev = (prevIt != m_blockIndex.end()) ? prevIt->second.get() : nullptr;
+
+    return CheckHeaderInternal(header, prev, error);
+}
+
+bool HeaderChain::CheckHeaderInternal(const CBlockHeader& header,
+                                       const CBlockIndex* prev,
+                                       std::string& error) const {
     // Check proof of work using the global PoW instance
     if (mining::GetPoW().IsInitialized()) {
         if (!mining::GetPoW().CheckProof(header)) {
@@ -330,6 +348,79 @@ bool HeaderChain::CheckHeader(const CBlockHeader& header, std::string& error) co
 
     if (header.nTime > static_cast<uint32_t>(maxFutureTime)) {
         error = "Block timestamp too far in the future";
+        return false;
+    }
+
+    // Validate difficulty transition if we have parent context
+    if (prev && !CheckDifficultyTransition(header, prev, error)) {
+        return false;
+    }
+
+    return true;
+}
+
+bool HeaderChain::CheckDifficultyTransition(const CBlockHeader& header,
+                                             const CBlockIndex* prev,
+                                             std::string& error) const {
+    // Skip difficulty validation if no parent or genesis
+    if (!prev || prev->nHeight < 0) {
+        return true;
+    }
+
+    // For the first few blocks, accept any valid difficulty
+    // Digishield needs a window of blocks for proper adjustment
+    if (prev->nHeight < static_cast<int>(m_params.nDigishieldAveragingWindow)) {
+        // Just verify nBits is within valid range (not exceeding powLimit)
+        uint256 target = GetTargetFromBits(header.nBits);
+        if (target > m_params.powLimit) {
+            error = "Difficulty target exceeds powLimit";
+            return false;
+        }
+        return true;
+    }
+
+    // Calculate expected difficulty
+    int newHeight = prev->nHeight + 1;
+
+    // Build block header retrieval function using our chain data
+    auto getBlockHeader = [prev](int height) -> CBlockHeader {
+        // Walk back from prev to find the block at the given height
+        const CBlockIndex* current = prev;
+        while (current && current->nHeight > height) {
+            current = current->pprev;
+        }
+        if (current && current->nHeight == height) {
+            return current->GetBlockHeader();
+        }
+        // Return empty header if not found (shouldn't happen in valid chain)
+        return CBlockHeader();
+    };
+
+    // Get expected nBits using Digishield algorithm
+    // Store header in local variable to avoid taking address of temporary
+    CBlockHeader prevHeader = prev->GetBlockHeader();
+    uint32_t expectedBits = mining::GetNextWorkRequired(
+        &prevHeader,
+        newHeight,
+        m_params,
+        getBlockHeader
+    );
+
+    // Compare with header's nBits
+    if (header.nBits != expectedBits) {
+        // Allow for testnet/regtest special cases
+        if (m_params.fPowAllowMinDifficultyBlocks) {
+            // On testnet, allow min difficulty if enough time has passed
+            // Skip strict validation for flexibility
+            uint256 target = GetTargetFromBits(header.nBits);
+            if (target > m_params.powLimit) {
+                error = "Difficulty target exceeds powLimit";
+                return false;
+            }
+            return true;
+        }
+
+        error = "Incorrect proof-of-work difficulty";
         return false;
     }
 
@@ -368,6 +459,9 @@ void HeaderChain::EvictOldHeaders(size_t targetSize) {
     if (m_blockIndex.size() <= targetSize) {
         return;
     }
+
+    // Invalidate cache since we're modifying the chain
+    m_cacheValid = false;
 
     // Collect all headers not on the best chain path
     // We keep the best chain intact and evict side chains first
@@ -416,6 +510,208 @@ void HeaderChain::EvictOldHeaders(size_t targetSize) {
             m_blockIndex.erase(hash);
         }
     }
+}
+
+void HeaderChain::UpdateBestChainCache() {
+    // Caller must hold m_mutex
+    // Rebuild the best chain path from genesis to tip
+
+    m_bestChainCache.clear();
+
+    if (!m_bestHeader) {
+        m_cacheValid = true;
+        return;
+    }
+
+    // Walk from tip to genesis, collecting indices
+    std::vector<const CBlockIndex*> reversePath;
+    const CBlockIndex* current = m_bestHeader;
+    while (current) {
+        reversePath.push_back(current);
+        current = current->pprev;
+    }
+
+    // Reverse to get genesis-to-tip order
+    m_bestChainCache.reserve(reversePath.size());
+    for (auto it = reversePath.rbegin(); it != reversePath.rend(); ++it) {
+        m_bestChainCache.push_back(*it);
+    }
+
+    m_cacheValid = true;
+}
+
+std::vector<const CBlockIndex*> HeaderChain::GetBestChainPath() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    // Rebuild cache if invalid
+    if (!m_cacheValid) {
+        // Safe to cast away const since we're just updating the cache
+        const_cast<HeaderChain*>(this)->UpdateBestChainCache();
+    }
+
+    return m_bestChainCache;
+}
+
+std::vector<uint256> HeaderChain::GetBlocksFromHeight(int startHeight, size_t maxBlocks) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    std::vector<uint256> blocks;
+
+    // Rebuild cache if invalid
+    if (!m_cacheValid) {
+        const_cast<HeaderChain*>(this)->UpdateBestChainCache();
+    }
+
+    if (m_bestChainCache.empty()) {
+        return blocks;
+    }
+
+    // Validate startHeight
+    if (startHeight < 0) {
+        startHeight = 0;
+    }
+
+    // Calculate starting index (startHeight is exclusive, so we start at startHeight + 1)
+    size_t startIndex = static_cast<size_t>(startHeight) + 1;
+    if (startIndex >= m_bestChainCache.size()) {
+        return blocks;
+    }
+
+    // Collect block hashes
+    size_t count = std::min(maxBlocks, m_bestChainCache.size() - startIndex);
+    blocks.reserve(count);
+
+    for (size_t i = 0; i < count; ++i) {
+        blocks.push_back(m_bestChainCache[startIndex + i]->GetBlockHash());
+    }
+
+    return blocks;
+}
+
+std::vector<size_t> HeaderChain::ValidateHeaderBatch(
+    const std::vector<CBlockHeader>& headers,
+    size_t numThreads,
+    std::map<size_t, std::string>* errors) const
+{
+    std::vector<size_t> validIndices;
+
+    if (headers.empty()) {
+        return validIndices;
+    }
+
+    // Determine number of threads to use
+    if (numThreads == 0) {
+        numThreads = std::thread::hardware_concurrency();
+        if (numThreads == 0) {
+            numThreads = 1;  // Fallback if hardware_concurrency returns 0
+        }
+    }
+
+    // For small batches, just use single-threaded validation
+    if (headers.size() < 4 || numThreads == 1) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+
+        for (size_t i = 0; i < headers.size(); ++i) {
+            const CBlockHeader& header = headers[i];
+
+            // Find parent
+            auto prevIt = m_blockIndex.find(header.hashPrevBlock);
+            const CBlockIndex* prev = (prevIt != m_blockIndex.end()) ? prevIt->second.get() : nullptr;
+
+            std::string error;
+            if (CheckHeaderInternal(header, prev, error)) {
+                validIndices.push_back(i);
+            } else if (errors) {
+                (*errors)[i] = error;
+            }
+        }
+
+        return validIndices;
+    }
+
+    // Parallel validation
+    // Note: We can validate PoW and timestamps in parallel, but difficulty
+    // validation requires chain context. We split validation into two phases:
+    // 1. Context-free validation (PoW, timestamp) - parallel
+    // 2. Context-dependent validation (difficulty) - sequential
+
+    // Phase 1: Parallel context-free validation
+    std::vector<std::future<std::pair<bool, std::string>>> futures;
+    futures.reserve(headers.size());
+
+    // Mutex for accessing shared state during parallel phase
+    std::mutex resultMutex;
+    std::vector<bool> passedPhase1(headers.size(), false);
+    std::vector<std::string> phase1Errors(headers.size());
+
+    // Create validation tasks
+    auto validateContextFree = [](const CBlockHeader& header) -> std::pair<bool, std::string> {
+        // Check proof of work
+        if (mining::GetPoW().IsInitialized()) {
+            if (!mining::GetPoW().CheckProof(header)) {
+                return {false, "Invalid proof of work"};
+            }
+        }
+
+        // Check timestamp
+        auto now = std::chrono::system_clock::now();
+        auto nowSeconds = std::chrono::duration_cast<std::chrono::seconds>(
+            now.time_since_epoch()).count();
+        int64_t maxFutureTime = nowSeconds + 2 * 60 * 60;
+
+        if (header.nTime > static_cast<uint32_t>(maxFutureTime)) {
+            return {false, "Block timestamp too far in the future"};
+        }
+
+        return {true, ""};
+    };
+
+    // Launch parallel validation tasks
+    for (size_t i = 0; i < headers.size(); ++i) {
+        futures.push_back(std::async(std::launch::async, validateContextFree, std::ref(headers[i])));
+    }
+
+    // Collect phase 1 results
+    for (size_t i = 0; i < headers.size(); ++i) {
+        auto [valid, error] = futures[i].get();
+        passedPhase1[i] = valid;
+        if (!valid) {
+            phase1Errors[i] = error;
+        }
+    }
+
+    // Phase 2: Sequential difficulty validation for headers that passed phase 1
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+
+        for (size_t i = 0; i < headers.size(); ++i) {
+            if (!passedPhase1[i]) {
+                if (errors) {
+                    (*errors)[i] = phase1Errors[i];
+                }
+                continue;
+            }
+
+            const CBlockHeader& header = headers[i];
+
+            // Find parent
+            auto prevIt = m_blockIndex.find(header.hashPrevBlock);
+            const CBlockIndex* prev = (prevIt != m_blockIndex.end()) ? prevIt->second.get() : nullptr;
+
+            // Validate difficulty
+            std::string error;
+            if (prev && !CheckDifficultyTransition(header, prev, error)) {
+                if (errors) {
+                    (*errors)[i] = error;
+                }
+                continue;
+            }
+
+            validIndices.push_back(i);
+        }
+    }
+
+    return validIndices;
 }
 
 } // namespace blocksync

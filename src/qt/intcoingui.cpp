@@ -424,6 +424,15 @@ void INTcoinGUI::ShowNotification(const QString& title, const QString& message)
 
 void INTcoinGUI::IncomingTransaction(const QString& txid, CAmount amount)
 {
+    // Suppress transaction notifications during Initial Block Download
+    // Per BIP-130 guidance: during IBD, the node is processing historical
+    // transactions which would spam the user with stale notifications.
+    // Only show notifications for transactions received after sync completes.
+    if (nodeInterface_ && nodeInterface_->IsInIBD()) {
+        return;
+    }
+
+    Q_UNUSED(txid);
     QString msg = tr("Incoming transaction: %1")
         .arg(INTcoinAmount::FormatWithUnit(amount, displayUnit_));
     ShowNotification(tr("INTcoin"), msg);

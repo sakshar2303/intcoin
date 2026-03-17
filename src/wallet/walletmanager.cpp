@@ -878,6 +878,34 @@ bool WalletManager::IsAbandoned(const uint256& txid) const
     return it->second.abandoned;
 }
 
+std::vector<CTransactionRef> WalletManager::GetTransactionsForRebroadcast() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    std::vector<CTransactionRef> result;
+
+    for (const auto& [txid, wtx] : m_transactions) {
+        // Skip if no transaction data
+        if (!wtx.tx) continue;
+
+        // Skip confirmed transactions
+        if (wtx.IsConfirmed()) continue;
+
+        // Skip abandoned transactions
+        if (wtx.abandoned) continue;
+
+        // Only rebroadcast transactions we originated
+        if (!wtx.fromMe) continue;
+
+        // Skip coinbase transactions (cannot be rebroadcast)
+        if (wtx.tx->IsCoinBase()) continue;
+
+        result.push_back(wtx.tx);
+    }
+
+    return result;
+}
+
 // ============================================================================
 // Key Export
 // ============================================================================

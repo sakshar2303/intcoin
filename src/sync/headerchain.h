@@ -9,6 +9,8 @@
 #include <primitives/uint256.h>
 #include <consensus/params.h>
 
+#include <atomic>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -152,11 +154,79 @@ public:
      */
     std::vector<CBlockHeader> GetHeaders(const CBlockIndex* start, size_t maxCount) const;
 
+    /**
+     * Get the best chain path from genesis to tip.
+     *
+     * This returns the cached best chain path, which is updated whenever
+     * the best header changes. O(1) access after cache is built.
+     *
+     * @return Vector of block indices from genesis (index 0) to tip
+     */
+    std::vector<const CBlockIndex*> GetBestChainPath() const;
+
+    /**
+     * Get blocks to request starting from a given height.
+     *
+     * Uses the cached best chain path for O(1) access per block.
+     *
+     * @param startHeight   Starting height (exclusive)
+     * @param maxBlocks     Maximum blocks to return
+     * @return Vector of block hashes to request
+     */
+    std::vector<uint256> GetBlocksFromHeight(int startHeight, size_t maxBlocks) const;
+
+    /**
+     * Validate a batch of headers in parallel.
+     *
+     * @param headers   Headers to validate
+     * @param numThreads Number of threads to use (0 = auto)
+     * @param errors    Output: error messages for each invalid header (indexed by position)
+     * @return Vector of indices of valid headers
+     */
+    std::vector<size_t> ValidateHeaderBatch(
+        const std::vector<CBlockHeader>& headers,
+        size_t numThreads = 0,
+        std::map<size_t, std::string>* errors = nullptr) const;
+
 private:
+    /**
+     * Update the cached best chain path.
+     *
+     * Called automatically when m_bestHeader changes.
+     * Rebuilds the path from genesis to tip for O(1) access.
+     */
+    void UpdateBestChainCache();
+
     /**
      * Validate header against consensus rules.
      */
     bool CheckHeader(const CBlockHeader& header, std::string& error) const;
+
+    /**
+     * Validate header against consensus rules (internal, no lock).
+     *
+     * @param header    Header to validate
+     * @param prev      Previous block index (parent)
+     * @param error     Error message if validation fails
+     * @return true if valid
+     */
+    bool CheckHeaderInternal(const CBlockHeader& header,
+                             const CBlockIndex* prev,
+                             std::string& error) const;
+
+    /**
+     * Check difficulty transition.
+     *
+     * Validates that nBits matches the expected difficulty for this block.
+     *
+     * @param header    Header to check
+     * @param prev      Previous block index
+     * @param error     Error message if validation fails
+     * @return true if difficulty is valid
+     */
+    bool CheckDifficultyTransition(const CBlockHeader& header,
+                                   const CBlockIndex* prev,
+                                   std::string& error) const;
 
     /**
      * Calculate work for a header.
@@ -178,6 +248,19 @@ private:
     CBlockIndex* m_genesisIndex{nullptr};
     CBlockIndex* m_bestHeader{nullptr};
     Consensus::Params m_params;
+
+    /**
+     * Cached best chain path from genesis to tip.
+     *
+     * PERFORMANCE: Avoids O(n) traversal when accessing blocks by height.
+     * Updated whenever m_bestHeader changes via UpdateBestChainCache().
+     */
+    std::vector<const CBlockIndex*> m_bestChainCache;
+
+    /**
+     * Flag indicating if best chain cache is valid.
+     */
+    bool m_cacheValid{false};
 };
 
 /**
@@ -189,12 +272,12 @@ static constexpr size_t MAX_HEADERS_RESULTS = 2000;
  * Maximum headers to store in the header chain.
  *
  * SECURITY: Limits memory usage to prevent DoS attacks from peers sending
- * unlimited headers. At ~200 bytes per CBlockIndex, 500,000 headers = ~100MB.
- * This allows approximately 2 years of blocks at 2-minute intervals.
+ * unlimited headers. At ~200 bytes per CBlockIndex, 2,000,000 headers = ~400MB.
+ * This allows approximately 7.6 years of blocks at 2-minute intervals.
  *
  * When limit is reached, oldest headers (furthest from tip) are evicted.
  */
-static constexpr size_t MAX_HEADER_CHAIN_SIZE = 500000;
+static constexpr size_t MAX_HEADER_CHAIN_SIZE = 2000000;
 
 /**
  * Maximum reasonable block height for validation.

@@ -9,9 +9,12 @@ set(WALLET_SOURCES
     txbuilder.cpp
     txstate.cpp
     bip39.cpp
+    bsms.cpp
+    bsms_session.cpp
     coincontrol.cpp
     coinselection.cpp
     fees.cpp
+    timelock_recovery.cpp
 )
 
 # Header files
@@ -23,9 +26,12 @@ set(WALLET_HEADERS
     txbuilder.h
     txstate.h
     bip39.h
+    bsms.h
+    bsms_session.h
     coincontrol.h
     coinselection.h
     fees.h
+    timelock_recovery.h
 )
 
 # Create static library

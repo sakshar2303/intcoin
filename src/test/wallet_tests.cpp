@@ -5,9 +5,11 @@
 #include <wallet/wallet.h>
 #include <wallet/hdchain.h>
 #include <wallet/walletdb.h>
+#include <wallet/walletmanager.h>
 #include <wallet/txbuilder.h>
 #include <wallet/bip39.h>
 #include <crypto/crypto.h>
+#include <sync/ibd.h>
 
 #include <boost/test/unit_test.hpp>
 #include <filesystem>
@@ -164,6 +166,76 @@ BOOST_AUTO_TEST_CASE(hdpath_invalid) {
 
     auto invalid2 = wallet::HDPath::Parse("m/abc/0");  // Non-numeric
     BOOST_CHECK(!invalid2.has_value());
+}
+
+BOOST_AUTO_TEST_CASE(hdpath_bip48_multisig) {
+    // BIP48 multisig path: m/48'/2210'/account'/script_type'/change/index
+    auto path = wallet::HDPath::BIP48Multisig(0, 2, 0, 0);
+    BOOST_CHECK_EQUAL(path.Depth(), 6);
+    BOOST_CHECK_EQUAL(path.ToString(), "m/48'/2210'/0'/2'/0/0");
+
+    // Different script types
+    auto path1 = wallet::HDPath::BIP48Multisig(1, 1, 1, 5);  // P2SH-P2WSH
+    BOOST_CHECK_EQUAL(path1.ToString(), "m/48'/2210'/1'/1'/1/5");
+}
+
+BOOST_AUTO_TEST_CASE(hdpath_parent_child) {
+    auto path = wallet::HDPath::BIP44(0, 0, 5);
+    BOOST_CHECK_EQUAL(path.Depth(), 5);
+
+    // Get parent path
+    auto parent = path.Parent();
+    BOOST_CHECK_EQUAL(parent.Depth(), 4);
+    BOOST_CHECK_EQUAL(parent.ToString(), "m/44'/2210'/0'/0");
+
+    // Get child path
+    auto child = parent.Child(10, false);
+    BOOST_CHECK_EQUAL(child.Depth(), 5);
+    BOOST_CHECK_EQUAL(child.ToString(), "m/44'/2210'/0'/0/10");
+
+    // Hardened child
+    auto hardenedChild = parent.Child(1, true);
+    BOOST_CHECK_EQUAL(hardenedChild.ToString(), "m/44'/2210'/0'/0/1'");
+}
+
+BOOST_AUTO_TEST_CASE(hdpath_component_parse) {
+    auto comp1 = wallet::HDPathComponent::Parse("44");
+    BOOST_REQUIRE(comp1.has_value());
+    BOOST_CHECK_EQUAL(comp1->index, 44);
+    BOOST_CHECK(!comp1->hardened);
+
+    auto comp2 = wallet::HDPathComponent::Parse("2210'");
+    BOOST_REQUIRE(comp2.has_value());
+    BOOST_CHECK_EQUAL(comp2->index, 2210);
+    BOOST_CHECK(comp2->hardened);
+
+    auto comp3 = wallet::HDPathComponent::Parse("0h");
+    BOOST_REQUIRE(comp3.has_value());
+    BOOST_CHECK_EQUAL(comp3->index, 0);
+    BOOST_CHECK(comp3->hardened);
+
+    auto invalid = wallet::HDPathComponent::Parse("abc");
+    BOOST_CHECK(!invalid.has_value());
+}
+
+BOOST_AUTO_TEST_CASE(calculate_fingerprint) {
+    wallet::CKey key;
+    BOOST_CHECK(key.MakeNewKey());
+    wallet::CPubKey pubkey = key.GetPubKey();
+
+    auto fingerprint = wallet::CalculateFingerprint(pubkey);
+    BOOST_CHECK_EQUAL(fingerprint.size(), 4u);
+
+    // Same pubkey should have same fingerprint
+    auto fingerprint2 = wallet::CalculateFingerprint(pubkey);
+    BOOST_CHECK(fingerprint == fingerprint2);
+
+    // Different pubkey should have different fingerprint (with high probability)
+    wallet::CKey key2;
+    BOOST_CHECK(key2.MakeNewKey());
+    wallet::CPubKey pubkey2 = key2.GetPubKey();
+    auto fingerprint3 = wallet::CalculateFingerprint(pubkey2);
+    BOOST_CHECK(fingerprint != fingerprint3);
 }
 
 BOOST_AUTO_TEST_CASE(hdmaster_generate) {
@@ -842,6 +914,110 @@ BOOST_AUTO_TEST_CASE(extkey_invalid_decode) {
     BOOST_CHECK(!result3.has_value());
 }
 
+BOOST_AUTO_TEST_CASE(extkey_derive_path_full) {
+    wallet::CExtKey masterKey;
+    std::array<uint8_t, 32> seed;
+    std::fill(seed.begin(), seed.end(), 0xCC);
+    BOOST_CHECK(masterKey.SetMaster(seed));
+
+    // Create a path: m/44'/2210'/0'/0/0
+    auto path = wallet::HDPath::BIP44(0, 0, 0);
+    BOOST_CHECK_EQUAL(path.Depth(), 5);
+
+    // Derive using DerivePath
+    wallet::CExtKey derived;
+    BOOST_CHECK(masterKey.DerivePath(derived, path));
+
+    BOOST_CHECK(derived.IsValid());
+    BOOST_CHECK_EQUAL(derived.nDepth, 5);
+
+    // Empty path should return copy of original
+    wallet::CExtKey copy;
+    wallet::HDPath emptyPath;
+    BOOST_CHECK(masterKey.DerivePath(copy, emptyPath));
+    BOOST_CHECK(copy.IsValid());
+    BOOST_CHECK_EQUAL(copy.nDepth, 0);
+    BOOST_CHECK(copy.chaincode == masterKey.chaincode);
+}
+
+BOOST_AUTO_TEST_CASE(extkey_get_extpubkey) {
+    wallet::CExtKey masterKey;
+    std::array<uint8_t, 32> seed;
+    std::fill(seed.begin(), seed.end(), 0xDD);
+    BOOST_CHECK(masterKey.SetMaster(seed));
+
+    // Derive a child
+    wallet::CExtKey child;
+    BOOST_CHECK(masterKey.Derive(child, wallet::Hardened(44)));
+
+    // Get extended public key using both methods
+    wallet::CExtPubKey extPub1 = child.GetExtPubKey();
+    wallet::CExtPubKey extPub2 = child.Neuter();
+
+    // Both should be valid and equal
+    BOOST_CHECK(extPub1.IsValid());
+    BOOST_CHECK(extPub2.IsValid());
+    BOOST_CHECK(extPub1.GetPubKey() == extPub2.GetPubKey());
+    BOOST_CHECK(extPub1.GetChainCode() == extPub2.GetChainCode());
+    BOOST_CHECK_EQUAL(extPub1.GetDepth(), child.nDepth);
+}
+
+BOOST_AUTO_TEST_CASE(extkey_new_interface) {
+    // Test the new interface alongside legacy interface
+    wallet::CExtKey extKey;
+    std::array<uint8_t, 32> seed;
+    std::fill(seed.begin(), seed.end(), 0xEE);
+    BOOST_CHECK(extKey.SetMaster(seed));
+
+    // Derive a child
+    wallet::CExtKey child;
+    BOOST_CHECK(extKey.Derive(child, wallet::Hardened(2210)));
+
+    // New interface
+    BOOST_CHECK_EQUAL(child.GetDepth(), 1);
+    BOOST_CHECK_EQUAL(child.GetChildNum(), wallet::Hardened(2210));
+    const auto& fingerprint = child.GetFingerprint();
+    BOOST_CHECK_EQUAL(fingerprint.size(), 4u);
+    const auto& chainCode = child.GetChainCode();
+    BOOST_CHECK_EQUAL(chainCode.size(), wallet::CHAINCODE_LENGTH);
+
+    // Legacy interface should match
+    BOOST_CHECK_EQUAL(child.nDepth, child.GetDepth());
+    BOOST_CHECK_EQUAL(child.nChild, child.GetChildNum());
+
+    // GetKey should return the underlying key
+    const wallet::CKey& key = child.GetKey();
+    BOOST_CHECK(key.IsValid());
+}
+
+BOOST_AUTO_TEST_CASE(extpubkey_new_interface) {
+    wallet::CKey key;
+    BOOST_CHECK(key.MakeNewKey());
+    wallet::CPubKey pubkey = key.GetPubKey();
+
+    wallet::CExtPubKey extPub;
+    extPub.nDepth = 2;
+    extPub.nFingerprint = 0xABCDEF01;
+    extPub.nChild = wallet::Hardened(5);
+    extPub.pubkey = pubkey;
+    std::fill(extPub.chaincode.begin(), extPub.chaincode.end(), 0x12);
+
+    // Encode and decode to exercise both interfaces
+    std::string encoded = extPub.Encode(true);
+    auto decoded = wallet::CExtPubKey::Decode(encoded);
+    BOOST_REQUIRE(decoded.has_value());
+
+    // Check new interface accessors
+    BOOST_CHECK_EQUAL(decoded->GetDepth(), 2);
+    BOOST_CHECK_EQUAL(decoded->GetChildNum(), wallet::Hardened(5));
+    BOOST_CHECK(decoded->GetPubKey() == pubkey);
+
+    // Public key derivation should fail (Dilithium limitation)
+    wallet::CExtPubKey child;
+    BOOST_CHECK(!decoded->Derive(child, 0));  // Non-hardened should fail
+    BOOST_CHECK(!decoded->Derive(child, wallet::Hardened(0)));  // Hardened too
+}
+
 BOOST_AUTO_TEST_SUITE_END() // extkey_tests
 
 // ============================================================================
@@ -932,5 +1108,51 @@ BOOST_AUTO_TEST_CASE(pbkdf2_strength_different_iterations_effect) {
 }
 
 BOOST_AUTO_TEST_SUITE_END() // bip39_pbkdf2_tests
+
+// ============================================================================
+// IBD Blocking Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(ibd_blocking_tests)
+
+BOOST_AUTO_TEST_CASE(ibd_state_blocking_rebroadcast) {
+    // Test that IBD state properly blocks transaction rebroadcast
+    // Per BIP guidance: during IBD, wallet transactions may be stale
+
+    // Get the global IBD state
+    auto& ibd = blocksync::GetIBDState();
+
+    // Reset to ensure we're in IBD
+    ibd.Reset();
+    BOOST_CHECK(blocksync::IsInitialBlockDownload());
+
+    // During IBD, any rebroadcast logic that checks IsInitialBlockDownload()
+    // should skip rebroadcasting. The Node::ResendWalletTransactions method
+    // checks this state and returns 0 if in IBD.
+
+    // Force exit IBD
+    ibd.ForceExitIBD();
+    BOOST_CHECK(!blocksync::IsInitialBlockDownload());
+
+    // After IBD, rebroadcast should be allowed
+    // (The actual rebroadcast would happen at the Node level with ResendWalletTransactions)
+
+    // Reset back to IBD state for other tests
+    ibd.Reset();
+}
+
+BOOST_AUTO_TEST_CASE(get_transactions_for_rebroadcast_method_exists) {
+    // Verify that WalletManager::GetTransactionsForRebroadcast is callable
+    // This test confirms the method is properly declared and returns the expected type
+
+    wallet::WalletManager manager;
+
+    // Without opening a wallet, the method should return an empty vector
+    // (the wallet is not open, so there are no transactions)
+    auto txs = manager.GetTransactionsForRebroadcast();
+    BOOST_CHECK(txs.empty());
+}
+
+BOOST_AUTO_TEST_SUITE_END() // ibd_blocking_tests
 
 BOOST_AUTO_TEST_SUITE_END() // wallet_tests

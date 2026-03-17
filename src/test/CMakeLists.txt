@@ -28,6 +28,18 @@ set(TEST_SOURCES
     # Sync & IBD tests
     sync_tests.cpp
 
+    # Single-peer IBD sync tests
+    sync_peer_tests.cpp
+
+    # BIP-130 (Direct Headers Announcement) tests
+    bip130_tests.cpp
+
+    # IBD blocking behavior tests
+    ibd_blocking_tests.cpp
+
+    # IBD-aware storage optimizations tests
+    ibd_optimizations_tests.cpp
+
     # Layer 7: Storage tests
     storage_tests.cpp
 
@@ -45,8 +57,20 @@ set(TEST_SOURCES
     coinselection_tests.cpp
     wallet_fees_tests.cpp
 
+    # HD Chain tests (BIP-32)
+    hdchain_tests.cpp
+
+    # Descriptor tests (BIP-380)
+    descriptor_tests.cpp
+
     # PST (Partially Signed Transaction) tests
     pst_tests.cpp
+
+    # BSMS (BIP-128/BIP-129 Secure Multisig Setup) tests
+    bsms_tests.cpp
+
+    # Timelock Recovery (BIP-128) tests
+    timelock_recovery_tests.cpp
 
     # Node tests
     node_tests.cpp
@@ -219,6 +243,13 @@ add_test(NAME connman_tests COMMAND test_intcoin --run_test=connman_tests)
 add_test(NAME ibd_tests COMMAND test_intcoin --run_test=ibd_tests)
 add_test(NAME headerchain_tests COMMAND test_intcoin --run_test=headerchain_tests)
 add_test(NAME syncman_tests COMMAND test_intcoin --run_test=syncman_tests)
+add_test(NAME sync_peer_tests COMMAND test_intcoin --run_test=sync_peer_tests)
+add_test(NAME sync_peer_selection_tests COMMAND test_intcoin --run_test=sync_peer_tests/sync_peer_selection_*)
+add_test(NAME sync_peer_failover_tests COMMAND test_intcoin --run_test=sync_peer_tests/failover_*)
+add_test(NAME bip130_tests COMMAND test_intcoin --run_test=bip130_tests)
+add_test(NAME bip130_sendheaders_tests COMMAND test_intcoin --run_test=bip130_tests/sendheaders_*)
+add_test(NAME bip130_announcement_tests COMMAND test_intcoin --run_test=bip130_tests/*announcement*)
+add_test(NAME bip130_connectivity_tests COMMAND test_intcoin --run_test=bip130_tests/*connect*)
 add_test(NAME orphanpool_tests COMMAND test_intcoin --run_test=orphanpool_tests)
 add_test(NAME staletip_tests COMMAND test_intcoin --run_test=staletip_tests)
 add_test(NAME headerspresync_tests COMMAND test_intcoin --run_test=headerspresync_tests)
@@ -268,8 +299,36 @@ set_tests_properties(handshake_tests PROPERTIES
     LABELS "net;handshake"
 )
 
-set_tests_properties(ibd_tests headerchain_tests syncman_tests orphanpool_tests staletip_tests headerspresync_tests compactblock_tests PROPERTIES
+# Enhanced sync tests
+add_test(NAME staletip_enhanced_tests COMMAND test_intcoin --run_test=staletip_enhanced_tests)
+add_test(NAME ibd_enhanced_tests COMMAND test_intcoin --run_test=ibd_enhanced_tests)
+
+# IBD blocking behavior tests
+add_test(NAME ibd_blocking_tests COMMAND test_intcoin --run_test=ibd_blocking_tests)
+add_test(NAME ibd_state_detection COMMAND test_intcoin --run_test=ibd_blocking_tests/ibd_state_detection)
+add_test(NAME ibd_chain_work_requirement COMMAND test_intcoin --run_test=ibd_blocking_tests/ibd_chain_work_requirement)
+add_test(NAME ibd_no_reentry COMMAND test_intcoin --run_test=ibd_blocking_tests/ibd_no_reentry)
+add_test(NAME ibd_message_processing_tests COMMAND test_intcoin --run_test=ibd_message_processing_tests)
+add_test(NAME ibd_fee_filter_tests COMMAND test_intcoin --run_test=ibd_fee_filter_tests)
+add_test(NAME ibd_rpc_blocking_tests COMMAND test_intcoin --run_test=ibd_rpc_blocking_tests)
+add_test(NAME ibd_fee_estimation_tests COMMAND test_intcoin --run_test=ibd_fee_estimation_tests)
+add_test(NAME ibd_peer_behavior_tests COMMAND test_intcoin --run_test=ibd_peer_behavior_tests)
+add_test(NAME ibd_edge_cases COMMAND test_intcoin --run_test=ibd_edge_cases)
+
+set_tests_properties(ibd_tests headerchain_tests syncman_tests sync_peer_tests sync_peer_selection_tests sync_peer_failover_tests bip130_tests bip130_sendheaders_tests bip130_announcement_tests bip130_connectivity_tests orphanpool_tests staletip_tests headerspresync_tests compactblock_tests staletip_enhanced_tests ibd_enhanced_tests ibd_blocking_tests ibd_state_detection ibd_chain_work_requirement ibd_no_reentry ibd_message_processing_tests ibd_fee_filter_tests ibd_rpc_blocking_tests ibd_fee_estimation_tests ibd_peer_behavior_tests ibd_edge_cases PROPERTIES
     LABELS "sync"
+)
+
+# IBD-aware storage optimization tests
+add_test(NAME ibd_optimizations_tests COMMAND test_intcoin --run_test=ibd_optimizations_tests)
+add_test(NAME cache_allocation_tests COMMAND test_intcoin --run_test=ibd_optimizations_tests/cache_allocation_tests)
+add_test(NAME pruning_buffer_tests COMMAND test_intcoin --run_test=ibd_optimizations_tests/pruning_buffer_tests)
+add_test(NAME chainstate_cache_tests COMMAND test_intcoin --run_test=ibd_optimizations_tests/chainstate_cache_tests)
+add_test(NAME blockstore_ibd_tests COMMAND test_intcoin --run_test=ibd_optimizations_tests/blockstore_ibd_tests)
+add_test(NAME rebalancing_tests COMMAND test_intcoin --run_test=ibd_optimizations_tests/rebalancing_tests)
+
+set_tests_properties(ibd_optimizations_tests cache_allocation_tests pruning_buffer_tests chainstate_cache_tests blockstore_ibd_tests rebalancing_tests PROPERTIES
+    LABELS "storage;sync"
 )
 
 # Individual test suites - Layer 7: Storage
@@ -712,6 +771,69 @@ add_test(NAME pst_fee_tests COMMAND test_intcoin --run_test=pst_tests/pst_fee_*)
 
 set_tests_properties(pst_tests pst_creation_tests pst_serialization_tests pst_merge_tests pst_analysis_tests pst_fee_tests PROPERTIES
     LABELS "wallet;pst"
+)
+
+# BSMS (BIP-128/BIP-129 Secure Multisig Setup) tests
+add_test(NAME bsms_tests COMMAND test_intcoin --run_test=bsms_tests)
+add_test(NAME bsms_key_record_tests COMMAND test_intcoin --run_test=bsms_tests/key_record_*)
+add_test(NAME bsms_descriptor_record_tests COMMAND test_intcoin --run_test=bsms_tests/descriptor_record_*)
+add_test(NAME bsms_encryption_tests COMMAND test_intcoin --run_test=bsms_tests/*encrypt* --run_test=bsms_tests/token_* --run_test=bsms_tests/*token*)
+add_test(NAME bsms_multisig_config_tests COMMAND test_intcoin --run_test=bsms_tests/multisig_config_*)
+add_test(NAME bsms_coordinator_tests COMMAND test_intcoin --run_test=bsms_tests/coordinator_*)
+add_test(NAME bsms_signer_tests COMMAND test_intcoin --run_test=bsms_tests/signer_*)
+add_test(NAME bsms_util_tests COMMAND test_intcoin --run_test=bsms_tests/util_*)
+add_test(NAME bsms_workflow_tests COMMAND test_intcoin --run_test=bsms_tests/full_bsms_* --run_test=bsms_tests/encrypted_*)
+
+set_tests_properties(bsms_tests bsms_key_record_tests bsms_descriptor_record_tests bsms_encryption_tests bsms_multisig_config_tests bsms_coordinator_tests bsms_signer_tests bsms_util_tests bsms_workflow_tests PROPERTIES
+    LABELS "wallet;bsms;multisig"
+)
+
+# Timelock Recovery (BIP-128) tests
+add_test(NAME timelock_recovery_tests COMMAND test_intcoin --run_test=timelock_recovery_tests)
+add_test(NAME timelock_plan_tests COMMAND test_intcoin --run_test=timelock_recovery_tests/recovery_plan_*)
+add_test(NAME timelock_calculation_tests COMMAND test_intcoin --run_test=timelock_recovery_tests/timelock_*)
+add_test(NAME timelock_status_tests COMMAND test_intcoin --run_test=timelock_recovery_tests/recovery_status_*)
+add_test(NAME timelock_alert_tx_tests COMMAND test_intcoin --run_test=timelock_recovery_tests/alert_tx_*)
+add_test(NAME timelock_recovery_tx_tests COMMAND test_intcoin --run_test=timelock_recovery_tests/recovery_tx_*)
+add_test(NAME timelock_plan_manager_tests COMMAND test_intcoin --run_test=timelock_recovery_tests/plan_manager_*)
+add_test(NAME timelock_workflow_tests COMMAND test_intcoin --run_test=timelock_recovery_tests/full_recovery_* --run_test=timelock_recovery_tests/multiple_recovery_*)
+add_test(NAME timelock_edge_case_tests COMMAND test_intcoin --run_test=timelock_recovery_tests/recovery_plan_minimum_* --run_test=timelock_recovery_tests/recovery_plan_maximum_* --run_test=timelock_recovery_tests/*dust*)
+add_test(NAME timelock_version_tests COMMAND test_intcoin --run_test=timelock_recovery_tests/*version*)
+
+set_tests_properties(timelock_recovery_tests timelock_plan_tests timelock_calculation_tests timelock_status_tests timelock_alert_tx_tests timelock_recovery_tx_tests timelock_plan_manager_tests timelock_workflow_tests timelock_edge_case_tests timelock_version_tests PROPERTIES
+    LABELS "wallet;timelock;recovery"
+)
+
+# HD Chain tests (BIP-32)
+add_test(NAME hdchain_tests COMMAND test_intcoin --run_test=hdchain_tests)
+add_test(NAME hdpath_tests COMMAND test_intcoin --run_test=hdchain_tests/hdpath_tests)
+add_test(NAME extkey_tests COMMAND test_intcoin --run_test=hdchain_tests/extkey_tests)
+add_test(NAME extpubkey_tests COMMAND test_intcoin --run_test=hdchain_tests/extpubkey_tests)
+add_test(NAME hdmasterkey_tests COMMAND test_intcoin --run_test=hdchain_tests/hdmasterkey_tests)
+add_test(NAME fingerprint_tests COMMAND test_intcoin --run_test=hdchain_tests/fingerprint_tests)
+add_test(NAME hdchain_convenience_tests COMMAND test_intcoin --run_test=hdchain_tests/convenience_tests)
+
+set_tests_properties(hdchain_tests hdpath_tests extkey_tests extpubkey_tests hdmasterkey_tests fingerprint_tests hdchain_convenience_tests PROPERTIES
+    LABELS "wallet"
+)
+
+# Descriptor tests (BIP-380)
+add_test(NAME descriptor_tests COMMAND test_intcoin --run_test=descriptor_tests)
+add_test(NAME descriptor_checksum_tests COMMAND test_intcoin --run_test=descriptor_tests/checksum_tests)
+add_test(NAME descriptor_key_origin_tests COMMAND test_intcoin --run_test=descriptor_tests/key_origin_tests)
+add_test(NAME descriptor_type_tests COMMAND test_intcoin --run_test=descriptor_tests/descriptor_type_tests)
+add_test(NAME descriptor_pk_tests COMMAND test_intcoin --run_test=descriptor_tests/pk_descriptor_tests)
+add_test(NAME descriptor_pkh_tests COMMAND test_intcoin --run_test=descriptor_tests/pkh_descriptor_tests)
+add_test(NAME descriptor_multisig_tests COMMAND test_intcoin --run_test=descriptor_tests/multisig_descriptor_tests)
+add_test(NAME descriptor_addr_tests COMMAND test_intcoin --run_test=descriptor_tests/addr_descriptor_tests)
+add_test(NAME descriptor_raw_tests COMMAND test_intcoin --run_test=descriptor_tests/raw_descriptor_tests)
+add_test(NAME descriptor_literal_key_tests COMMAND test_intcoin --run_test=descriptor_tests/literal_key_provider_tests)
+add_test(NAME descriptor_extkey_provider_tests COMMAND test_intcoin --run_test=descriptor_tests/ext_key_provider_tests)
+add_test(NAME descriptor_parsing_tests COMMAND test_intcoin --run_test=descriptor_tests/parsing_tests)
+add_test(NAME descriptor_range_tests COMMAND test_intcoin --run_test=descriptor_tests/range_descriptor_tests)
+
+set_tests_properties(descriptor_tests descriptor_checksum_tests descriptor_key_origin_tests descriptor_type_tests descriptor_pk_tests descriptor_pkh_tests descriptor_multisig_tests descriptor_addr_tests descriptor_raw_tests descriptor_literal_key_tests descriptor_extkey_provider_tests descriptor_parsing_tests descriptor_range_tests PROPERTIES
+    LABELS "wallet;descriptor"
 )
 
 # Layer 10: Qt GUI tests are defined in src/qt/test/CMakeLists.txt

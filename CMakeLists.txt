@@ -3,13 +3,91 @@ cmake_minimum_required(VERSION 3.20)
 project(INTcoin
     VERSION 1.0.0
     DESCRIPTION "Post-quantum cryptocurrency"
-    LANGUAGES CXX
+    LANGUAGES CXX C
 )
 
-# C++20 required
-set(CMAKE_CXX_STANDARD 23)
+# C++23 with C++20 fallback for compatibility
+# Try C++23 first, fall back to C++20 if not available
+include(CheckCXXCompilerFlag)
+check_cxx_compiler_flag("-std=c++23" COMPILER_SUPPORTS_CXX23)
+check_cxx_compiler_flag("-std=c++2b" COMPILER_SUPPORTS_CXX2B)
+
+if(COMPILER_SUPPORTS_CXX23 OR COMPILER_SUPPORTS_CXX2B)
+    set(CMAKE_CXX_STANDARD 23)
+    message(STATUS "Using C++23 standard")
+else()
+    set(CMAKE_CXX_STANDARD 20)
+    message(STATUS "C++23 not available, using C++20 fallback")
+endif()
+
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+# C23 with C17 fallback (for any C code)
+include(CheckCCompilerFlag)
+check_c_compiler_flag("-std=c23" COMPILER_SUPPORTS_C23)
+check_c_compiler_flag("-std=c2x" COMPILER_SUPPORTS_C2X)
+
+if(COMPILER_SUPPORTS_C23 OR COMPILER_SUPPORTS_C2X)
+    set(CMAKE_C_STANDARD 23)
+    message(STATUS "Using C23 standard")
+else()
+    set(CMAKE_C_STANDARD 17)
+    message(STATUS "C23 not available, using C17 fallback")
+endif()
+
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+# C++23 feature detection macros
+if(CMAKE_CXX_STANDARD EQUAL 23)
+    add_compile_definitions(INTCOIN_CXX23=1)
+    # Check for specific C++23 features
+    include(CheckCXXSourceCompiles)
+
+    # std::expected
+    check_cxx_source_compiles("
+        #include <expected>
+        int main() { std::expected<int, int> e{42}; return 0; }
+    " HAS_STD_EXPECTED)
+    if(HAS_STD_EXPECTED)
+        add_compile_definitions(INTCOIN_HAS_STD_EXPECTED=1)
+    endif()
+
+    # std::print
+    check_cxx_source_compiles("
+        #include <print>
+        int main() { std::print(\"test\"); return 0; }
+    " HAS_STD_PRINT)
+    if(HAS_STD_PRINT)
+        add_compile_definitions(INTCOIN_HAS_STD_PRINT=1)
+    endif()
+
+    # std::flat_map
+    check_cxx_source_compiles("
+        #include <flat_map>
+        int main() { std::flat_map<int, int> m; return 0; }
+    " HAS_STD_FLAT_MAP)
+    if(HAS_STD_FLAT_MAP)
+        add_compile_definitions(INTCOIN_HAS_STD_FLAT_MAP=1)
+    endif()
+
+    # std::ranges improvements (zip, enumerate)
+    check_cxx_source_compiles("
+        #include <ranges>
+        #include <vector>
+        int main() {
+            std::vector<int> v{1,2,3};
+            for (auto [i, x] : std::views::enumerate(v)) {}
+            return 0;
+        }
+    " HAS_STD_RANGES_ZIP)
+    if(HAS_STD_RANGES_ZIP)
+        add_compile_definitions(INTCOIN_HAS_STD_RANGES_ZIP=1)
+    endif()
+else()
+    add_compile_definitions(INTCOIN_CXX20=1)
+endif()
 
 # Build options
 option(BUILD_TESTS "Build unit tests" ON)

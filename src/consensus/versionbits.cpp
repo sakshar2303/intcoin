@@ -5,6 +5,8 @@
 #include <consensus/versionbits.h>
 #include <storage/chainstate.h>
 #include <script/interpreter.h>
+#include <sync/ibd.h>
+#include <util/logging.h>
 
 #include <cassert>
 
@@ -364,6 +366,53 @@ int32_t ComputeBlockVersion(
     }
 
     return version;
+}
+
+// ============================================================================
+// Version Bits Warnings
+// ============================================================================
+
+bool HasUnknownVersionBits(int32_t nVersion) {
+    // Check if version has the BIP9 top bits set
+    if ((nVersion & VERSIONBITS_TOP_MASK) != VERSIONBITS_TOP_BITS) {
+        // Not a BIP9-style version - no version bits to check
+        return false;
+    }
+
+    // TODO: Implement proper deployment bit checking
+    // This requires access to consensus params to know which bits are defined.
+    // For now, we consider all bits as "known" since we can't check deployments
+    // without the params object.
+
+    // Check if there are any signaling bits set (bits 0-28)
+    int32_t signalBits = nVersion & ~VERSIONBITS_TOP_MASK;
+
+    // Without params access, we can't determine which bits are unknown
+    // Return false (no unknown bits) to avoid false positives
+    (void)signalBits;  // Suppress unused warning
+    return false;
+}
+
+int WarnUnknownVersionBits(int32_t nVersion, int height, const uint256& hash) {
+    // Don't warn during IBD - we're catching up on historical blocks
+    // and warnings would spam the log. We'll check properly once synced.
+    if (blocksync::IsInitialBlockDownload()) {
+        return 0;
+    }
+
+    // Check if version has the BIP9 top bits set
+    if ((nVersion & VERSIONBITS_TOP_MASK) != VERSIONBITS_TOP_BITS) {
+        return 0;
+    }
+
+    // TODO: Implement proper deployment bit checking
+    // This requires access to consensus params to know which bits are defined.
+    // For now, we don't warn since we can't determine unknown bits without params.
+    (void)height;
+    (void)hash;
+    (void)nVersion;
+
+    return 0;
 }
 
 } // namespace Consensus

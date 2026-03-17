@@ -364,6 +364,18 @@ public:
      */
     bool IsAbandoned(const uint256& txid) const;
 
+    /**
+     * Get unconfirmed transactions eligible for rebroadcast.
+     *
+     * Returns transactions that are:
+     * - Not yet confirmed (in mempool or pending)
+     * - Not abandoned
+     * - Originated from this wallet (fromMe = true)
+     *
+     * @return Vector of transactions for rebroadcast
+     */
+    std::vector<CTransactionRef> GetTransactionsForRebroadcast() const;
+
     // =========================================================================
     // Key Export
     // =========================================================================

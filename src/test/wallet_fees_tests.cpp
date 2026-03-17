@@ -9,6 +9,7 @@
 #include <policy/feerate.h>
 #include <primitives/transaction.h>
 #include <script/script.h>
+#include <sync/ibd.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -602,5 +603,62 @@ BOOST_AUTO_TEST_CASE(fee_constants) {
 }
 
 BOOST_AUTO_TEST_SUITE_END() // constants_tests
+
+// ============================================================================
+// IBD-Aware Fee Estimation Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(ibd_aware_fee_tests)
+
+BOOST_AUTO_TEST_CASE(is_current_for_fee_estimation_during_ibd) {
+    // Get global IBD state and reset it for testing
+    auto& ibd = blocksync::GetIBDState();
+
+    // During IBD, fee estimation should not be considered current
+    // Note: The global IBD state starts in IBD mode
+    if (ibd.IsInitialBlockDownload()) {
+        BOOST_CHECK(!wallet::IsCurrentForFeeEstimation());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(is_current_for_fee_estimation_after_ibd) {
+    // Create a fresh IBD state for isolated testing
+    blocksync::IBDState testIbd;
+
+    int64_t now = std::time(nullptr);
+
+    // Simulate IBD completion conditions
+    testIbd.UpdateBestPeerHeight(1000);
+    testIbd.SetHeadersSynced(true);
+    testIbd.UpdateTip(1000, now - 3600, uint256());  // Tip 1 hour ago
+
+    // After exiting IBD, state should report not in IBD
+    BOOST_CHECK(!testIbd.IsInitialBlockDownload());
+
+    // Note: The wallet::IsCurrentForFeeEstimation() uses the global IBD state,
+    // so we can't fully test it in isolation without affecting other tests.
+    // This test verifies the underlying IBD state logic is correct.
+}
+
+BOOST_AUTO_TEST_CASE(fee_estimation_reliability_concept) {
+    // Test the conceptual flow:
+    // 1. In IBD -> fee estimation unreliable
+    // 2. Post IBD -> fee estimation potentially reliable
+
+    blocksync::IBDState testIbd;
+
+    // Initially in IBD
+    BOOST_CHECK(testIbd.IsInitialBlockDownload());
+
+    // After completing sync
+    int64_t now = std::time(nullptr);
+    testIbd.UpdateBestPeerHeight(1000);
+    testIbd.SetHeadersSynced(true);
+    testIbd.UpdateTip(1000, now - 1800, uint256());  // 30 min ago
+
+    BOOST_CHECK(!testIbd.IsInitialBlockDownload());
+}
+
+BOOST_AUTO_TEST_SUITE_END() // ibd_aware_fee_tests
 
 BOOST_AUTO_TEST_SUITE_END() // wallet_fees_tests

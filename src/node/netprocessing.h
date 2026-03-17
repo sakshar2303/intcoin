@@ -266,6 +266,7 @@ struct PeerState {
     uint64_t peerId{0};
     int startingHeight{0};
     uint256 bestKnownBlock;
+    storage::CBlockIndex* pindexBestKnownBlock{nullptr};  // Best block peer is known to have
 
     // What we know they have (bounded to prevent memory exhaustion)
     BoundedSet<uint256> knownTxs{MAX_KNOWN_TXS_PER_PEER};
@@ -288,6 +289,7 @@ struct PeerState {
     bool fClient{false};           // Only wants headers
     bool fPreferHeaders{false};    // Prefers headers over inv
     bool fSyncHeaders{false};      // Currently syncing headers from this peer
+    bool fSentSendHeaders{false};  // BIP-130: Whether we've sent SENDHEADERS to this peer
     bool fGetAddrSent{false};      // Have we sent GETADDR to this peer?
     bool fAddrReceived{false};     // Have we received ADDR from this peer?
     bool fSupportsPostQuantum{false};  // Peer supports post-quantum protocols (NODE_PQ)
@@ -328,6 +330,10 @@ struct PeerState {
     // SECURITY: Per-peer compact block reconstruction limit
     size_t nPendingCmpctBlocks{0};
     static constexpr size_t MAX_CMPCT_PER_PEER = 2;
+
+    // BIP-130: Block announcement queue
+    std::vector<uint256> vBlocksToAnnounce;  // Blocks queued for announcement
+    storage::CBlockIndex* pindexBestHeaderSent{nullptr};  // Last header we sent to this peer
 };
 
 /**
@@ -648,6 +654,30 @@ private:
     bool TryReconstructBlock(const blocksync::CompactBlock& cmpct, uint64_t peerId);
     void CleanupCompactBlockState(const uint256& blockHash);
 
+    // BIP-130: Block announcement helpers
+    void QueueBlockAnnouncement(const uint256& hash);
+    void SendBlockAnnouncements(uint64_t peerId, PeerState& state);
+    void SendBlockInv(uint64_t peerId, const std::vector<uint256>& hashes);
+    void MaybeSendSendHeaders(uint64_t peerId);  // Defer SENDHEADERS until headers sync complete
+    bool PeerHasHeader(const PeerState& peer, const storage::CBlockIndex* pindex) const;
+
+    /**
+     * BIP-130: Verify headers form a connected chain before announcing.
+     * Returns true if headers connect properly, false if fallback to INV needed.
+     */
+    bool HeadersFormConnectedChain(
+        const std::vector<uint256>& blockHashes,
+        const storage::CBlockIndex* pindexStart) const;
+
+    /**
+     * Detect if announcement would require a reorg for the peer.
+     * Returns true if the first block's parent is not an ancestor of the
+     * peer's best known header, indicating a chain reorganization.
+     */
+    bool WouldRequireReorg(
+        uint64_t peerId,
+        const std::vector<uint256>& blockHashes) const;
+
     // Dependencies
     storage::ChainStateManager* m_chainState;
     mempool::Mempool* m_mempool;
@@ -660,9 +690,9 @@ private:
     std::map<uint64_t, PeerState> m_peers;
 
     // Relay sets
+    // Note: Block announcements use per-peer vBlocksToAnnounce queues (BIP-130)
     std::mutex m_relayMutex;
     std::set<uint256> m_txsToRelay;
-    std::set<uint256> m_blocksToRelay;
 
 public:
     // ========================================================================
@@ -687,6 +717,10 @@ public:
     // Message size limits
     static constexpr size_t MAX_INV_ITEMS = 50000;       // Max items in INV/GETDATA
     static constexpr size_t MAX_HEADERS_RESULTS = 2000;  // Max headers per message
+
+    // BIP-130: Maximum number of headers to announce at once
+    // Fall back to INV for larger reorgs to avoid header chain issues
+    static constexpr size_t MAX_BLOCKS_TO_ANNOUNCE = 8;
 
     // GETADDR rate limiting moved to AddrRateLimiter (token bucket in PeerState)
 

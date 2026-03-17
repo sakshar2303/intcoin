@@ -375,4 +375,419 @@ BOOST_AUTO_TEST_CASE(assumed_valid) {
     BOOST_CHECK(!consensus::ShouldAssumeValid(hash, 50000, config));
 }
 
+// ============================================================================
+// New tests for optimized ForkProtection features
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(find_checkpoints_in_range_binary_search) {
+    consensus::ForkProtection fp;
+    consensus::ForkProtectionConfig config;
+    fp.Initialize(config);
+
+    // Add many checkpoints to test binary search efficiency
+    std::vector<consensus::Checkpoint> checkpoints;
+    for (int32_t i = 0; i < 1000; i += 10) {
+        uint256 hash;
+        // Create unique hashes
+        std::string hex = std::string(64 - std::to_string(i).length(), '0') + std::to_string(i);
+        hash.SetHex(hex);
+        checkpoints.emplace_back(i, hash, "Block " + std::to_string(i));
+    }
+    fp.AddCheckpoints(checkpoints);
+
+    // Test finding checkpoints in range
+    auto found = fp.FindCheckpointsInRange(100, 200);
+    BOOST_CHECK_EQUAL(found.size(), 11);  // 100, 110, 120, ..., 200
+
+    // Test empty range
+    found = fp.FindCheckpointsInRange(101, 109);
+    BOOST_CHECK_EQUAL(found.size(), 0);
+
+    // Test single checkpoint
+    found = fp.FindCheckpointsInRange(100, 100);
+    BOOST_CHECK_EQUAL(found.size(), 1);
+    BOOST_CHECK_EQUAL(found[0].height, 100);
+
+    // Test range beyond checkpoints
+    found = fp.FindCheckpointsInRange(2000, 3000);
+    BOOST_CHECK_EQUAL(found.size(), 0);
+
+    // Test range before checkpoints
+    found = fp.FindCheckpointsInRange(-100, -1);
+    BOOST_CHECK_EQUAL(found.size(), 0);
+
+    // Test inverted range
+    found = fp.FindCheckpointsInRange(200, 100);
+    BOOST_CHECK_EQUAL(found.size(), 0);
+}
+
+BOOST_AUTO_TEST_CASE(preset_config_conservative) {
+    auto config = consensus::ForkProtectionConfig::Conservative();
+
+    BOOST_CHECK_EQUAL(config.max_reorg_depth, 50);
+    BOOST_CHECK_EQUAL(config.warning_reorg_depth, 3);
+    BOOST_CHECK(!config.allow_deep_reorg);
+    BOOST_CHECK(config.enforce_checkpoints);
+    BOOST_CHECK(config.add_automatic_checkpoints);
+    BOOST_CHECK_EQUAL(config.automatic_checkpoint_depth, 1008);
+    BOOST_CHECK_EQUAL(config.finality_depth, 50);
+    BOOST_CHECK(config.enforce_finality);
+    BOOST_CHECK_EQUAL(config.stale_tip_age_seconds, 1800);
+    BOOST_CHECK_EQUAL(config.eclipse_diversity_threshold, 0.4);
+}
+
+BOOST_AUTO_TEST_CASE(preset_config_standard) {
+    auto config = consensus::ForkProtectionConfig::Standard();
+
+    // Standard should match defaults
+    BOOST_CHECK_EQUAL(config.max_reorg_depth, 100);
+    BOOST_CHECK_EQUAL(config.warning_reorg_depth, 6);
+    BOOST_CHECK(!config.allow_deep_reorg);
+    BOOST_CHECK(config.enforce_checkpoints);
+    BOOST_CHECK_EQUAL(config.finality_depth, 100);
+    BOOST_CHECK(!config.enforce_finality);  // Default is false
+}
+
+BOOST_AUTO_TEST_CASE(preset_config_permissive) {
+    auto config = consensus::ForkProtectionConfig::Permissive();
+
+    BOOST_CHECK_EQUAL(config.max_reorg_depth, 500);
+    BOOST_CHECK_EQUAL(config.warning_reorg_depth, 50);
+    BOOST_CHECK(config.allow_deep_reorg);
+    BOOST_CHECK(config.enforce_checkpoints);  // Still enforce explicit checkpoints
+    BOOST_CHECK(!config.add_automatic_checkpoints);
+    BOOST_CHECK_EQUAL(config.finality_depth, 1000);
+    BOOST_CHECK(!config.enforce_finality);
+    BOOST_CHECK_EQUAL(config.stale_tip_age_seconds, 7200);
+}
+
+BOOST_AUTO_TEST_CASE(preset_config_testnet) {
+    auto config = consensus::ForkProtectionConfig::Testnet();
+
+    BOOST_CHECK_EQUAL(config.max_reorg_depth, 200);
+    BOOST_CHECK_EQUAL(config.warning_reorg_depth, 20);
+    BOOST_CHECK(config.allow_deep_reorg);
+    BOOST_CHECK(!config.enforce_checkpoints);  // Testnet may have different chain
+    BOOST_CHECK(!config.add_automatic_checkpoints);
+    BOOST_CHECK(!config.enforce_finality);
+    BOOST_CHECK(!config.alert_on_stale_tip);
+    BOOST_CHECK(!config.alert_on_eclipse_suspected);
+}
+
+BOOST_AUTO_TEST_CASE(finality_enforcement) {
+    consensus::ForkProtection fp;
+    consensus::ForkProtectionConfig config;
+    config.finality_depth = 50;
+    config.enforce_finality = true;
+    fp.Initialize(config);
+
+    uint256 current_tip;
+    current_tip.SetHex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    uint256 new_tip;
+    new_tip.SetHex("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+
+    // Reorg within finality depth should be OK
+    auto result = fp.ValidateReorg(current_tip, 1000, new_tip, 1005, 960);  // 40 blocks
+    BOOST_CHECK(result != consensus::ForkResult::DEEP_REORG_REJECTED);
+
+    // Reorg beyond finality depth should be rejected
+    result = fp.ValidateReorg(current_tip, 1000, new_tip, 1005, 940);  // 60 blocks
+    BOOST_CHECK(result == consensus::ForkResult::DEEP_REORG_REJECTED);
+
+    // Test dynamic finality toggle
+    fp.SetEnforceFinality(false);
+    BOOST_CHECK(!fp.IsFinalityEnforced());
+
+    // Now deep reorg should proceed (but still hit max_reorg_depth)
+    fp.SetEnforceFinality(true);
+    BOOST_CHECK(fp.IsFinalityEnforced());
+}
+
+BOOST_AUTO_TEST_CASE(is_block_finalized) {
+    consensus::ForkProtection fp;
+    consensus::ForkProtectionConfig config;
+    config.finality_depth = 100;
+    fp.Initialize(config);
+
+    uint256 tip;
+    tip.SetHex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    fp.UpdateTip(tip, 500, 0);
+
+    // Test IsBlockFinalized (should be same as IsBlockFinal)
+    BOOST_CHECK(fp.IsBlockFinalized(400));  // 100 blocks behind
+    BOOST_CHECK(fp.IsBlockFinalized(399));  // 101 blocks behind
+    BOOST_CHECK(!fp.IsBlockFinalized(401)); // 99 blocks behind
+    BOOST_CHECK(!fp.IsBlockFinalized(500)); // Current tip
+}
+
+BOOST_AUTO_TEST_CASE(log_callback) {
+    consensus::ForkProtection fp;
+    consensus::ForkProtectionConfig config;
+    fp.Initialize(config);
+
+    std::vector<std::string> log_messages;
+    fp.SetLogCallback([&log_messages](const std::string& msg) {
+        log_messages.push_back(msg);
+    });
+
+    // Trigger logging via SetEnforceFinality
+    fp.SetEnforceFinality(true);
+
+    BOOST_CHECK(!log_messages.empty());
+    BOOST_CHECK(log_messages[0].find("Finality") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(reorg_details) {
+    consensus::ForkProtection fp;
+    consensus::ForkProtectionConfig config;
+    config.max_reorg_depth = 100;
+    fp.Initialize(config);
+
+    uint256 from_tip;
+    from_tip.SetHex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    uint256 to_tip;
+    to_tip.SetHex("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+
+    auto details = fp.GetReorgDetails(from_tip, 1000, to_tip, 1005, 990);
+
+    BOOST_CHECK_EQUAL(details.from_height, 1000);
+    BOOST_CHECK_EQUAL(details.to_height, 1005);
+    BOOST_CHECK_EQUAL(details.fork_height, 990);
+    BOOST_CHECK_EQUAL(details.blocks_disconnected, 10);
+    BOOST_CHECK_EQUAL(details.blocks_connected, 15);
+    BOOST_CHECK_EQUAL(details.depth, 10);
+    BOOST_CHECK(details.result == consensus::ForkResult::SHALLOW_REORG);
+}
+
+BOOST_AUTO_TEST_CASE(reorg_history) {
+    consensus::ForkProtection fp;
+    consensus::ForkProtectionConfig config;
+    fp.Initialize(config);
+
+    // Initially no history
+    auto history = fp.GetRecentReorgs(10);
+    BOOST_CHECK(history.empty());
+
+    // Trigger some reorgs
+    uint256 old_tip;
+    old_tip.SetHex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    uint256 new_tip1;
+    new_tip1.SetHex("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    uint256 new_tip2;
+    new_tip2.SetHex("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc");
+
+    fp.NotifyReorg(old_tip, 100, new_tip1, 101, 99);
+    fp.NotifyReorg(new_tip1, 101, new_tip2, 103, 100);
+
+    history = fp.GetRecentReorgs(10);
+    BOOST_CHECK_EQUAL(history.size(), 2);
+
+    // Most recent first
+    BOOST_CHECK_EQUAL(history[0].from_height, 101);
+    BOOST_CHECK_EQUAL(history[1].from_height, 100);
+}
+
+BOOST_AUTO_TEST_CASE(network_checkpoints) {
+    // Test mainnet checkpoints
+    auto mainnet_cps = consensus::GetMainnetCheckpoints();
+    BOOST_CHECK(!mainnet_cps.empty());
+    BOOST_CHECK_EQUAL(mainnet_cps[0].height, 0);
+
+    // Test testnet checkpoints
+    auto testnet_cps = consensus::GetTestnetCheckpoints();
+    BOOST_CHECK(!testnet_cps.empty());
+    BOOST_CHECK_EQUAL(testnet_cps[0].height, 0);
+
+    // Test signet checkpoints
+    auto signet_cps = consensus::GetSignetCheckpoints();
+    BOOST_CHECK(!signet_cps.empty());
+    BOOST_CHECK_EQUAL(signet_cps[0].height, 0);
+
+    // Test regtest checkpoints (should be empty)
+    auto regtest_cps = consensus::GetRegtestCheckpoints();
+    BOOST_CHECK(regtest_cps.empty());
+}
+
+BOOST_AUTO_TEST_CASE(get_checkpoints_for_network) {
+    auto mainnet = consensus::GetCheckpointsForNetwork(net::ChainType::MAINNET);
+    auto testnet = consensus::GetCheckpointsForNetwork(net::ChainType::TESTNET);
+    auto signet = consensus::GetCheckpointsForNetwork(net::ChainType::SIGNET);
+    auto regtest = consensus::GetCheckpointsForNetwork(net::ChainType::REGTEST);
+
+    BOOST_CHECK(!mainnet.empty());
+    BOOST_CHECK(!testnet.empty());
+    BOOST_CHECK(!signet.empty());
+    BOOST_CHECK(regtest.empty());
+}
+
+BOOST_AUTO_TEST_CASE(load_checkpoints_for_network) {
+    consensus::ForkProtection fp;
+    consensus::ForkProtectionConfig config;
+    fp.Initialize(config);
+
+    // Add some custom checkpoints first
+    uint256 hash;
+    hash.SetHex("1111111111111111111111111111111111111111111111111111111111111111");
+    fp.AddCheckpoint(consensus::Checkpoint(9999, hash, "Custom"));
+
+    BOOST_CHECK_EQUAL(fp.GetCheckpoints().size(), 1);
+
+    // Load network checkpoints (should clear custom ones)
+    fp.LoadCheckpointsForNetwork(net::ChainType::MAINNET);
+
+    auto cps = fp.GetCheckpoints();
+    BOOST_CHECK(!cps.empty());
+    // Should not have our custom checkpoint anymore
+    BOOST_CHECK(!fp.GetCheckpoint(9999).has_value());
+    // Should have genesis
+    BOOST_CHECK(fp.GetCheckpoint(0).has_value());
+
+    // Check network type is tracked
+    auto network = fp.GetNetworkType();
+    BOOST_REQUIRE(network.has_value());
+    BOOST_CHECK(*network == net::ChainType::MAINNET);
+}
+
+BOOST_AUTO_TEST_CASE(global_fork_protection_lifecycle) {
+    // Ensure clean state
+    if (consensus::IsForkProtectionInitialized()) {
+        consensus::ShutdownForkProtection();
+    }
+
+    BOOST_CHECK(!consensus::IsForkProtectionInitialized());
+
+    // Initialize
+    consensus::ForkProtectionConfig config;
+    config.max_reorg_depth = 50;
+    consensus::InitializeForkProtection(config);
+
+    BOOST_CHECK(consensus::IsForkProtectionInitialized());
+
+    // Get instance and verify config
+    auto& fp = consensus::GetForkProtection();
+    uint256 tip;
+    tip.SetHex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    fp.UpdateTip(tip, 100, 0);
+
+    auto stats = fp.GetStats();
+    BOOST_CHECK_EQUAL(stats.current_height, 100);
+
+    // Shutdown
+    consensus::ShutdownForkProtection();
+    BOOST_CHECK(!consensus::IsForkProtectionInitialized());
+
+    // Getting instance after shutdown should throw
+    BOOST_CHECK_THROW(consensus::GetForkProtection(), std::runtime_error);
+}
+
+BOOST_AUTO_TEST_CASE(global_fork_protection_for_network) {
+    // Ensure clean state
+    if (consensus::IsForkProtectionInitialized()) {
+        consensus::ShutdownForkProtection();
+    }
+
+    // Initialize for mainnet
+    consensus::InitializeForkProtectionForNetwork(net::ChainType::MAINNET);
+
+    BOOST_CHECK(consensus::IsForkProtectionInitialized());
+
+    auto& fp = consensus::GetForkProtection();
+
+    // Should have mainnet checkpoints
+    auto cps = fp.GetCheckpoints();
+    BOOST_CHECK(!cps.empty());
+
+    // Network type should be tracked
+    auto network = fp.GetNetworkType();
+    BOOST_REQUIRE(network.has_value());
+    BOOST_CHECK(*network == net::ChainType::MAINNET);
+
+    // Mainnet should have finality enforced by default
+    BOOST_CHECK(fp.IsFinalityEnforced());
+
+    consensus::ShutdownForkProtection();
+
+    // Initialize for testnet
+    consensus::InitializeForkProtectionForNetwork(net::ChainType::TESTNET);
+
+    auto& fp2 = consensus::GetForkProtection();
+
+    // Testnet should NOT have finality enforced
+    BOOST_CHECK(!fp2.IsFinalityEnforced());
+
+    consensus::ShutdownForkProtection();
+}
+
+BOOST_AUTO_TEST_CASE(checkpoint_binary_search_correctness) {
+    consensus::ForkProtection fp;
+    consensus::ForkProtectionConfig config;
+    fp.Initialize(config);
+
+    // Add checkpoints at heights: 100, 200, 300, 400, 500
+    std::vector<consensus::Checkpoint> checkpoints;
+    for (int32_t h = 100; h <= 500; h += 100) {
+        uint256 hash;
+        std::string hex(64, '0');
+        hex[63] = '0' + (h / 100);
+        hash.SetHex(hex);
+        checkpoints.emplace_back(h, hash, "CP" + std::to_string(h));
+    }
+    fp.AddCheckpoints(checkpoints);
+
+    uint256 current_tip;
+    current_tip.SetHex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    uint256 new_tip;
+    new_tip.SetHex("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+
+    // Reorg that doesn't orphan any checkpoint (fork at 450, tip at 480)
+    auto result = fp.ValidateReorg(current_tip, 480, new_tip, 485, 450);
+    BOOST_CHECK(result != consensus::ForkResult::CHECKPOINT_VIOLATION);
+
+    // Reorg that orphans checkpoint at 400 (fork at 350, tip at 480)
+    result = fp.ValidateReorg(current_tip, 480, new_tip, 485, 350);
+    BOOST_CHECK(result == consensus::ForkResult::CHECKPOINT_VIOLATION);
+
+    // Reorg that orphans checkpoint at 300 (fork at 250, tip at 480)
+    result = fp.ValidateReorg(current_tip, 480, new_tip, 485, 250);
+    BOOST_CHECK(result == consensus::ForkResult::CHECKPOINT_VIOLATION);
+
+    // Edge case: fork exactly at checkpoint height (fork at 300, tip at 480)
+    // Should NOT be a violation since checkpoint at 300 is at fork point, not orphaned
+    result = fp.ValidateReorg(current_tip, 480, new_tip, 485, 300);
+    BOOST_CHECK(result != consensus::ForkResult::CHECKPOINT_VIOLATION);
+
+    // Edge case: fork just after checkpoint (fork at 301, tip at 480)
+    // Checkpoint at 300 is not orphaned
+    result = fp.ValidateReorg(current_tip, 480, new_tip, 485, 301);
+    BOOST_CHECK(result != consensus::ForkResult::CHECKPOINT_VIOLATION);
+
+    // Edge case: current height exactly at checkpoint (tip at 400, fork at 350)
+    // Checkpoint at 400 would be orphaned
+    result = fp.ValidateReorg(current_tip, 400, new_tip, 405, 350);
+    BOOST_CHECK(result == consensus::ForkResult::CHECKPOINT_VIOLATION);
+}
+
+BOOST_AUTO_TEST_CASE(reorg_details_checkpoint_violation) {
+    consensus::ForkProtection fp;
+    consensus::ForkProtectionConfig config;
+    fp.Initialize(config);
+
+    // Add checkpoint at height 500
+    uint256 cp_hash;
+    cp_hash.SetHex("5555555555555555555555555555555555555555555555555555555555555555");
+    fp.AddCheckpoint(consensus::Checkpoint(500, cp_hash, "Checkpoint"));
+
+    uint256 from_tip;
+    from_tip.SetHex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    uint256 to_tip;
+    to_tip.SetHex("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+
+    // Get details for a reorg that would violate checkpoint
+    auto details = fp.GetReorgDetails(from_tip, 600, to_tip, 605, 450);
+
+    BOOST_CHECK(details.result == consensus::ForkResult::CHECKPOINT_VIOLATION);
+    BOOST_CHECK_EQUAL(details.blocks_disconnected, 150);
+    BOOST_CHECK_EQUAL(details.blocks_connected, 155);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

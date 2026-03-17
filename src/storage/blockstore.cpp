@@ -5,6 +5,7 @@
 #include <storage/blockstore.h>
 
 #include <crypto/interface/hash.h>
+#include <storage/ibd_optimizations.h>
 #include <util/serialize.h>
 
 #include <chrono>
@@ -694,6 +695,14 @@ bool BlockStore::IsPruned(int32_t fileNumber) const
         return it->second.pruned;
     }
     return false;
+}
+
+uint64_t BlockStore::GetEffectivePruneTarget() const
+{
+    // Use IBD-aware prune target calculation
+    // During IBD, this returns m_pruneTarget * 1.10 to reduce prune frequency
+    // and improve dbcache effectiveness. After IBD, returns base target.
+    return CalculateIBDAwarePruneTarget(m_pruneTarget);
 }
 
 // ============================================================================

@@ -7,8 +7,10 @@
 #include <consensus/validation.h>
 #include <crypto/interface/random.h>
 #include <net/netmessage.h>
+#include <net/params.h>
 #include <net/selfconn.h>
 #include <script/script.h>
+#include <sync/ibd.h>
 #include <util/logging.h>
 #include <util/serialize.h>
 
@@ -225,14 +227,11 @@ bool NetProcessing::ProcessMessage(uint64_t peerId, const std::string& command,
 
 void NetProcessing::SendMessages() {
     std::set<uint256> txsToRelay;
-    std::set<uint256> blocksToRelay;
 
     {
         std::lock_guard<std::mutex> lock(m_relayMutex);
         txsToRelay = std::move(m_txsToRelay);
-        blocksToRelay = std::move(m_blocksToRelay);
         m_txsToRelay.clear();
-        m_blocksToRelay.clear();
     }
 
     std::vector<net::CInv> txInv;
@@ -240,13 +239,9 @@ void NetProcessing::SendMessages() {
         txInv.emplace_back(net::InvType::MSG_TX, txid);
     }
 
-    std::vector<net::CInv> blockInv;
-    for (const uint256& hash : blocksToRelay) {
-        blockInv.emplace_back(net::InvType::MSG_BLOCK, hash);
-    }
-
     std::lock_guard<std::mutex> lock(m_peersMutex);
     for (auto& [peerId, state] : m_peers) {
+        // Process transaction relay
         if (!txInv.empty()) {
             std::vector<net::CInv> toSend;
             for (const auto& inv : txInv) {
@@ -272,32 +267,17 @@ void NetProcessing::SendMessages() {
             }
         }
 
-        if (!blockInv.empty()) {
-            if (state.fPreferHeaders) {
-                std::vector<CBlockHeader> headers;
-                for (const auto& inv : blockInv) {
-                    if (state.knownBlocks.count(inv.hash) == 0) {
-                        auto* pindex = m_chainState->GetBlockIndex(inv.hash);
-                        if (pindex) {
-                            headers.push_back(pindex->GetBlockHeader());
-                            state.knownBlocks.insert(inv.hash);
-                        }
-                    }
-                }
-                if (!headers.empty()) {
-                    SendHeaders(peerId, headers);
-                }
-            } else {
-                std::vector<net::CInv> toSend;
-                for (const auto& inv : blockInv) {
-                    if (state.knownBlocks.count(inv.hash) == 0) {
-                        toSend.push_back(inv);
-                        state.knownBlocks.insert(inv.hash);
-                    }
-                }
-                if (!toSend.empty()) {
-                    SendInv(peerId, toSend);
-                }
+        // BIP-130: Process block announcements from per-peer queue
+        SendBlockAnnouncements(peerId, state);
+
+        // BIP-130: Try to send SENDHEADERS if we haven't yet and peer has sufficient chain work
+        if (!state.fSentSendHeaders && state.pindexBestKnownBlock != nullptr && m_connman) {
+            const auto& chainParams = net::GetActiveChainParams();
+            if (state.pindexBestKnownBlock->nChainWork >= static_cast<CAmount>(chainParams.nMinimumChainWork.GetUint64(0))) {
+                m_connman->SendMessage(peerId, net::msg::SENDHEADERS, std::vector<uint8_t>{});
+                state.fSentSendHeaders = true;
+                logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:SendMessages",
+                    "Sent SENDHEADERS to peer " + std::to_string(peerId) + " (BIP-130 deferred)");
             }
         }
     }
@@ -317,6 +297,10 @@ void NetProcessing::InitializePeer(uint64_t peerId, int height, const uint256& b
     state.peerId = peerId;
     state.startingHeight = height;
     state.bestKnownBlock = bestBlock;
+    // Set pindexBestKnownBlock if we have the block index
+    if (m_chainState && !bestBlock.IsNull()) {
+        state.pindexBestKnownBlock = m_chainState->GetBlockIndex(bestBlock);
+    }
     state.lastRecv = std::chrono::steady_clock::now();
     state.lastSend = state.lastRecv;
 
@@ -358,8 +342,214 @@ void NetProcessing::RelayTransaction(const uint256& txid, uint64_t excludePeer) 
 }
 
 void NetProcessing::RelayBlock(const uint256& blockHash) {
-    std::lock_guard<std::mutex> lock(m_relayMutex);
-    m_blocksToRelay.insert(blockHash);
+    // Don't relay block inv during IBD per BIP-130 relay guidelines
+    // We're still catching up and shouldn't announce blocks we just learned about
+    if (blocksync::IsInitialBlockDownload()) {
+        return;
+    }
+
+    // BIP-130: Queue block for announcement to all peers
+    QueueBlockAnnouncement(blockHash);
+}
+
+void NetProcessing::QueueBlockAnnouncement(const uint256& hash) {
+    std::lock_guard<std::mutex> lock(m_peersMutex);
+    for (auto& [peerId, state] : m_peers) {
+        // Skip if peer already knows this block
+        if (state.knownBlocks.count(hash) != 0) {
+            continue;
+        }
+        state.vBlocksToAnnounce.push_back(hash);
+    }
+}
+
+void NetProcessing::SendBlockInv(uint64_t peerId, const std::vector<uint256>& hashes) {
+    std::vector<net::CInv> inv;
+    inv.reserve(hashes.size());
+    for (const auto& hash : hashes) {
+        inv.emplace_back(net::InvType::MSG_BLOCK, hash);
+    }
+    if (!inv.empty()) {
+        SendInv(peerId, inv);
+    }
+}
+
+void NetProcessing::SendBlockAnnouncements(uint64_t peerId, PeerState& state) {
+    if (state.vBlocksToAnnounce.empty()) {
+        return;
+    }
+
+    // BIP-130 checks for headers announcement
+    bool useHeaders = state.fPreferHeaders;
+
+    // Check 1: Not too many blocks
+    if (useHeaders && state.vBlocksToAnnounce.size() > MAX_BLOCKS_TO_ANNOUNCE) {
+        useHeaders = false;
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:SendBlockAnnouncements",
+            "Falling back to INV for peer " + std::to_string(peerId) + ": " +
+            std::to_string(state.vBlocksToAnnounce.size()) + " blocks exceeds limit of " +
+            std::to_string(MAX_BLOCKS_TO_ANNOUNCE));
+    }
+
+    // Check 2: Headers must connect
+    if (useHeaders && !HeadersFormConnectedChain(state.vBlocksToAnnounce, state.pindexBestHeaderSent)) {
+        useHeaders = false;
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:SendBlockAnnouncements",
+            "Falling back to INV for peer " + std::to_string(peerId) + ": headers don't connect");
+    }
+
+    // Check 3: Avoid headers for reorgs (peer needs to fetch intermediate blocks)
+    if (useHeaders && WouldRequireReorg(peerId, state.vBlocksToAnnounce)) {
+        useHeaders = false;
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:SendBlockAnnouncements",
+            "Falling back to INV for peer " + std::to_string(peerId) + ": would require reorg");
+    }
+
+    if (useHeaders) {
+        // Build headers chain for announcement
+        std::vector<CBlockHeader> headers;
+        storage::CBlockIndex* pBestIndex = nullptr;
+
+        for (const auto& hash : state.vBlocksToAnnounce) {
+            auto* pindex = m_chainState->GetBlockIndex(hash);
+            if (!pindex) continue;
+
+            headers.push_back(pindex->GetBlockHeader());
+            pBestIndex = pindex;
+        }
+
+        if (!headers.empty()) {
+            // Send HEADERS message
+            SendHeaders(peerId, headers);
+            state.pindexBestHeaderSent = pBestIndex;
+            for (const auto& hash : state.vBlocksToAnnounce) {
+                state.knownBlocks.insert(hash);
+            }
+        }
+    } else {
+        // Fall back to INV (peer doesn't prefer headers, too many blocks, or connectivity issues)
+        SendBlockInv(peerId, state.vBlocksToAnnounce);
+        for (const auto& hash : state.vBlocksToAnnounce) {
+            state.knownBlocks.insert(hash);
+        }
+    }
+
+    state.vBlocksToAnnounce.clear();
+}
+
+bool NetProcessing::HeadersFormConnectedChain(
+    const std::vector<uint256>& blockHashes,
+    const storage::CBlockIndex* pindexStart) const
+{
+    const storage::CBlockIndex* pPrev = pindexStart;
+
+    for (const auto& hash : blockHashes) {
+        auto* pindex = m_chainState->GetBlockIndex(hash);
+        if (!pindex) {
+            return false;  // Block not found
+        }
+
+        // First block must connect to start point (or be genesis if start is null)
+        if (pPrev && pindex->pprev != pPrev) {
+            return false;  // Chain disconnected
+        }
+
+        pPrev = pindex;
+    }
+
+    return true;
+}
+
+bool NetProcessing::WouldRequireReorg(
+    uint64_t peerId,
+    const std::vector<uint256>& blockHashes) const
+{
+    // NOTE: Caller must hold m_peersMutex
+    auto it = m_peers.find(peerId);
+    if (it == m_peers.end() || blockHashes.empty()) {
+        return false;
+    }
+    const PeerState& peer = it->second;
+
+    auto* firstBlock = m_chainState->GetBlockIndex(blockHashes.front());
+    if (!firstBlock) {
+        return true;  // Unknown block, assume reorg
+    }
+
+    // Check if first block's parent is ancestor of peer's best header
+    if (peer.pindexBestHeaderSent) {
+        if (firstBlock->pprev != peer.pindexBestHeaderSent) {
+            // Not a direct continuation, check if it's a reorg
+            // Walk up to find common ancestor
+            const storage::CBlockIndex* ancestor = firstBlock->pprev;
+            while (ancestor && ancestor->nHeight > peer.pindexBestHeaderSent->nHeight) {
+                ancestor = ancestor->pprev;
+            }
+            if (ancestor != peer.pindexBestHeaderSent) {
+                return true;  // Reorg detected
+            }
+        }
+    }
+
+    return false;
+}
+
+void NetProcessing::MaybeSendSendHeaders(uint64_t peerId) {
+    // BIP-130: Defer sending SENDHEADERS until initial headers sync is complete.
+    // This avoids receiving block announcements while trying to sync headers,
+    // which would cause unnecessary header fetching overhead.
+
+    std::lock_guard<std::mutex> lock(m_peersMutex);
+    auto it = m_peers.find(peerId);
+    if (it == m_peers.end()) {
+        return;
+    }
+
+    PeerState& peer = it->second;
+
+    // Already sent SENDHEADERS to this peer
+    if (peer.fSentSendHeaders) {
+        return;
+    }
+
+    // Only send SENDHEADERS after we've synced headers with this peer.
+    // Check if peer's best known block has sufficient chain work.
+    if (peer.pindexBestKnownBlock != nullptr && m_connman) {
+        const auto& chainParams = net::GetActiveChainParams();
+        if (peer.pindexBestKnownBlock->nChainWork >= static_cast<CAmount>(chainParams.nMinimumChainWork.GetUint64(0))) {
+            m_connman->SendMessage(peerId, net::msg::SENDHEADERS, std::vector<uint8_t>{});
+            peer.fSentSendHeaders = true;
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:MaybeSendSendHeaders",
+                "Sent SENDHEADERS to peer " + std::to_string(peerId) + " (BIP-130 deferred)");
+        }
+    }
+}
+
+bool NetProcessing::PeerHasHeader(const PeerState& peer, const storage::CBlockIndex* pindex) const {
+    // Check if peer likely already has this header.
+    // This is used to avoid sending headers the peer already has.
+
+    if (!pindex) {
+        return false;
+    }
+
+    // Peer has it if it's an ancestor of their best known block
+    if (peer.pindexBestKnownBlock != nullptr) {
+        const storage::CBlockIndex* ancestor = peer.pindexBestKnownBlock->GetAncestor(pindex->nHeight);
+        if (ancestor == pindex) {
+            return true;
+        }
+    }
+
+    // Or if we sent it to them
+    if (peer.pindexBestHeaderSent != nullptr) {
+        const storage::CBlockIndex* ancestor = peer.pindexBestHeaderSent->GetAncestor(pindex->nHeight);
+        if (ancestor == pindex) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 bool NetProcessing::ShouldRequestHeaders(uint64_t peerId) const {
@@ -540,11 +730,20 @@ bool NetProcessing::ProcessVerackMessage(uint64_t peerId) {
         logging::GetLogger().Info(logging::Category::NET, "netprocessing.cpp:ProcessVerackMessage",
             "Handshake complete with peer " + std::to_string(peerId) + " (" + peerAddr + ") - connection ready");
 
-        // BIP130: Send SENDHEADERS to indicate we prefer headers over inv
-        m_connman->SendMessage(peerId, net::msg::SENDHEADERS, std::vector<uint8_t>{});
+        // BIP-130: SENDHEADERS is deferred until initial headers sync is complete.
+        // This avoids receiving block announcements while still syncing headers.
+        // See MaybeSendSendHeaders() which is called after processing HEADERS messages.
 
         // BIP155: Send SENDADDRV2 to indicate we support addrv2 format
         m_connman->SendMessage(peerId, net::msg::SENDADDRV2, std::vector<uint8_t>{});
+
+        // BIP133: Send FEEFILTER to indicate minimum fee rate we accept
+        // During IBD, set to MAX_MONEY to tell peers not to send tx invs
+        if (blocksync::IsInitialBlockDownload()) {
+            SendFeeFilter(peerId, MAX_MONEY);
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessVerackMessage",
+                "Sent MAX_MONEY feefilter during IBD to peer " + std::to_string(peerId));
+        }
 
         // Transition peer to READY state (done in MarkVerackReceived)
         // Now we can request headers to start syncing
@@ -591,8 +790,15 @@ bool NetProcessing::ProcessInvMessage(uint64_t peerId, const std::vector<uint8_t
 
         std::vector<net::CInv> getData;
         size_t unknownTypeCount = 0;
+        bool isIBD = blocksync::IsInitialBlockDownload();
+
         for (const auto& item : inv) {
             if (item.type == net::InvType::MSG_TX) {
+                // Skip transaction INVs during Initial Block Download
+                // We can't validate transactions without the full UTXO set
+                if (isIBD) {
+                    continue;
+                }
                 if (!AlreadyHaveTx(item.hash)) {
                     getData.push_back(item);
                 }
@@ -825,13 +1031,25 @@ bool NetProcessing::ProcessGetHeadersMessage(uint64_t peerId, const std::vector<
         std::vector<CBlockHeader> headers;
         pindex = m_chainState->ActiveChain()[pindex->nHeight + 1];
 
+        storage::CBlockIndex* pLastSent = nullptr;
         while (pindex && headers.size() < MAX_HEADERS_RESULTS) {
             headers.push_back(pindex->GetBlockHeader());
+            pLastSent = pindex;
             if (pindex->GetBlockHash() == hashStop) break;
             pindex = m_chainState->ActiveChain()[pindex->nHeight + 1];
         }
 
         SendHeaders(peerId, headers);
+
+        // BIP-130: Track the last header we sent to this peer
+        if (pLastSent) {
+            std::lock_guard<std::mutex> lock(m_peersMutex);
+            auto it = m_peers.find(peerId);
+            if (it != m_peers.end()) {
+                it->second.pindexBestHeaderSent = pLastSent;
+            }
+        }
+
         return true;
     } catch (const std::exception&) {
         Misbehaving(peerId, 20);
@@ -840,6 +1058,14 @@ bool NetProcessing::ProcessGetHeadersMessage(uint64_t peerId, const std::vector<
 }
 
 bool NetProcessing::ProcessTxMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
+    // Don't process transactions during Initial Block Download
+    // We can't reliably validate transactions without the full UTXO set
+    if (blocksync::IsInitialBlockDownload()) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessTxMessage",
+            "Ignoring tx during initial block download");
+        return true;
+    }
+
     try {
         DataStream ss(payload);
         CMutableTransaction mtx;
@@ -1097,6 +1323,26 @@ bool NetProcessing::ProcessHeadersMessage(uint64_t peerId, const std::vector<uin
             m_chainState->AcceptBlockHeader(header);
         }
 
+        // Log header receipt - demoted to Debug during IBD to reduce log spam
+        if (!headers.empty()) {
+            const auto& lastHeader = headers.back();
+            int estimatedHeight = m_chainState->ActiveHeight();
+
+            if (blocksync::IsInitialBlockDownload()) {
+                // Debug level during IBD to avoid log spam
+                logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessHeadersMessage",
+                    "Received " + std::to_string(headers.size()) + " headers from peer " +
+                    std::to_string(peerId) + " (tip: " + lastHeader.GetHash().ToString().substr(0, 16) +
+                    "..., estimated height: ~" + std::to_string(estimatedHeight + static_cast<int>(headers.size())) + ")");
+            } else {
+                // Info level after IBD completes
+                logging::GetLogger().Info(logging::Category::NET, "netprocessing.cpp:ProcessHeadersMessage",
+                    "Received " + std::to_string(headers.size()) + " headers from peer " +
+                    std::to_string(peerId) + " (tip: " + lastHeader.GetHash().ToString().substr(0, 16) +
+                    "..., height: " + std::to_string(estimatedHeight + static_cast<int>(headers.size())) + ")");
+            }
+        }
+
         // Update best peer height for stale tip detection
         if (!headers.empty()) {
             // Estimate peer height from header count
@@ -1104,9 +1350,58 @@ bool NetProcessing::ProcessHeadersMessage(uint64_t peerId, const std::vector<uin
             blocksync::GetStaleTipDetector().UpdateBestPeerHeight(peerHeight);
         }
 
+        // Outbound peers should serve useful chain during IBD
+        // Disconnect outbound peers that don't meet minimum chain work
+        if (blocksync::IsInitialBlockDownload() && m_connman && headers.size() < MAX_HEADERS_RESULTS) {
+            // This peer has finished sending headers (less than max means end of chain)
+            // Check if their chain meets minimum work requirement
+            auto* peer = m_connman->GetPeer(peerId);
+            if (peer && !peer->IsInbound()) {
+                // Get minimum chain work from network parameters
+                const auto& chainParams = net::GetActiveChainParams();
+                auto* tip = m_chainState->ActiveChain().Tip();
+                CAmount chainWork = tip ? tip->nChainWork : 0;
+
+                // Compare chain work against minimum (convert uint256 to CAmount for comparison)
+                // Note: This simplified comparison assumes nMinimumChainWork fits in int64_t
+                // TODO: Upgrade nChainWork in CBlockIndex to uint256 for proper large-work chains
+                CAmount minWork = chainParams.nMinimumChainWork.IsNull() ? 0 :
+                                  static_cast<CAmount>(chainParams.nMinimumChainWork.GetUint64(0));
+                if (chainWork < minWork) {
+                    logging::GetLogger().Warning(logging::Category::NET, "netprocessing.cpp:ProcessHeadersMessage",
+                        "Disconnecting outbound peer " + std::to_string(peerId) +
+                        " - chain work below minimum during IBD");
+                    peer->RequestDisconnect(net::DisconnectReason::MISBEHAVING);
+                    return false;
+                }
+            }
+        }
+
         if (m_syncManager) {
             m_syncManager->ProcessHeaders(peerId, headers);
         }
+
+        // BIP-130: Update pindexBestKnownBlock for this peer and check if we should
+        // send SENDHEADERS now that headers sync may be complete
+        if (!headers.empty()) {
+            const uint256& lastHash = headers.back().GetHash();
+            storage::CBlockIndex* pindex = m_chainState->GetBlockIndex(lastHash);
+            if (pindex) {
+                std::lock_guard<std::mutex> lock(m_peersMutex);
+                auto it = m_peers.find(peerId);
+                if (it != m_peers.end()) {
+                    // Update best known block if this is better
+                    if (!it->second.pindexBestKnownBlock ||
+                        pindex->nChainWork > it->second.pindexBestKnownBlock->nChainWork) {
+                        it->second.pindexBestKnownBlock = pindex;
+                        it->second.bestKnownBlock = lastHash;
+                    }
+                }
+            }
+        }
+
+        // BIP-130: Try to send SENDHEADERS if we've now synced enough headers
+        MaybeSendSendHeaders(peerId);
 
         if (headers.size() == MAX_HEADERS_RESULTS) {
             auto locator = m_chainState->ActiveChain().GetLocator();
@@ -1170,6 +1465,14 @@ bool NetProcessing::ProcessPongMessage(uint64_t peerId, const std::vector<uint8_
 
 bool NetProcessing::ProcessGetAddrMessage(uint64_t peerId) {
     if (!m_connman) return false;
+
+    // Don't advertise address until synced
+    // Our address database may be stale during IBD
+    if (blocksync::IsInitialBlockDownload()) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessGetAddrMessage",
+            "Ignoring GETADDR during initial block download");
+        return true;
+    }
 
     // SECURITY: Rate limit GETADDR requests using token bucket algorithm
     // Token bucket prevents timing attacks and provides smooth rate limiting.
@@ -1357,6 +1660,14 @@ bool NetProcessing::ProcessAddrMessage(uint64_t peerId, const std::vector<uint8_
 
 bool NetProcessing::ProcessMemPoolMessage(uint64_t peerId) {
     if (!m_mempool) return false;
+
+    // Don't respond to mempool requests during IBD
+    // Our mempool is not representative of network state yet
+    if (blocksync::IsInitialBlockDownload()) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessMemPoolMessage",
+            "Ignoring mempool request during initial block download");
+        return true;
+    }
 
     // Get all transaction IDs from mempool (limited to prevent DoS)
     constexpr size_t MAX_MEMPOOL_INV = 50000;
@@ -2126,11 +2437,20 @@ bool NetProcessing::ProcessSendCmpctMessage(uint64_t peerId, const std::vector<u
         return true;  // Ignore unsupported versions
     }
 
+    // BIP152: Don't enable high-bandwidth compact block mode during IBD.
+    // During IBD we're downloading historical blocks, not racing for new ones.
+    // HB mode sends unsolicited compact blocks which wastes bandwidth during IBD.
+    // We still record that the peer supports compact blocks for later use.
+    bool effectiveHighBandwidth = highBandwidth;
+    if (blocksync::IsInitialBlockDownload()) {
+        effectiveHighBandwidth = false;
+    }
+
     std::lock_guard<std::mutex> lock(m_peersMutex);
     auto it = m_peers.find(peerId);
     if (it != m_peers.end()) {
         it->second.fSupportsCompactBlocks = true;
-        it->second.fHighBandwidthMode = highBandwidth;
+        it->second.fHighBandwidthMode = effectiveHighBandwidth;
         it->second.nCmpctBlockVersion = version;
     }
 

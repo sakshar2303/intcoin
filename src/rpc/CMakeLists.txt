@@ -6,6 +6,7 @@
 
 set(RPC_HEADERS
     cookie.h
+    descriptor.h
     httpserver.h
     request.h
     server.h
@@ -14,6 +15,7 @@ set(RPC_HEADERS
     net.h
     control.h
     wallet.h
+    wallet_bsms.h
     rawtransaction.h
     mempool.h
     mining.h
@@ -21,6 +23,7 @@ set(RPC_HEADERS
 
 set(RPC_SOURCES
     cookie.cpp
+    descriptor.cpp
     httpserver.cpp
     request.cpp
     server.cpp
@@ -29,6 +32,7 @@ set(RPC_SOURCES
     net.cpp
     control.cpp
     wallet.cpp
+    wallet_bsms.cpp
     rawtransaction.cpp
     mempool.cpp
     mining.cpp
@@ -47,6 +51,8 @@ target_include_directories(intcoin_rpc
 target_link_libraries(intcoin_rpc
     PUBLIC
         intcoin_primitives
+        intcoin_script
+        intcoin_descriptor
         intcoin_storage
         intcoin_net
         intcoin_consensus

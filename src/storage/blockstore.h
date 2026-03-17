@@ -318,6 +318,19 @@ public:
      * @param target  Maximum disk space in bytes (0 to disable)
      */
     virtual void SetPruneTarget(uint64_t target) {}
+
+    /**
+     * Get the IBD-aware effective prune target.
+     *
+     * During Initial Block Download (IBD), returns an increased prune target
+     * (base target * 1.10) to reduce prune frequency and improve dbcache
+     * effectiveness. This reduces disk I/O that would negate caching benefits.
+     *
+     * After IBD completes, returns the base prune target.
+     *
+     * @return Effective prune target considering IBD state
+     */
+    virtual uint64_t GetEffectivePruneTarget() const { return GetPruneTarget(); }
 };
 
 /**
@@ -372,6 +385,7 @@ public:
     bool IsPruned(int32_t fileNumber) const override;
     uint64_t GetPruneTarget() const override { return m_pruneTarget; }
     void SetPruneTarget(uint64_t target) override { m_pruneTarget = target; }
+    uint64_t GetEffectivePruneTarget() const override;
 
 private:
     std::filesystem::path GetBlockFilePath(int32_t fileNumber) const;

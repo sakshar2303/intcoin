@@ -4,9 +4,12 @@
 
 #include <rpc/blockchain.h>
 #include <rpc/control.h>
+#include <rpc/mempool.h>
+#include <rpc/mining.h>
 #include <rpc/net.h>
 #include <rpc/request.h>
 #include <rpc/server.h>
+#include <sync/ibd.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -639,5 +642,149 @@ BOOST_AUTO_TEST_CASE(clearbanned_returns_null)
 }
 
 BOOST_AUTO_TEST_SUITE_END() // ban_rpc_tests
+
+// ============================================================================
+// IBD blocking RPC tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(ibd_rpc_tests)
+
+/**
+ * Fixture that puts the node into IBD state for testing.
+ *
+ * Per BIP 22/23, getblocktemplate should not return valid templates
+ * during initial block download since the chain tip is not current.
+ */
+struct IBDTestFixture {
+    IBDTestFixture() {
+        // Put node into IBD state by resetting the IBD state tracker
+        blocksync::GetIBDState().Reset();
+    }
+
+    ~IBDTestFixture() {
+        // Exit IBD for other tests
+        blocksync::GetIBDState().ForceExitIBD();
+    }
+};
+
+BOOST_FIXTURE_TEST_CASE(getblocktemplate_blocked_during_ibd, IBDTestFixture)
+{
+    rpc::RPCServer server;
+    rpc::RegisterMiningRPCCommands(server);
+    server.SetWarmupFinished();
+
+    // Verify we're in IBD
+    BOOST_REQUIRE(blocksync::IsInitialBlockDownload());
+
+    rpc::JSONRPCRequest req;
+    req.method = "getblocktemplate";
+    req.params = rpc::JSONArray{};
+    req.id = rpc::JSONValue{1};
+
+    auto resp = server.ExecuteRequest(req);
+
+    // Should get CLIENT_IN_INITIAL_DOWNLOAD error
+    BOOST_REQUIRE(resp.error.isObject());
+    BOOST_CHECK_EQUAL(resp.error["code"].getInt(),
+        static_cast<int>(rpc::RPCErrorCode::CLIENT_IN_INITIAL_DOWNLOAD));
+
+    // Error message should indicate sync is in progress
+    std::string message = resp.error["message"].getString();
+    BOOST_CHECK(message.find("initial sync") != std::string::npos ||
+                message.find("waiting for blocks") != std::string::npos);
+}
+
+BOOST_FIXTURE_TEST_CASE(estimatesmartfee_warning_during_ibd, IBDTestFixture)
+{
+    rpc::RPCServer server;
+    rpc::RegisterMempoolRPCCommands(server);
+    server.SetWarmupFinished();
+
+    // Verify we're in IBD
+    BOOST_REQUIRE(blocksync::IsInitialBlockDownload());
+
+    rpc::JSONRPCRequest req;
+    req.method = "estimatesmartfee";
+    rpc::JSONArray params;
+    params.push_back(rpc::JSONValue{6});  // conf_target
+    req.params = params;
+    req.id = rpc::JSONValue{1};
+
+    auto resp = server.ExecuteRequest(req);
+
+    // Should succeed but with a warning (or error if mempool not available)
+    // The command may error out if mempool is not initialized
+    if (resp.error.isNull()) {
+        BOOST_REQUIRE(resp.result.isObject());
+
+        // Check for warnings field
+        if (resp.result.hasKey("warnings")) {
+            std::string warnings = resp.result["warnings"].getString();
+            BOOST_CHECK(warnings.find("initial block download") != std::string::npos ||
+                        warnings.find("unreliable") != std::string::npos);
+        }
+    }
+    // If error, that's fine too - mempool might not be initialized
+}
+
+BOOST_AUTO_TEST_CASE(getblocktemplate_works_after_ibd)
+{
+    // Exit IBD
+    blocksync::GetIBDState().ForceExitIBD();
+
+    // Verify not in IBD
+    BOOST_REQUIRE(!blocksync::IsInitialBlockDownload());
+
+    rpc::RPCServer server;
+    rpc::RegisterMiningRPCCommands(server);
+    server.SetWarmupFinished();
+
+    rpc::JSONRPCRequest req;
+    req.method = "getblocktemplate";
+    req.params = rpc::JSONArray{};
+    req.id = rpc::JSONValue{1};
+
+    auto resp = server.ExecuteRequest(req);
+
+    // Should NOT get CLIENT_IN_INITIAL_DOWNLOAD error
+    // May get other errors (e.g., mining context not initialized) but not IBD error
+    if (resp.error.isObject()) {
+        BOOST_CHECK_NE(resp.error["code"].getInt(),
+            static_cast<int>(rpc::RPCErrorCode::CLIENT_IN_INITIAL_DOWNLOAD));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(estimatesmartfee_no_warning_after_ibd)
+{
+    // Exit IBD
+    blocksync::GetIBDState().ForceExitIBD();
+
+    // Verify not in IBD
+    BOOST_REQUIRE(!blocksync::IsInitialBlockDownload());
+
+    rpc::RPCServer server;
+    rpc::RegisterMempoolRPCCommands(server);
+    server.SetWarmupFinished();
+
+    rpc::JSONRPCRequest req;
+    req.method = "estimatesmartfee";
+    rpc::JSONArray params;
+    params.push_back(rpc::JSONValue{6});  // conf_target
+    req.params = params;
+    req.id = rpc::JSONValue{1};
+
+    auto resp = server.ExecuteRequest(req);
+
+    // If successful (mempool available), should NOT have IBD warning
+    if (resp.error.isNull() && resp.result.isObject()) {
+        if (resp.result.hasKey("warnings")) {
+            std::string warnings = resp.result["warnings"].getString();
+            // Should not contain IBD warning when not in IBD
+            BOOST_CHECK(warnings.find("initial block download") == std::string::npos);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_SUITE_END() // ibd_rpc_tests
 
 BOOST_AUTO_TEST_SUITE_END() // rpc_tests

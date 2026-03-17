@@ -499,6 +499,26 @@ static constexpr CAmount DEFAULT_MAX_TX_FEE = COIN;
  */
 static constexpr CAmount DEFAULT_WARN_FEE = 1000;
 
+// ============================================================================
+// IBD-Aware Fee Estimation
+// ============================================================================
+
+/**
+ * Check if we're in a state suitable for fee estimation.
+ *
+ * During Initial Block Download (IBD), fee estimation is unreliable because:
+ * - The mempool may contain stale transactions
+ * - We may not have accurate confirmation history
+ * - Chain tip may be far behind current network state
+ *
+ * Fee estimation should only be trusted when:
+ * 1. We're not in IBD
+ * 2. The chain tip is reasonably recent
+ *
+ * @return true if fee estimation data can be trusted
+ */
+bool IsCurrentForFeeEstimation();
+
 } // namespace wallet
 
 #endif // INTCOIN_WALLET_FEES_H

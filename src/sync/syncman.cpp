@@ -3,8 +3,10 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <sync/syncman.h>
+#include <sync/ibd.h>
 
 #include <algorithm>
+#include <cmath>
 
 namespace blocksync {
 
@@ -50,7 +52,8 @@ void SyncManager::Shutdown() {
     m_blocksInFlight.clear();
 }
 
-void SyncManager::RegisterPeer(uint64_t peerId, int height, const uint256& bestHash) {
+void SyncManager::RegisterPeer(uint64_t peerId, int height, const uint256& bestHash,
+                               uint64_t nServices, bool isOutbound) {
     std::lock_guard<std::mutex> lock(m_mutex);
 
     // SECURITY: Validate peer height to prevent integer overflow and unreasonable claims
@@ -65,6 +68,8 @@ void SyncManager::RegisterPeer(uint64_t peerId, int height, const uint256& bestH
     state.startHeight = m_headerChain.GetHeight();
     state.bestHeight = height;
     state.bestHash = bestHash;
+    state.nServices = nServices;
+    state.isOutbound = isOutbound;
 
     m_peers[peerId] = state;
 
@@ -83,6 +88,24 @@ void SyncManager::RegisterPeer(uint64_t peerId, int height, const uint256& bestH
 void SyncManager::UnregisterPeer(uint64_t peerId) {
     std::lock_guard<std::mutex> lock(m_mutex);
 
+    // If this was our sync peer, we need to select a replacement
+    bool wasSyncPeer = m_syncPeer.has_value() && *m_syncPeer == peerId;
+
+    if (wasSyncPeer) {
+        // Log that sync peer disconnected (caller should handle actual logging)
+        // Mark this peer as recently failed so we don't re-select them immediately
+        m_recentlyFailedSyncPeers[peerId] = std::chrono::steady_clock::now();
+
+        // Clear current sync peer
+        m_syncPeer = std::nullopt;
+        m_headersSyncStarted = false;
+
+        // Decrement sync started count if we were syncing
+        if (m_syncStartedCount > 0) {
+            m_syncStartedCount--;
+        }
+    }
+
     m_peers.erase(peerId);
 
     // Unregister from peer scorer
@@ -99,6 +122,13 @@ void SyncManager::UnregisterPeer(uint64_t peerId) {
     for (const uint256& hash : toCancel) {
         m_blocksInFlight.erase(hash);
     }
+
+    // If this was our sync peer, immediately try to find a replacement during IBD
+    if (wasSyncPeer && blocksync::IsInitialBlockDownload()) {
+        // Try to select a new sync peer and resume sync
+        // Note: SelectSyncPeerUnlocked doesn't re-acquire the lock
+        SelectSyncPeerUnlocked();
+    }
 }
 
 void SyncManager::ProcessHeaders(uint64_t peerId, const std::vector<CBlockHeader>& headers) {
@@ -114,19 +144,41 @@ void SyncManager::ProcessHeaders(uint64_t peerId, const std::vector<CBlockHeader
     }
 
     PeerSyncState& peer = it->second;
-    peer.lastHeaderTime = std::chrono::steady_clock::now();
+    auto now = std::chrono::steady_clock::now();
+
+    // Calculate latency
+    auto latency = std::chrono::duration_cast<std::chrono::microseconds>(
+        now - peer.lastHeaderTime);
+    UpdatePeerLatency(peerId, latency);
+
+    peer.lastHeaderTime = now;
+    m_lastHeaderTime = now;
 
     // Add headers to chain
     std::string error;
     size_t accepted = m_headerChain.AddHeaders(headers, error);
 
     if (accepted > 0) {
+        // Update metrics
+        m_totalHeadersReceived += accepted;
+        peer.headersContributed += accepted;
+
+        // Record with scorer
+        m_peerScorer.RecordHeadersReceived(peerId, accepted, latency, error.empty());
+
         // Request more headers if we got a full batch
         if (accepted == MAX_HEADERS_RESULTS) {
-            RequestHeaders();
+            if (m_parallelHeaderSync) {
+                // In parallel mode, request from multiple peers
+                RequestHeadersFromMultiplePeers(3);
+            } else {
+                RequestHeaders();
+            }
         } else {
             // We've caught up with this peer's headers
             peer.headersSync = false;
+            peer.headerRangeStart = -1;
+            peer.headerRangeEnd = -1;
 
             // Check if we're done with headers
             UpdateState();
@@ -139,24 +191,53 @@ void SyncManager::ProcessBlock(uint64_t peerId, const CBlock& block) {
 
     std::lock_guard<std::mutex> lock(m_mutex);
 
-    // Remove from in-flight
+    auto now = std::chrono::steady_clock::now();
+
+    // Remove from in-flight and track metrics
     auto it = m_blocksInFlight.find(hash);
     if (it != m_blocksInFlight.end()) {
+        // Calculate latency
+        auto latency = std::chrono::duration_cast<std::chrono::microseconds>(
+            now - it->second.requestTime);
+        UpdatePeerLatency(peerId, latency);
+
+        // Record with scorer
+        // Estimate block size (header + txs)
+        size_t blockSize = 80;  // Header
+        for (const auto& tx : block.vtx) {
+            blockSize += 100;  // Approximate tx size
+        }
+        m_peerScorer.RecordBlockReceived(peerId, blockSize, latency, true);
+
+        // Check if this was a race (multiple peers had this in flight)
+        // For now, simplified - just record the winner
         m_blocksInFlight.erase(it);
     }
 
-    // Mark as downloaded
+    // Mark as downloaded and add to processing queue
     m_downloadedBlocks.insert(hash);
+    m_processingBlocks.insert(hash);
+
+    // Update peer contribution
+    auto peerIt = m_peers.find(peerId);
+    if (peerIt != m_peers.end()) {
+        peerIt->second.blocksContributed++;
+    }
+
+    // Update metrics
+    m_totalBlocksReceived++;
 
     // Update progress
     CBlockIndex* index = m_headerChain.GetBlockIndex(hash);
     if (index && index->nHeight > m_lastBlockHeight) {
         m_lastBlockHeight = index->nHeight;
-        m_lastBlockTime = std::chrono::steady_clock::now();
+        m_lastBlockTime = now;
     }
 
-    // Request more blocks
-    RequestBlocks();
+    // Request more blocks (if not paused due to backpressure)
+    if (!ShouldPauseRequests()) {
+        RequestBlocks();
+    }
 
     // Update state
     UpdateState();
@@ -308,10 +389,16 @@ void SyncManager::CheckStalls() {
     if (m_state == SyncState::HEADERS_DOWNLOAD) {
         for (auto& [id, peer] : m_peers) {
             if (peer.headersSync) {
-                auto elapsed = now - peer.lastHeaderTime;
-                if (elapsed > HEADERS_TIMEOUT) {
+                auto effectiveTimeout = GetEffectiveTimeout(id);
+                auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    now - peer.lastHeaderTime);
+                if (elapsed > std::max(effectiveTimeout, std::chrono::milliseconds(m_headersTimeout))) {
                     // Header sync stalled, try another peer
                     peer.headersSync = false;
+                    m_stallStats.totalStalls++;
+                    m_stallStats.currentStalls++;
+                    m_stallStats.lastStallTime = now;
+                    m_peerScorer.RecordStall(id);
                     RequestHeaders();
                     break;
                 }
@@ -322,24 +409,40 @@ void SyncManager::CheckStalls() {
     // Check block download stalls
     std::vector<uint256> stalled;
     for (auto& [hash, request] : m_blocksInFlight) {
-        auto elapsed = now - request.requestTime;
-        if (elapsed > STALL_TIMEOUT) {
+        // Use effective timeout based on peer latency
+        auto effectiveTimeout = GetEffectiveTimeout(request.peerId);
+        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            now - request.requestTime);
+
+        if (elapsed > std::max(effectiveTimeout, std::chrono::milliseconds(m_stallTimeout))) {
+            // Check if we're in backoff period
+            if (request.nextRetryTime > now) {
+                continue;  // Still waiting for backoff
+            }
             stalled.push_back(hash);
         }
     }
 
-    // Retry stalled blocks
+    // Retry stalled blocks with exponential backoff
     for (const uint256& hash : stalled) {
         auto& request = m_blocksInFlight[hash];
         request.attempts++;
+        m_stallStats.totalStalls++;
+        m_stallStats.retriesAttempted++;
+        m_peerScorer.RecordStall(request.peerId);
 
-        if (request.attempts > 3) {
+        if (request.attempts > m_maxRetries) {
             // Give up on this block for now
             m_blocksInFlight.erase(hash);
         } else {
+            // Calculate exponential backoff
+            request.backoffDelay = CalculateBackoff(request.attempts);
+            request.nextRetryTime = now + request.backoffDelay;
+
             // Find another peer to request from
-            for (auto& [id, peer] : m_peers) {
-                if (id != request.peerId) {
+            auto bestPeers = m_peerScorer.GetBestBlockPeers(m_peers.size());
+            for (uint64_t id : bestPeers) {
+                if (id != request.peerId && m_peers.count(id) > 0) {
                     request.peerId = id;
                     request.requestTime = now;
 
@@ -351,9 +454,449 @@ void SyncManager::CheckStalls() {
             }
         }
     }
+
+    // Reset current stalls counter periodically
+    if (m_stallStats.currentStalls > 0 &&
+        now - m_stallStats.lastStallTime > std::chrono::minutes(5)) {
+        m_stallStats.currentStalls = 0;
+    }
+}
+
+StallStats SyncManager::GetStallStats() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_stallStats;
+}
+
+// ============================================================================
+// Adaptive Timeouts
+// ============================================================================
+
+void SyncManager::SetStallTimeout(std::chrono::seconds timeout) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_stallTimeout = timeout;
+}
+
+void SyncManager::SetHeadersTimeout(std::chrono::seconds timeout) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_headersTimeout = timeout;
+}
+
+std::chrono::milliseconds SyncManager::GetEffectiveTimeout(uint64_t peerId) const {
+    // Can be called with or without lock - uses atomic reads where possible
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto it = m_peers.find(peerId);
+    if (it == m_peers.end() || it->second.latencySamples == 0) {
+        // No latency data, use default
+        return std::chrono::milliseconds(m_stallTimeout);
+    }
+
+    // Base timeout on peer's latency EMA
+    // Effective timeout = max(baseTimeout, latencyEMA * 3 + 5 seconds)
+    auto latencyMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        it->second.latencyEMA);
+    auto adaptiveTimeout = latencyMs * 3 + std::chrono::seconds(5);
+    auto baseTimeout = std::chrono::milliseconds(m_stallTimeout);
+
+    return std::max(adaptiveTimeout, baseTimeout);
+}
+
+void SyncManager::UpdatePeerLatency(uint64_t peerId, std::chrono::microseconds latency) {
+    // Must be called with lock held
+    auto it = m_peers.find(peerId);
+    if (it == m_peers.end()) return;
+
+    auto& peer = it->second;
+    if (peer.latencySamples == 0) {
+        peer.latencyEMA = latency;
+    } else {
+        // Exponential moving average with alpha = 0.125 (7/8 old, 1/8 new)
+        peer.latencyEMA = std::chrono::microseconds(
+            (peer.latencyEMA.count() * 7 + latency.count()) / 8
+        );
+    }
+    peer.latencySamples++;
+}
+
+// ============================================================================
+// Multi-Peer Header Sync
+// ============================================================================
+
+void SyncManager::SetParallelHeaderSync(bool enabled) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_parallelHeaderSync = enabled;
+}
+
+void SyncManager::RequestHeadersFromMultiplePeers(int count) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (count <= 0) return;
+
+    // Get best peers for headers
+    auto bestPeers = m_peerScorer.GetBestHeaderPeers(static_cast<size_t>(count));
+
+    // Calculate header ranges for each peer
+    int currentHeight = m_headerChain.GetHeight();
+    int targetHeight = 0;
+    for (const auto& [id, peer] : m_peers) {
+        if (peer.bestHeight > targetHeight) {
+            targetHeight = peer.bestHeight;
+        }
+    }
+
+    if (targetHeight <= currentHeight) return;
+
+    int totalRange = targetHeight - currentHeight;
+    int rangePerPeer = (totalRange + count - 1) / count;
+
+    int rangeStart = currentHeight;
+    for (uint64_t peerId : bestPeers) {
+        auto it = m_peers.find(peerId);
+        if (it == m_peers.end()) continue;
+        if (it->second.headersSync) continue;  // Already syncing
+
+        auto& peer = it->second;
+        peer.headerRangeStart = rangeStart;
+        peer.headerRangeEnd = std::min(rangeStart + rangePerPeer, targetHeight);
+        peer.headersSync = true;
+        peer.lastHeaderTime = std::chrono::steady_clock::now();
+
+        // Get locator for this peer's range
+        std::vector<uint256> locator = m_headerChain.GetLocator();
+
+        if (m_requestHeaders) {
+            m_requestHeaders(peerId, locator, uint256());
+        }
+
+        rangeStart = peer.headerRangeEnd;
+        if (rangeStart >= targetHeight) break;
+    }
+}
+
+// ============================================================================
+// Stall Handling Configuration
+// ============================================================================
+
+void SyncManager::SetMaxRetries(int maxRetries) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_maxRetries = std::max(1, maxRetries);  // At least 1 retry
+}
+
+std::chrono::milliseconds SyncManager::CalculateBackoff(int attempt) const {
+    // Exponential backoff: BASE_BACKOFF * 2^attempt, capped at MAX_BACKOFF
+    double delay = static_cast<double>(BASE_BACKOFF.count()) *
+                   std::pow(BACKOFF_MULTIPLIER, attempt);
+    auto delayMs = std::chrono::milliseconds(static_cast<int64_t>(delay));
+    return std::min(delayMs, MAX_BACKOFF);
+}
+
+// ============================================================================
+// Backpressure Handling
+// ============================================================================
+
+void SyncManager::SetMaxPendingBlocks(size_t maxPending) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_maxPendingBlocks = maxPending;
+}
+
+size_t SyncManager::GetPendingBlockCount() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_processingBlocks.size() + m_blocksInFlight.size();
+}
+
+void SyncManager::NotifyBlockProcessed(const uint256& blockHash) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_processingBlocks.erase(blockHash);
+    m_stallStats.retriesSucceeded++;  // Count as success if we were retrying
+
+    // Resume requests if we were paused
+    if (!ShouldPauseRequests() && m_state == SyncState::BLOCKS_DOWNLOAD) {
+        RequestBlocks();
+    }
+}
+
+bool SyncManager::ShouldPauseRequests() const {
+    // Must be called with lock held
+    return (m_processingBlocks.size() + m_blocksInFlight.size()) >= m_maxPendingBlocks;
+}
+
+// ============================================================================
+// Metrics
+// ============================================================================
+
+SyncMetrics SyncManager::GetSyncMetrics() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    SyncMetrics metrics;
+    metrics.startTime = m_syncStartTime;
+    metrics.totalHeadersReceived = m_totalHeadersReceived;
+    metrics.totalBlocksReceived = m_totalBlocksReceived;
+    metrics.totalStalls = m_stallStats.totalStalls;
+    metrics.retriesAttempted = m_stallStats.retriesAttempted;
+    metrics.retriesSucceeded = m_stallStats.retriesSucceeded;
+
+    auto now = std::chrono::steady_clock::now();
+    metrics.elapsedTime = std::chrono::duration_cast<std::chrono::milliseconds>(
+        now - m_syncStartTime);
+
+    // Calculate throughput
+    if (metrics.elapsedTime.count() > 0) {
+        double seconds = metrics.elapsedTime.count() / 1000.0;
+        metrics.headersPerSecond = static_cast<double>(m_totalHeadersReceived) / seconds;
+        metrics.blocksPerSecond = static_cast<double>(m_totalBlocksReceived) / seconds;
+    }
+
+    // Calculate peer contributions
+    uint64_t totalContributions = 0;
+    for (const auto& [id, peer] : m_peers) {
+        totalContributions += peer.headersContributed + peer.blocksContributed;
+    }
+
+    if (totalContributions > 0) {
+        for (const auto& [id, peer] : m_peers) {
+            double contribution = static_cast<double>(peer.headersContributed + peer.blocksContributed);
+            metrics.peerContributionPercent[id] = (contribution / totalContributions) * 100.0;
+        }
+    }
+
+    return metrics;
+}
+
+void SyncManager::UpdateMetrics() {
+    // Must be called with lock held
+    auto now = std::chrono::steady_clock::now();
+    m_metrics.elapsedTime = std::chrono::duration_cast<std::chrono::milliseconds>(
+        now - m_syncStartTime);
+
+    if (m_metrics.elapsedTime.count() > 0) {
+        double seconds = m_metrics.elapsedTime.count() / 1000.0;
+        m_metrics.headersPerSecond = static_cast<double>(m_totalHeadersReceived) / seconds;
+        m_metrics.blocksPerSecond = static_cast<double>(m_totalBlocksReceived) / seconds;
+    }
+}
+
+// ============================================================================
+// IBD Sync Peer Management
+// ============================================================================
+
+std::optional<uint64_t> SyncManager::GetSyncPeer() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_syncPeer.has_value() && m_peers.count(*m_syncPeer) > 0) {
+        return m_syncPeer;
+    }
+    return std::nullopt;
+}
+
+uint64_t SyncManager::SelectSyncPeer() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return SelectSyncPeerUnlocked();
+}
+
+uint64_t SyncManager::SelectSyncPeerUnlocked() {
+    // Must be called with lock already held
+    // This is a non-const method that modifies m_syncPeer
+
+    // If we already have a valid sync peer, keep using it for continuity
+    if (m_syncPeer.has_value() && m_peers.count(*m_syncPeer) > 0) {
+        return *m_syncPeer;
+    }
+
+    // Clean up expired entries from recently failed peers
+    auto now = std::chrono::steady_clock::now();
+    for (auto it = m_recentlyFailedSyncPeers.begin(); it != m_recentlyFailedSyncPeers.end();) {
+        if (now - it->second > SYNC_PEER_RETRY_DELAY) {
+            it = m_recentlyFailedSyncPeers.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    // Selection criteria:
+    // 1. Must have height greater than our current header chain
+    // 2. Skip recently failed peers
+    // 3. Prefer peers we're already syncing headers from (continuity)
+    // 4. Prefer peers with highest reported height
+    // 5. Use peer score as tiebreaker
+
+    int ourHeight = m_headerChain.GetHeight();
+    uint64_t bestPeer = 0;
+    int bestHeight = ourHeight;
+    int bestScore = -1;
+    bool bestAlreadySyncing = false;
+
+    for (const auto& [id, peer] : m_peers) {
+        // Skip recently failed sync peers
+        if (m_recentlyFailedSyncPeers.count(id) > 0) {
+            continue;
+        }
+
+        // Must have more blocks than us
+        if (peer.bestHeight <= ourHeight) {
+            continue;
+        }
+
+        bool alreadySyncing = peer.headersSync;
+        int score = m_peerScorer.GetScore(id);
+
+        // Prefer peers we're already syncing from for continuity
+        if (alreadySyncing && !bestAlreadySyncing) {
+            bestPeer = id;
+            bestHeight = peer.bestHeight;
+            bestScore = score;
+            bestAlreadySyncing = true;
+            continue;
+        }
+
+        // If both are syncing or both are not, use height then score
+        if (alreadySyncing == bestAlreadySyncing) {
+            if (peer.bestHeight > bestHeight ||
+                (peer.bestHeight == bestHeight && score > bestScore)) {
+                bestPeer = id;
+                bestHeight = peer.bestHeight;
+                bestScore = score;
+                bestAlreadySyncing = alreadySyncing;
+            }
+        }
+    }
+
+    if (bestPeer != 0) {
+        m_syncPeer = bestPeer;
+        m_syncPeerSelectedTime = now;
+    }
+    return bestPeer;
+}
+
+bool SyncManager::ShouldUseMultiPeerSync() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    // After IBD completion, always use multi-peer sync
+    if (!blocksync::IsInitialBlockDownload()) {
+        return true;
+    }
+
+    // During IBD, check if best header is recent (< 24 hours)
+    // If so, we're close to catching up and can use multi-peer for faster sync
+    auto bestHeader = m_headerChain.GetBestHeader();
+    if (!bestHeader) {
+        return false;  // No headers yet, stick with single peer
+    }
+
+    auto now = std::chrono::system_clock::now();
+    auto nowSeconds = std::chrono::duration_cast<std::chrono::seconds>(
+        now.time_since_epoch()).count();
+    int64_t headerAge = nowSeconds - static_cast<int64_t>(bestHeader->nTime);
+
+    // 24 hours in seconds
+    constexpr int64_t RECENT_HEADER_THRESHOLD = 24 * 60 * 60;
+
+    return headerAge < RECENT_HEADER_THRESHOLD;
+}
+
+void SyncManager::ClearSyncPeer() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    // Track the failed peer to avoid re-selecting them immediately
+    if (m_syncPeer.has_value()) {
+        m_recentlyFailedSyncPeers[*m_syncPeer] = std::chrono::steady_clock::now();
+    }
+
+    m_syncPeer = std::nullopt;
+    m_headersSyncStarted = false;
+}
+
+void SyncManager::HandleHeadersTimeout(NodeId peerId) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    // Only act if we have alternative outbound peers
+    size_t outboundCount = CountOutboundPeersUnlocked();
+
+    if (m_syncStartedCount == 1 && outboundCount > 1) {
+        // Track this peer as recently failed
+        m_recentlyFailedSyncPeers[peerId] = std::chrono::steady_clock::now();
+
+        // Request disconnect via callback
+        if (m_disconnectPeer) {
+            m_disconnectPeer(peerId, "headers sync timeout");
+        }
+
+        // Reset sync state
+        if (m_syncStartedCount > 0) {
+            m_syncStartedCount--;
+        }
+
+        // Clear sync peer and select a new one
+        m_syncPeer = std::nullopt;
+        m_headersSyncStarted = false;
+
+        // Try to select a replacement sync peer
+        SelectSyncPeerUnlocked();
+    }
+}
+
+size_t SyncManager::CountOutboundPeers() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return CountOutboundPeersUnlocked();
+}
+
+size_t SyncManager::CountOutboundPeersUnlocked() const {
+    // Must be called with lock held
+    size_t count = 0;
+    for (const auto& [id, info] : m_peers) {
+        if (info.isOutbound) {
+            count++;
+        }
+    }
+    return count;
 }
 
 void SyncManager::RequestHeaders() {
+    // If we've transitioned to multi-peer mode, request from all peers
+    if (m_multiPeerSyncEnabled || !blocksync::IsInitialBlockDownload()) {
+        // Request from all peers that can serve blocks
+        std::vector<uint256> locator = m_headerChain.GetLocator();
+
+        for (auto& [peerId, info] : m_peers) {
+            if (info.CanServeBlocks() && !info.headersSync) {
+                info.headersSync = true;
+                info.sentGetHeaders = true;
+                info.lastHeaderTime = std::chrono::steady_clock::now();
+
+                if (m_requestHeaders) {
+                    m_requestHeaders(peerId, locator, uint256());
+                }
+            }
+        }
+        return;
+    }
+
+    // During IBD with no sync peer selected, only request from one peer
+    // This prevents wasted bandwidth on header chains that may fork
+    if (m_syncStartedCount == 0) {
+        uint64_t syncPeer = SelectSyncPeer();
+        if (syncPeer != 0) {
+            m_syncStartedCount++;
+
+            auto it = m_peers.find(syncPeer);
+            if (it != m_peers.end()) {
+                PeerSyncState& peer = it->second;
+                peer.headersSync = true;
+                peer.sentGetHeaders = true;
+                peer.lastHeaderTime = std::chrono::steady_clock::now();
+
+                // Get locator from our chain
+                std::vector<uint256> locator = m_headerChain.GetLocator();
+
+                // Send getheaders to sync peer only
+                if (m_requestHeaders) {
+                    m_requestHeaders(syncPeer, locator, uint256());
+                }
+            }
+        }
+        return;
+    }
+
+    // Already syncing headers from a single peer during IBD
+    // Only request more if the current sync peer is done
     uint64_t peerId = FindBestPeerForHeaders();
     if (peerId == 0) return;
 
@@ -375,24 +918,25 @@ void SyncManager::RequestHeaders() {
 }
 
 void SyncManager::RequestBlocks() {
-    // Don't request more if we have enough in flight
-    if (m_blocksInFlight.size() >= MAX_BLOCKS_IN_FLIGHT) {
+    // Check backpressure
+    if (ShouldPauseRequests()) {
         return;
     }
 
-    // Request from each peer
-    size_t blocksNeeded = MAX_BLOCKS_IN_FLIGHT - m_blocksInFlight.size();
-    size_t perPeer = (blocksNeeded + m_peers.size() - 1) / std::max(m_peers.size(), size_t(1));
-
-    for (auto& [id, peer] : m_peers) {
-        if (perPeer == 0) break;
-
-        std::vector<uint256> toRequest = GetBlocksToRequest(id, perPeer);
-
-        if (!toRequest.empty() && m_requestBlocks) {
-            m_requestBlocks(id, toRequest);
-        }
+    // Don't request more if we have enough in flight
+    if (m_blocksInFlight.size() >= m_maxBlocksInFlight) {
+        return;
     }
+
+    // Use multi-peer mode if we've transitioned, or if IBD is complete
+    // This follows BIP-130 principles for efficient synchronization
+    if (m_multiPeerSyncEnabled || !blocksync::IsInitialBlockDownload()) {
+        RequestBlocksMultiPeer();
+        return;
+    }
+
+    // Still in single-peer IBD mode
+    RequestBlocksSinglePeer();
 }
 
 uint64_t SyncManager::FindBestPeerForHeaders() const {
@@ -432,6 +976,12 @@ uint64_t SyncManager::FindBestPeerForHeaders() const {
 }
 
 void SyncManager::UpdateState() {
+    // Check for transition to multi-peer mode
+    // This enables parallel downloads when we're close to catching up
+    if (!m_multiPeerSyncEnabled && ShouldTransitionToMultiPeer()) {
+        TransitionToMultiPeerSync();
+    }
+
     int headerHeight = m_headerChain.GetHeight();
 
     // Find target height
@@ -556,6 +1106,281 @@ bool SyncManager::ShouldAnnounceViaHeaders(uint64_t peerId) const {
     // 2. Or we're in headers announcement mode
     return it->second.peerWantsHeaders ||
            it->second.announcementMode == AnnouncementMode::HEADERS;
+}
+
+// ============================================================================
+// Multi-Peer Sync Transition
+// ============================================================================
+
+bool SyncManager::ShouldTransitionToMultiPeer() const {
+    // Must be called with lock held or be thread-safe
+
+    // Already transitioned
+    if (m_multiPeerSyncEnabled) {
+        return false;
+    }
+
+    // Not in IBD anymore - definitely transition
+    if (!blocksync::IsInitialBlockDownload()) {
+        return true;
+    }
+
+    // Check if best header is recent (< 24 hours old)
+    // This indicates we're close to catching up and can benefit from parallel downloads
+    auto bestHeader = m_headerChain.GetBestHeader();
+    if (!bestHeader) {
+        return false;  // No headers yet, stick with single peer
+    }
+
+    auto now = std::chrono::system_clock::now();
+    auto tipTime = std::chrono::system_clock::from_time_t(
+        static_cast<time_t>(bestHeader->nTime));
+    auto tipAge = std::chrono::duration_cast<std::chrono::hours>(now - tipTime);
+
+    return tipAge < HEADERS_RECENT_THRESHOLD;
+}
+
+void SyncManager::TransitionToMultiPeerSync() {
+    // Must be called with lock held
+
+    if (m_multiPeerSyncEnabled) {
+        return;  // Already transitioned
+    }
+
+    m_multiPeerSyncEnabled = true;
+
+    // Log the transition (would use logging system in production)
+    // logging::GetLogger().Info("sync",
+    //     "Transitioning to multi-peer sync (best header is recent)");
+
+    // Start requesting headers from all peers that can serve blocks
+    std::vector<uint256> locator = m_headerChain.GetLocator();
+
+    for (auto& [peerId, info] : m_peers) {
+        if (info.CanServeBlocks() && !info.headersSync) {
+            info.headersSync = true;
+            info.sentGetHeaders = true;
+            info.lastHeaderTime = std::chrono::steady_clock::now();
+
+            if (m_requestHeaders) {
+                m_requestHeaders(peerId, locator, uint256());
+            }
+            m_syncStartedCount++;
+        }
+    }
+}
+
+void SyncManager::RequestBlocksSinglePeer() {
+    // Must be called with lock held
+    // Download blocks from designated sync peer only (IBD mode)
+
+    // Get or select sync peer
+    if (!m_syncPeer.has_value() || m_peers.count(*m_syncPeer) == 0) {
+        uint64_t selected = SelectSyncPeer();
+        if (selected == 0) {
+            return;  // No eligible sync peer
+        }
+    }
+
+    uint64_t syncPeer = *m_syncPeer;
+
+    // Verify peer still exists
+    if (m_peers.find(syncPeer) == m_peers.end()) {
+        m_syncPeer.reset();
+        return;
+    }
+
+    // Request blocks from sync peer only
+    std::vector<uint256> toRequest = GetBlocksToRequest(syncPeer, m_maxBlocksInFlight);
+    if (!toRequest.empty() && m_requestBlocks) {
+        m_requestBlocks(syncPeer, toRequest);
+    }
+}
+
+void SyncManager::RequestBlocksMultiPeer() {
+    // Must be called with lock held
+    // Download blocks from multiple peers in parallel (post-IBD mode)
+
+    // Use peer scoring to prioritize requests
+    auto bestPeers = m_peerScorer.GetBestBlockPeers(m_peers.size());
+
+    size_t blocksNeeded = m_maxBlocksInFlight - m_blocksInFlight.size();
+    size_t perPeer = (blocksNeeded + bestPeers.size() - 1) / std::max(bestPeers.size(), size_t(1));
+
+    for (uint64_t id : bestPeers) {
+        if (perPeer == 0) break;
+        if (m_peers.find(id) == m_peers.end()) continue;
+
+        std::vector<uint256> toRequest = GetBlocksToRequest(id, perPeer);
+
+        if (!toRequest.empty() && m_requestBlocks) {
+            m_requestBlocks(id, toRequest);
+        }
+    }
+}
+
+void SyncManager::ResetSyncState() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    // Reset multi-peer transition state
+    m_multiPeerSyncEnabled = false;
+    m_syncPeer.reset();
+    m_syncStartedCount = 0;
+    m_headersSyncStarted = false;
+
+    // Clear recently failed peers
+    m_recentlyFailedSyncPeers.clear();
+
+    // Reset stalling state
+    m_peerStallingStart.clear();
+    m_blockStallingTimeout = std::chrono::duration_cast<std::chrono::milliseconds>(BLOCK_STALLING_TIMEOUT_DEFAULT);
+
+    // Reset peer sync states
+    for (auto& [id, peer] : m_peers) {
+        peer.headersSync = false;
+        peer.headerRangeStart = -1;
+        peer.headerRangeEnd = -1;
+    }
+}
+
+// ============================================================================
+// IBD Sync Peer Management (Stall Detection)
+// ============================================================================
+
+bool SyncManager::IsSyncPeer(uint64_t peerId) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_syncPeer.has_value() && *m_syncPeer == peerId;
+}
+
+void SyncManager::CheckSyncPeerStall() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    // Only check during IBD with an active sync peer
+    if (!blocksync::IsInitialBlockDownload() || !m_syncPeer.has_value()) {
+        return;
+    }
+
+    NodeId syncPeer = *m_syncPeer;
+    auto it = m_peers.find(syncPeer);
+    if (it == m_peers.end()) {
+        // Sync peer no longer exists - clear and try to select a new one
+        m_syncPeer = std::nullopt;
+        SelectSyncPeerUnlocked();
+        return;
+    }
+
+    auto now = std::chrono::steady_clock::now();
+
+    // Check if we're stalling on blocks
+    if (m_state == SyncState::BLOCKS_DOWNLOAD && !m_blocksInFlight.empty()) {
+        // Find oldest in-flight request from sync peer
+        std::chrono::steady_clock::time_point oldestRequest = now;
+        bool hasInflightFromSyncPeer = false;
+
+        for (const auto& [hash, request] : m_blocksInFlight) {
+            if (request.peerId == syncPeer) {
+                hasInflightFromSyncPeer = true;
+                if (request.requestTime < oldestRequest) {
+                    oldestRequest = request.requestTime;
+                }
+            }
+        }
+
+        if (hasInflightFromSyncPeer) {
+            auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - oldestRequest);
+            if (elapsed > m_blockStallingTimeout) {
+                HandleSyncPeerStallUnlocked(syncPeer);
+                return;
+            }
+        }
+    }
+
+    // Check if we're stalling on headers
+    if (m_state == SyncState::HEADERS_DOWNLOAD && it->second.headersSync) {
+        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            now - it->second.lastHeaderTime);
+
+        auto headersTimeout = std::chrono::duration_cast<std::chrono::milliseconds>(HEADERS_RESPONSE_TIME);
+        if (elapsed > headersTimeout) {
+            HandleSyncPeerStallUnlocked(syncPeer);
+        }
+    }
+}
+
+void SyncManager::HandleSyncPeerStall(NodeId stalledPeer) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    HandleSyncPeerStallUnlocked(stalledPeer);
+}
+
+void SyncManager::HandleSyncPeerStallUnlocked(NodeId stalledPeer) {
+    // Must be called with lock held
+
+    // Increase timeout with exponential backoff (double it, up to max)
+    auto newTimeout = m_blockStallingTimeout * 2;
+    auto maxTimeout = std::chrono::duration_cast<std::chrono::milliseconds>(BLOCK_STALLING_TIMEOUT_MAX);
+    if (newTimeout > maxTimeout) {
+        newTimeout = maxTimeout;
+    }
+    m_blockStallingTimeout = newTimeout;
+
+    // Count alternative outbound peers
+    size_t outboundCount = 0;
+    for (const auto& [id, peer] : m_peers) {
+        if (peer.isOutbound && id != stalledPeer) {
+            outboundCount++;
+        }
+    }
+
+    // Disconnect the stalled peer if we have alternatives
+    if (outboundCount > 0 && m_disconnectPeer) {
+        m_disconnectPeer(stalledPeer, "sync peer stalled");
+    }
+
+    // Mark peer as recently failed
+    m_recentlyFailedSyncPeers[stalledPeer] = std::chrono::steady_clock::now();
+
+    // Clear sync peer state
+    m_syncPeer = std::nullopt;
+    m_headersSyncStarted = false;
+    if (m_syncStartedCount > 0) {
+        m_syncStartedCount--;
+    }
+
+    // Clear stalling state for this peer
+    m_peerStallingStart.erase(stalledPeer);
+
+    // Record in stall stats
+    m_stallStats.totalStalls++;
+    m_stallStats.currentStalls++;
+    m_stallStats.lastStallTime = std::chrono::steady_clock::now();
+    m_peerScorer.RecordStall(stalledPeer);
+
+    // Try to select a new sync peer
+    SelectSyncPeerUnlocked();
+}
+
+void SyncManager::UpdateStallingState(NodeId peerId) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto now = std::chrono::steady_clock::now();
+
+    // Count blocks in flight from this peer
+    size_t inFlightFromPeer = 0;
+    for (const auto& [hash, request] : m_blocksInFlight) {
+        if (request.peerId == peerId) {
+            inFlightFromPeer++;
+        }
+    }
+
+    // If window is full (can't request more), start or continue stalling timer
+    if (inFlightFromPeer >= m_maxBlocksInFlight) {
+        if (m_peerStallingStart.find(peerId) == m_peerStallingStart.end()) {
+            m_peerStallingStart[peerId] = now;
+        }
+    } else {
+        // Window has capacity, clear stalling timer
+        m_peerStallingStart.erase(peerId);
+    }
 }
 
 } // namespace blocksync

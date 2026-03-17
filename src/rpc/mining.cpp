@@ -9,6 +9,8 @@
 #include <pow/pow.h>
 #include <primitives/address.h>
 #include <primitives/block.h>
+#include <rpc/util.h>
+#include <sync/ibd.h>
 #include <wallet/wallet.h>
 
 #include <chrono>
@@ -283,6 +285,13 @@ JSONValue getnetworkhashps(const JSONRPCRequest& request)
 
 JSONValue getblocktemplate(const JSONRPCRequest& request)
 {
+    // Block template generation is not meaningful during IBD since we don't have
+    // the current chain tip. Per BIP 22/23, miners should wait for sync completion.
+    if (blocksync::IsInitialBlockDownload()) {
+        throw JSONRPCError(RPCErrorCode::CLIENT_IN_INITIAL_DOWNLOAD,
+            "INTcoin is in initial sync and waiting for blocks...");
+    }
+
     // Rate limiting to prevent DoS via expensive template generation
     if (!g_blocktemplate_limiter.TryAcquire()) {
         int64_t waitMs = g_blocktemplate_limiter.GetWaitTimeMs();

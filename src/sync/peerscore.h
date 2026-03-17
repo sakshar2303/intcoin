@@ -8,13 +8,46 @@
 #include <primitives/uint256.h>
 
 #include <chrono>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <vector>
 
 namespace blocksync {
+
+/**
+ * Peer cost metrics (bandwidth and CPU).
+ */
+struct PeerCost {
+    uint64_t bytesReceived{0};         // Total bytes received
+    uint64_t bytesSent{0};             // Total bytes sent
+    std::chrono::microseconds validationTime{0};  // Total validation CPU time
+    uint64_t validationCount{0};       // Number of validations performed
+
+    // Get average validation time
+    std::chrono::microseconds GetAvgValidationTime() const {
+        if (validationCount == 0) return std::chrono::microseconds{0};
+        return validationTime / validationCount;
+    }
+};
+
+/**
+ * Peer competitiveness tracking.
+ */
+struct PeerCompetitiveness {
+    uint64_t blocksDeliveredFirst{0};  // Number of blocks this peer delivered first
+    uint64_t blocksDeliveredTotal{0};  // Total blocks delivered (for ratio)
+    uint64_t racesParticipated{0};     // Number of block races participated in
+
+    // Get competitiveness ratio (0.0 to 1.0)
+    double GetCompetitivenessRatio() const {
+        if (racesParticipated == 0) return 0.5;  // Default to neutral
+        return static_cast<double>(blocksDeliveredFirst) / racesParticipated;
+    }
+};
 
 /**
  * Peer sync performance metrics.
@@ -45,6 +78,15 @@ struct PeerSyncMetrics {
     bool supportsCompactBlocks{false};
     bool prefersHeaders{true};         // Prefers headers over inv announcements
 
+    // ASN diversity
+    uint32_t asn{0};                   // Peer's ASN (0 = unknown)
+
+    // Cost tracking
+    PeerCost cost;
+
+    // Competitiveness tracking
+    PeerCompetitiveness competitiveness;
+
     // Calculated score (0-1000, higher is better)
     int score{500};
 };
@@ -72,6 +114,20 @@ struct PeerAnnouncementState {
 };
 
 /**
+ * Scoring weight configuration.
+ */
+struct ScoringWeights {
+    int latencyPenaltyPerMs{1};
+    int invalidHeaderPenalty{50};
+    int invalidBlockPenalty{100};
+    int stallPenalty{25};
+    int compactBlockBonus{50};
+    int highBandwidthBonus{25};
+    int asnDiversityBonus{20};
+    int competitivenessBonus{30};
+};
+
+/**
  * Peer sync scoring and selection.
  *
  * Tracks peer performance during sync and selects optimal peers
@@ -83,6 +139,8 @@ struct PeerAnnouncementState {
  * - Reliability (fewer stalls = better)
  * - Compact block support (bonus)
  * - Bandwidth capacity
+ * - ASN diversity (bonus for peers from underrepresented ASNs)
+ * - Competitiveness (bonus for delivering blocks first)
  */
 class PeerSyncScorer {
 public:
@@ -213,17 +271,133 @@ public:
      */
     std::vector<uint64_t> GetHighBandwidthPeers() const;
 
+    // === ASN Diversity ===
+
+    /**
+     * Set peer's ASN.
+     */
+    void SetPeerASN(uint64_t peerId, uint32_t asn);
+
+    /**
+     * Set ASN diversity bonus.
+     * @param bonus Score bonus for peers from underrepresented ASNs
+     */
+    void SetASNDiversityBonus(int bonus);
+
+    /**
+     * Get count of peers per ASN.
+     */
+    std::map<uint32_t, size_t> GetASNDistribution() const;
+
+    // === Historical Scoring (Persistence) ===
+
+    /**
+     * Save peer scores to file.
+     * @param path File path for score storage
+     * @return true on success
+     */
+    bool SaveScores(const std::filesystem::path& path) const;
+
+    /**
+     * Load peer scores from file.
+     * @param path File path for score storage
+     * @return true on success
+     */
+    bool LoadScores(const std::filesystem::path& path);
+
+    // === Adaptive Weights ===
+
+    /**
+     * Enable/disable adaptive weight adjustment.
+     */
+    void SetAdaptiveWeights(bool enabled);
+
+    /**
+     * Check if adaptive weights are enabled.
+     */
+    bool IsAdaptiveWeightsEnabled() const { return m_adaptiveWeights; }
+
+    /**
+     * Set whether we're in IBD mode (affects weight priorities).
+     */
+    void SetIBDMode(bool inIBD);
+
+    /**
+     * Get current scoring weights.
+     */
+    const ScoringWeights& GetWeights() const { return m_weights; }
+
+    // === Connection Cost Tracking ===
+
+    /**
+     * Record validation time for a peer.
+     */
+    void RecordValidationTime(uint64_t peerId, std::chrono::microseconds time);
+
+    /**
+     * Record bytes sent to peer.
+     */
+    void RecordBytesSent(uint64_t peerId, uint64_t bytes);
+
+    /**
+     * Get peer cost metrics.
+     */
+    std::optional<PeerCost> GetPeerCost(uint64_t peerId) const;
+
+    // === Competitiveness Tracking ===
+
+    /**
+     * Record that a block race occurred (multiple peers requested same block).
+     * @param blockHash Block that was requested from multiple peers
+     * @param participantPeers Peers that were racing for this block
+     * @param winnerPeerId Peer that delivered the block first
+     */
+    void RecordBlockRace(const uint256& blockHash,
+                         const std::vector<uint64_t>& participantPeers,
+                         uint64_t winnerPeerId);
+
+    /**
+     * Get competitiveness score for a peer (0.0 to 1.0).
+     */
+    double GetCompetitivenessScore(uint64_t peerId) const;
+
+    /**
+     * Get competitiveness metrics for a peer.
+     */
+    std::optional<PeerCompetitiveness> GetCompetitiveness(uint64_t peerId) const;
+
 private:
     /**
      * Calculate score for a peer.
      */
     int CalculateScore(const PeerSyncMetrics& metrics) const;
 
+    /**
+     * Calculate ASN diversity bonus for a peer.
+     */
+    int CalculateASNBonus(uint32_t asn) const;
+
+    /**
+     * Update adaptive weights based on network conditions.
+     */
+    void UpdateAdaptiveWeights();
+
     mutable std::mutex m_mutex;
     std::map<uint64_t, PeerSyncMetrics> m_metrics;
     std::map<uint64_t, PeerAnnouncementState> m_announcements;
 
-    // Scoring weights
+    // Historical scores (persisted across reconnects, keyed by IP string)
+    std::map<std::string, int> m_historicalScores;
+
+    // ASN tracking
+    std::map<uint32_t, std::set<uint64_t>> m_asnPeers;  // ASN -> peer IDs
+
+    // Adaptive weights
+    bool m_adaptiveWeights{false};
+    bool m_inIBD{true};
+    ScoringWeights m_weights;
+
+    // Scoring constants
     static constexpr int BASE_SCORE = 500;
     static constexpr int LATENCY_PENALTY_PER_MS = 1;
     static constexpr int INVALID_HEADER_PENALTY = 50;
@@ -231,6 +405,8 @@ private:
     static constexpr int STALL_PENALTY = 25;
     static constexpr int COMPACT_BLOCK_BONUS = 50;
     static constexpr int HIGH_BANDWIDTH_BONUS = 25;
+    static constexpr int DEFAULT_ASN_DIVERSITY_BONUS = 20;
+    static constexpr int DEFAULT_COMPETITIVENESS_BONUS = 30;
 };
 
 /**

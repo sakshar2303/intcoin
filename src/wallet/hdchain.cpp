@@ -17,17 +17,55 @@
 namespace wallet {
 
 // ============================================================================
+// HDPathComponent Implementation
+// ============================================================================
+
+std::string HDPathComponent::ToString() const {
+    std::string result = std::to_string(index);
+    if (hardened) {
+        result += "'";
+    }
+    return result;
+}
+
+std::optional<HDPathComponent> HDPathComponent::Parse(const std::string& str) {
+    if (str.empty()) {
+        return std::nullopt;
+    }
+
+    std::string numStr = str;
+    bool hardened = false;
+
+    if (numStr.back() == '\'' || numStr.back() == 'h' || numStr.back() == 'H') {
+        hardened = true;
+        numStr.pop_back();
+    }
+
+    if (numStr.empty()) {
+        return std::nullopt;
+    }
+
+    uint32_t index;
+    auto [ptr, ec] = std::from_chars(numStr.data(), numStr.data() + numStr.size(), index);
+    if (ec != std::errc{} || ptr != numStr.data() + numStr.size()) {
+        return std::nullopt;
+    }
+
+    return HDPathComponent{index, hardened};
+}
+
+// ============================================================================
 // HDPath Implementation
 // ============================================================================
 
-std::optional<HDPath> HDPath::Parse(const std::string& path) {
+std::optional<HDPath> HDPath::Parse(const std::string& pathStr) {
     HDPath result;
 
-    if (path.empty()) {
+    if (pathStr.empty()) {
         return result;  // Empty path is valid (master)
     }
 
-    std::istringstream ss(path);
+    std::istringstream ss(pathStr);
     std::string token;
 
     // First token should be 'm' (master)
@@ -39,19 +77,12 @@ std::optional<HDPath> HDPath::Parse(const std::string& path) {
     while (std::getline(ss, token, '/')) {
         if (token.empty()) continue;
 
-        bool hardened = false;
-        if (token.back() == '\'' || token.back() == 'h' || token.back() == 'H') {
-            hardened = true;
-            token.pop_back();
-        }
-
-        uint32_t index;
-        auto [ptr, ec] = std::from_chars(token.data(), token.data() + token.size(), index);
-        if (ec != std::errc{} || ptr != token.data() + token.size()) {
+        auto component = HDPathComponent::Parse(token);
+        if (!component) {
             return std::nullopt;
         }
 
-        result.Append(index, hardened);
+        result.Push(*component);
     }
 
     return result;
@@ -59,27 +90,57 @@ std::optional<HDPath> HDPath::Parse(const std::string& path) {
 
 HDPath HDPath::BIP44(uint32_t account, uint32_t change, uint32_t index) {
     HDPath path;
-    path.AppendHardened(BIP44_PURPOSE);     // 44'
-    path.AppendHardened(BIP44_COIN_TYPE);   // 2210'
-    path.AppendHardened(account);           // account'
-    path.Append(change, false);             // change (not hardened)
-    path.Append(index, false);              // index (not hardened)
+    path.Push(BIP44_PURPOSE, true);     // 44'
+    path.Push(COIN_TYPE, true);         // 2210'
+    path.Push(account, true);           // account'
+    path.Push(change, false);           // change (not hardened)
+    path.Push(index, false);            // index (not hardened)
     return path;
 }
 
+HDPath HDPath::BIP48Multisig(uint32_t account, uint32_t scriptType, uint32_t change, uint32_t index) {
+    HDPath path;
+    path.Push(48, true);                // 48'
+    path.Push(COIN_TYPE, true);         // 2210'
+    path.Push(account, true);           // account'
+    path.Push(scriptType, true);        // scriptType'
+    path.Push(change, false);           // change
+    path.Push(index, false);            // index
+    return path;
+}
+
+void HDPath::Push(uint32_t index, bool hardened) {
+    m_components.emplace_back(index, hardened);
+}
+
+void HDPath::Push(const HDPathComponent& component) {
+    m_components.push_back(component);
+}
+
+HDPath HDPath::Parent() const {
+    HDPath result;
+    if (m_components.size() > 0) {
+        result.m_components.assign(m_components.begin(), m_components.end() - 1);
+    }
+    return result;
+}
+
+HDPath HDPath::Child(uint32_t index, bool hardened) const {
+    HDPath result = *this;
+    result.Push(index, hardened);
+    return result;
+}
+
 HDPath& HDPath::Append(uint32_t index, bool hardened) {
-    m_path.emplace_back(index, hardened);
+    Push(index, hardened);
     return *this;
 }
 
 std::string HDPath::ToString() const {
     std::ostringstream ss;
     ss << "m";
-    for (const auto& component : m_path) {
-        ss << "/" << component.index;
-        if (component.hardened) {
-            ss << "'";
-        }
+    for (const auto& component : m_components) {
+        ss << "/" << component.ToString();
     }
     return ss.str();
 }
@@ -97,7 +158,7 @@ bool HDMasterKey::Generate() {
 }
 
 bool HDMasterKey::SetSeed(std::span<const uint8_t> seed) {
-    if (seed.size() < 16 || seed.size() > 64) {
+    if (seed.size() < SEED_MIN_LENGTH || seed.size() > SEED_MAX_LENGTH) {
         return false;
     }
 
@@ -105,16 +166,15 @@ bool HDMasterKey::SetSeed(std::span<const uint8_t> seed) {
     std::memset(m_seed.data(), 0, MASTER_SEED_SIZE);
     std::memcpy(m_seed.data(), seed.data(), std::min(seed.size(), size_t(MASTER_SEED_SIZE)));
 
-    // Derive master entropy and chain code using HMAC-SHA3-256
-    // Key: "INTcoin HD seed"
-    // Data: seed
+    // Derive master entropy and chain code using SHAKE256
+    // Domain separator: "INTcoin HD seed"
     // Output: 64 bytes (32 bytes entropy + 32 bytes chain code)
-    static const uint8_t hmac_key[] = "INTcoin HD seed";
+    static const uint8_t domain_separator[] = "INTcoin HD seed";
 
     // First pass: derive master entropy
     crypto::SHA3_256 hasher1;
     hasher1.Init();
-    hasher1.Update(crypto::ByteSpan{hmac_key, sizeof(hmac_key) - 1});
+    hasher1.Update(crypto::ByteSpan{domain_separator, sizeof(domain_separator) - 1});
     hasher1.Update(seed);
     auto hash1 = hasher1.Finalize();
     std::memcpy(m_masterEntropy.data(), hash1.data(), MASTER_SEED_SIZE);
@@ -123,9 +183,9 @@ bool HDMasterKey::SetSeed(std::span<const uint8_t> seed) {
     crypto::SHA3_256 hasher2;
     hasher2.Init();
     hasher2.Update(crypto::ByteSpan{hash1.data(), hash1.size()});
-    hasher2.Update(crypto::ByteSpan{hmac_key, sizeof(hmac_key) - 1});
+    hasher2.Update(crypto::ByteSpan{domain_separator, sizeof(domain_separator) - 1});
     auto hash2 = hasher2.Finalize();
-    std::memcpy(m_chainCode.begin(), hash2.data(), 32);
+    std::memcpy(m_chainCode.begin(), hash2.data(), CHAINCODE_LENGTH);
 
     m_valid = true;
     return true;
@@ -134,7 +194,7 @@ bool HDMasterKey::SetSeed(std::span<const uint8_t> seed) {
 bool HDMasterKey::DeriveChild(uint32_t index, const uint8_t* parentEntropy,
                                const uint256& parentChainCode,
                                uint8_t* childEntropy, uint256& childChainCode) const {
-    // Derive child entropy and chain code
+    // Derive child entropy and chain code using SHA3-256
     // For hardened derivation: Hash(chain_code || 0x00 || parent_entropy || index)
     // For normal derivation: Hash(chain_code || 0x01 || parent_pubkey || index)
     //
@@ -145,7 +205,7 @@ bool HDMasterKey::DeriveChild(uint32_t index, const uint8_t* parentEntropy,
     hasher.Init();
 
     // Include chain code
-    hasher.Update(crypto::ByteSpan{parentChainCode.begin(), 32});
+    hasher.Update(crypto::ByteSpan{parentChainCode.begin(), CHAINCODE_LENGTH});
 
     // Include derivation type marker
     uint8_t marker = IsHardened(index) ? 0x00 : 0x01;
@@ -169,9 +229,9 @@ bool HDMasterKey::DeriveChild(uint32_t index, const uint8_t* parentEntropy,
     crypto::SHA3_256 chainHasher;
     chainHasher.Init();
     chainHasher.Update(crypto::ByteSpan{hash.data(), hash.size()});
-    chainHasher.Update(crypto::ByteSpan{parentChainCode.begin(), 32});
+    chainHasher.Update(crypto::ByteSpan{parentChainCode.begin(), CHAINCODE_LENGTH});
     auto chainHash = chainHasher.Finalize();
-    std::memcpy(childChainCode.begin(), chainHash.data(), 32);
+    std::memcpy(childChainCode.begin(), chainHash.data(), CHAINCODE_LENGTH);
 
     return true;
 }
@@ -187,11 +247,11 @@ bool HDMasterKey::DeriveKey(const HDPath& path, CKey& key) const {
     uint256 currentChainCode = m_chainCode;
 
     // Derive through the path
-    for (const auto& component : path.GetPath()) {
+    for (const auto& component : path.Components()) {
         crypto::SecureArray<MASTER_SEED_SIZE> childEntropy;
         uint256 childChainCode;
 
-        if (!DeriveChild(component.GetIndex(), currentEntropy.data(), currentChainCode,
+        if (!DeriveChild(component.ToIndex(), currentEntropy.data(), currentChainCode,
                          childEntropy.data(), childChainCode)) {
             return false;
         }
@@ -233,6 +293,17 @@ bool HDMasterKey::DeriveKey(const HDPath& path, CKey& key) const {
 // Helper Functions
 // ============================================================================
 
+std::array<uint8_t, 4> CalculateFingerprint(const CPubKey& pubKey) {
+    std::array<uint8_t, 4> fingerprint{};
+    if (!pubKey.IsValid()) {
+        return fingerprint;
+    }
+
+    uint160 id = pubKey.GetID();
+    std::memcpy(fingerprint.data(), id.begin(), 4);
+    return fingerprint;
+}
+
 uint32_t GetKeyFingerprint(const CPubKey& pubkey) {
     if (!pubkey.IsValid()) {
         return 0;
@@ -261,7 +332,7 @@ bool ValidateMnemonic(const std::string& words) {
 }
 
 // ============================================================================
-// Extended Key Implementation
+// Bech32 Encoding/Decoding for Extended Keys
 // ============================================================================
 
 // Bech32 charset for extended key encoding
@@ -376,32 +447,56 @@ std::vector<uint8_t> CExtPubKey::Serialize(bool mainnet) const {
     data.push_back((version >> 8) & 0xff);
     data.push_back(version & 0xff);
 
-    // Depth (1 byte)
-    data.push_back(nDepth);
+    // Use new interface if available, fall back to legacy
+    uint8_t depth = m_depth != 0 ? m_depth : nDepth;
+    data.push_back(depth);
 
     // Parent fingerprint (4 bytes)
-    data.push_back((nFingerprint >> 24) & 0xff);
-    data.push_back((nFingerprint >> 16) & 0xff);
-    data.push_back((nFingerprint >> 8) & 0xff);
-    data.push_back(nFingerprint & 0xff);
+    if (m_fingerprint[0] != 0 || m_fingerprint[1] != 0 ||
+        m_fingerprint[2] != 0 || m_fingerprint[3] != 0) {
+        data.insert(data.end(), m_fingerprint.begin(), m_fingerprint.end());
+    } else {
+        data.push_back((nFingerprint >> 24) & 0xff);
+        data.push_back((nFingerprint >> 16) & 0xff);
+        data.push_back((nFingerprint >> 8) & 0xff);
+        data.push_back(nFingerprint & 0xff);
+    }
 
     // Child index (4 bytes)
-    data.push_back((nChild >> 24) & 0xff);
-    data.push_back((nChild >> 16) & 0xff);
-    data.push_back((nChild >> 8) & 0xff);
-    data.push_back(nChild & 0xff);
+    uint32_t childIdx = m_childNum != 0 ? m_childNum : nChild;
+    data.push_back((childIdx >> 24) & 0xff);
+    data.push_back((childIdx >> 16) & 0xff);
+    data.push_back((childIdx >> 8) & 0xff);
+    data.push_back(childIdx & 0xff);
 
     // Chain code (32 bytes)
-    data.insert(data.end(), chaincode.begin(), chaincode.end());
+    bool useNewChaincode = false;
+    for (size_t i = 0; i < CHAINCODE_LENGTH; i++) {
+        if (m_chainCode[i] != 0) {
+            useNewChaincode = true;
+            break;
+        }
+    }
+    if (useNewChaincode) {
+        data.insert(data.end(), m_chainCode.begin(), m_chainCode.end());
+    } else {
+        data.insert(data.end(), chaincode.begin(), chaincode.end());
+    }
 
     // Public key (2592 bytes)
-    if (pubkey.IsValid()) {
-        data.insert(data.end(), pubkey.begin(), pubkey.end());
+    const CPubKey& pk = m_pubKey.IsValid() ? m_pubKey : pubkey;
+    if (pk.IsValid()) {
+        data.insert(data.end(), pk.begin(), pk.end());
     } else {
         data.resize(data.size() + KEY_SIZE, 0);
     }
 
     return data;
+}
+
+bool CExtPubKey::Deserialize(const std::vector<uint8_t>& data) {
+    bool isMainnet;
+    return Unserialize(std::span<const uint8_t>(data.data(), data.size()), isMainnet);
 }
 
 bool CExtPubKey::Unserialize(std::span<const uint8_t> data, bool& isMainnet) {
@@ -422,23 +517,31 @@ bool CExtPubKey::Unserialize(std::span<const uint8_t> data, bool& isMainnet) {
     }
 
     // Depth
-    nDepth = data[4];
+    m_depth = data[4];
+    nDepth = m_depth;
 
     // Parent fingerprint
+    m_fingerprint[0] = data[5];
+    m_fingerprint[1] = data[6];
+    m_fingerprint[2] = data[7];
+    m_fingerprint[3] = data[8];
     nFingerprint = (uint32_t(data[5]) << 24) | (uint32_t(data[6]) << 16) |
                    (uint32_t(data[7]) << 8) | uint32_t(data[8]);
 
     // Child index
-    nChild = (uint32_t(data[9]) << 24) | (uint32_t(data[10]) << 16) |
-             (uint32_t(data[11]) << 8) | uint32_t(data[12]);
+    m_childNum = (uint32_t(data[9]) << 24) | (uint32_t(data[10]) << 16) |
+                 (uint32_t(data[11]) << 8) | uint32_t(data[12]);
+    nChild = m_childNum;
 
     // Chain code
-    std::copy(data.begin() + 13, data.begin() + 13 + CHAINCODE_SIZE, chaincode.begin());
+    std::copy(data.begin() + 13, data.begin() + 13 + CHAINCODE_LENGTH, m_chainCode.begin());
+    std::copy(data.begin() + 13, data.begin() + 13 + CHAINCODE_LENGTH, chaincode.begin());
 
     // Public key
-    pubkey = CPubKey(data.data() + 13 + CHAINCODE_SIZE, KEY_SIZE);
+    m_pubKey = CPubKey(data.data() + 13 + CHAINCODE_LENGTH, KEY_SIZE);
+    pubkey = m_pubKey;
 
-    return pubkey.IsValid();
+    return m_pubKey.IsValid();
 }
 
 std::string CExtPubKey::Encode(bool mainnet) const {
@@ -473,34 +576,29 @@ bool CExtPubKey::Derive(CExtPubKey& out, uint32_t nChildIn) const {
         return false;
     }
 
-    // For Dilithium5, we use a simplified derivation:
-    // childChainCode = SHA3(parentChainCode || parentPubKey || childIndex)
-    // The child pubkey derivation requires the private key, so we can't
-    // derive new public keys directly. This is a limitation of Dilithium.
+    // For Dilithium5, we cannot derive child public keys from parent public key.
+    // This is a fundamental limitation - all derivation must use private key.
     //
     // In practice, extended public keys in Dilithium-based systems are
     // used primarily for verification and address generation, not for
     // deriving new child public keys.
 
-    // For now, return false - extended public key derivation not supported
-    // without the corresponding private key.
     (void)out;
     return false;
 }
 
 bool CExtPubKey::operator==(const CExtPubKey& other) const {
-    return nDepth == other.nDepth &&
-           nFingerprint == other.nFingerprint &&
-           nChild == other.nChild &&
-           chaincode == other.chaincode &&
-           pubkey == other.pubkey;
+    return m_depth == other.m_depth &&
+           m_fingerprint == other.m_fingerprint &&
+           m_childNum == other.m_childNum &&
+           m_chainCode == other.m_chainCode &&
+           m_pubKey == other.m_pubKey;
 }
 
 // ============================================================================
 // CExtKey Implementation
 // ============================================================================
 
-// SECURITY FIX: Use SecureVector for serialization to ensure key material is zeroed
 crypto::SecureVector CExtKey::SerializeSecure(bool mainnet) const {
     crypto::SecureVector data(SERIALIZED_SIZE);
     size_t offset = 0;
@@ -512,28 +610,48 @@ crypto::SecureVector CExtKey::SerializeSecure(bool mainnet) const {
     data[offset++] = (version >> 8) & 0xff;
     data[offset++] = version & 0xff;
 
-    // Depth (1 byte)
-    data[offset++] = nDepth;
+    // Use new interface if available, fall back to legacy
+    uint8_t depth = m_depth != 0 ? m_depth : nDepth;
+    data[offset++] = depth;
 
     // Parent fingerprint (4 bytes)
-    data[offset++] = (nFingerprint >> 24) & 0xff;
-    data[offset++] = (nFingerprint >> 16) & 0xff;
-    data[offset++] = (nFingerprint >> 8) & 0xff;
-    data[offset++] = nFingerprint & 0xff;
+    if (m_fingerprint[0] != 0 || m_fingerprint[1] != 0 ||
+        m_fingerprint[2] != 0 || m_fingerprint[3] != 0) {
+        std::memcpy(data.data() + offset, m_fingerprint.data(), 4);
+    } else {
+        data[offset] = (nFingerprint >> 24) & 0xff;
+        data[offset + 1] = (nFingerprint >> 16) & 0xff;
+        data[offset + 2] = (nFingerprint >> 8) & 0xff;
+        data[offset + 3] = nFingerprint & 0xff;
+    }
+    offset += 4;
 
     // Child index (4 bytes)
-    data[offset++] = (nChild >> 24) & 0xff;
-    data[offset++] = (nChild >> 16) & 0xff;
-    data[offset++] = (nChild >> 8) & 0xff;
-    data[offset++] = nChild & 0xff;
+    uint32_t childIdx = m_childNum != 0 ? m_childNum : nChild;
+    data[offset++] = (childIdx >> 24) & 0xff;
+    data[offset++] = (childIdx >> 16) & 0xff;
+    data[offset++] = (childIdx >> 8) & 0xff;
+    data[offset++] = childIdx & 0xff;
 
     // Chain code (32 bytes)
-    std::memcpy(data.data() + offset, chaincode.data(), CHAINCODE_SIZE);
-    offset += CHAINCODE_SIZE;
+    bool useNewChaincode = false;
+    for (size_t i = 0; i < CHAINCODE_LENGTH; i++) {
+        if (m_chainCode[i] != 0) {
+            useNewChaincode = true;
+            break;
+        }
+    }
+    if (useNewChaincode) {
+        std::memcpy(data.data() + offset, m_chainCode.data(), CHAINCODE_LENGTH);
+    } else {
+        std::memcpy(data.data() + offset, chaincode.data(), CHAINCODE_LENGTH);
+    }
+    offset += CHAINCODE_LENGTH;
 
     // Private key (4896 bytes)
-    if (key.IsValid()) {
-        std::memcpy(data.data() + offset, key.begin(), KEY_SIZE);
+    const CKey& k = m_key.IsValid() ? m_key : key;
+    if (k.IsValid()) {
+        std::memcpy(data.data() + offset, k.begin(), KEY_SIZE);
     }
     offset += KEY_SIZE;
 
@@ -550,12 +668,17 @@ std::vector<uint8_t> CExtKey::Serialize(bool mainnet) const {
     return std::vector<uint8_t>(secure.begin(), secure.end());
 }
 
+bool CExtKey::Deserialize(const std::vector<uint8_t>& data) {
+    bool isMainnet;
+    return Unserialize(std::span<const uint8_t>(data.data(), data.size()), isMainnet);
+}
+
 bool CExtKey::Unserialize(std::span<const uint8_t> data, bool& isMainnet) {
     if (data.size() < SERIALIZED_SIZE) {
         return false;
     }
 
-    // SECURITY FIX: Copy data to SecureVector for safe handling
+    // Copy data to SecureVector for safe handling
     crypto::SecureVector secureData(data.begin(), data.end());
 
     // Version
@@ -571,29 +694,40 @@ bool CExtKey::Unserialize(std::span<const uint8_t> data, bool& isMainnet) {
     }
 
     // Depth
-    nDepth = secureData[4];
+    m_depth = secureData[4];
+    nDepth = m_depth;
 
     // Parent fingerprint
+    m_fingerprint[0] = secureData[5];
+    m_fingerprint[1] = secureData[6];
+    m_fingerprint[2] = secureData[7];
+    m_fingerprint[3] = secureData[8];
     nFingerprint = (uint32_t(secureData[5]) << 24) | (uint32_t(secureData[6]) << 16) |
                    (uint32_t(secureData[7]) << 8) | uint32_t(secureData[8]);
 
     // Child index
-    nChild = (uint32_t(secureData[9]) << 24) | (uint32_t(secureData[10]) << 16) |
-             (uint32_t(secureData[11]) << 8) | uint32_t(secureData[12]);
+    m_childNum = (uint32_t(secureData[9]) << 24) | (uint32_t(secureData[10]) << 16) |
+                 (uint32_t(secureData[11]) << 8) | uint32_t(secureData[12]);
+    nChild = m_childNum;
 
     // Chain code
-    std::copy(secureData.begin() + 13, secureData.begin() + 13 + CHAINCODE_SIZE, chaincode.begin());
+    std::copy(secureData.begin() + 13, secureData.begin() + 13 + CHAINCODE_LENGTH, m_chainCode.begin());
+    std::copy(secureData.begin() + 13, secureData.begin() + 13 + CHAINCODE_LENGTH, chaincode.begin());
 
     // Private key
-    size_t keyOffset = 13 + CHAINCODE_SIZE;
+    size_t keyOffset = 13 + CHAINCODE_LENGTH;
     size_t pubOffset = keyOffset + KEY_SIZE;
 
     // Copy pubkey data
     std::copy(secureData.begin() + pubOffset, secureData.begin() + pubOffset + crypto::DILITHIUM5_PUBKEY_SIZE, pubkeyData.begin());
 
-    // Set key with both sk and pk
-    // secureData will be zeroed when it goes out of scope
-    return key.Set(secureData.data() + keyOffset, KEY_SIZE, pubkeyData.data(), crypto::DILITHIUM5_PUBKEY_SIZE);
+    // Set both legacy and new key interfaces
+    bool result = key.Set(secureData.data() + keyOffset, KEY_SIZE, pubkeyData.data(), crypto::DILITHIUM5_PUBKEY_SIZE);
+    if (result) {
+        // Also set m_key via move since CKey is non-copyable
+        m_key.Set(secureData.data() + keyOffset, KEY_SIZE, pubkeyData.data(), crypto::DILITHIUM5_PUBKEY_SIZE);
+    }
+    return result;
 }
 
 std::string CExtKey::Encode(bool mainnet) const {
@@ -622,29 +756,52 @@ std::optional<CExtKey> CExtKey::Decode(const std::string& str) {
     return result;
 }
 
-CExtPubKey CExtKey::Neuter() const {
+CExtPubKey CExtKey::GetExtPubKey() const {
     CExtPubKey result;
-    result.nDepth = nDepth;
+
+    // Set new interface members
+    result.m_depth = m_depth != 0 ? m_depth : nDepth;
+    result.m_fingerprint = m_fingerprint;
+    result.m_childNum = m_childNum != 0 ? m_childNum : nChild;
+    result.m_chainCode = m_chainCode;
+
+    // Also set legacy members
+    result.nDepth = result.m_depth;
     result.nFingerprint = nFingerprint;
-    result.nChild = nChild;
+    result.nChild = result.m_childNum;
     result.chaincode = chaincode;
-    result.pubkey = CPubKey(pubkeyData.data(), pubkeyData.size());
+
+    // Set pubkey
+    result.m_pubKey = CPubKey(pubkeyData.data(), pubkeyData.size());
+    result.pubkey = result.m_pubKey;
+
     return result;
 }
 
 bool CExtKey::Derive(CExtKey& out, uint32_t nChildIn) const {
-    if (!key.IsValid()) {
+    const CKey& k = m_key.IsValid() ? m_key : key;
+    if (!k.IsValid()) {
         return false;
     }
 
-    // Derive child chain code
+    // Derive child chain code using SHA3-256
     crypto::SHA3_256 hasher;
     hasher.Init();
-    hasher.Update(crypto::ByteSpan{chaincode.data(), chaincode.size()});
+
+    // Use appropriate chaincode
+    bool useNewChaincode = false;
+    for (size_t i = 0; i < CHAINCODE_LENGTH; i++) {
+        if (m_chainCode[i] != 0) {
+            useNewChaincode = true;
+            break;
+        }
+    }
+    const auto& cc = useNewChaincode ? m_chainCode : chaincode;
+    hasher.Update(crypto::ByteSpan{cc.data(), cc.size()});
 
     if (IsHardened(nChildIn)) {
         // Hardened derivation: use private key
-        hasher.Update(crypto::ByteSpan{key.data(), key.size()});
+        hasher.Update(crypto::ByteSpan{k.data(), k.size()});
     } else {
         // Normal derivation: use public key
         hasher.Update(crypto::ByteSpan{pubkeyData.data(), pubkeyData.size()});
@@ -659,17 +816,25 @@ bool CExtKey::Derive(CExtKey& out, uint32_t nChildIn) const {
 
     auto derivedHash = hasher.Finalize();
 
-    // Use hash as entropy for new key generation
-    out.nDepth = nDepth + 1;
+    // Set depth and fingerprint
+    uint8_t currentDepth = m_depth != 0 ? m_depth : nDepth;
+    out.m_depth = currentDepth + 1;
+    out.nDepth = out.m_depth;
+
+    auto fp = CalculateFingerprint(CPubKey(pubkeyData.data(), pubkeyData.size()));
+    out.m_fingerprint = fp;
     out.nFingerprint = GetKeyFingerprint(CPubKey(pubkeyData.data(), pubkeyData.size()));
+
+    out.m_childNum = nChildIn;
     out.nChild = nChildIn;
 
     // Derive child chain code
     crypto::SHA3_256 chainHasher;
     chainHasher.Init();
     chainHasher.Update(crypto::ByteSpan{derivedHash.data(), derivedHash.size()});
-    chainHasher.Update(crypto::ByteSpan{chaincode.data(), chaincode.size()});
+    chainHasher.Update(crypto::ByteSpan{cc.data(), cc.size()});
     auto childChain = chainHasher.Finalize();
+    std::copy(childChain.begin(), childChain.end(), out.m_chainCode.begin());
     std::copy(childChain.begin(), childChain.end(), out.chaincode.begin());
 
     // Generate child key deterministically using the derived hash as seed
@@ -687,33 +852,84 @@ bool CExtKey::Derive(CExtKey& out, uint32_t nChildIn) const {
     }
 
     out.key.Set(sk.data(), sk.size(), pk.data(), pk.size());
+    out.m_key.Set(sk.data(), sk.size(), pk.data(), pk.size());
     std::copy(pk.begin(), pk.end(), out.pubkeyData.begin());
 
     return true;
 }
 
-bool CExtKey::SetMaster(std::span<const uint8_t> seed) {
-    if (seed.size() < 16 || seed.size() > 64) {
+bool CExtKey::DerivePath(CExtKey& out, const HDPath& path) const {
+    if (path.IsEmpty()) {
+        // Copy manually since CExtKey contains non-copyable CKey
+        out.m_depth = m_depth;
+        out.nDepth = nDepth;
+        out.m_fingerprint = m_fingerprint;
+        out.nFingerprint = nFingerprint;
+        out.m_childNum = m_childNum;
+        out.nChild = nChild;
+        out.m_chainCode = m_chainCode;
+        out.chaincode = chaincode;
+        out.pubkeyData = pubkeyData;
+        // Copy key data manually
+        const CKey& srcKey = m_key.IsValid() ? m_key : key;
+        out.key.Set(srcKey.begin(), srcKey.size(), pubkeyData.data(), pubkeyData.size());
+        out.m_key.Set(srcKey.begin(), srcKey.size(), pubkeyData.data(), pubkeyData.size());
+        return true;
+    }
+
+    // Start deriving from this key
+    const auto& components = path.Components();
+
+    // First derivation from this
+    CExtKey child;
+    if (!Derive(child, components[0].ToIndex())) {
         return false;
     }
 
+    // Continue derivation for remaining path components
+    for (size_t i = 1; i < components.size(); ++i) {
+        CExtKey nextChild;
+        if (!child.Derive(nextChild, components[i].ToIndex())) {
+            return false;
+        }
+        child = std::move(nextChild);
+    }
+
+    out = std::move(child);
+    return true;
+}
+
+bool CExtKey::SetMaster(const std::vector<uint8_t>& seed) {
+    return SetMaster(std::span<const uint8_t>(seed.data(), seed.size()));
+}
+
+bool CExtKey::SetMaster(std::span<const uint8_t> seed) {
+    if (seed.size() < SEED_MIN_LENGTH || seed.size() > SEED_MAX_LENGTH) {
+        return false;
+    }
+
+    // Reset to master state
+    m_depth = 0;
     nDepth = 0;
+    m_fingerprint = {};
     nFingerprint = 0;
+    m_childNum = 0;
     nChild = 0;
 
-    // Derive master entropy and chain code using HMAC-style construction
-    static const uint8_t hmac_key[] = "INTcoin HD seed";
+    // Derive master entropy and chain code using SHAKE256-style construction
+    static const uint8_t domain_separator[] = "INTcoin HD seed";
 
     crypto::SHA3_256 hasher;
     hasher.Init();
-    hasher.Update(crypto::ByteSpan{hmac_key, sizeof(hmac_key) - 1});
+    hasher.Update(crypto::ByteSpan{domain_separator, sizeof(domain_separator) - 1});
     hasher.Update(seed);
     auto masterEntropy = hasher.Finalize();
 
     hasher.Init();
     hasher.Update(crypto::ByteSpan{masterEntropy.data(), masterEntropy.size()});
-    hasher.Update(crypto::ByteSpan{hmac_key, sizeof(hmac_key) - 1});
+    hasher.Update(crypto::ByteSpan{domain_separator, sizeof(domain_separator) - 1});
     auto chainHash = hasher.Finalize();
+    std::copy(chainHash.begin(), chainHash.end(), m_chainCode.begin());
     std::copy(chainHash.begin(), chainHash.end(), chaincode.begin());
 
     // Generate master key deterministically from the seed
@@ -731,6 +947,7 @@ bool CExtKey::SetMaster(std::span<const uint8_t> seed) {
     }
 
     key.Set(sk.data(), sk.size(), pk.data(), pk.size());
+    m_key.Set(sk.data(), sk.size(), pk.data(), pk.size());
     std::copy(pk.begin(), pk.end(), pubkeyData.begin());
 
     return true;

@@ -10,6 +10,7 @@ set(SYNC_SOURCES
     orphanpool.cpp
     compactblock.cpp
     peerscore.cpp
+    controller.cpp
 )
 
 # Header files
@@ -22,6 +23,7 @@ set(SYNC_HEADERS
     orphanpool.h
     compactblock.h
     peerscore.h
+    controller.h
 )
 
 # Create static library

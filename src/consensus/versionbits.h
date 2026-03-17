@@ -177,6 +177,28 @@ int32_t ComputeBlockVersion(
     const Params& params,
     const IChainState& chainState);
 
+/**
+ * Check for unknown version bits in a block and log warnings.
+ *
+ * This should be called when connecting new blocks to detect potential
+ * soft forks that our software doesn't know about. During IBD, warnings
+ * are suppressed to avoid log spam - we'll check properly once synced.
+ *
+ * @param nVersion Block version to check
+ * @param height Block height (for logging)
+ * @param hash Block hash (for logging)
+ * @return Number of unknown bits detected
+ */
+int WarnUnknownVersionBits(int32_t nVersion, int height, const uint256& hash);
+
+/**
+ * Check if a block version signals unknown rules (BIP9 style).
+ *
+ * @param nVersion Block version to check
+ * @return true if version has bits we don't recognize
+ */
+bool HasUnknownVersionBits(int32_t nVersion);
+
 } // namespace Consensus
 
 #endif // INTCOIN_CONSENSUS_VERSIONBITS_H

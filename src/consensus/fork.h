@@ -7,6 +7,7 @@
 
 #include <primitives/block.h>
 #include <primitives/uint256.h>
+#include <net/params.h>
 
 #include <atomic>
 #include <chrono>
@@ -132,7 +133,106 @@ struct ForkProtectionConfig {
      * Returns nullopt if height is invalid or block not found.
      */
     std::function<std::optional<uint256>(int32_t height)> get_block_hash_at_height;
+
+    /**
+     * Preset configuration: Conservative
+     * - Low max reorg depth (50 blocks)
+     * - Finality enforced
+     * - Strict checkpoint enforcement
+     * Suitable for high-value exchanges and services requiring maximum security.
+     */
+    static ForkProtectionConfig Conservative() {
+        ForkProtectionConfig config;
+        config.max_reorg_depth = 50;
+        config.warning_reorg_depth = 3;
+        config.allow_deep_reorg = false;
+        config.enforce_checkpoints = true;
+        config.add_automatic_checkpoints = true;
+        config.automatic_checkpoint_depth = 1008;  // ~1.5 days at 2-min blocks
+        config.finality_depth = 50;
+        config.enforce_finality = true;
+        config.stale_tip_age_seconds = 1800;  // 30 minutes
+        config.eclipse_diversity_threshold = 0.4;  // 40% diversity required
+        return config;
+    }
+
+    /**
+     * Preset configuration: Standard
+     * - Default production settings
+     * - Balanced security and flexibility
+     * Suitable for most production deployments.
+     */
+    static ForkProtectionConfig Standard() {
+        ForkProtectionConfig config;
+        // Uses all defaults
+        return config;
+    }
+
+    /**
+     * Preset configuration: Permissive
+     * - High max reorg depth (500 blocks)
+     * - No finality enforcement
+     * - Deep reorgs allowed with confirmation
+     * Suitable for development, testing, or research purposes.
+     */
+    static ForkProtectionConfig Permissive() {
+        ForkProtectionConfig config;
+        config.max_reorg_depth = 500;
+        config.warning_reorg_depth = 50;
+        config.allow_deep_reorg = true;
+        config.enforce_checkpoints = true;  // Still enforce explicit checkpoints
+        config.add_automatic_checkpoints = false;  // Don't auto-checkpoint
+        config.finality_depth = 1000;
+        config.enforce_finality = false;
+        config.stale_tip_age_seconds = 7200;  // 2 hours
+        config.eclipse_diversity_threshold = 0.2;  // 20% diversity
+        return config;
+    }
+
+    /**
+     * Preset configuration: Testnet
+     * - Relaxed settings for testnet
+     * - No finality enforcement
+     * - Checkpoints disabled (testnet may reset)
+     * Suitable for testnet and signet networks.
+     */
+    static ForkProtectionConfig Testnet() {
+        ForkProtectionConfig config;
+        config.max_reorg_depth = 200;
+        config.warning_reorg_depth = 20;
+        config.allow_deep_reorg = true;
+        config.enforce_checkpoints = false;  // Testnet may have different chain
+        config.add_automatic_checkpoints = false;
+        config.finality_depth = 100;
+        config.enforce_finality = false;
+        config.stale_tip_age_seconds = 7200;  // 2 hours
+        config.alert_on_stale_tip = false;
+        config.alert_on_eclipse_suspected = false;
+        return config;
+    }
 };
+
+/**
+ * Details about a reorganization
+ */
+struct ReorgDetails {
+    uint256 from_tip;            // Original chain tip
+    uint256 to_tip;              // New chain tip
+    uint256 fork_point;          // Common ancestor
+    int32_t from_height{0};      // Original chain height
+    int32_t to_height{0};        // New chain height
+    int32_t fork_height{0};      // Fork point height
+    int32_t blocks_disconnected{0}; // Blocks removed from original chain
+    int32_t blocks_connected{0};    // Blocks added on new chain
+    int32_t depth{0};            // Reorg depth (blocks_disconnected)
+    int64_t timestamp{0};        // When the reorg occurred
+    ForkResult result;           // Result of the reorg validation
+};
+
+/**
+ * Log callback type for detailed logging
+ */
+using ForkLogCallback = std::function<void(const std::string&)>;
 
 /**
  * Fork Protection Manager
@@ -191,6 +291,15 @@ public:
      * Get the highest checkpoint
      */
     std::optional<Checkpoint> GetHighestCheckpoint() const;
+
+    /**
+     * Find checkpoints within a height range (inclusive)
+     * Uses binary search for O(log n) performance
+     * @param start_height Start of range (inclusive)
+     * @param end_height End of range (inclusive)
+     * @return Vector of checkpoints in the range, sorted by height
+     */
+    std::vector<Checkpoint> FindCheckpointsInRange(int32_t start_height, int32_t end_height) const;
 
     /**
      * Check if a block violates any checkpoint
@@ -289,6 +398,26 @@ public:
     int32_t GetFinalityDepth() const { return m_config.finality_depth; }
 
     /**
+     * Check if a specific block at given height is finalized
+     * A block is finalized when it's deeper than finality_depth from current tip
+     * @param height Block height to check
+     * @return true if the block is finalized
+     */
+    bool IsBlockFinalized(int32_t height) const;
+
+    /**
+     * Set whether finality is enforced
+     * When enforced, reorgs past finalized blocks are rejected
+     * @param enforce true to enforce finality
+     */
+    void SetEnforceFinality(bool enforce);
+
+    /**
+     * Check if finality is enforced
+     */
+    bool IsFinalityEnforced() const;
+
+    /**
      * Request user confirmation for deep reorg
      * Used when allow_deep_reorg is true but still want to confirm
      */
@@ -313,6 +442,44 @@ public:
      * Check if chain is locked
      */
     bool IsChainLocked() const { return m_chain_locked.load(); }
+
+    /**
+     * Set a custom log callback for detailed logging
+     * @param callback Function to receive log messages
+     */
+    void SetLogCallback(ForkLogCallback callback);
+
+    /**
+     * Get details about a potential reorganization
+     * @param from_tip Current chain tip
+     * @param from_height Current height
+     * @param to_tip Proposed new tip
+     * @param to_height Proposed new height
+     * @param fork_height Height where chains diverge
+     * @return ReorgDetails structure with full analysis
+     */
+    ReorgDetails GetReorgDetails(const uint256& from_tip, int32_t from_height,
+                                  const uint256& to_tip, int32_t to_height,
+                                  int32_t fork_height) const;
+
+    /**
+     * Get recent reorganization history
+     * @param count Maximum number of entries to return
+     * @return Vector of recent reorg details, most recent first
+     */
+    std::vector<ReorgDetails> GetRecentReorgs(size_t count = 10) const;
+
+    /**
+     * Load checkpoints for a specific network type
+     * Clears existing checkpoints and loads appropriate ones
+     * @param chain_type Network type (MAINNET, TESTNET, SIGNET, REGTEST)
+     */
+    void LoadCheckpointsForNetwork(net::ChainType chain_type);
+
+    /**
+     * Get the current network type
+     */
+    std::optional<net::ChainType> GetNetworkType() const;
 
 private:
     // Record a fork event
@@ -356,6 +523,21 @@ private:
 
     // Forced reorg allowlist
     std::set<uint256> m_allowed_reorgs;
+
+    // Custom log callback
+    ForkLogCallback m_log_callback;
+    mutable std::mutex m_log_mutex;
+
+    // Reorg history
+    mutable std::mutex m_reorg_history_mutex;
+    std::vector<ReorgDetails> m_reorg_history;
+    static constexpr size_t MAX_REORG_HISTORY = 100;
+
+    // Network type for checkpoint loading
+    std::optional<net::ChainType> m_network_type;
+
+    // Helper to log with callback
+    void Log(const std::string& message) const;
 };
 
 /**
@@ -389,6 +571,56 @@ std::vector<Checkpoint> GetMainnetCheckpoints();
  * Get default checkpoints for testnet
  */
 std::vector<Checkpoint> GetTestnetCheckpoints();
+
+/**
+ * Get default checkpoints for signet
+ */
+std::vector<Checkpoint> GetSignetCheckpoints();
+
+/**
+ * Get default checkpoints for regtest (typically empty)
+ */
+std::vector<Checkpoint> GetRegtestCheckpoints();
+
+/**
+ * Get checkpoints for a specific network type
+ */
+std::vector<Checkpoint> GetCheckpointsForNetwork(net::ChainType chain_type);
+
+/**
+ * Initialize the global ForkProtection instance
+ * Must be called before GetForkProtection()
+ * Thread-safe, but should only be called once at startup
+ * @param config Configuration to use
+ */
+void InitializeForkProtection(const ForkProtectionConfig& config);
+
+/**
+ * Initialize the global ForkProtection for a specific network
+ * Convenience function that loads appropriate checkpoints
+ * @param chain_type Network type
+ * @param config Optional custom configuration (defaults to Standard for mainnet, Testnet for others)
+ */
+void InitializeForkProtectionForNetwork(net::ChainType chain_type,
+                                         std::optional<ForkProtectionConfig> config = std::nullopt);
+
+/**
+ * Get the global ForkProtection instance
+ * Must call InitializeForkProtection() first
+ * Thread-safe
+ * @return Reference to the global ForkProtection instance
+ */
+ForkProtection& GetForkProtection();
+
+/**
+ * Check if global ForkProtection is initialized
+ */
+bool IsForkProtectionInitialized();
+
+/**
+ * Shutdown and cleanup the global ForkProtection instance
+ */
+void ShutdownForkProtection();
 
 } // namespace consensus
 

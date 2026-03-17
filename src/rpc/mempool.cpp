@@ -5,6 +5,7 @@
 #include <rpc/mempool.h>
 
 #include <consensus/amount.h>
+#include <sync/ibd.h>
 
 #include <algorithm>
 #include <cmath>
@@ -333,6 +334,12 @@ JSONValue estimatesmartfee(const JSONRPCRequest& request)
     JSONObject result;
     result.emplace_back("feerate", JSONValue{feeRate});
     result.emplace_back("blocks", JSONValue{confTarget});
+
+    // Fee estimation is unreliable during IBD because we don't have accurate
+    // mempool data or recent fee history
+    if (blocksync::IsInitialBlockDownload()) {
+        result.emplace_back("warnings", JSONValue{"Fee estimation unreliable during initial block download"});
+    }
 
     return JSONValue{std::move(result)};
 }

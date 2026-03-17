@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <stdexcept>
 
 // Fork protection logging - uses the proper logging system
 #define LogForkInfo(fmt, ...) \
@@ -92,6 +93,28 @@ std::optional<Checkpoint> ForkProtection::GetHighestCheckpoint() const {
     return m_checkpoints.rbegin()->second;
 }
 
+std::vector<Checkpoint> ForkProtection::FindCheckpointsInRange(int32_t start_height, int32_t end_height) const {
+    std::vector<Checkpoint> result;
+    std::lock_guard<std::mutex> lock(m_checkpoint_mutex);
+
+    if (m_checkpoints.empty() || start_height > end_height) {
+        return result;
+    }
+
+    // Use binary search to find the first checkpoint >= start_height
+    auto lower = m_checkpoints.lower_bound(start_height);
+
+    // Use binary search to find the first checkpoint > end_height
+    auto upper = m_checkpoints.upper_bound(end_height);
+
+    // Collect all checkpoints in [start_height, end_height]
+    for (auto it = lower; it != upper; ++it) {
+        result.push_back(it->second);
+    }
+
+    return result;
+}
+
 bool ForkProtection::CheckAgainstCheckpoints(const uint256& hash, int32_t height) const {
     if (!m_config.enforce_checkpoints) {
         return true;
@@ -155,33 +178,43 @@ ForkResult ForkProtection::ValidateReorg(const uint256& current_tip, int32_t cur
     // HIGH PRIORITY: Safe subtraction - we've validated fork_height <= current_height above
     int32_t reorg_depth = current_height - fork_height;
 
-    // Check checkpoints
+    // Check checkpoints using binary search (O(log n) instead of O(n))
     {
         std::lock_guard<std::mutex> lock(m_checkpoint_mutex);
-        for (const auto& [cp_height, cp] : m_checkpoints) {
-            if (cp_height > fork_height && cp_height <= current_height) {
-                // Reorg would orphan a checkpointed block
-                LogForkInfo("ForkProtection: Reorg to %s would orphan checkpoint at height %d\n",
-                          new_tip.GetHex().c_str(), cp_height);
 
-                // Update stats
-                {
-                    std::lock_guard<std::mutex> slock(m_stats_mutex);
-                    m_stats.checkpoint_violations++;
-                }
+        // Find checkpoints in the range (fork_height, current_height]
+        // These are checkpoints that would be orphaned by this reorg
+        auto lower = m_checkpoints.upper_bound(fork_height);  // First checkpoint > fork_height
+        auto upper = m_checkpoints.upper_bound(current_height);  // First checkpoint > current_height
 
-                ForkEvent event;
-                event.type = ForkResult::CHECKPOINT_VIOLATION;
-                event.height = fork_height;
-                event.old_tip = current_tip;
-                event.new_tip = new_tip;
-                event.reorg_depth = reorg_depth;
-                event.timestamp = GetCurrentTimestamp();
-                event.details = "Would orphan checkpoint at height " + std::to_string(cp_height);
-                RecordEvent(event);
+        if (lower != upper) {
+            // There's at least one checkpoint in the range that would be orphaned
+            int32_t cp_height = lower->first;
 
-                return ForkResult::CHECKPOINT_VIOLATION;
+            Log("Reorg to " + new_tip.GetHex() + " would orphan checkpoint at height " +
+                std::to_string(cp_height) + " (fork_height=" + std::to_string(fork_height) +
+                ", current_height=" + std::to_string(current_height) + ")");
+
+            LogForkInfo("ForkProtection: Reorg to %s would orphan checkpoint at height %d\n",
+                      new_tip.GetHex().c_str(), cp_height);
+
+            // Update stats
+            {
+                std::lock_guard<std::mutex> slock(m_stats_mutex);
+                m_stats.checkpoint_violations++;
             }
+
+            ForkEvent event;
+            event.type = ForkResult::CHECKPOINT_VIOLATION;
+            event.height = fork_height;
+            event.old_tip = current_tip;
+            event.new_tip = new_tip;
+            event.reorg_depth = reorg_depth;
+            event.timestamp = GetCurrentTimestamp();
+            event.details = "Would orphan checkpoint at height " + std::to_string(cp_height);
+            RecordEvent(event);
+
+            return ForkResult::CHECKPOINT_VIOLATION;
         }
     }
 
@@ -304,6 +337,13 @@ void ForkProtection::NotifyReorg(const uint256& old_tip, int32_t old_height,
                                   int32_t fork_height) {
     int32_t reorg_depth = old_height - fork_height;
 
+    Log("Reorg completed: depth=" + std::to_string(reorg_depth) +
+        ", from_height=" + std::to_string(old_height) +
+        ", to_height=" + std::to_string(new_height) +
+        ", fork_height=" + std::to_string(fork_height) +
+        ", old_tip=" + old_tip.GetHex().substr(0, 16) + "..." +
+        ", new_tip=" + new_tip.GetHex().substr(0, 16) + "...");
+
     LogForkInfo("ForkProtection: Reorg completed - depth %d, old tip %s, new tip %s\n",
               reorg_depth, old_tip.GetHex().c_str(), new_tip.GetHex().c_str());
 
@@ -318,6 +358,28 @@ void ForkProtection::NotifyReorg(const uint256& old_tip, int32_t old_height,
     event.timestamp = GetCurrentTimestamp();
     event.details = "Reorg completed";
     RecordEvent(event);
+
+    // Store in reorg history
+    {
+        std::lock_guard<std::mutex> lock(m_reorg_history_mutex);
+        ReorgDetails details;
+        details.from_tip = old_tip;
+        details.to_tip = new_tip;
+        details.from_height = old_height;
+        details.to_height = new_height;
+        details.fork_height = fork_height;
+        details.blocks_disconnected = reorg_depth;
+        details.blocks_connected = new_height - fork_height;
+        details.depth = reorg_depth;
+        details.timestamp = event.timestamp;
+        details.result = event.type;
+        m_reorg_history.push_back(details);
+
+        // Trim history to max size
+        while (m_reorg_history.size() > MAX_REORG_HISTORY) {
+            m_reorg_history.erase(m_reorg_history.begin());
+        }
+    }
 
     if (m_config.on_fork_event) {
         m_config.on_fork_event(event);
@@ -501,6 +563,21 @@ bool ForkProtection::IsBlockFinal(int32_t height) const {
     return (m_current_height - height) >= m_config.finality_depth;
 }
 
+bool ForkProtection::IsBlockFinalized(int32_t height) const {
+    // IsBlockFinalized is the same as IsBlockFinal, just a clearer name
+    return IsBlockFinal(height);
+}
+
+void ForkProtection::SetEnforceFinality(bool enforce) {
+    m_config.enforce_finality = enforce;
+    Log("Finality enforcement " + std::string(enforce ? "enabled" : "disabled"));
+    LogForkInfo("ForkProtection: Finality enforcement %s\n", enforce ? "enabled" : "disabled");
+}
+
+bool ForkProtection::IsFinalityEnforced() const {
+    return m_config.enforce_finality;
+}
+
 bool ForkProtection::RequestDeepReorgConfirmation(const ForkEvent& event) {
     if (m_config.on_deep_reorg_request) {
         return m_config.on_deep_reorg_request(event);
@@ -521,6 +598,109 @@ void ForkProtection::LockChain() {
 void ForkProtection::UnlockChain() {
     m_chain_locked.store(false);
     LogForkInfo("ForkProtection: Chain unlocked - reorgs allowed\n");
+}
+
+void ForkProtection::SetLogCallback(ForkLogCallback callback) {
+    std::lock_guard<std::mutex> lock(m_log_mutex);
+    m_log_callback = std::move(callback);
+}
+
+void ForkProtection::Log(const std::string& message) const {
+    std::lock_guard<std::mutex> lock(m_log_mutex);
+    if (m_log_callback) {
+        m_log_callback(message);
+    }
+}
+
+ReorgDetails ForkProtection::GetReorgDetails(const uint256& from_tip, int32_t from_height,
+                                              const uint256& to_tip, int32_t to_height,
+                                              int32_t fork_height) const {
+    ReorgDetails details;
+    details.from_tip = from_tip;
+    details.to_tip = to_tip;
+    details.from_height = from_height;
+    details.to_height = to_height;
+    details.fork_height = fork_height;
+    details.timestamp = GetCurrentTimestamp();
+
+    // Calculate blocks disconnected and connected
+    if (fork_height >= 0 && fork_height <= from_height) {
+        details.blocks_disconnected = from_height - fork_height;
+    }
+    if (fork_height >= 0 && fork_height <= to_height) {
+        details.blocks_connected = to_height - fork_height;
+    }
+    details.depth = details.blocks_disconnected;
+
+    // The fork_point hash would need to be looked up externally
+    // For now, we leave it empty - callers can fill it in if they have access to chain state
+    details.fork_point = uint256();
+
+    // Determine result without modifying state
+    if (fork_height < 0 || fork_height > from_height || from_height < 0 || to_height < 0) {
+        details.result = ForkResult::INVALID_CHAIN;
+    } else if (m_chain_locked.load()) {
+        details.result = ForkResult::DEEP_REORG_REJECTED;
+    } else if (details.depth > m_config.max_reorg_depth) {
+        details.result = ForkResult::DEEP_REORG_DETECTED;
+    } else if (details.depth > m_config.warning_reorg_depth) {
+        details.result = ForkResult::SHALLOW_REORG;
+    } else {
+        details.result = ForkResult::OK;
+    }
+
+    // Check for checkpoint violations
+    {
+        std::lock_guard<std::mutex> lock(m_checkpoint_mutex);
+        auto lower = m_checkpoints.upper_bound(fork_height);
+        auto upper = m_checkpoints.upper_bound(from_height);
+        if (lower != upper) {
+            details.result = ForkResult::CHECKPOINT_VIOLATION;
+        }
+    }
+
+    return details;
+}
+
+std::vector<ReorgDetails> ForkProtection::GetRecentReorgs(size_t count) const {
+    std::lock_guard<std::mutex> lock(m_reorg_history_mutex);
+
+    if (count >= m_reorg_history.size()) {
+        // Return all, reversed (most recent first)
+        std::vector<ReorgDetails> result(m_reorg_history.rbegin(), m_reorg_history.rend());
+        return result;
+    }
+
+    // Return last 'count' entries, reversed
+    std::vector<ReorgDetails> result;
+    result.reserve(count);
+    auto it = m_reorg_history.rbegin();
+    for (size_t i = 0; i < count && it != m_reorg_history.rend(); ++i, ++it) {
+        result.push_back(*it);
+    }
+    return result;
+}
+
+void ForkProtection::LoadCheckpointsForNetwork(net::ChainType chain_type) {
+    // Clear existing checkpoints
+    {
+        std::lock_guard<std::mutex> lock(m_checkpoint_mutex);
+        m_checkpoints.clear();
+    }
+
+    m_network_type = chain_type;
+
+    // Load checkpoints for the network
+    auto checkpoints = GetCheckpointsForNetwork(chain_type);
+    AddCheckpoints(checkpoints);
+
+    Log("Loaded " + std::to_string(checkpoints.size()) + " checkpoints for network");
+    LogForkInfo("ForkProtection: Loaded %zu checkpoints for network type %d\n",
+              checkpoints.size(), static_cast<int>(chain_type));
+}
+
+std::optional<net::ChainType> ForkProtection::GetNetworkType() const {
+    return m_network_type;
 }
 
 void ForkProtection::RecordEvent(const ForkEvent& event) {
@@ -604,9 +784,9 @@ bool ShouldAssumeValid(const uint256& block_hash, int32_t height,
 std::vector<Checkpoint> GetMainnetCheckpoints() {
     std::vector<Checkpoint> checkpoints;
 
-    // Genesis block
+    // Genesis block (from MEMORY.md)
     uint256 genesis_hash;
-    genesis_hash.SetHex("d47c30248e91c62c06eec2a698c1a2da0929d473189a88a5fea95cf5f7c60d58");
+    genesis_hash.SetHex("00001931f73bf17aeb4ec53d35a10b3473f21d955eb8d8b01a14d5f665a2891b");
     checkpoints.emplace_back(0, genesis_hash, "Genesis");
 
     // Add more checkpoints as chain matures
@@ -617,10 +797,123 @@ std::vector<Checkpoint> GetMainnetCheckpoints() {
 std::vector<Checkpoint> GetTestnetCheckpoints() {
     std::vector<Checkpoint> checkpoints;
 
-    // Testnet genesis (would be different hash)
-    // checkpoints.emplace_back(0, testnet_genesis_hash, "Testnet Genesis");
+    // Testnet genesis
+    uint256 testnet_genesis_hash;
+    testnet_genesis_hash.SetHex("000035e0a7891537d9a0ebcc67459b3264b118f7fd90aac0aac7962d25a43f1b");
+    checkpoints.emplace_back(0, testnet_genesis_hash, "Testnet Genesis");
 
     return checkpoints;
+}
+
+std::vector<Checkpoint> GetSignetCheckpoints() {
+    std::vector<Checkpoint> checkpoints;
+
+    // Signet genesis
+    uint256 signet_genesis_hash;
+    signet_genesis_hash.SetHex("00002d1e0948ad0556351432f650d9ae6d4faae7ed257f4ee48c09e788670101");
+    checkpoints.emplace_back(0, signet_genesis_hash, "Signet Genesis");
+
+    return checkpoints;
+}
+
+std::vector<Checkpoint> GetRegtestCheckpoints() {
+    // Regtest typically has no checkpoints as it's for local testing
+    return std::vector<Checkpoint>();
+}
+
+std::vector<Checkpoint> GetCheckpointsForNetwork(net::ChainType chain_type) {
+    switch (chain_type) {
+        case net::ChainType::MAINNET:
+            return GetMainnetCheckpoints();
+        case net::ChainType::TESTNET:
+            return GetTestnetCheckpoints();
+        case net::ChainType::SIGNET:
+            return GetSignetCheckpoints();
+        case net::ChainType::REGTEST:
+            return GetRegtestCheckpoints();
+        default:
+            return std::vector<Checkpoint>();
+    }
+}
+
+// Global ForkProtection instance
+namespace {
+    std::unique_ptr<ForkProtection> g_fork_protection;
+    std::mutex g_fork_protection_mutex;
+    std::atomic<bool> g_fork_protection_initialized{false};
+}
+
+void InitializeForkProtection(const ForkProtectionConfig& config) {
+    std::lock_guard<std::mutex> lock(g_fork_protection_mutex);
+
+    if (g_fork_protection) {
+        LogForkWarn("ForkProtection: Already initialized, reinitializing\n");
+    }
+
+    g_fork_protection = std::make_unique<ForkProtection>();
+    g_fork_protection->Initialize(config);
+    g_fork_protection_initialized.store(true);
+
+    LogForkInfo("ForkProtection: Global instance initialized\n");
+}
+
+void InitializeForkProtectionForNetwork(net::ChainType chain_type,
+                                         std::optional<ForkProtectionConfig> config) {
+    ForkProtectionConfig actual_config;
+
+    if (config.has_value()) {
+        actual_config = *config;
+    } else {
+        // Choose appropriate defaults based on network
+        switch (chain_type) {
+            case net::ChainType::MAINNET:
+                actual_config = ForkProtectionConfig::Standard();
+                // Enforce finality on mainnet by default
+                actual_config.enforce_finality = true;
+                break;
+            case net::ChainType::TESTNET:
+            case net::ChainType::SIGNET:
+                actual_config = ForkProtectionConfig::Testnet();
+                break;
+            case net::ChainType::REGTEST:
+                actual_config = ForkProtectionConfig::Permissive();
+                break;
+        }
+    }
+
+    InitializeForkProtection(actual_config);
+
+    // Load network-specific checkpoints
+    std::lock_guard<std::mutex> lock(g_fork_protection_mutex);
+    if (g_fork_protection) {
+        g_fork_protection->LoadCheckpointsForNetwork(chain_type);
+    }
+}
+
+ForkProtection& GetForkProtection() {
+    if (!g_fork_protection_initialized.load()) {
+        throw std::runtime_error("ForkProtection not initialized. Call InitializeForkProtection() first.");
+    }
+
+    std::lock_guard<std::mutex> lock(g_fork_protection_mutex);
+    if (!g_fork_protection) {
+        throw std::runtime_error("ForkProtection instance is null despite being marked initialized.");
+    }
+
+    return *g_fork_protection;
+}
+
+bool IsForkProtectionInitialized() {
+    return g_fork_protection_initialized.load();
+}
+
+void ShutdownForkProtection() {
+    std::lock_guard<std::mutex> lock(g_fork_protection_mutex);
+
+    g_fork_protection_initialized.store(false);
+    g_fork_protection.reset();
+
+    LogForkInfo("ForkProtection: Global instance shutdown\n");
 }
 
 } // namespace consensus

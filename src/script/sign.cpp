@@ -76,8 +76,11 @@ bool TransactionSignatureCreator::CreateSig(const SigningProvider& provider,
         return false;
     }
 
+    // Use provided hash type, or fall back to stored default
+    uint32_t hashType = (nHashType != SIGHASH_ALL) ? nHashType : m_nHashType;
+
     // Compute signature hash
-    uint256 sighash = SignatureHash(scriptCode, *m_tx, m_nIn, nHashType, m_amount);
+    uint256 sighash = SignatureHash(scriptCode, *m_tx, m_nIn, hashType, m_amount);
 
     // Sign with Dilithium5
     auto& sig_scheme = crypto::GetSignatureScheme();
@@ -95,7 +98,7 @@ bool TransactionSignatureCreator::CreateSig(const SigningProvider& provider,
 
     // Append hash type to signature
     signature = std::move(sig_bytes);
-    signature.push_back(static_cast<uint8_t>(nHashType));
+    signature.push_back(static_cast<uint8_t>(hashType));
 
     return true;
 }

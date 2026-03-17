@@ -230,6 +230,22 @@ public:
     void RelayTransaction(const uint256& txid);
 
     /**
+     * Resend wallet transactions to the network.
+     *
+     * Rebroadcasts unconfirmed transactions that originated from the wallet.
+     * This helps ensure wallet transactions propagate even if they were
+     * initially broadcast to unresponsive peers.
+     *
+     * Per BIP guidance, this is automatically disabled during Initial Block
+     * Download (IBD) to prevent spamming the network with potentially stale
+     * transactions from an outdated chain state.
+     *
+     * @param txs Vector of transactions to rebroadcast
+     * @return Number of transactions successfully rebroadcast
+     */
+    size_t ResendWalletTransactions(const std::vector<CTransactionRef>& txs);
+
+    /**
      * Submit a block to the node.
      *
      * @param block Block to submit

@@ -146,7 +146,7 @@ class TransactionSignatureCreator : public BaseSignatureCreator {
     const CTransaction* m_tx;
     unsigned int m_nIn;
     int64_t m_amount;
-    uint32_t m_nHashType;
+    [[maybe_unused]] uint32_t m_nHashType;  // Stored for future extension
     const TransactionSignatureChecker m_checker;
 
 public:

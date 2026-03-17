@@ -9,13 +9,16 @@
 #include <pow/pow.h>
 #include <rpc/blockchain.h>
 #include <rpc/control.h>
+#include <rpc/descriptor.h>
 #include <rpc/httpserver.h>
 #include <rpc/mempool.h>
 #include <rpc/mining.h>
 #include <rpc/net.h>
 #include <rpc/rawtransaction.h>
 #include <rpc/server.h>
+#include <rpc/wallet_bsms.h>
 #include <storage/blockstore.h>
+#include <sync/ibd.h>
 #include <util/config.h>
 #include <util/logging.h>
 #include <util/serialize.h>
@@ -340,6 +343,9 @@ bool Node::InitRPC() {
     rpc::RegisterMempoolRPCCommands(rpc::GetRPCServer());
     rpc::RegisterRawTransactionRPCCommands(rpc::GetRPCServer());
     rpc::RegisterMiningRPCCommands(rpc::GetRPCServer());
+    rpc::RegisterBSMSRPCCommands(rpc::GetRPCServer());
+    rpc::RegisterTimelockRecoveryRPCCommands(rpc::GetRPCServer());
+    rpc::RegisterDescriptorRPCCommands(rpc::GetRPCServer());
 
     // Configure HTTP server
     rpc::HTTPServerConfig httpConfig;
@@ -641,6 +647,44 @@ void Node::RelayTransaction(const uint256& txid) {
     if (m_netProcessing) {
         m_netProcessing->RelayTransaction(txid, 0);  // 0 = don't exclude any peer
     }
+}
+
+size_t Node::ResendWalletTransactions(const std::vector<CTransactionRef>& txs) {
+    // Per BIP guidance: don't rebroadcast during Initial Block Download.
+    // During IBD, the wallet may contain transactions from an outdated chain
+    // state. Rebroadcasting these could spam the network with stale or
+    // conflicting transactions. Wait until sync completes.
+    if (blocksync::IsInitialBlockDownload()) {
+        return 0;
+    }
+
+    if (!m_mempool || !m_netProcessing) {
+        return 0;
+    }
+
+    size_t rebroadcast_count = 0;
+
+    for (const auto& tx : txs) {
+        if (!tx) continue;
+
+        const uint256& txid = tx->GetHash();
+
+        // Check if transaction is already in mempool
+        if (m_mempool->Exists(txid)) {
+            // Already in mempool, just relay
+            RelayTransaction(txid);
+            ++rebroadcast_count;
+        } else {
+            // Try to add to mempool and relay
+            std::string error;
+            if (AcceptAndRelayTransaction(tx, error)) {
+                ++rebroadcast_count;
+            }
+            // If it fails (e.g., inputs spent), silently skip
+        }
+    }
+
+    return rebroadcast_count;
 }
 
 bool Node::SubmitBlock(const std::shared_ptr<const CBlock>& block, std::string& error) {

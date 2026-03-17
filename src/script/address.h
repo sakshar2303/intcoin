@@ -14,10 +14,21 @@
 
 namespace script {
 
-// Local types to avoid circular dependency with wallet module
-using CKeyID = uint160;
-using CScriptID = uint160;
-using CTxDestination = std::variant<std::monostate, CKeyID, CScriptID>;
+// Strong types for address kinds to avoid variant type collision
+// (CKeyID and CScriptID are both uint160, but need to be distinct in variant)
+struct KeyIDWrapper {
+    uint160 hash;
+    explicit KeyIDWrapper(const uint160& h = uint160{}) : hash(h) {}
+    bool operator==(const KeyIDWrapper& other) const { return hash == other.hash; }
+};
+
+struct ScriptIDWrapper {
+    uint160 hash;
+    explicit ScriptIDWrapper(const uint160& h = uint160{}) : hash(h) {}
+    bool operator==(const ScriptIDWrapper& other) const { return hash == other.hash; }
+};
+
+using CTxDestination = std::variant<std::monostate, KeyIDWrapper, ScriptIDWrapper>;
 
 /**
  * Encode a destination to a Bech32 address string.
@@ -28,13 +39,13 @@ using CTxDestination = std::variant<std::monostate, CKeyID, CScriptID>;
  */
 inline std::string EncodeAddress(const CTxDestination& dest, bool mainnet = true)
 {
-    if (std::holds_alternative<CKeyID>(dest)) {
-        const auto& keyId = std::get<CKeyID>(dest);
-        return EncodeHash160(keyId, mainnet ? "int1q" : "tint1q");
+    if (std::holds_alternative<KeyIDWrapper>(dest)) {
+        const auto& keyId = std::get<KeyIDWrapper>(dest);
+        return EncodeHash160(keyId.hash, mainnet ? "int1q" : "tint1q");
     }
-    if (std::holds_alternative<CScriptID>(dest)) {
-        const auto& scriptId = std::get<CScriptID>(dest);
-        return EncodeHash160(scriptId, mainnet ? "int1s" : "tint1s");
+    if (std::holds_alternative<ScriptIDWrapper>(dest)) {
+        const auto& scriptId = std::get<ScriptIDWrapper>(dest);
+        return EncodeHash160(scriptId.hash, mainnet ? "int1s" : "tint1s");
     }
     return "";
 }
@@ -55,9 +66,9 @@ inline std::optional<CTxDestination> DecodeAddress(const std::string& str)
     }
 
     if (isPubkeyHash) {
-        return CKeyID(hash);
+        return KeyIDWrapper(hash);
     } else {
-        return CScriptID(hash);
+        return ScriptIDWrapper(hash);
     }
 }
 
