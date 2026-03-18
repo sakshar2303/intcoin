@@ -2,9 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://opensource.org/licenses/MIT.
 
-#define BOOST_TEST_MODULE Qt_Tests
-
 // Qt GUI unit tests
+// Note: BOOST_TEST_MODULE is defined in crypto_tests.cpp (the main test entry point)
 // Note: These tests can run without a display by using QCoreApplication
 // instead of QApplication for non-widget tests.
 
