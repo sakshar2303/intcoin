@@ -127,12 +127,9 @@ target_compile_definitions(test_intcoin
 # Test Registration
 # =============================================================================
 
-# Full test suite (all tests)
-add_test(NAME intcoin_tests COMMAND test_intcoin --run_test=*)
-set_tests_properties(intcoin_tests PROPERTIES TIMEOUT 600 LABELS "all")
-
 # -----------------------------------------------------------------------------
 # Module-level tests (one per consolidated test file)
+# These cover all tests - no need for a separate full-suite test that times out
 # -----------------------------------------------------------------------------
 
 # Crypto module
