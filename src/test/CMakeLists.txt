@@ -1,73 +1,43 @@
 # INTcoin Unit Tests
 
-# Test sources
+# Test sources (consolidated - one file per module)
 set(TEST_SOURCES
-    # Layer 1: Crypto tests
+    # Crypto tests (includes security tests)
     crypto_tests.cpp
-    crypto_security_tests.cpp
 
-    # Layer 2: Data structure tests
+    # Primitives tests (includes security tests)
     primitives_tests.cpp
     merkle_tests.cpp
 
-    # Layer 3: Script Engine tests
+    # Script Engine tests (includes security tests)
     script_tests.cpp
 
-    # Layer 4: Consensus tests
+    # Consensus tests (includes security tests)
     consensus_tests.cpp
 
-    # Mempool tests
+    # Mempool tests (includes limits, packages, txrequest, cluster tests)
     mempool_tests.cpp
-    mempool_limits_tests.cpp
-    cluster_tests.cpp
 
-    # Layer 5 & 6: Network & Transport tests
+    # Network tests (includes p2p, handshake, selfconn, pcp, banman, asmap, netbase, privacy tests)
     net_tests.cpp
-    banman_tests.cpp
 
-    # Sync & IBD tests
+    # Sync & IBD tests (includes sync_peer, bip130, ibd_blocking, ibd_optimizations tests)
     sync_tests.cpp
 
-    # Single-peer IBD sync tests
-    sync_peer_tests.cpp
-
-    # BIP-130 (Direct Headers Announcement) tests
-    bip130_tests.cpp
-
-    # IBD blocking behavior tests
-    ibd_blocking_tests.cpp
-
-    # IBD-aware storage optimizations tests
-    ibd_optimizations_tests.cpp
-
-    # Layer 7: Storage tests
+    # Storage tests (includes utxo_snapshot tests)
     storage_tests.cpp
 
-    # Layer 8: RPC tests
+    # RPC tests (includes rpc_wallet, rpc_cookie, rpc_util, rpc_security tests)
     rpc_tests.cpp
-    rpc_cookie_tests.cpp
-    rpc_util_tests.cpp
 
-    # Layer 9: Mining tests
+    # Mining tests (includes security tests)
     mining_tests.cpp
 
-    # Wallet tests
+    # Wallet tests (includes fees, coincontrol, coinselection, hdchain, descriptor, bsms, security tests)
     wallet_tests.cpp
-    coincontrol_tests.cpp
-    coinselection_tests.cpp
-    wallet_fees_tests.cpp
-
-    # HD Chain tests (BIP-32)
-    hdchain_tests.cpp
-
-    # Descriptor tests (BIP-380)
-    descriptor_tests.cpp
 
     # PST (Partially Signed Transaction) tests
     pst_tests.cpp
-
-    # BSMS (BIP-128/BIP-129 Secure Multisig Setup) tests
-    bsms_tests.cpp
 
     # Timelock Recovery (BIP-128) tests
     timelock_recovery_tests.cpp
@@ -78,15 +48,11 @@ set(TEST_SOURCES
     # CLI tests
     cli_tests.cpp
 
-    # Phase 5 & 6: RPC Wallet, Mempool, Mining tests
-    rpc_wallet_tests.cpp
-
     # Fork protection tests
     fork_tests.cpp
 
-    # Explorer tests
+    # Explorer tests (includes security tests)
     explorer_tests.cpp
-    explorer_security_tests.cpp
 
     # Block filter tests (BIP 157/158)
     blockfilter_tests.cpp
@@ -97,62 +63,20 @@ set(TEST_SOURCES
     # Version bits cache tests
     versionbits_cache_tests.cpp
 
-    # Logging tests
-    logging_tests.cpp
-
-    # Util tests (config, etc.)
+    # Util tests (includes logging, checkqueue, cuckoocache tests)
     util_tests.cpp
-    util_enhanced_tests.cpp
 
-    # Security tests
+    # General security tests
     security_tests.cpp
 
-    # Script security tests
-    script_security_tests.cpp
-
-    # Primitives security tests
-    primitives_security_tests.cpp
-
-    # P2P networking tests
-    p2p_tests.cpp
-
-    # VERSION/VERACK handshake tests
-    handshake_tests.cpp
-
-    # Network security tests
-    net_security_tests.cpp
-
-    # Netbase, permissions, and addrdb tests
-    netbase_tests.cpp
-
-    # Privacy networks (I2P, Tor, CJDNS) tests
-    privacy_net_tests.cpp
-
-    # PCP (Port Control Protocol) tests
-    pcp_tests.cpp
-
-    # Self-connection detection tests
-    selfconn_tests.cpp
-
-    # Transaction request tracker tests
-    txrequest_tests.cpp
-
-    # ASMAP (Autonomous System mapping) tests
-    asmap_tests.cpp
-
-    # Policy tests (CFeeRate, RBF, packages)
+    # Policy tests (CFeeRate, RBF)
     policy_tests.cpp
-    packages_tests.cpp
-
-    # Checkqueue tests
-    checkqueue_tests.cpp
-
-    # CuckooCache tests
-    cuckoocache_tests.cpp
-
-    # UTXO Snapshot tests
-    utxo_snapshot_tests.cpp
 )
+
+# Qt tests - only when GUI is enabled
+if(BUILD_GUI AND Qt6_FOUND)
+    list(APPEND TEST_SOURCES qt_tests.cpp)
+endif()
 
 # Create test executable
 add_executable(test_intcoin ${TEST_SOURCES})

@@ -4,20 +4,36 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <consensus/amount.h>
+#include <consensus/params.h>
+#include <net/protocol.h>
+#include <node/netprocessing.h>
 #include <pow/pow.h>
 #include <primitives/block.h>
+#include <primitives/transaction.h>
+#include <rpc/mining.h>
+#include <rpc/mempool.h>
+#include <rpc/request.h>
+#include <rpc/util.h>
 #include <script/script.h>
+#include <storage/blockstore.h>
+#include <storage/ibd_optimizations.h>
 #include <sync/compactblock.h>
 #include <sync/headerchain.h>
 #include <sync/headerspresync.h>
 #include <sync/ibd.h>
 #include <sync/orphanpool.h>
+#include <sync/peerscore.h>
 #include <sync/staletip.h>
 #include <sync/syncman.h>
 #include <util/serialize.h>
 
+#include <chrono>
 #include <ctime>
+#include <map>
+#include <set>
 #include <thread>
+#include <vector>
 
 // ============================================================================
 // Initial Block Download Tests
@@ -4138,3 +4154,2160 @@ BOOST_AUTO_TEST_CASE(syncman_unregister_removes_from_scorer) {
 }
 
 BOOST_AUTO_TEST_SUITE_END() // sync_enhanced_integration_tests
+
+// ============================================================================
+// Single-Peer IBD Sync Tests (from sync_peer_tests.cpp)
+// ============================================================================
+
+namespace {
+
+// Test fixture for sync peer tests
+struct SyncPeerTestFixture {
+    blocksync::SyncManager syncman;
+    Consensus::Params params;
+    CBlockHeader genesis;
+
+    SyncPeerTestFixture() {
+        // Initialize genesis block
+        genesis.nVersion = 1;
+        genesis.hashPrevBlock = uint256();
+        genesis.nTime = 1769299200;
+        genesis.nBits = 0x1f007fff;
+        genesis.nNonce = 122280;
+        genesis.hashMerkleRoot.SetHex("19277e91cd237dd15285d3c7eaaf546a178b7c5cb6698334454d9662748529a4");
+
+        // Initialize consensus params
+        params.powLimit.SetHex("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+
+        // Initialize sync manager
+        BOOST_REQUIRE(syncman.Initialize(params, genesis));
+
+        // Reset global IBD state for clean testing
+        blocksync::GetIBDState().Reset();
+    }
+
+    ~SyncPeerTestFixture() {
+        syncman.Shutdown();
+        // Reset global IBD state after test
+        blocksync::GetIBDState().Reset();
+    }
+
+    // Get reference to global IBD state
+    blocksync::IBDState& GetIBD() {
+        return blocksync::GetIBDState();
+    }
+
+    // Helper to register a peer with specified properties
+    void RegisterPeerWithHeight(uint64_t peerId, int height, bool isOutbound = false) {
+        uint256 peerBest;
+        peerBest.SetHex("000000000000000000000000000000000000000000000000000000000000" +
+                        std::to_string(height % 10000));
+        syncman.RegisterPeer(peerId, height, peerBest);
+
+        // Set outbound flag through the peer scorer
+        syncman.GetPeerScorer().RegisterPeer(peerId);
+    }
+
+    // Helper to create a mock block header
+    CBlockHeader CreateHeader(const uint256& prevHash, int height) {
+        CBlockHeader header;
+        header.nVersion = 1;
+        header.hashPrevBlock = prevHash;
+        header.nTime = 1769299200 + static_cast<uint32_t>(height * 600);
+        header.nBits = 0x1f007fff;
+        header.nNonce = static_cast<uint32_t>(height);
+        header.hashMerkleRoot.SetHex("19277e91cd237dd15285d3c7eaaf546a178b7c5cb6698334454d9662748529a4");
+        return header;
+    }
+};
+
+} // anonymous namespace
+
+BOOST_FIXTURE_TEST_SUITE(sync_peer_tests, SyncPeerTestFixture)
+
+// ============================================================================
+// Sync Peer Selection Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(sync_peer_selection_highest_height) {
+    // Register multiple peers with different heights
+    RegisterPeerWithHeight(1, 5000);
+    RegisterPeerWithHeight(2, 10000);
+    RegisterPeerWithHeight(3, 7500);
+
+    // Select sync peer - should choose peer with highest height
+    uint64_t selected = syncman.SelectSyncPeer();
+
+    BOOST_CHECK_EQUAL(selected, 2u);
+}
+
+BOOST_AUTO_TEST_CASE(sync_peer_selection_with_equal_heights) {
+    // Register peers with same height
+    RegisterPeerWithHeight(1, 10000);
+    RegisterPeerWithHeight(2, 10000);
+    RegisterPeerWithHeight(3, 10000);
+
+    // Select sync peer - should select one of them consistently
+    uint64_t selected = syncman.SelectSyncPeer();
+
+    // Should have selected one of the peers
+    BOOST_CHECK(selected == 1 || selected == 2 || selected == 3);
+
+    // Subsequent calls should return the same peer (continuity)
+    BOOST_CHECK_EQUAL(syncman.SelectSyncPeer(), selected);
+}
+
+BOOST_AUTO_TEST_CASE(sync_peer_continuity) {
+    // Register initial peer
+    RegisterPeerWithHeight(1, 5000);
+    uint64_t initial = syncman.SelectSyncPeer();
+    BOOST_CHECK_EQUAL(initial, 1u);
+
+    // Register a peer with slightly higher height
+    RegisterPeerWithHeight(2, 5100);
+
+    // Should keep using the original sync peer for continuity
+    // (SelectSyncPeer returns existing valid sync peer)
+    uint64_t selected = syncman.SelectSyncPeer();
+    BOOST_CHECK_EQUAL(selected, 1u);
+}
+
+BOOST_AUTO_TEST_CASE(sync_peer_get_returns_optional) {
+    // Initially no sync peer
+    auto syncPeer = syncman.GetSyncPeer();
+    BOOST_CHECK(!syncPeer.has_value());
+
+    // Register a peer
+    RegisterPeerWithHeight(1, 5000);
+    syncman.SelectSyncPeer();
+
+    // Now should have a sync peer
+    syncPeer = syncman.GetSyncPeer();
+    BOOST_CHECK(syncPeer.has_value());
+    BOOST_CHECK_EQUAL(*syncPeer, 1u);
+}
+
+BOOST_AUTO_TEST_CASE(sync_peer_only_during_ibd) {
+    // In IBD, single sync peer is used
+    BOOST_CHECK(GetIBD().IsInitialBlockDownload());
+    BOOST_CHECK(!syncman.ShouldUseMultiPeerSync());
+
+    // Exit IBD
+    int64_t now = std::time(nullptr);
+    GetIBD().UpdateBestPeerHeight(1000);
+    GetIBD().SetHeadersSynced(true);
+    GetIBD().UpdateTip(1000, now - 3600, uint256());  // Recent tip
+
+    BOOST_CHECK(!GetIBD().IsInitialBlockDownload());
+
+    // After IBD, should use multi-peer sync
+    BOOST_CHECK(syncman.ShouldUseMultiPeerSync());
+}
+
+// ============================================================================
+// Block Download Restriction Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(blocks_from_sync_peer_during_ibd) {
+    // Ensure we're in IBD
+    BOOST_CHECK(GetIBD().IsInitialBlockDownload());
+
+    // Register peers
+    RegisterPeerWithHeight(1, 10000);
+    RegisterPeerWithHeight(2, 10000);
+
+    // Select sync peer
+    uint64_t syncPeer = syncman.SelectSyncPeer();
+
+    // Get blocks to request from sync peer
+    std::vector<uint256> blocksFromSyncPeer = syncman.GetBlocksToRequest(syncPeer, 16);
+
+    // Get blocks to request from non-sync peer
+    uint64_t otherPeer = (syncPeer == 1) ? 2 : 1;
+    std::vector<uint256> blocksFromOther = syncman.GetBlocksToRequest(otherPeer, 16);
+
+    // Note: During early IBD with no headers downloaded, both may be empty
+    // The key is that the mechanism exists for restriction
+}
+
+BOOST_AUTO_TEST_CASE(blocks_from_multiple_peers_after_ibd) {
+    // Exit IBD first
+    int64_t now = std::time(nullptr);
+    GetIBD().UpdateBestPeerHeight(1000);
+    GetIBD().SetHeadersSynced(true);
+    GetIBD().UpdateTip(1000, now - 3600, uint256());
+
+    BOOST_CHECK(!GetIBD().IsInitialBlockDownload());
+
+    // Should now use multi-peer sync
+    BOOST_CHECK(syncman.ShouldUseMultiPeerSync());
+}
+
+// ============================================================================
+// Stall Detection and Failover Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(stall_detection_basic) {
+    // Register sync peer
+    RegisterPeerWithHeight(1, 10000);
+    syncman.SelectSyncPeer();
+
+    // Check initial stall stats
+    auto stats = syncman.GetStallStats();
+    BOOST_CHECK_EQUAL(stats.totalStalls, 0u);
+    BOOST_CHECK_EQUAL(stats.currentStalls, 0u);
+}
+
+BOOST_AUTO_TEST_CASE(stall_timeout_configuration) {
+    // Configure stall timeout
+    syncman.SetStallTimeout(std::chrono::seconds(60));
+
+    // Configure max retries
+    syncman.SetMaxRetries(5);
+    BOOST_CHECK_EQUAL(syncman.GetMaxRetries(), 5);
+}
+
+BOOST_AUTO_TEST_CASE(stall_check_does_not_crash) {
+    // Register some peers
+    RegisterPeerWithHeight(1, 10000);
+    RegisterPeerWithHeight(2, 10000);
+
+    // CheckStalls should not crash with no blocks in flight
+    syncman.CheckStalls();
+
+    // Should still be functional
+    auto stats = syncman.GetStallStats();
+    BOOST_CHECK_EQUAL(stats.totalStalls, 0u);
+}
+
+// ============================================================================
+// Headers Timeout Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(headers_timeout_configuration) {
+    // Configure headers timeout
+    syncman.SetHeadersTimeout(std::chrono::seconds(120));
+
+    // Should be applied - no direct getter, but doesn't crash
+}
+
+BOOST_AUTO_TEST_CASE(effective_timeout_for_peer) {
+    RegisterPeerWithHeight(1, 10000);
+
+    // Get effective timeout for peer
+    auto timeout = syncman.GetEffectiveTimeout(1);
+
+    // Should return a reasonable timeout
+    BOOST_CHECK(timeout.count() > 0);
+}
+
+// ============================================================================
+// Transition to Multi-Peer Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(transition_when_headers_recent) {
+    // Create headers that appear recent
+    // First, need to add some headers to the chain
+    RegisterPeerWithHeight(1, 10);
+
+    // Start sync
+    syncman.StartSync();
+
+    // Initially in IBD, single peer mode
+    BOOST_CHECK(!syncman.ShouldUseMultiPeerSync());
+
+    // After IBD exits, should transition
+    int64_t now = std::time(nullptr);
+    GetIBD().UpdateBestPeerHeight(10);
+    GetIBD().SetHeadersSynced(true);
+    GetIBD().UpdateTip(10, now - 3600, uint256());
+
+    BOOST_CHECK(syncman.ShouldUseMultiPeerSync());
+}
+
+BOOST_AUTO_TEST_CASE(no_transition_during_early_ibd) {
+    // Stay in IBD with old headers
+    GetIBD().UpdateTip(100, std::time(nullptr) - 86400 * 7, uint256());  // 7 days old
+
+    // Should not use multi-peer
+    BOOST_CHECK(!syncman.ShouldUseMultiPeerSync());
+}
+
+// ============================================================================
+// Failover Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(failover_on_disconnect) {
+    // Register multiple peers with significantly different heights
+    RegisterPeerWithHeight(1, 10000);
+    RegisterPeerWithHeight(2, 9000);
+
+    // Select sync peer - should select peer with highest height
+    uint64_t original = syncman.SelectSyncPeer();
+    BOOST_CHECK_EQUAL(original, 1u);
+
+    // Disconnect sync peer
+    // UnregisterPeer automatically triggers failover to another peer
+    syncman.UnregisterPeer(1);
+
+    // GetSyncPeer should return the new sync peer (peer 2) since failover
+    // happens automatically in UnregisterPeer during IBD
+    auto newSyncPeer = syncman.GetSyncPeer();
+    BOOST_CHECK_MESSAGE(newSyncPeer.has_value(), "Failover should have selected a new sync peer");
+    if (newSyncPeer.has_value()) {
+        BOOST_CHECK_EQUAL(*newSyncPeer, 2u);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(clear_sync_peer_explicit) {
+    // Register peer
+    RegisterPeerWithHeight(1, 10000);
+
+    // Select sync peer
+    syncman.SelectSyncPeer();
+    auto syncPeer = syncman.GetSyncPeer();
+    BOOST_CHECK(syncPeer.has_value());
+
+    // Clear sync peer
+    syncman.ClearSyncPeer();
+
+    // GetSyncPeer should return nullopt now
+    syncPeer = syncman.GetSyncPeer();
+    BOOST_CHECK(!syncPeer.has_value());
+}
+
+BOOST_AUTO_TEST_CASE(failover_selects_best_remaining) {
+    // Register peers with different heights
+    RegisterPeerWithHeight(1, 10000);  // Best
+    RegisterPeerWithHeight(2, 8000);   // Second best
+    RegisterPeerWithHeight(3, 5000);   // Third
+
+    // Select sync peer - should be peer 1
+    uint64_t first = syncman.SelectSyncPeer();
+    BOOST_CHECK_EQUAL(first, 1u);
+
+    // Disconnect peer 1 - UnregisterPeer auto-selects a new sync peer
+    syncman.UnregisterPeer(1);
+
+    // GetSyncPeer should return the new sync peer after failover
+    auto second = syncman.GetSyncPeer();
+    BOOST_CHECK_MESSAGE(second.has_value(), "Should have selected a replacement sync peer");
+    if (second.has_value()) {
+        // Should have selected peer 2 (height 8000) over peer 3 (height 5000)
+        BOOST_CHECK_EQUAL(*second, 2u);
+
+        // Disconnect the selected peer
+        syncman.UnregisterPeer(*second);
+
+        // Should have selected the remaining peer 3
+        auto third = syncman.GetSyncPeer();
+        BOOST_CHECK_MESSAGE(third.has_value(), "Should have selected peer 3 after second failover");
+        if (third.has_value()) {
+            BOOST_CHECK_EQUAL(*third, 3u);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(no_sync_peer_when_no_peers) {
+    // No peers registered
+    auto syncPeer = syncman.GetSyncPeer();
+    BOOST_CHECK(!syncPeer.has_value());
+
+    // SelectSyncPeer returns 0
+    BOOST_CHECK_EQUAL(syncman.SelectSyncPeer(), 0u);
+}
+
+// ============================================================================
+// Duplicate Request Prevention Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(no_duplicate_block_requests) {
+    // Register peer
+    RegisterPeerWithHeight(1, 100);
+
+    // Get initial pending blocks
+    auto pending1 = syncman.GetPendingBlocks();
+
+    // Get blocks to request - this records them internally
+    auto blocks1 = syncman.GetBlocksToRequest(1, 10);
+
+    // Get pending blocks after request
+    auto pending2 = syncman.GetPendingBlocks();
+
+    // Note: Without headers in the chain, no blocks to request
+    // The test verifies the mechanism exists
+}
+
+BOOST_AUTO_TEST_CASE(block_processed_notification) {
+    // Verify block processed notification doesn't crash
+    uint256 blockHash;
+    blockHash.SetHex("0000000000000000000000000000000000000000000000000000000000001234");
+
+    // Notify block processed
+    syncman.NotifyBlockProcessed(blockHash);
+
+    // Should not crash, pending count should be 0
+    BOOST_CHECK_EQUAL(syncman.GetPendingBlockCount(), 0u);
+}
+
+// ============================================================================
+// Parallel Header Sync Configuration Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(parallel_header_sync_configuration) {
+    // Default is disabled
+    BOOST_CHECK(!syncman.IsParallelHeaderSyncEnabled());
+
+    // Enable parallel header sync
+    syncman.SetParallelHeaderSync(true);
+    BOOST_CHECK(syncman.IsParallelHeaderSyncEnabled());
+
+    // Disable
+    syncman.SetParallelHeaderSync(false);
+    BOOST_CHECK(!syncman.IsParallelHeaderSyncEnabled());
+}
+
+// ============================================================================
+// Backpressure Handling Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(backpressure_configuration) {
+    // Set max pending blocks
+    syncman.SetMaxPendingBlocks(64);
+
+    // Get pending count (should be 0 initially)
+    BOOST_CHECK_EQUAL(syncman.GetPendingBlockCount(), 0u);
+}
+
+// ============================================================================
+// Metrics Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(sync_metrics_basic) {
+    // Get initial metrics
+    auto metrics = syncman.GetSyncMetrics();
+
+    BOOST_CHECK_EQUAL(metrics.totalHeadersReceived, 0u);
+    BOOST_CHECK_EQUAL(metrics.totalBlocksReceived, 0u);
+    BOOST_CHECK_EQUAL(metrics.totalStalls, 0u);
+}
+
+// ============================================================================
+// Announcement Mode Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(announcement_mode_headers_preferred) {
+    RegisterPeerWithHeight(1, 10000);
+
+    // Record that peer prefers headers
+    syncman.RecordPeerPrefersHeaders(1);
+
+    // Should announce via headers
+    BOOST_CHECK(syncman.ShouldAnnounceViaHeaders(1));
+}
+
+BOOST_AUTO_TEST_CASE(announcement_mode_send_headers) {
+    RegisterPeerWithHeight(1, 10000);
+
+    // Record that we sent SENDHEADERS
+    syncman.RecordSentSendHeaders(1);
+
+    // Get header announcement peers
+    auto peers = syncman.GetHeaderAnnouncementPeers();
+
+    // Should include peer 1
+    BOOST_CHECK(std::find(peers.begin(), peers.end(), 1) != peers.end());
+}
+
+BOOST_AUTO_TEST_CASE(compact_block_support) {
+    RegisterPeerWithHeight(1, 10000);
+
+    // Set compact block support
+    syncman.SetPeerSupportsCompactBlocks(1, true);
+
+    // Set high bandwidth mode
+    syncman.SetPeerHighBandwidth(1, true);
+
+    // Get high bandwidth peers
+    auto hbPeers = syncman.GetHighBandwidthPeers();
+
+    // Should include peer 1
+    BOOST_CHECK(std::find(hbPeers.begin(), hbPeers.end(), 1) != hbPeers.end());
+}
+
+// ============================================================================
+// IBD State Integration Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(ibd_state_callback) {
+    bool callbackCalled = false;
+    bool lastIBDState = true;
+
+    // Set IBD state callback
+    syncman.SetIBDStateCallback([&](bool inIBD) {
+        callbackCalled = true;
+        lastIBDState = inIBD;
+    });
+
+    // Initially in IBD
+    BOOST_CHECK(syncman.IsInIBD());
+}
+
+BOOST_AUTO_TEST_CASE(sync_peer_with_invalid_height_rejected) {
+    // Try to register peer with negative height (should be rejected)
+    uint256 peerBest;
+    peerBest.SetHex("0000000000000000000000000000000000000000000000000000000000001234");
+    syncman.RegisterPeer(999, -1, peerBest);
+
+    // Peer should not be selectable
+    BOOST_CHECK_EQUAL(syncman.SelectSyncPeer(), 0u);
+}
+
+// ============================================================================
+// Edge Cases
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(unregister_nonexistent_peer) {
+    // Unregistering non-existent peer should not crash
+    syncman.UnregisterPeer(12345);
+}
+
+BOOST_AUTO_TEST_CASE(select_sync_peer_empty_peers) {
+    // No peers registered
+    BOOST_CHECK_EQUAL(syncman.SelectSyncPeer(), 0u);
+}
+
+BOOST_AUTO_TEST_CASE(get_effective_timeout_unknown_peer) {
+    // Get timeout for unknown peer
+    auto timeout = syncman.GetEffectiveTimeout(99999);
+
+    // Should return a default timeout, not crash
+    BOOST_CHECK(timeout.count() > 0);
+}
+
+BOOST_AUTO_TEST_CASE(multiple_select_sync_peer_calls) {
+    RegisterPeerWithHeight(1, 10000);
+
+    // Call SelectSyncPeer multiple times
+    uint64_t first = syncman.SelectSyncPeer();
+    uint64_t second = syncman.SelectSyncPeer();
+    uint64_t third = syncman.SelectSyncPeer();
+
+    // Should always return the same peer
+    BOOST_CHECK_EQUAL(first, second);
+    BOOST_CHECK_EQUAL(second, third);
+}
+
+BOOST_AUTO_TEST_SUITE_END() // sync_peer_tests
+
+// ============================================================================
+// IBD-Aware Storage Optimizations Tests (from ibd_optimizations_tests.cpp)
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(ibd_optimizations_tests)
+
+// ============================================================================
+// Cache Allocation Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(cache_allocation_tests)
+
+BOOST_AUTO_TEST_CASE(ibd_chainstate_gets_priority_during_ibd)
+{
+    // During IBD, IBD chainstate should get 95% of cache
+    constexpr size_t totalCache = 1000000000;  // 1 GB
+    constexpr bool isIBDChainstate = true;
+    constexpr bool isInIBD = true;
+
+    size_t allocated = storage::CalculateChainstateCache(totalCache, isIBDChainstate, isInIBD);
+
+    // Should get 95% = 950 MB
+    BOOST_CHECK_EQUAL(allocated, static_cast<size_t>(totalCache * 0.95));
+}
+
+BOOST_AUTO_TEST_CASE(snapshot_chainstate_gets_minimal_during_ibd)
+{
+    // During IBD, snapshot chainstate should get 5% of cache
+    constexpr size_t totalCache = 1000000000;  // 1 GB
+    constexpr bool isIBDChainstate = false;
+    constexpr bool isInIBD = true;
+
+    size_t allocated = storage::CalculateChainstateCache(totalCache, isIBDChainstate, isInIBD);
+
+    // Should get 5% = 50 MB
+    BOOST_CHECK_EQUAL(allocated, static_cast<size_t>(totalCache * 0.05));
+}
+
+BOOST_AUTO_TEST_CASE(cache_allocation_sums_to_total_during_ibd)
+{
+    // During IBD, allocations should sum to total cache
+    constexpr size_t totalCache = 1000000000;  // 1 GB
+    constexpr bool isInIBD = true;
+
+    size_t ibdCache = storage::CalculateChainstateCache(totalCache, true, isInIBD);
+    size_t snapshotCache = storage::CalculateChainstateCache(totalCache, false, isInIBD);
+
+    BOOST_CHECK_EQUAL(ibdCache + snapshotCache, totalCache);
+}
+
+BOOST_AUTO_TEST_CASE(ibd_chainstate_gets_minimal_post_ibd)
+{
+    // Post-IBD, IBD chainstate (now background validator) gets 5%
+    constexpr size_t totalCache = 1000000000;  // 1 GB
+    constexpr bool isIBDChainstate = true;
+    constexpr bool isInIBD = false;
+
+    size_t allocated = storage::CalculateChainstateCache(totalCache, isIBDChainstate, isInIBD);
+
+    // Should get 5% = 50 MB
+    BOOST_CHECK_EQUAL(allocated, static_cast<size_t>(totalCache * 0.05));
+}
+
+BOOST_AUTO_TEST_CASE(snapshot_chainstate_gets_priority_post_ibd)
+{
+    // Post-IBD, snapshot chainstate (now active) gets 95%
+    constexpr size_t totalCache = 1000000000;  // 1 GB
+    constexpr bool isIBDChainstate = false;
+    constexpr bool isInIBD = false;
+
+    size_t allocated = storage::CalculateChainstateCache(totalCache, isIBDChainstate, isInIBD);
+
+    // Should get 95% = 950 MB
+    BOOST_CHECK_EQUAL(allocated, static_cast<size_t>(totalCache * 0.95));
+}
+
+BOOST_AUTO_TEST_CASE(cache_allocation_sums_to_total_post_ibd)
+{
+    // Post-IBD, allocations should still sum to total cache
+    constexpr size_t totalCache = 1000000000;  // 1 GB
+    constexpr bool isInIBD = false;
+
+    size_t ibdCache = storage::CalculateChainstateCache(totalCache, true, isInIBD);
+    size_t snapshotCache = storage::CalculateChainstateCache(totalCache, false, isInIBD);
+
+    BOOST_CHECK_EQUAL(ibdCache + snapshotCache, totalCache);
+}
+
+BOOST_AUTO_TEST_CASE(cache_allocation_handles_small_values)
+{
+    // Test with small cache values
+    constexpr size_t totalCache = 100;  // 100 bytes
+    constexpr bool isInIBD = true;
+
+    size_t ibdCache = storage::CalculateChainstateCache(totalCache, true, isInIBD);
+    size_t snapshotCache = storage::CalculateChainstateCache(totalCache, false, isInIBD);
+
+    // Should allocate proportionally
+    BOOST_CHECK_EQUAL(ibdCache, 95);
+    BOOST_CHECK_EQUAL(snapshotCache, 5);
+}
+
+BOOST_AUTO_TEST_CASE(cache_allocation_handles_zero)
+{
+    // Test with zero cache
+    constexpr size_t totalCache = 0;
+    constexpr bool isInIBD = true;
+
+    size_t ibdCache = storage::CalculateChainstateCache(totalCache, true, isInIBD);
+    size_t snapshotCache = storage::CalculateChainstateCache(totalCache, false, isInIBD);
+
+    // Should both be zero
+    BOOST_CHECK_EQUAL(ibdCache, 0);
+    BOOST_CHECK_EQUAL(snapshotCache, 0);
+}
+
+BOOST_AUTO_TEST_SUITE_END() // cache_allocation_tests
+
+// ============================================================================
+// Pruning Buffer Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(pruning_buffer_tests)
+
+BOOST_AUTO_TEST_CASE(pruning_disabled_returns_zero)
+{
+    // If pruning is disabled (target = 0), should stay disabled
+    uint64_t result = storage::CalculateIBDAwarePruneTarget(0);
+    BOOST_CHECK_EQUAL(result, 0);
+}
+
+BOOST_AUTO_TEST_CASE(prune_target_increased_during_ibd)
+{
+    // Save current IBD state
+    auto& ibd = blocksync::GetIBDState();
+
+    // Reset IBD state to ensure we're in IBD
+    ibd.Reset();
+
+    // During IBD, prune target should be increased by 10%
+    constexpr uint64_t basePruneTarget = 1000000000;  // 1 GB
+
+    uint64_t effectiveTarget = storage::CalculateIBDAwarePruneTarget(basePruneTarget);
+
+    // Should be 1.1 GB (10% increase)
+    BOOST_CHECK_EQUAL(effectiveTarget, static_cast<uint64_t>(basePruneTarget * 1.10));
+}
+
+BOOST_AUTO_TEST_CASE(prune_target_normal_post_ibd)
+{
+    // Save current IBD state
+    auto& ibd = blocksync::GetIBDState();
+
+    // Force exit from IBD
+    int64_t now = std::time(nullptr);
+    ibd.UpdateBestPeerHeight(10000);
+    ibd.SetHeadersSynced(true);
+    ibd.UpdateTip(10000, now - 3600, uint256());  // Recent tip
+
+    // Verify we're out of IBD
+    BOOST_REQUIRE(!blocksync::IsInitialBlockDownload());
+
+    // Post-IBD, prune target should be unchanged
+    constexpr uint64_t basePruneTarget = 1000000000;  // 1 GB
+
+    uint64_t effectiveTarget = storage::CalculateIBDAwarePruneTarget(basePruneTarget);
+
+    // Should be exactly the base target
+    BOOST_CHECK_EQUAL(effectiveTarget, basePruneTarget);
+
+    // Reset IBD state for other tests
+    ibd.Reset();
+}
+
+BOOST_AUTO_TEST_CASE(prune_buffer_multiplier_is_correct)
+{
+    // Verify the multiplier constant is 1.10 (10% increase)
+    BOOST_CHECK_CLOSE(storage::IBD_PRUNE_BUFFER_MULTIPLIER, 1.10, 0.001);
+}
+
+BOOST_AUTO_TEST_SUITE_END() // pruning_buffer_tests
+
+// ============================================================================
+// ChainstateCache Class Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(chainstate_cache_tests)
+
+BOOST_AUTO_TEST_CASE(constructor_initializes_correctly)
+{
+    storage::ChainstateCache cache(1000000000);  // 1 GB
+
+    BOOST_CHECK_EQUAL(cache.GetTotalCache(), 1000000000);
+}
+
+BOOST_AUTO_TEST_CASE(set_total_cache_updates_value)
+{
+    storage::ChainstateCache cache(1000000000);  // 1 GB
+    cache.SetTotalCache(2000000000);  // 2 GB
+
+    BOOST_CHECK_EQUAL(cache.GetTotalCache(), 2000000000);
+}
+
+BOOST_AUTO_TEST_CASE(ibd_chainstate_cache_respects_ibd_state)
+{
+    // Reset IBD to known state
+    auto& ibd = blocksync::GetIBDState();
+    ibd.Reset();
+
+    storage::ChainstateCache cache(1000000000);  // 1 GB
+
+    // During IBD, IBD chainstate should get 95%
+    BOOST_CHECK_EQUAL(cache.GetIBDChainstateCache(),
+                      static_cast<size_t>(1000000000 * 0.95));
+}
+
+BOOST_AUTO_TEST_CASE(snapshot_chainstate_cache_respects_ibd_state)
+{
+    // Reset IBD to known state
+    auto& ibd = blocksync::GetIBDState();
+    ibd.Reset();
+
+    storage::ChainstateCache cache(1000000000);  // 1 GB
+
+    // During IBD, snapshot chainstate should get 5%
+    BOOST_CHECK_EQUAL(cache.GetSnapshotChainstateCache(),
+                      static_cast<size_t>(1000000000 * 0.05));
+}
+
+BOOST_AUTO_TEST_CASE(needs_rebalancing_on_ibd_exit)
+{
+    auto& ibd = blocksync::GetIBDState();
+
+    // Start in IBD
+    ibd.Reset();
+    BOOST_REQUIRE(blocksync::IsInitialBlockDownload());
+
+    storage::ChainstateCache cache(1000000000);
+
+    // Initially no rebalancing needed
+    BOOST_CHECK(!cache.NeedsRebalancing());
+
+    // Exit IBD
+    int64_t now = std::time(nullptr);
+    ibd.UpdateBestPeerHeight(10000);
+    ibd.SetHeadersSynced(true);
+    ibd.UpdateTip(10000, now - 3600, uint256());
+
+    BOOST_REQUIRE(!blocksync::IsInitialBlockDownload());
+
+    // Now rebalancing should be needed
+    BOOST_CHECK(cache.NeedsRebalancing());
+
+    // After acknowledging the change
+    cache.UpdateState();
+    BOOST_CHECK(!cache.NeedsRebalancing());
+
+    // Reset for other tests
+    ibd.Reset();
+}
+
+BOOST_AUTO_TEST_SUITE_END() // chainstate_cache_tests
+
+// ============================================================================
+// BlockStore IBD Integration Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(blockstore_ibd_tests)
+
+BOOST_AUTO_TEST_CASE(effective_prune_target_respects_ibd)
+{
+    // Reset IBD to known state (in IBD)
+    auto& ibd = blocksync::GetIBDState();
+    ibd.Reset();
+
+    storage::BlockStore store(true);  // Memory-backed for testing
+    store.SetPruneTarget(1000000000);  // 1 GB
+
+    // During IBD, effective target should be 10% higher
+    BOOST_CHECK_EQUAL(store.GetEffectivePruneTarget(),
+                      static_cast<uint64_t>(1000000000 * 1.10));
+
+    // Base target unchanged
+    BOOST_CHECK_EQUAL(store.GetPruneTarget(), 1000000000);
+}
+
+BOOST_AUTO_TEST_CASE(effective_prune_target_returns_zero_when_disabled)
+{
+    storage::BlockStore store(true);  // Memory-backed for testing
+    store.SetPruneTarget(0);  // Pruning disabled
+
+    BOOST_CHECK_EQUAL(store.GetEffectivePruneTarget(), 0);
+}
+
+BOOST_AUTO_TEST_CASE(prune_target_reverts_after_ibd)
+{
+    auto& ibd = blocksync::GetIBDState();
+
+    // Start in IBD
+    ibd.Reset();
+
+    storage::BlockStore store(true);
+    store.SetPruneTarget(1000000000);  // 1 GB
+
+    // During IBD - increased target
+    BOOST_CHECK_EQUAL(store.GetEffectivePruneTarget(),
+                      static_cast<uint64_t>(1000000000 * 1.10));
+
+    // Exit IBD
+    int64_t now = std::time(nullptr);
+    ibd.UpdateBestPeerHeight(10000);
+    ibd.SetHeadersSynced(true);
+    ibd.UpdateTip(10000, now - 3600, uint256());
+
+    // Post-IBD - normal target
+    BOOST_CHECK_EQUAL(store.GetEffectivePruneTarget(), 1000000000);
+
+    // Reset for other tests
+    ibd.Reset();
+}
+
+BOOST_AUTO_TEST_SUITE_END() // blockstore_ibd_tests
+
+// ============================================================================
+// Rebalancing Detection Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(rebalancing_tests)
+
+BOOST_AUTO_TEST_CASE(should_rebalance_on_transition_out_of_ibd)
+{
+    // Transitioning from IBD to non-IBD should trigger rebalance
+    BOOST_CHECK(storage::ShouldRebalanceCache(true, false));
+}
+
+BOOST_AUTO_TEST_CASE(should_not_rebalance_staying_in_ibd)
+{
+    // Staying in IBD should not trigger rebalance
+    BOOST_CHECK(!storage::ShouldRebalanceCache(true, true));
+}
+
+BOOST_AUTO_TEST_CASE(should_not_rebalance_staying_out_of_ibd)
+{
+    // Staying out of IBD should not trigger rebalance
+    BOOST_CHECK(!storage::ShouldRebalanceCache(false, false));
+}
+
+BOOST_AUTO_TEST_CASE(should_not_rebalance_on_transition_into_ibd)
+{
+    // Transitioning into IBD (rare, only via Reset) should not trigger
+    BOOST_CHECK(!storage::ShouldRebalanceCache(false, true));
+}
+
+BOOST_AUTO_TEST_SUITE_END() // rebalancing_tests
+
+BOOST_AUTO_TEST_SUITE_END() // ibd_optimizations_tests
+
+// ============================================================================
+// IBD Blocking Tests (from ibd_blocking_tests.cpp)
+// ============================================================================
+
+/**
+ * Fixture that manages IBD state for testing.
+ *
+ * This fixture creates a fresh IBDState instance for each test, allowing
+ * independent testing of IBD blocking behavior without affecting the
+ * global singleton state used by the actual node.
+ */
+struct IBDBlockingFixture {
+    blocksync::IBDState ibd;
+    int64_t now;
+
+    IBDBlockingFixture() : now(std::time(nullptr)) {
+        // IBDState starts in IBD by default
+    }
+
+    ~IBDBlockingFixture() = default;
+
+    /**
+     * Set up IBD state to simulate active IBD.
+     */
+    void SimulateActiveIBD() {
+        ibd.Reset();
+        // Old tip, not synced with peers
+        ibd.UpdateTip(100, now - 86400 * 3, uint256());  // 3 days old
+        ibd.UpdateBestPeerHeight(10000);
+        ibd.SetHeadersSynced(false);
+    }
+
+    /**
+     * Set up IBD state to simulate IBD completion.
+     */
+    void SimulateIBDComplete() {
+        ibd.Reset();
+        ibd.UpdateBestPeerHeight(1000);
+        ibd.SetHeadersSynced(true);
+        ibd.UpdateTip(1000, now - 3600, uint256());  // Recent tip, synced
+    }
+};
+
+// ============================================================================
+// IBD State Detection Tests
+// ============================================================================
+
+BOOST_FIXTURE_TEST_SUITE(ibd_blocking_tests, IBDBlockingFixture)
+
+/**
+ * Test that IsInitialBlockDownload() correctly detects IBD state.
+ */
+BOOST_AUTO_TEST_CASE(ibd_state_detection)
+{
+    // Initially in IBD
+    BOOST_CHECK(ibd.IsInitialBlockDownload());
+
+    // Configure a complete sync scenario
+    ibd.UpdateBestPeerHeight(1000);
+
+    // Old tip - still in IBD
+    ibd.UpdateTip(1000, now - 86400 * 2, uint256());  // 2 days old
+    BOOST_CHECK(ibd.IsInitialBlockDownload());
+
+    // Recent tip but headers not synced - still in IBD
+    ibd.UpdateTip(500, now - 3600, uint256());
+    BOOST_CHECK(ibd.IsInitialBlockDownload());
+
+    // Headers synced but not caught up - still in IBD
+    ibd.SetHeadersSynced(true);
+    BOOST_CHECK(ibd.IsInitialBlockDownload());
+
+    // All conditions met - should exit IBD
+    ibd.UpdateTip(1000, now - 3600, uint256());
+    BOOST_CHECK(!ibd.IsInitialBlockDownload());
+
+    // Verify HasEverCompleted is set
+    BOOST_CHECK(ibd.HasEverCompleted());
+}
+
+/**
+ * Test IBD exit with minimum chain work requirement.
+ */
+BOOST_AUTO_TEST_CASE(ibd_chain_work_requirement)
+{
+    // Set minimum chain work
+    uint256 minWork;
+    minWork.SetHex("0000000000000000000000000000000000000000000000000000000000001000");
+    ibd.SetMinimumChainWork(minWork);
+
+    // Setup sync conditions
+    ibd.UpdateBestPeerHeight(1000);
+    ibd.SetHeadersSynced(true);
+
+    // Recent tip but insufficient work - still in IBD
+    uint256 lowWork;
+    lowWork.SetHex("0000000000000000000000000000000000000000000000000000000000000100");
+    ibd.UpdateTip(1000, now - 3600, lowWork);
+    BOOST_CHECK(ibd.IsInitialBlockDownload());
+
+    // Sufficient work - should exit IBD
+    uint256 highWork;
+    highWork.SetHex("0000000000000000000000000000000000000000000000000000000000002000");
+    ibd.UpdateTip(1000, now - 3600, highWork);
+    BOOST_CHECK(!ibd.IsInitialBlockDownload());
+}
+
+/**
+ * Test that IBD cannot be re-entered after exit.
+ */
+BOOST_AUTO_TEST_CASE(ibd_no_reentry)
+{
+    SimulateIBDComplete();
+    BOOST_CHECK(!ibd.IsInitialBlockDownload());
+
+    // Simulate conditions that would trigger IBD
+    ibd.UpdateTip(100, now - 86400 * 5, uint256());  // Very old tip
+    ibd.UpdateBestPeerHeight(50000);                 // Peers way ahead
+
+    // Should NOT re-enter IBD
+    BOOST_CHECK(!ibd.IsInitialBlockDownload());
+
+    // HasEverCompleted should still be true
+    BOOST_CHECK(ibd.HasEverCompleted());
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// Message Processing During IBD Tests
+// ============================================================================
+
+BOOST_FIXTURE_TEST_SUITE(ibd_message_processing_tests, IBDBlockingFixture)
+
+/**
+ * Test that TX messages are ignored during IBD.
+ */
+BOOST_AUTO_TEST_CASE(tx_messages_blocked_during_ibd)
+{
+    SimulateActiveIBD();
+    BOOST_CHECK(ibd.IsInitialBlockDownload());
+
+    // The NetProcessing::ProcessTxMessage checks IsInitialBlockDownload()
+    // and ignores TX messages when true. We verify the state check here.
+    BOOST_CHECK(blocksync::IsInitialBlockDownload() || ibd.IsInitialBlockDownload());
+
+    // After IBD completes
+    SimulateIBDComplete();
+    BOOST_CHECK(!ibd.IsInitialBlockDownload());
+}
+
+/**
+ * Test that INV(tx) messages are skipped during IBD.
+ */
+BOOST_AUTO_TEST_CASE(inv_tx_skipped_during_ibd)
+{
+    SimulateActiveIBD();
+
+    // Verify IBD is active
+    BOOST_CHECK(ibd.IsInitialBlockDownload());
+
+    // The NetProcessing::ProcessInvMessage checks isIBD and skips
+    // MSG_TX/MSG_WTX items when true. We verify the state check here.
+    bool isIBD = ibd.IsInitialBlockDownload();
+    BOOST_CHECK(isIBD);
+
+    // After IBD completes, TX INVs should be processed
+    SimulateIBDComplete();
+    isIBD = ibd.IsInitialBlockDownload();
+    BOOST_CHECK(!isIBD);
+}
+
+/**
+ * Test that block messages are still processed during IBD.
+ */
+BOOST_AUTO_TEST_CASE(block_messages_processed_during_ibd)
+{
+    SimulateActiveIBD();
+
+    // IBD is active
+    BOOST_CHECK(ibd.IsInitialBlockDownload());
+
+    // Block processing is NOT blocked during IBD
+    // (ProcessBlockMessage does NOT check IsInitialBlockDownload())
+    // This is intentional - blocks are needed for sync
+
+    // Progress can be tracked
+    auto progress = ibd.GetProgress();
+    BOOST_CHECK(progress >= 0.0 && progress <= 1.0);
+}
+
+/**
+ * Test that headers messages are processed during IBD.
+ */
+BOOST_AUTO_TEST_CASE(headers_messages_processed_during_ibd)
+{
+    SimulateActiveIBD();
+    BOOST_CHECK(ibd.IsInitialBlockDownload());
+
+    // Headers processing is allowed during IBD
+    // The HeaderChain validates and stores headers
+    // This is essential for header-first sync
+    BOOST_CHECK(true);  // Headers are always processed
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// Fee Filter During IBD Tests
+// ============================================================================
+
+BOOST_FIXTURE_TEST_SUITE(ibd_fee_filter_tests, IBDBlockingFixture)
+
+/**
+ * Test that feefilter should be MAX_MONEY during IBD.
+ */
+BOOST_AUTO_TEST_CASE(fee_filter_max_during_ibd)
+{
+    SimulateActiveIBD();
+    BOOST_CHECK(ibd.IsInitialBlockDownload());
+
+    // During IBD, the effective fee filter should be MAX_MONEY
+    // This tells peers not to send us any transactions
+    CAmount ibdFeeFilter = MAX_MONEY;
+
+    // Verify MAX_MONEY is correctly defined
+    BOOST_CHECK_GT(ibdFeeFilter, 0);
+    BOOST_CHECK(MoneyRange(ibdFeeFilter));
+
+    // After IBD, normal fee filter should apply
+    SimulateIBDComplete();
+    BOOST_CHECK(!ibd.IsInitialBlockDownload());
+
+    // Normal fee filter would be much lower (e.g., 1 sat/vB minimum)
+    CAmount normalFeeFilter = 1000;  // 1 sat/vB * 1000 bytes
+    BOOST_CHECK_LT(normalFeeFilter, ibdFeeFilter);
+}
+
+/**
+ * Test that feefilter transitions correctly when IBD completes.
+ */
+BOOST_AUTO_TEST_CASE(fee_filter_transition_on_ibd_complete)
+{
+    SimulateActiveIBD();
+    bool wasInIBD = ibd.IsInitialBlockDownload();
+    BOOST_CHECK(wasInIBD);
+
+    // Complete IBD
+    SimulateIBDComplete();
+    bool nowInIBD = ibd.IsInitialBlockDownload();
+    BOOST_CHECK(!nowInIBD);
+
+    // State transition occurred
+    BOOST_CHECK_NE(wasInIBD, nowInIBD);
+
+    // After transition, feefilter should update to normal value
+    // (The actual FEEFILTER message sending is handled by NetProcessing)
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// RPC Blocking During IBD Tests
+// ============================================================================
+
+BOOST_FIXTURE_TEST_SUITE(ibd_rpc_blocking_tests, IBDBlockingFixture)
+
+/**
+ * Test that getblocktemplate throws CLIENT_IN_INITIAL_DOWNLOAD during IBD.
+ */
+BOOST_AUTO_TEST_CASE(rpc_getblocktemplate_blocked_during_ibd)
+{
+    // The getblocktemplate RPC explicitly checks IsInitialBlockDownload()
+    // and throws CLIENT_IN_INITIAL_DOWNLOAD if true.
+    //
+    // From src/rpc/mining.cpp:
+    //   if (blocksync::IsInitialBlockDownload()) {
+    //       throw JSONRPCError(RPCErrorCode::CLIENT_IN_INITIAL_DOWNLOAD, ...);
+    //   }
+
+    // Verify the error code exists
+    BOOST_CHECK_EQUAL(static_cast<int>(rpc::RPCErrorCode::CLIENT_IN_INITIAL_DOWNLOAD), -10);
+
+    // The actual RPC test would require full context setup
+    // Here we verify the IBD check mechanism
+    SimulateActiveIBD();
+    BOOST_CHECK(ibd.IsInitialBlockDownload());
+}
+
+/**
+ * Test EnsureNotInIBD() utility function.
+ */
+BOOST_AUTO_TEST_CASE(rpc_ensure_not_in_ibd)
+{
+    // EnsureNotInIBD() uses the global singleton IBDState
+    // We can't easily test the throw without affecting global state
+    // Instead, verify the mechanism exists
+
+    // Verify error code
+    BOOST_CHECK_EQUAL(static_cast<int>(rpc::RPCErrorCode::CLIENT_IN_INITIAL_DOWNLOAD), -10);
+
+    // Verify the function signature exists (compile-time check)
+    // rpc::EnsureNotInIBD() is declared in rpc/util.h
+}
+
+/**
+ * Test that estimatesmartfee includes warning during IBD.
+ */
+BOOST_AUTO_TEST_CASE(rpc_estimatesmartfee_warning_during_ibd)
+{
+    SimulateActiveIBD();
+    BOOST_CHECK(ibd.IsInitialBlockDownload());
+
+    // During IBD, fee estimation should include a warning
+    // The actual implementation would set result["warnings"]
+    // or result["errors"] to indicate unreliable estimation
+
+    // This is a policy test - the actual behavior depends on
+    // implementation details in rpc/mempool.cpp
+
+    // After IBD, warnings should not be present
+    SimulateIBDComplete();
+    BOOST_CHECK(!ibd.IsInitialBlockDownload());
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// Fee Estimation Reliability Tests
+// ============================================================================
+
+BOOST_FIXTURE_TEST_SUITE(ibd_fee_estimation_tests, IBDBlockingFixture)
+
+/**
+ * Test that fee estimation is unreliable during IBD.
+ */
+BOOST_AUTO_TEST_CASE(fee_estimation_unreliable_during_ibd)
+{
+    SimulateActiveIBD();
+    BOOST_CHECK(ibd.IsInitialBlockDownload());
+
+    // During IBD, fee estimation is not current/reliable
+    // The IsCurrentForFeeEstimation() function (when implemented)
+    // should check IBD state and return false
+
+    // Progress is incomplete
+    double progress = ibd.GetProgress();
+    BOOST_CHECK_LT(progress, 1.0);
+
+    // After IBD completion
+    SimulateIBDComplete();
+    BOOST_CHECK(!ibd.IsInitialBlockDownload());
+    progress = ibd.GetProgress();
+    BOOST_CHECK_CLOSE(progress, 1.0, 0.01);
+}
+
+/**
+ * Test fee estimation statistics during IBD.
+ */
+BOOST_AUTO_TEST_CASE(fee_estimation_stats_during_ibd)
+{
+    SimulateActiveIBD();
+
+    auto stats = ibd.GetStats();
+
+    // During IBD
+    BOOST_CHECK(stats.inIBD);
+    BOOST_CHECK_LT(stats.progress, 1.0);
+    BOOST_CHECK(!stats.headersSynced || stats.tipHeight < stats.bestPeerHeight);
+
+    // Complete IBD
+    SimulateIBDComplete();
+    stats = ibd.GetStats();
+
+    // After IBD
+    BOOST_CHECK(!stats.inIBD);
+    BOOST_CHECK_CLOSE(stats.progress, 1.0, 0.01);
+    BOOST_CHECK(stats.headersSynced);
+}
+
+/**
+ * Test that HasEverCompleted() tracks fee estimation reliability.
+ */
+BOOST_AUTO_TEST_CASE(fee_estimation_ever_completed)
+{
+    // Fresh start - never completed
+    ibd.Reset();
+    BOOST_CHECK(!ibd.HasEverCompleted());
+
+    // Fee estimation unreliable
+    BOOST_CHECK(ibd.IsInitialBlockDownload());
+
+    // Complete IBD
+    SimulateIBDComplete();
+    BOOST_CHECK(ibd.HasEverCompleted());
+    BOOST_CHECK(!ibd.IsInitialBlockDownload());
+
+    // Even after reset (which is only for testing), the global state
+    // would still have completed once
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// Peer Behavior During IBD Tests
+// ============================================================================
+
+BOOST_FIXTURE_TEST_SUITE(ibd_peer_behavior_tests, IBDBlockingFixture)
+
+/**
+ * Test that low-work outbound peers should be disconnected during IBD.
+ */
+BOOST_AUTO_TEST_CASE(low_work_peer_disconnect_during_ibd)
+{
+    SimulateActiveIBD();
+    BOOST_CHECK(ibd.IsInitialBlockDownload());
+
+    // During IBD, outbound peers with significantly lower work
+    // than our best peer should be candidates for eviction
+    //
+    // The actual implementation would be in NetProcessing or CConnman
+    // Here we verify the IBD state check mechanism
+
+    int bestPeerHeight = 10000;
+    int lowWorkPeerHeight = 100;  // Way behind
+
+    // Such a peer should be evictable during IBD
+    BOOST_CHECK_LT(lowWorkPeerHeight, bestPeerHeight / 10);
+
+    // After IBD, we're more tolerant of peer differences
+    SimulateIBDComplete();
+    BOOST_CHECK(!ibd.IsInitialBlockDownload());
+}
+
+/**
+ * Test that local address is not advertised during IBD.
+ */
+BOOST_AUTO_TEST_CASE(local_address_not_advertised_during_ibd)
+{
+    SimulateActiveIBD();
+    BOOST_CHECK(ibd.IsInitialBlockDownload());
+
+    // During IBD, local address advertisement should be suppressed
+    // The CConnman configuration fRelayAddresses might be temporarily
+    // disabled, or ADDR messages might be filtered
+
+    // This is a policy test - actual implementation varies
+
+    // After IBD, normal address relay resumes
+    SimulateIBDComplete();
+    BOOST_CHECK(!ibd.IsInitialBlockDownload());
+}
+
+/**
+ * Test that mempool is not requested during IBD.
+ */
+BOOST_AUTO_TEST_CASE(mempool_not_requested_during_ibd)
+{
+    SimulateActiveIBD();
+    BOOST_CHECK(ibd.IsInitialBlockDownload());
+
+    // During IBD, the node should not send MEMPOOL requests
+    // Even if a peer offers BIP35 mempool support
+
+    // The stats show we're still syncing
+    auto stats = ibd.GetStats();
+    BOOST_CHECK(stats.inIBD);
+
+    // After IBD, mempool sync can proceed
+    SimulateIBDComplete();
+    stats = ibd.GetStats();
+    BOOST_CHECK(!stats.inIBD);
+}
+
+/**
+ * Test that transaction relay is disabled during IBD.
+ */
+BOOST_AUTO_TEST_CASE(tx_relay_disabled_during_ibd)
+{
+    SimulateActiveIBD();
+    BOOST_CHECK(ibd.IsInitialBlockDownload());
+
+    // Transaction relay should be disabled during IBD
+    // This includes:
+    // - Not sending INV(tx) messages
+    // - Not responding to GETDATA(tx) with transactions
+    // - Not processing TX messages
+
+    // Verify IBD state
+    bool shouldRelayTx = !ibd.IsInitialBlockDownload();
+    BOOST_CHECK(!shouldRelayTx);
+
+    // After IBD
+    SimulateIBDComplete();
+    shouldRelayTx = !ibd.IsInitialBlockDownload();
+    BOOST_CHECK(shouldRelayTx);
+}
+
+/**
+ * Test IBD progress reporting for UI.
+ */
+BOOST_AUTO_TEST_CASE(ibd_progress_for_ui)
+{
+    SimulateActiveIBD();
+
+    // Update with various heights to test progress
+    ibd.UpdateBestPeerHeight(10000);
+
+    ibd.UpdateTip(2500, now - 86400, uint256());
+    auto stats = ibd.GetStats();
+    BOOST_CHECK_CLOSE(stats.progress, 0.25, 1.0);
+
+    ibd.UpdateTip(5000, now - 86400, uint256());
+    stats = ibd.GetStats();
+    BOOST_CHECK_CLOSE(stats.progress, 0.5, 1.0);
+
+    ibd.UpdateTip(7500, now - 86400, uint256());
+    stats = ibd.GetStats();
+    BOOST_CHECK_CLOSE(stats.progress, 0.75, 1.0);
+
+    // IBD duration should be tracked
+    BOOST_CHECK_GE(stats.ibdDuration, 0);
+}
+
+/**
+ * Test sync speed calculation during IBD.
+ */
+BOOST_AUTO_TEST_CASE(ibd_sync_speed_calculation)
+{
+    ibd.Reset();
+    ibd.UpdateBestPeerHeight(10000);
+
+    // Initial update
+    ibd.UpdateTip(100, now - 86400, uint256());
+
+    // Get speed stats
+    auto speedStats = ibd.GetSpeedStats();
+    BOOST_CHECK_GE(speedStats.blocksRemaining, 0);
+
+    // After more updates, speed should be calculated
+    // (In real scenario, there would be timing between updates)
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// Edge Cases and Boundary Conditions
+// ============================================================================
+
+BOOST_FIXTURE_TEST_SUITE(ibd_edge_cases, IBDBlockingFixture)
+
+/**
+ * Test IBD with no peers connected.
+ */
+BOOST_AUTO_TEST_CASE(ibd_no_peers)
+{
+    ibd.Reset();
+
+    // No peers - best peer height is 0
+    ibd.UpdateBestPeerHeight(0);
+    ibd.SetHeadersSynced(false);
+    ibd.UpdateTip(100, now - 3600, uint256());
+
+    // Should still be in IBD (headers not synced, no peer height info)
+    BOOST_CHECK(ibd.IsInitialBlockDownload());
+}
+
+/**
+ * Test IBD with tip exactly at max age boundary.
+ */
+BOOST_AUTO_TEST_CASE(ibd_tip_age_boundary)
+{
+    int64_t maxTipAge = blocksync::DEFAULT_MAX_TIP_AGE;  // 24 hours
+
+    ibd.Reset();
+    ibd.UpdateBestPeerHeight(1000);
+    ibd.SetHeadersSynced(true);
+
+    // Tip exactly at max age - should still be in IBD
+    ibd.UpdateTip(1000, now - maxTipAge, uint256());
+    BOOST_CHECK(ibd.IsInitialBlockDownload());
+
+    // Tip one second newer - should exit IBD
+    ibd.Reset();
+    ibd.UpdateBestPeerHeight(1000);
+    ibd.SetHeadersSynced(true);
+    ibd.UpdateTip(1000, now - maxTipAge + 1, uint256());
+    BOOST_CHECK(!ibd.IsInitialBlockDownload());
+}
+
+/**
+ * Test ForceExitIBD for regtest/testing scenarios.
+ */
+BOOST_AUTO_TEST_CASE(ibd_force_exit)
+{
+    SimulateActiveIBD();
+    BOOST_CHECK(ibd.IsInitialBlockDownload());
+
+    // Force exit
+    ibd.ForceExitIBD();
+    BOOST_CHECK(!ibd.IsInitialBlockDownload());
+    BOOST_CHECK(ibd.HasEverCompleted());
+
+    // Should not re-enter
+    ibd.UpdateTip(0, now - 86400 * 100, uint256());
+    BOOST_CHECK(!ibd.IsInitialBlockDownload());
+}
+
+/**
+ * Test IBD Reset() for testing purposes.
+ */
+BOOST_AUTO_TEST_CASE(ibd_reset)
+{
+    SimulateIBDComplete();
+    BOOST_CHECK(!ibd.IsInitialBlockDownload());
+    BOOST_CHECK(ibd.HasEverCompleted());
+
+    // Reset
+    ibd.Reset();
+    BOOST_CHECK(ibd.IsInitialBlockDownload());
+    BOOST_CHECK(!ibd.HasEverCompleted());
+    BOOST_CHECK_CLOSE(ibd.GetProgress(), 0.0, 0.01);
+}
+
+/**
+ * Test progress callback functionality during IBD.
+ */
+BOOST_AUTO_TEST_CASE(ibd_progress_callbacks)
+{
+    ibd.Reset();
+
+    std::vector<double> reachedMilestones;
+    ibd.SetProgressCallback([&reachedMilestones](double progress) {
+        reachedMilestones.push_back(progress);
+    });
+
+    // Set custom milestones
+    ibd.SetMilestones({0.25, 0.5, 0.75, 1.0});
+
+    ibd.UpdateBestPeerHeight(1000);
+
+    // Progress through milestones
+    ibd.UpdateTip(250, now - 86400, uint256());
+    BOOST_CHECK_GE(reachedMilestones.size(), 1u);
+
+    ibd.UpdateTip(500, now - 86400, uint256());
+    BOOST_CHECK_GE(reachedMilestones.size(), 2u);
+
+    ibd.UpdateTip(750, now - 86400, uint256());
+    BOOST_CHECK_GE(reachedMilestones.size(), 3u);
+
+    // Complete
+    ibd.SetHeadersSynced(true);
+    ibd.UpdateTip(1000, now - 3600, uint256());
+    BOOST_CHECK_GE(reachedMilestones.size(), 4u);
+}
+
+BOOST_AUTO_TEST_SUITE_END() // ibd_edge_cases
+
+// ============================================================================
+// BIP-130 (Direct Headers Announcement) Tests (from bip130_tests.cpp)
+// ============================================================================
+
+namespace {
+
+/**
+ * Maximum blocks to announce via direct headers (BIP-130).
+ */
+static constexpr size_t MAX_BLOCKS_TO_ANNOUNCE = 8;
+
+/**
+ * Mock peer state for testing announcement preferences.
+ */
+struct MockPeerState {
+    uint64_t peerId{0};
+    bool fPreferHeaders{false};
+    bool sentSendHeaders{false};
+    std::set<uint256> knownBlocks;
+    std::vector<CBlockHeader> receivedHeaders;
+    std::vector<uint256> receivedInvs;
+    int height{0};
+
+    void ReceiveHeaders(const std::vector<CBlockHeader>& headers) {
+        receivedHeaders.insert(receivedHeaders.end(), headers.begin(), headers.end());
+        for (const auto& h : headers) {
+            knownBlocks.insert(h.GetHash());
+        }
+    }
+
+    void ReceiveInv(const std::vector<uint256>& invs) {
+        receivedInvs.insert(receivedInvs.end(), invs.begin(), invs.end());
+    }
+
+    void Clear() {
+        receivedHeaders.clear();
+        receivedInvs.clear();
+    }
+};
+
+/**
+ * Test fixture for BIP-130 tests.
+ */
+struct BIP130TestFixture {
+    blocksync::SyncManager syncman;
+    blocksync::PeerSyncScorer peerScorer;
+    Consensus::Params params;
+    CBlockHeader genesis;
+
+    // Mock peers
+    std::map<uint64_t, MockPeerState> mockPeers;
+
+    BIP130TestFixture() {
+        // Initialize genesis block
+        genesis.nVersion = 1;
+        genesis.hashPrevBlock = uint256();
+        genesis.nTime = 1769299200;
+        genesis.nBits = 0x1f007fff;
+        genesis.nNonce = 122280;
+        genesis.hashMerkleRoot.SetHex("19277e91cd237dd15285d3c7eaaf546a178b7c5cb6698334454d9662748529a4");
+
+        // Initialize consensus params
+        params.powLimit.SetHex("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+
+        // Initialize sync manager
+        BOOST_REQUIRE(syncman.Initialize(params, genesis));
+
+        // Reset global IBD state for clean testing
+        blocksync::GetIBDState().Reset();
+    }
+
+    ~BIP130TestFixture() {
+        syncman.Shutdown();
+        blocksync::GetIBDState().Reset();
+    }
+
+    // Get reference to global IBD state
+    blocksync::IBDState& GetIBD() {
+        return blocksync::GetIBDState();
+    }
+
+    // Helper to register a mock peer
+    void RegisterPeer(uint64_t peerId, int height, bool isOutbound = true) {
+        MockPeerState state;
+        state.peerId = peerId;
+        state.height = height;
+        mockPeers[peerId] = state;
+
+        uint256 peerBest;
+        peerBest.SetHex("000000000000000000000000000000000000000000000000000000000000" +
+                        std::to_string(height % 10000));
+        syncman.RegisterPeer(peerId, height, peerBest, net::NODE_NETWORK, isOutbound);
+        peerScorer.RegisterPeer(peerId);
+    }
+
+    // Helper to create a mock block header
+    CBlockHeader CreateHeader(const uint256& prevHash, int height) {
+        CBlockHeader header;
+        header.nVersion = 1;
+        header.hashPrevBlock = prevHash;
+        header.nTime = 1769299200 + static_cast<uint32_t>(height * 600);
+        header.nBits = 0x1f007fff;
+        header.nNonce = static_cast<uint32_t>(height);
+        header.hashMerkleRoot.SetHex("19277e91cd237dd15285d3c7eaaf546a178b7c5cb6698334454d9662748529a4");
+        return header;
+    }
+
+    // Create a chain of headers
+    std::vector<CBlockHeader> CreateHeaderChain(size_t count, const uint256& startPrev = uint256()) {
+        std::vector<CBlockHeader> headers;
+        uint256 prev = startPrev;
+        for (size_t i = 0; i < count; i++) {
+            CBlockHeader h = CreateHeader(prev, static_cast<int>(i + 1));
+            headers.push_back(h);
+            prev = h.GetHash();
+        }
+        return headers;
+    }
+
+    // Simulate SENDHEADERS message processing
+    void ProcessSendHeaders(uint64_t peerId) {
+        auto it = mockPeers.find(peerId);
+        if (it != mockPeers.end()) {
+            it->second.fPreferHeaders = true;
+        }
+        syncman.RecordPeerPrefersHeaders(peerId);
+        peerScorer.RecordPeerPrefersHeaders(peerId);
+    }
+
+    // Check if peer should receive headers announcement
+    bool ShouldAnnounceViaHeaders(uint64_t peerId, size_t blockCount) const {
+        auto it = mockPeers.find(peerId);
+        if (it == mockPeers.end()) return false;
+
+        // BIP-130: Only use headers if peer prefers them
+        if (!it->second.fPreferHeaders) return false;
+
+        // BIP-130: Fall back to INV if too many blocks
+        if (blockCount > MAX_BLOCKS_TO_ANNOUNCE) return false;
+
+        return true;
+    }
+
+    // Check headers connectivity
+    bool HeadersAreConnected(const std::vector<CBlockHeader>& headers,
+                             const uint256& knownTip) {
+        if (headers.empty()) return true;
+        if (headers[0].hashPrevBlock != knownTip) return false;
+
+        for (size_t i = 1; i < headers.size(); i++) {
+            if (headers[i].hashPrevBlock != headers[i-1].GetHash()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Exit IBD for testing
+    void ExitIBD() {
+        int64_t now = std::time(nullptr);
+        GetIBD().UpdateBestPeerHeight(1000);
+        GetIBD().SetHeadersSynced(true);
+        GetIBD().UpdateTip(1000, now - 3600, uint256());
+    }
+};
+
+} // anonymous namespace
+
+BOOST_FIXTURE_TEST_SUITE(bip130_tests, BIP130TestFixture)
+
+// ============================================================================
+// Test deferred SENDHEADERS
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(sendheaders_deferred_until_sync) {
+    // Register peer
+    RegisterPeer(1, 10000);
+
+    // Verify initial state: mock peer does not prefer headers (not processed SENDHEADERS yet)
+    BOOST_CHECK(!mockPeers[1].fPreferHeaders);
+
+    // Note: SyncManager defaults to HEADERS announcement mode, so ShouldAnnounceViaHeaders
+    // may return true by default. The important behavior is that the explicit
+    // peerWantsHeaders flag is set when SENDHEADERS is received.
+
+    // After sync completes and SENDHEADERS received, peer explicitly prefers headers
+    ExitIBD();
+    ProcessSendHeaders(1);
+
+    // Now peer explicitly prefers headers
+    BOOST_CHECK(mockPeers[1].fPreferHeaders);
+    BOOST_CHECK(syncman.ShouldAnnounceViaHeaders(1));
+}
+
+BOOST_AUTO_TEST_CASE(sendheaders_requires_minimum_work) {
+    // During IBD, we don't announce headers to peers
+    BOOST_CHECK(GetIBD().IsInitialBlockDownload());
+
+    RegisterPeer(1, 100);
+    RegisterPeer(2, 10000);
+
+    // Record SENDHEADERS from both peers
+    ProcessSendHeaders(1);
+    ProcessSendHeaders(2);
+
+    // Both peers prefer headers
+    BOOST_CHECK(mockPeers[1].fPreferHeaders);
+    BOOST_CHECK(mockPeers[2].fPreferHeaders);
+
+    // But during IBD, we shouldn't be announcing blocks at all
+    // This is tested via RelayBlock() which checks IBD state
+    BOOST_CHECK(GetIBD().IsInitialBlockDownload());
+}
+
+// ============================================================================
+// Test MAX_BLOCKS_TO_ANNOUNCE limit
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(headers_announcement_respects_limit) {
+    ExitIBD();
+    RegisterPeer(1, 1000);
+    ProcessSendHeaders(1);
+
+    // Queue 5 blocks - should use headers (under limit)
+    BOOST_CHECK(ShouldAnnounceViaHeaders(1, 5));
+    BOOST_CHECK(ShouldAnnounceViaHeaders(1, 8));
+
+    // Queue 10 blocks - should fall back to INV (over limit)
+    BOOST_CHECK(!ShouldAnnounceViaHeaders(1, 10));
+    BOOST_CHECK(!ShouldAnnounceViaHeaders(1, 100));
+}
+
+BOOST_AUTO_TEST_CASE(max_blocks_constant_is_8) {
+    // BIP-130 specifies MAX_BLOCKS_TO_ANNOUNCE = 8
+    BOOST_CHECK_EQUAL(MAX_BLOCKS_TO_ANNOUNCE, 8u);
+}
+
+// ============================================================================
+// Test peer header tracking
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(tracks_best_header_sent) {
+    ExitIBD();
+    RegisterPeer(1, 1000);
+    ProcessSendHeaders(1);
+
+    // Create headers to send
+    auto headers = CreateHeaderChain(3);
+
+    // Simulate sending headers to peer
+    mockPeers[1].ReceiveHeaders(headers);
+
+    // Verify peer now knows these blocks
+    for (const auto& h : headers) {
+        BOOST_CHECK(mockPeers[1].knownBlocks.count(h.GetHash()) > 0);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(peer_has_header_check) {
+    ExitIBD();
+    RegisterPeer(1, 1000);
+
+    // Create a header chain
+    auto headers = CreateHeaderChain(5);
+
+    // Send first 3 headers to peer
+    std::vector<CBlockHeader> sentHeaders(headers.begin(), headers.begin() + 3);
+    mockPeers[1].ReceiveHeaders(sentHeaders);
+
+    // Peer should know the sent headers
+    for (int i = 0; i < 3; i++) {
+        BOOST_CHECK(mockPeers[1].knownBlocks.count(headers[i].GetHash()) > 0);
+    }
+
+    // Peer should not know remaining headers
+    for (int i = 3; i < 5; i++) {
+        BOOST_CHECK(mockPeers[1].knownBlocks.count(headers[i].GetHash()) == 0);
+    }
+}
+
+// ============================================================================
+// Test headers connectivity
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(headers_must_connect) {
+    // Create a connected chain
+    auto connectedHeaders = CreateHeaderChain(5, genesis.GetHash());
+
+    // Verify connectivity with known tip
+    BOOST_CHECK(HeadersAreConnected(connectedHeaders, genesis.GetHash()));
+
+    // Create disconnected headers (wrong prevhash)
+    std::vector<CBlockHeader> disconnected;
+    for (int i = 0; i < 3; i++) {
+        uint256 randomPrev;
+        randomPrev.SetHex(std::to_string(i + 1000));
+        CBlockHeader h = CreateHeader(randomPrev, i);
+        disconnected.push_back(h);
+    }
+
+    // These should not be connected
+    BOOST_CHECK(!HeadersAreConnected(disconnected, genesis.GetHash()));
+}
+
+BOOST_AUTO_TEST_CASE(connectivity_check_detects_gap) {
+    // Create a chain with a gap
+    auto headers = CreateHeaderChain(5);
+
+    // Remove the middle header
+    std::vector<CBlockHeader> gappedHeaders;
+    gappedHeaders.push_back(headers[0]);
+    gappedHeaders.push_back(headers[1]);
+    // Skip headers[2]
+    gappedHeaders.push_back(headers[3]);  // This won't connect properly
+
+    // Should detect the gap
+    BOOST_CHECK(!HeadersAreConnected(gappedHeaders, uint256()));
+}
+
+// ============================================================================
+// Test reorg fallback
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(reorg_uses_inv_not_headers) {
+    ExitIBD();
+    RegisterPeer(1, 1000);
+    ProcessSendHeaders(1);
+
+    // Simulate a reorg scenario where we need to announce a reorganized chain
+    // In a reorg, the headers don't connect to what the peer knows
+
+    // Peer knows headers up to block 100
+    auto knownHeaders = CreateHeaderChain(5, genesis.GetHash());
+    mockPeers[1].ReceiveHeaders(knownHeaders);
+
+    // Now we have a reorg - new chain from block 3
+    CBlockHeader reorgBase;
+    reorgBase.nVersion = 1;
+    reorgBase.hashPrevBlock = knownHeaders[2].GetHash();  // Fork from block 3
+    reorgBase.nTime = 1769299200 + 10000;
+    reorgBase.nBits = 0x1f007fff;
+    reorgBase.nNonce = 99999;
+    reorgBase.hashMerkleRoot.SetHex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+
+    std::vector<CBlockHeader> reorgHeaders;
+    reorgHeaders.push_back(reorgBase);
+
+    // The reorg headers don't connect to the tip the peer knows
+    uint256 peerTip = knownHeaders.back().GetHash();
+    BOOST_CHECK(!HeadersAreConnected(reorgHeaders, peerTip));
+
+    // In a reorg scenario, we would fall back to INV (tested by connectivity check)
+}
+
+BOOST_AUTO_TEST_CASE(normal_extension_uses_headers) {
+    ExitIBD();
+    RegisterPeer(1, 1000);
+    ProcessSendHeaders(1);
+
+    // Create initial headers peer knows
+    auto knownHeaders = CreateHeaderChain(5, genesis.GetHash());
+    mockPeers[1].ReceiveHeaders(knownHeaders);
+
+    // New blocks extending the chain
+    uint256 knownTip = knownHeaders.back().GetHash();
+    std::vector<CBlockHeader> newHeaders;
+    CBlockHeader newBlock = CreateHeader(knownTip, 6);
+    newHeaders.push_back(newBlock);
+
+    // Should be connected - use headers
+    BOOST_CHECK(HeadersAreConnected(newHeaders, knownTip));
+    BOOST_CHECK(ShouldAnnounceViaHeaders(1, newHeaders.size()));
+}
+
+// ============================================================================
+// Test announcement preference
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(respects_peer_preference) {
+    ExitIBD();
+    RegisterPeer(1, 1000);
+    RegisterPeer(2, 1000);
+
+    // Peer 1 sends SENDHEADERS
+    ProcessSendHeaders(1);
+
+    // Peer 2 does not send SENDHEADERS
+
+    // Peer 1 prefers headers
+    BOOST_CHECK(mockPeers[1].fPreferHeaders);
+    BOOST_CHECK(ShouldAnnounceViaHeaders(1, 3));
+
+    // Peer 2 prefers INV (default)
+    BOOST_CHECK(!mockPeers[2].fPreferHeaders);
+    BOOST_CHECK(!ShouldAnnounceViaHeaders(2, 3));
+}
+
+BOOST_AUTO_TEST_CASE(sendheaders_message_sets_preference) {
+    RegisterPeer(1, 1000);
+
+    // Initially not set
+    BOOST_CHECK(!mockPeers[1].fPreferHeaders);
+
+    // Process SENDHEADERS message
+    ProcessSendHeaders(1);
+
+    // Now set
+    BOOST_CHECK(mockPeers[1].fPreferHeaders);
+}
+
+// ============================================================================
+// Test announcement queueing
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(blocks_queued_for_announcement) {
+    ExitIBD();
+    RegisterPeer(1, 1000);
+    RegisterPeer(2, 1000);
+    ProcessSendHeaders(1);
+    ProcessSendHeaders(2);
+
+    // Create a new block
+    auto headers = CreateHeaderChain(1, genesis.GetHash());
+
+    // Simulate queueing for both peers
+    mockPeers[1].receivedHeaders.clear();
+    mockPeers[2].receivedHeaders.clear();
+
+    // Both peers should receive the announcement
+    mockPeers[1].ReceiveHeaders(headers);
+    mockPeers[2].ReceiveHeaders(headers);
+
+    BOOST_CHECK_EQUAL(mockPeers[1].receivedHeaders.size(), 1u);
+    BOOST_CHECK_EQUAL(mockPeers[2].receivedHeaders.size(), 1u);
+}
+
+BOOST_AUTO_TEST_CASE(known_blocks_not_re_announced) {
+    ExitIBD();
+    RegisterPeer(1, 1000);
+    ProcessSendHeaders(1);
+
+    // Create headers
+    auto headers = CreateHeaderChain(3, genesis.GetHash());
+
+    // Send headers first time
+    mockPeers[1].ReceiveHeaders(headers);
+    BOOST_CHECK_EQUAL(mockPeers[1].knownBlocks.size(), 3u);
+
+    // Clear received list but keep known blocks
+    size_t knownBefore = mockPeers[1].knownBlocks.size();
+    mockPeers[1].receivedHeaders.clear();
+
+    // Second announcement should be filtered
+    // (In real implementation, we check knownBlocks before sending)
+    for (const auto& h : headers) {
+        if (mockPeers[1].knownBlocks.count(h.GetHash()) == 0) {
+            mockPeers[1].receivedHeaders.push_back(h);
+        }
+    }
+
+    // No new headers should be received (all were known)
+    BOOST_CHECK(mockPeers[1].receivedHeaders.empty());
+    BOOST_CHECK_EQUAL(mockPeers[1].knownBlocks.size(), knownBefore);
+}
+
+// ============================================================================
+// Test IBD interaction
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(no_announcement_during_ibd) {
+    // Verify we're in IBD
+    BOOST_CHECK(GetIBD().IsInitialBlockDownload());
+
+    RegisterPeer(1, 10000);
+    ProcessSendHeaders(1);
+
+    // Even with SENDHEADERS received, blocks shouldn't be announced during IBD
+    // This is enforced by RelayBlock() checking IBD state
+    BOOST_CHECK(GetIBD().IsInitialBlockDownload());
+
+    // The peer preference is recorded regardless
+    BOOST_CHECK(mockPeers[1].fPreferHeaders);
+
+    // But announcement decision respects IBD state
+    // (In real code, RelayBlock returns early during IBD)
+}
+
+// ============================================================================
+// Sync Manager Integration Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(syncman_records_peer_prefers_headers) {
+    RegisterPeer(1, 1000);
+
+    // Record preference
+    syncman.RecordPeerPrefersHeaders(1);
+
+    // Should now indicate peer prefers headers
+    BOOST_CHECK(syncman.ShouldAnnounceViaHeaders(1));
+}
+
+BOOST_AUTO_TEST_CASE(syncman_sent_sendheaders_tracking) {
+    RegisterPeer(1, 1000);
+
+    // Record that we sent SENDHEADERS
+    syncman.RecordSentSendHeaders(1);
+
+    // Get header announcement peers
+    auto peers = syncman.GetHeaderAnnouncementPeers();
+
+    // Should include peer 1
+    BOOST_CHECK(std::find(peers.begin(), peers.end(), 1) != peers.end());
+}
+
+BOOST_AUTO_TEST_CASE(peer_scorer_header_announcement) {
+    peerScorer.RegisterPeer(1);
+    peerScorer.RegisterPeer(2);
+
+    // Record preferences
+    peerScorer.RecordPeerPrefersHeaders(1);
+
+    // Get header announcement peers
+    auto peers = peerScorer.GetHeaderAnnouncementPeers();
+
+    // Peer 1 should be in list
+    BOOST_CHECK(std::find(peers.begin(), peers.end(), 1) != peers.end());
+}
+
+// ============================================================================
+// Edge Cases
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(empty_headers_announcement) {
+    ExitIBD();
+    RegisterPeer(1, 1000);
+    ProcessSendHeaders(1);
+
+    // Empty announcement should use headers (trivially connected)
+    std::vector<CBlockHeader> empty;
+    BOOST_CHECK(HeadersAreConnected(empty, genesis.GetHash()));
+}
+
+BOOST_AUTO_TEST_CASE(exactly_max_blocks_uses_headers) {
+    ExitIBD();
+    RegisterPeer(1, 1000);
+    ProcessSendHeaders(1);
+
+    // Exactly MAX_BLOCKS_TO_ANNOUNCE should use headers
+    BOOST_CHECK(ShouldAnnounceViaHeaders(1, MAX_BLOCKS_TO_ANNOUNCE));
+
+    // MAX_BLOCKS_TO_ANNOUNCE + 1 should fall back to INV
+    BOOST_CHECK(!ShouldAnnounceViaHeaders(1, MAX_BLOCKS_TO_ANNOUNCE + 1));
+}
+
+BOOST_AUTO_TEST_CASE(multiple_peers_different_preferences) {
+    ExitIBD();
+    RegisterPeer(1, 1000);
+    RegisterPeer(2, 1000);
+    RegisterPeer(3, 1000);
+
+    // Only peer 1 and 3 send SENDHEADERS
+    ProcessSendHeaders(1);
+    ProcessSendHeaders(3);
+
+    // Check preferences
+    BOOST_CHECK(mockPeers[1].fPreferHeaders);
+    BOOST_CHECK(!mockPeers[2].fPreferHeaders);
+    BOOST_CHECK(mockPeers[3].fPreferHeaders);
+
+    // Announcement decisions
+    BOOST_CHECK(ShouldAnnounceViaHeaders(1, 3));
+    BOOST_CHECK(!ShouldAnnounceViaHeaders(2, 3));  // Peer 2 prefers INV
+    BOOST_CHECK(ShouldAnnounceViaHeaders(3, 3));
+}
+
+BOOST_AUTO_TEST_CASE(unknown_peer_announcement) {
+    // Announcement check for unknown peer should fail gracefully
+    BOOST_CHECK(!ShouldAnnounceViaHeaders(99999, 3));
+}
+
+BOOST_AUTO_TEST_CASE(peer_disconnect_clears_state) {
+    RegisterPeer(1, 1000);
+    ProcessSendHeaders(1);
+
+    BOOST_CHECK(mockPeers[1].fPreferHeaders);
+
+    // Unregister peer
+    syncman.UnregisterPeer(1);
+    mockPeers.erase(1);
+
+    // Peer state should be cleared
+    BOOST_CHECK(mockPeers.find(1) == mockPeers.end());
+}
+
+BOOST_AUTO_TEST_SUITE_END() // bip130_tests

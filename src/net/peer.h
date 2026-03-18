@@ -42,7 +42,7 @@ enum class PeerState {
 /**
  * Peer connection direction.
  */
-enum class ConnectionDirection {
+enum class PeerDirection {
     IN,                 // Peer connected to us (alias for INBOUND)
     OUT,                // We connected to peer (alias for OUTBOUND)
     BOTH,               // Both directions (for counting)
@@ -226,7 +226,7 @@ public:
      * @param direction  Connection direction
      * @param transport  Transport layer for this connection
      */
-    Peer(PeerId id, const CAddress& addr, ConnectionDirection direction,
+    Peer(PeerId id, const CAddress& addr, PeerDirection direction,
          std::unique_ptr<ITransport> transport);
 
     ~Peer();
@@ -242,9 +242,9 @@ public:
     // Identification
     PeerId GetId() const { return m_id; }
     const CAddress& GetAddress() const { return m_addr; }
-    ConnectionDirection GetDirection() const { return m_direction; }
-    bool IsInbound() const { return m_direction == ConnectionDirection::INBOUND; }
-    bool IsOutbound() const { return m_direction == ConnectionDirection::OUTBOUND; }
+    PeerDirection GetDirection() const { return m_direction; }
+    bool IsInbound() const { return m_direction == PeerDirection::INBOUND; }
+    bool IsOutbound() const { return m_direction == PeerDirection::OUTBOUND; }
 
     // State
     PeerState GetState() const;
@@ -446,7 +446,7 @@ public:
 private:
     PeerId m_id;
     CAddress m_addr;
-    ConnectionDirection m_direction;
+    PeerDirection m_direction;
 
     std::atomic<PeerState> m_state{PeerState::DISCONNECTED};
     std::atomic<DisconnectReason> m_disconnectReason{DisconnectReason::NONE};

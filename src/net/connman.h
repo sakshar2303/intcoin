@@ -61,10 +61,6 @@ static constexpr int64_t ASMAP_HEALTH_CHECK_INTERVAL = 24 * 60 * 60;  // 24 hour
 // Number of file descriptors for message capture
 static constexpr int NUM_FDS_MESSAGE_CAPTURE = 1;
 
-// Default whitelist settings
-static constexpr bool DEFAULT_WHITELISTRELAY = true;
-static constexpr bool DEFAULT_WHITELISTFORCERELAY = false;
-
 // Upload target cycle duration
 static constexpr int64_t UPLOAD_TARGET_CYCLE_SECONDS = 24 * 60 * 60;  // 24 hours
 
@@ -478,7 +474,7 @@ public:
      * @param direction IN, OUT, or BOTH
      * @return Number of connections matching direction
      */
-    size_t GetNodeCount(ConnectionDirection direction) const;
+    size_t GetNodeCount(PeerDirection direction) const;
 
     /**
      * Fill vector with stats for all connected peers.

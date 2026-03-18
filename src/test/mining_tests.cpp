@@ -7,10 +7,13 @@
 #include <mining/miner.h>
 #include <mining/p2p_client.h>
 
+#include <consensus/amount.h>
 #include <consensus/params.h>
+#include <mempool/mempool.h>
 #include <pow/difficulty.h>
 #include <pow/pow.h>
 #include <primitives/block.h>
+#include <primitives/transaction.h>
 #include <script/script.h>
 #include <storage/chainstate.h>
 #include <util/serialize.h>
@@ -18,6 +21,8 @@
 #include <boost/test/unit_test.hpp>
 
 #include <chrono>
+#include <filesystem>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -1659,5 +1664,306 @@ BOOST_AUTO_TEST_CASE(block_assembler_statistics)
 }
 
 BOOST_AUTO_TEST_SUITE_END() // mining_enhancement_tests
+
+// ============================================================================
+// Security Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_SUITE(security_tests)
+
+
+// ============================================================================
+// Coinbase Value Overflow Tests (Issue #2)
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(coinbase_value_overflow_protection)
+{
+    // Test that coinbase builder protects against subsidy + fees overflow
+
+    CScript outputScript;
+    outputScript << OP_TRUE;
+
+    mining::CoinbaseBuilder builder;
+    builder.SetHeight(0)
+           .SetSubsidy(MAX_MONEY)      // Max subsidy
+           .SetFees(MAX_MONEY / 2)     // Large fees - would overflow
+           .SetOutputScript(outputScript);
+
+    auto tx = builder.Build();
+    BOOST_REQUIRE(tx != nullptr);
+    BOOST_CHECK(tx->IsCoinBase());
+
+    // Output value should be capped at MAX_MONEY, not overflow
+    BOOST_CHECK_LE(tx->vout[0].nValue, MAX_MONEY);
+    BOOST_CHECK(MoneyRange(tx->vout[0].nValue));
+}
+
+BOOST_AUTO_TEST_CASE(coinbase_large_but_valid_value)
+{
+    // Test that large but valid coinbase values work correctly
+
+    CScript outputScript;
+    outputScript << OP_TRUE;
+
+    CAmount subsidy = MAX_MONEY / 2;
+    CAmount fees = MAX_MONEY / 4;
+    CAmount expected = subsidy + fees;  // Should not overflow
+
+    mining::CoinbaseBuilder builder;
+    builder.SetHeight(0)
+           .SetSubsidy(subsidy)
+           .SetFees(fees)
+           .SetOutputScript(outputScript);
+
+    auto tx = builder.Build();
+    BOOST_REQUIRE(tx != nullptr);
+
+    BOOST_CHECK_EQUAL(tx->vout[0].nValue, expected);
+    BOOST_CHECK(MoneyRange(tx->vout[0].nValue));
+}
+
+// ============================================================================
+// Descendant Limits Tests (Issue #3)
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(descendant_limit_enforcement)
+{
+    // Test that CheckDescendantLimits actually checks limits
+
+    mempool::MempoolLimits limits;
+    limits.max_descendants = 3;  // Small limit for testing
+    limits.max_descendant_size = 1000;  // Small size limit
+
+    mempool::Mempool pool(limits);
+
+    CScript trueScript;
+    trueScript << OP_TRUE;
+
+    // Create a chain of transactions
+    CMutableTransaction tx1;
+    tx1.nVersion = 1;
+    CTxIn vin1;
+    vin1.prevout.hash.SetNull();
+    vin1.prevout.n = 0xFFFFFFFF;
+    tx1.vin.push_back(vin1);
+    CTxOut vout1;
+    vout1.nValue = 10000;
+    vout1.scriptPubKey = trueScript;
+    tx1.vout.push_back(vout1);
+
+    auto txref1 = MakeTransactionRef(tx1);
+    BOOST_CHECK(pool.AddTx(txref1, 100, 1, true));  // bypass limits for first
+
+    // Create child transaction
+    CMutableTransaction tx2;
+    tx2.nVersion = 1;
+    CTxIn vin2;
+    vin2.prevout.hash = txref1->GetHash();
+    vin2.prevout.n = 0;
+    tx2.vin.push_back(vin2);
+    CTxOut vout2;
+    vout2.nValue = 9000;
+    vout2.scriptPubKey = trueScript;
+    tx2.vout.push_back(vout2);
+
+    auto txref2 = MakeTransactionRef(tx2);
+    BOOST_CHECK(pool.AddTx(txref2, 100, 1, true));  // bypass limits
+
+    // Create grandchild
+    CMutableTransaction tx3;
+    tx3.nVersion = 1;
+    CTxIn vin3;
+    vin3.prevout.hash = txref2->GetHash();
+    vin3.prevout.n = 0;
+    tx3.vin.push_back(vin3);
+    CTxOut vout3;
+    vout3.nValue = 8000;
+    vout3.scriptPubKey = trueScript;
+    tx3.vout.push_back(vout3);
+
+    auto txref3 = MakeTransactionRef(tx3);
+    BOOST_CHECK(pool.AddTx(txref3, 100, 1, true));  // bypass limits
+
+    // Now try to add a 4th generation - should fail with limits enforced
+    CMutableTransaction tx4;
+    tx4.nVersion = 1;
+    CTxIn vin4;
+    vin4.prevout.hash = txref3->GetHash();
+    vin4.prevout.n = 0;
+    tx4.vin.push_back(vin4);
+    CTxOut vout4;
+    vout4.nValue = 7000;
+    vout4.scriptPubKey = trueScript;
+    tx4.vout.push_back(vout4);
+
+    auto txref4 = MakeTransactionRef(tx4);
+    // With limits enforced (bypass_limits=false), should fail
+    bool result = pool.AddTx(txref4, 100, 1, false);
+    BOOST_CHECK(!result);
+}
+
+// ============================================================================
+// UpdateTime Bounds Check Tests (Issue #7)
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(update_time_bounds_check)
+{
+    mining::BlockTemplate tmpl;
+    tmpl.nMedianTimePast = 1000000;
+
+    // Test normal case
+    tmpl.UpdateTime(2000000);
+    BOOST_CHECK_EQUAL(tmpl.block.nTime, 2000000u);
+
+    // Test time below median (should use median + 1)
+    tmpl.UpdateTime(500000);
+    BOOST_CHECK_EQUAL(tmpl.block.nTime, 1000001u);
+
+    // Test negative time (should be clamped to 0)
+    tmpl.nMedianTimePast = 0;
+    tmpl.UpdateTime(-1000);
+    BOOST_CHECK_GE(tmpl.block.nTime, 0u);
+
+    // Test overflow case - time larger than uint32_t max
+    int64_t largeTime = static_cast<int64_t>(std::numeric_limits<uint32_t>::max()) + 1000;
+    tmpl.UpdateTime(largeTime);
+    BOOST_CHECK_LE(tmpl.block.nTime, std::numeric_limits<uint32_t>::max());
+}
+
+// ============================================================================
+// ScriptSig Size Limit Tests (Issue #8)
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(scriptsig_size_limit)
+{
+    CScript outputScript;
+    outputScript << OP_TRUE;
+
+    // Create a very long message that would exceed 100 bytes
+    std::string longMessage(200, 'A');
+
+    mining::CoinbaseBuilder builder;
+    builder.SetHeight(1000000)  // Large height uses more bytes
+           .SetSubsidy(50 * 10000)
+           .SetOutputScript(outputScript)
+           .SetMessage(longMessage);
+
+    auto tx = builder.Build();
+    BOOST_REQUIRE(tx != nullptr);
+    BOOST_CHECK(tx->IsCoinBase());
+
+    // ScriptSig should not exceed 100 bytes
+    BOOST_CHECK_LE(tx->vin[0].scriptSig.size(), 100u);
+}
+
+BOOST_AUTO_TEST_CASE(scriptsig_with_extra_nonce_fits)
+{
+    CScript outputScript;
+    outputScript << OP_TRUE;
+
+    mining::ExtraNonce extraNonce;
+    extraNonce.nonce1 = 0xFFFFFFFFFFFFFFFFULL;
+    extraNonce.nonce2 = 0xFFFFFFFFFFFFFFFFULL;
+
+    // Message that together with height and nonce should stay under 100
+    std::string message = "Test mining pool";
+
+    mining::CoinbaseBuilder builder;
+    builder.SetHeight(500000)
+           .SetSubsidy(25 * 10000)
+           .SetOutputScript(outputScript)
+           .SetExtraNonce(extraNonce)
+           .SetMessage(message);
+
+    auto tx = builder.Build();
+    BOOST_REQUIRE(tx != nullptr);
+
+    // ScriptSig should fit in 100 bytes
+    BOOST_CHECK_LE(tx->vin[0].scriptSig.size(), 100u);
+}
+
+// ============================================================================
+// Division by Zero Protection Tests (Issue #9)
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(mempool_zero_max_size_protection)
+{
+    // Test that fee estimation handles zero max_size gracefully
+
+    mempool::MempoolLimits limits;
+    limits.max_size = 0;  // Zero limit
+
+    mempool::Mempool pool(limits);
+
+    // EstimateSmartFee should not crash or divide by zero
+    auto estimate = pool.EstimateSmartFee(6, false);
+
+    // Should return a valid estimate (minimum fee rate)
+    BOOST_CHECK(estimate.found);
+    BOOST_CHECK_GT(estimate.fee_rate, 0.0);
+}
+
+// ============================================================================
+// BFS Iteration Limit Tests (Issue #10)
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(bfs_iteration_limit)
+{
+    // Test that UpdateParentsOf is bounded
+
+    mempool::MempoolLimits limits;
+    limits.max_ancestors = 1000;  // Allow large ancestor count for this test
+    limits.max_descendants = 1000;
+
+    mempool::Mempool pool(limits);
+
+    // Create a chain of transactions (tests bounded BFS)
+    std::vector<CTransactionRef> txChain;
+
+    CScript trueScript;
+    trueScript << OP_TRUE;
+
+    // First transaction
+    CMutableTransaction tx0;
+    tx0.nVersion = 1;
+    CTxIn vin0;
+    vin0.prevout.hash.SetNull();
+    vin0.prevout.n = 0xFFFFFFFF;
+    tx0.vin.push_back(vin0);
+    CTxOut vout0;
+    vout0.nValue = 100000;
+    vout0.scriptPubKey = trueScript;
+    tx0.vout.push_back(vout0);
+
+    auto txref0 = MakeTransactionRef(tx0);
+    BOOST_CHECK(pool.AddTx(txref0, 100, 1, true));
+    txChain.push_back(txref0);
+
+    // Create a chain of 100 transactions (should work with bounded BFS)
+    for (int i = 1; i < 100; ++i) {
+        CMutableTransaction tx;
+        tx.nVersion = 1;
+        CTxIn vin;
+        vin.prevout.hash = txChain.back()->GetHash();
+        vin.prevout.n = 0;
+        tx.vin.push_back(vin);
+        CTxOut vout;
+        vout.nValue = 100000 - i * 100;
+        vout.scriptPubKey = trueScript;
+        tx.vout.push_back(vout);
+
+        auto txref = MakeTransactionRef(tx);
+        // This should complete in reasonable time due to BFS bounds
+        bool added = pool.AddTx(txref, 100, 1, true);
+        if (added) {
+            txChain.push_back(txref);
+        }
+    }
+
+    // Pool should have transactions (test completed without timeout)
+    BOOST_CHECK_GT(pool.Size(), 0u);
+}
+
+BOOST_AUTO_TEST_SUITE_END() // security_tests
 
 BOOST_AUTO_TEST_SUITE_END() // mining_tests

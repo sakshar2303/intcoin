@@ -47,7 +47,7 @@ uint64_t GetRandNonce()
 // Peer implementation
 // ============================================================================
 
-Peer::Peer(PeerId id, const CAddress& addr, ConnectionDirection direction,
+Peer::Peer(PeerId id, const CAddress& addr, PeerDirection direction,
            std::unique_ptr<ITransport> transport)
     : m_id{id}
     , m_addr{addr}

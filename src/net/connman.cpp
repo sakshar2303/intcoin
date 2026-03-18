@@ -290,7 +290,7 @@ PeerId ConnectionManager::Connect(const CService& addr, ConnectionType connType)
     CAddress caddr(addr, NODE_NETWORK | NODE_PQ, GetTime());
 
     auto transport = CreateTransport(true /* initiator */);
-    auto peer = std::make_unique<Peer>(id, caddr, ConnectionDirection::OUTBOUND, std::move(transport));
+    auto peer = std::make_unique<Peer>(id, caddr, PeerDirection::OUTBOUND, std::move(transport));
 
     peer->SetState(PeerState::CONNECTING);
 
@@ -1008,7 +1008,7 @@ void ConnectionManager::HandleListenEvent()
         CAddress caddr(clientAddr, NODE_NETWORK | NODE_PQ, GetTime());
 
         auto transport = CreateTransport(false /* responder */);
-        auto peer = std::make_unique<Peer>(id, caddr, ConnectionDirection::INBOUND, std::move(transport));
+        auto peer = std::make_unique<Peer>(id, caddr, PeerDirection::INBOUND, std::move(transport));
         peer->SetState(PeerState::CONNECTED);
         peer->StartHandshake();  // Start handshake timer for timeout enforcement
 
@@ -2373,7 +2373,7 @@ ConnectionManager::NodesSnapshot::NodesSnapshot(const ConnectionManager& connman
 // Node Count and Stats
 // ============================================================================
 
-size_t ConnectionManager::GetNodeCount(ConnectionDirection direction) const
+size_t ConnectionManager::GetNodeCount(PeerDirection direction) const
 {
     size_t count = 0;
     auto peerIds = m_peerManager.GetPeerIds();
@@ -2385,13 +2385,13 @@ size_t ConnectionManager::GetNodeCount(ConnectionDirection direction) const
 
         bool isInbound = (it->second == ConnectionType::INBOUND);
         switch (direction) {
-            case ConnectionDirection::IN:
+            case PeerDirection::IN:
                 if (isInbound) ++count;
                 break;
-            case ConnectionDirection::OUT:
+            case PeerDirection::OUT:
                 if (!isInbound) ++count;
                 break;
-            case ConnectionDirection::BOTH:
+            case PeerDirection::BOTH:
                 ++count;
                 break;
         }
