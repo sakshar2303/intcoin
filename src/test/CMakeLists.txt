@@ -105,6 +105,11 @@ target_link_libraries(test_intcoin
         Boost::unit_test_framework
 )
 
+# Qt libraries required when Qt tests are enabled
+if(BUILD_GUI AND Qt6_FOUND)
+    target_link_libraries(test_intcoin PRIVATE intcoin_qt Qt6::Core Qt6::Widgets Qt6::Gui)
+endif()
+
 # Include directories
 target_include_directories(test_intcoin
     PRIVATE
