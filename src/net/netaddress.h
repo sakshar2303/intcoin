@@ -17,6 +17,8 @@
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+// Windows uses ADDRESS_FAMILY instead of sa_family_t
+using sa_family_t = ADDRESS_FAMILY;
 #else
 #include <sys/socket.h>
 #include <netinet/in.h>
