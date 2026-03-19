@@ -6,6 +6,7 @@ FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 
 # Install MinGW-w64 toolchain, build tools, and Python for aqtinstall
+# libglib2.0-0 is needed by Qt host tools (rcc, moc, uic)
 RUN apt-get update && apt-get install -y \
     build-essential \
     cmake \
@@ -24,6 +25,7 @@ RUN apt-get update && apt-get install -y \
     python3-pip \
     python3-venv \
     p7zip-full \
+    libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /opt/win-deps
