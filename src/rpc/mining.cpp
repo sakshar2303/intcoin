@@ -668,8 +668,8 @@ void RegisterMiningRPCCommands(RPCServer& server)
             RPCCategory::MINING,
             "Returns the estimated network hashes per second.",
             {
-                {"nblocks", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Blocks to average", "120"},
-                {"height", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Height to estimate at", "-1"},
+                {"nblocks", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Blocks to average", "120"},
+                {"height", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Height to estimate at", "-1"},
             },
             {RPCResult::Type::NUM, "hashes per second"},
             {"getnetworkhashps", "getnetworkhashps 120 -1"},
@@ -680,7 +680,7 @@ void RegisterMiningRPCCommands(RPCServer& server)
             RPCCategory::MINING,
             "Returns data needed to construct a block.",
             {
-                {"template_request", RPCArg::Type::OBJ, RPCArg::Flags::OPTIONAL, "Template request"},
+                {"template_request", RPCArg::Type::OBJ, RPCArg::Flags::OPT, "Template request"},
             },
             {RPCResult::Type::OBJ, "block template"},
             {"getblocktemplate"},
@@ -692,7 +692,7 @@ void RegisterMiningRPCCommands(RPCServer& server)
             "Attempts to submit new block to network.",
             {
                 {"hexdata", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Block data in hex"},
-                {"dummy", RPCArg::Type::STR, RPCArg::Flags::OPTIONAL, "Unused"},
+                {"dummy", RPCArg::Type::STR, RPCArg::Flags::OPT, "Unused"},
             },
             {RPCResult::Type::ANY, "null or error string"},
             {"submitblock \"hex\""},
@@ -714,7 +714,7 @@ void RegisterMiningRPCCommands(RPCServer& server)
             {
                 {"nblocks", RPCArg::Type::NUM, RPCArg::Flags::NONE, "Number of blocks"},
                 {"address", RPCArg::Type::STR, RPCArg::Flags::NONE, "Mining address"},
-                {"maxtries", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Max attempts", "1000000"},
+                {"maxtries", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Max attempts", "1000000"},
             },
             {RPCResult::Type::ARR, "block hashes"},
             {"generatetoaddress 1 \"int1q...\""},
@@ -738,7 +738,7 @@ void RegisterMiningRPCCommands(RPCServer& server)
             "Accepts the transaction into mined blocks at a higher or lower priority.",
             {
                 {"txid", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Transaction ID"},
-                {"dummy", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Unused"},
+                {"dummy", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Unused"},
                 {"fee_delta", RPCArg::Type::NUM, RPCArg::Flags::NONE, "Fee delta in satoshis"},
             },
             {RPCResult::Type::BOOL, "true"},

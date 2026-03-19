@@ -1129,7 +1129,7 @@ void RegisterBSMSRPCCommands(RPCServer& server)
             {
                 {"threshold", RPCArg::Type::NUM, RPCArg::Flags::NONE, "Required signatures (k)"},
                 {"total_signers", RPCArg::Type::NUM, RPCArg::Flags::NONE, "Total signers (n)"},
-                {"multisig_type", RPCArg::Type::STR, RPCArg::Flags::OPTIONAL, "Multisig type", "sortedmulti"},
+                {"multisig_type", RPCArg::Type::STR, RPCArg::Flags::OPT, "Multisig type", "sortedmulti"},
             },
             {RPCResult::Type::OBJ, "session info with TOKEN"},
             {"bsms_coordinator_init 2 3", "bsms_coordinator_init 3 5 \"sortedmulti\""},
@@ -1153,7 +1153,7 @@ void RegisterBSMSRPCCommands(RPCServer& server)
             "Generate descriptor record after all keys received.",
             {
                 {"session_id", RPCArg::Type::STR, RPCArg::Flags::NONE, "Session identifier"},
-                {"output_file", RPCArg::Type::STR, RPCArg::Flags::OPTIONAL, "Output file path"},
+                {"output_file", RPCArg::Type::STR, RPCArg::Flags::OPT, "Output file path"},
             },
             {RPCResult::Type::OBJ, "descriptor record info"},
             {"bsms_coordinator_generate \"abc123...\""},
@@ -1176,7 +1176,7 @@ void RegisterBSMSRPCCommands(RPCServer& server)
             "Initialize signer session with TOKEN.",
             {
                 {"token", RPCArg::Type::STR, RPCArg::Flags::NONE, "TOKEN from coordinator (64 hex chars)"},
-                {"key_name", RPCArg::Type::STR, RPCArg::Flags::OPTIONAL, "Human-readable key name"},
+                {"key_name", RPCArg::Type::STR, RPCArg::Flags::OPT, "Human-readable key name"},
             },
             {RPCResult::Type::OBJ, "session info"},
             {"bsms_signer_init \"a1b2c3...\" \"Hardware Wallet 1\""},
@@ -1189,7 +1189,7 @@ void RegisterBSMSRPCCommands(RPCServer& server)
             {
                 {"session_id", RPCArg::Type::STR, RPCArg::Flags::NONE, "Session identifier"},
                 {"output_file", RPCArg::Type::STR, RPCArg::Flags::NONE, "Output file path"},
-                {"encrypt", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Encrypt with TOKEN", "true"},
+                {"encrypt", RPCArg::Type::BOOL, RPCArg::Flags::OPT, "Encrypt with TOKEN", "true"},
             },
             {RPCResult::Type::OBJ, "export result"},
             {"bsms_signer_export \"abc123...\" \"/path/to/key.bsms\""},
@@ -1202,7 +1202,7 @@ void RegisterBSMSRPCCommands(RPCServer& server)
             {
                 {"session_id", RPCArg::Type::STR, RPCArg::Flags::NONE, "Session identifier"},
                 {"descriptor_file", RPCArg::Type::STR, RPCArg::Flags::NONE, "Path to descriptor file"},
-                {"encrypted", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "File is encrypted", "true"},
+                {"encrypted", RPCArg::Type::BOOL, RPCArg::Flags::OPT, "File is encrypted", "true"},
             },
             {RPCResult::Type::OBJ, "import result with first address"},
             {"bsms_signer_import \"abc123...\" \"/path/to/desc.bsms\""},
@@ -1233,7 +1233,7 @@ void RegisterTimelockRecoveryRPCCommands(RPCServer& server)
             "Create a new BIP-128 timelock recovery plan.",
             {
                 {"recovery_address", RPCArg::Type::STR, RPCArg::Flags::NONE, "Recovery destination address"},
-                {"timelock_days", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Days until recovery", "90"},
+                {"timelock_days", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Days until recovery", "90"},
             },
             {RPCResult::Type::OBJ, "plan info"},
             {"recovery_create \"int1q...\" 90"},

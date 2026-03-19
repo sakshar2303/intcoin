@@ -724,8 +724,8 @@ void RegisterNetworkRPCCommands(RPCServer& server)
             RPCCategory::NETWORK,
             "Disconnects from the specified peer node.",
             {
-                {"address", RPCArg::Type::STR, RPCArg::Flags::OPTIONAL, "The node address"},
-                {"nodeid", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "The peer id"}
+                {"address", RPCArg::Type::STR, RPCArg::Flags::OPT, "The node address"},
+                {"nodeid", RPCArg::Type::NUM, RPCArg::Flags::OPT, "The peer id"}
             },
             {RPCResult::Type::NONE, ""},
             {"disconnectnode \"192.168.0.1:2210\""},
@@ -794,8 +794,8 @@ void RegisterNetworkRPCCommands(RPCServer& server)
             "Add an address to the address manager for peer discovery.",
             {
                 {"address", RPCArg::Type::STR, RPCArg::Flags::NONE, "IP address to add"},
-                {"port", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Port (default: 2210)"},
-                {"tried", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Mark as tried (default: false)"},
+                {"port", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Port (default: 2210)"},
+                {"tried", RPCArg::Type::BOOL, RPCArg::Flags::OPT, "Mark as tried (default: false)"},
             },
             {RPCResult::Type::OBJ, "result with success status"},
             {"addpeeraddress \"192.168.1.1\"", "addpeeraddress \"192.168.1.1\" 2210 true"},
@@ -806,8 +806,8 @@ void RegisterNetworkRPCCommands(RPCServer& server)
             RPCCategory::NETWORK,
             "Return known addresses for connecting to other nodes.",
             {
-                {"count", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Number of addresses (1-10000, default: 1)"},
-                {"network", RPCArg::Type::STR, RPCArg::Flags::OPTIONAL, "Filter by network (ipv4, ipv6, onion, i2p, cjdns)"},
+                {"count", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Number of addresses (1-10000, default: 1)"},
+                {"network", RPCArg::Type::STR, RPCArg::Flags::OPT, "Filter by network (ipv4, ipv6, onion, i2p, cjdns)"},
             },
             {RPCResult::Type::ARR, "array of address objects"},
             {"getnodeaddresses", "getnodeaddresses 10", "getnodeaddresses 5 \"ipv4\""},

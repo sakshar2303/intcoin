@@ -581,7 +581,7 @@ std::vector<RPCCommand> GetDescriptorRPCCommands()
             "Derive addresses from a descriptor per BIP-380.",
             {
                 {"descriptor", RPCArg::Type::STR, RPCArg::Flags::NONE, "The descriptor string"},
-                {"range", RPCArg::Type::ARR, RPCArg::Flags::OPTIONAL, "[begin, end] for range descriptors"},
+                {"range", RPCArg::Type::ARR, RPCArg::Flags::OPT, "[begin, end] for range descriptors"},
             },
             {RPCResult::Type::ARR, "derived addresses"},
             {"deriveaddresses \"pkh(ixpub.../0/*)\" [0, 10]"},
@@ -594,7 +594,7 @@ std::vector<RPCCommand> GetDescriptorRPCCommands()
             {
                 {"nrequired", RPCArg::Type::NUM, RPCArg::Flags::NONE, "Number of required signatures"},
                 {"keys", RPCArg::Type::ARR, RPCArg::Flags::NONE, "Array of public keys"},
-                {"address_type", RPCArg::Type::STR, RPCArg::Flags::OPTIONAL, "Address type (default: p2sh)", "p2sh"},
+                {"address_type", RPCArg::Type::STR, RPCArg::Flags::OPT, "Address type (default: p2sh)", "p2sh"},
             },
             {RPCResult::Type::OBJ, "multisig details"},
             {"createmultisig 2 \"[\\\"pubkey1\\\", \\\"pubkey2\\\", \\\"pubkey3\\\"]\""},
@@ -628,7 +628,7 @@ std::vector<RPCCommand> GetDescriptorRPCCommands()
             RPCCategory::WALLET,
             "List all descriptors in the wallet.",
             {
-                {"private", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Include private keys", "false"},
+                {"private", RPCArg::Type::BOOL, RPCArg::Flags::OPT, "Include private keys", "false"},
             },
             {RPCResult::Type::OBJ, "wallet descriptors"},
             {"listdescriptors", "listdescriptors true"},

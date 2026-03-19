@@ -507,7 +507,7 @@ std::vector<RPCCommand> GetPSTRPCCommands() {
                  "Array of input objects [{\"txid\":\"id\",\"vout\":n},...]"},
                 {"outputs", RPCArg::Type::ARR, RPCArg::Flags::NONE,
                  "Array of output objects [{\"address\":amount},...]"},
-                {"locktime", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL,
+                {"locktime", RPCArg::Type::NUM, RPCArg::Flags::OPT,
                  "Transaction locktime (default: 0)"},
             },
             {RPCResult::Type::STR, "Base64-encoded PST"},
@@ -559,7 +559,7 @@ std::vector<RPCCommand> GetPSTRPCCommands() {
             {
                 {"pst", RPCArg::Type::STR, RPCArg::Flags::NONE,
                  "The PST base64 string"},
-                {"extract", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL,
+                {"extract", RPCArg::Type::BOOL, RPCArg::Flags::OPT,
                  "If true and complete, extract the transaction (default: true)"},
             },
             {RPCResult::Type::OBJ, "JSON object with finalization result"},
@@ -600,7 +600,7 @@ std::vector<RPCCommand> GetPSTRPCCommands() {
             {
                 {"hexstring", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE,
                  "The hex string of a raw transaction"},
-                {"permitsigdata", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL,
+                {"permitsigdata", RPCArg::Type::BOOL, RPCArg::Flags::OPT,
                  "Allow inputs with scriptSigs (default: false)"},
             },
             {RPCResult::Type::STR, "Base64-encoded PST"},

@@ -33,7 +33,7 @@ struct RPCArg {
 
     enum class Flags {
         NONE = 0,
-        OPTIONAL = 1,
+        OPT = 1,  // Optional argument (not OPTIONAL - conflicts with Windows macro)
     };
 
     std::string name;
@@ -43,7 +43,7 @@ struct RPCArg {
     std::string defaultVal{};
 
     bool isOptional() const {
-        return static_cast<int>(flags) & static_cast<int>(Flags::OPTIONAL);
+        return static_cast<int>(flags) & static_cast<int>(Flags::OPT);
     }
 };
 

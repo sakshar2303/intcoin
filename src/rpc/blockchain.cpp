@@ -1082,7 +1082,7 @@ void RegisterBlockchainRPCCommands(RPCServer& server)
             "Returns block data for the given block hash.",
             {
                 {"blockhash", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "The block hash"},
-                {"verbosity", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "0=hex, 1=json, 2=json with tx", "1"}
+                {"verbosity", RPCArg::Type::NUM, RPCArg::Flags::OPT, "0=hex, 1=json, 2=json with tx", "1"}
             },
             {RPCResult::Type::OBJ, "block data"},
             {"getblock \"blockhash\"", "getblock \"blockhash\" 2"},
@@ -1094,7 +1094,7 @@ void RegisterBlockchainRPCCommands(RPCServer& server)
             "Returns block header data for the given block hash.",
             {
                 {"blockhash", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "The block hash"},
-                {"verbose", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Return JSON or hex", "true"}
+                {"verbose", RPCArg::Type::BOOL, RPCArg::Flags::OPT, "Return JSON or hex", "true"}
             },
             {RPCResult::Type::OBJ, "header data"},
             {"getblockheader \"blockhash\""},
@@ -1144,8 +1144,8 @@ void RegisterBlockchainRPCCommands(RPCServer& server)
             RPCCategory::BLOCKCHAIN,
             "Verifies blockchain database.",
             {
-                {"checklevel", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Verification level (0-4)", "3"},
-                {"nblocks", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Number of blocks to check", "6"}
+                {"checklevel", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Verification level (0-4)", "3"},
+                {"nblocks", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Number of blocks to check", "6"}
             },
             {RPCResult::Type::BOOL, "verified"},
             {"verifychain"},
@@ -1181,7 +1181,7 @@ void RegisterBlockchainRPCCommands(RPCServer& server)
             "Block until a new block is received or timeout expires.\n"
             "Returns the current tip after waiting.",
             {
-                {"timeout", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL,
+                {"timeout", RPCArg::Type::NUM, RPCArg::Flags::OPT,
                     "Timeout in milliseconds (0 = no timeout)", "300000"}
             },
             {RPCResult::Type::OBJ, "block info (hash, height)"},
@@ -1195,7 +1195,7 @@ void RegisterBlockchainRPCCommands(RPCServer& server)
             "Returns immediately if block is already in chain.",
             {
                 {"blockhash", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Target block hash"},
-                {"timeout", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL,
+                {"timeout", RPCArg::Type::NUM, RPCArg::Flags::OPT,
                     "Timeout in milliseconds (0 = no timeout)", "300000"}
             },
             {RPCResult::Type::OBJ, "block info (hash, height)"},
@@ -1209,7 +1209,7 @@ void RegisterBlockchainRPCCommands(RPCServer& server)
             "Returns immediately if height is already reached.",
             {
                 {"height", RPCArg::Type::NUM, RPCArg::Flags::NONE, "Target block height"},
-                {"timeout", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL,
+                {"timeout", RPCArg::Type::NUM, RPCArg::Flags::OPT,
                     "Timeout in milliseconds (0 = no timeout)", "300000"}
             },
             {RPCResult::Type::OBJ, "block info (hash, height)"},
@@ -1245,9 +1245,9 @@ void RegisterBlockchainRPCCommands(RPCServer& server)
             RPCCategory::BLOCKCHAIN,
             "Compute statistics about transaction count and rate in the chain.",
             {
-                {"nblocks", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL,
+                {"nblocks", RPCArg::Type::NUM, RPCArg::Flags::OPT,
                     "Window size in blocks (default: 30 days of blocks)", "4320"},
-                {"blockhash", RPCArg::Type::STR_HEX, RPCArg::Flags::OPTIONAL,
+                {"blockhash", RPCArg::Type::STR_HEX, RPCArg::Flags::OPT,
                     "Ending block hash (default: chain tip)"}
             },
             {RPCResult::Type::OBJ, "statistics"},
@@ -1261,7 +1261,7 @@ void RegisterBlockchainRPCCommands(RPCServer& server)
             {
                 {"hash_or_height", RPCArg::Type::STR, RPCArg::Flags::NONE,
                     "Block hash or height"},
-                {"stats", RPCArg::Type::ARR, RPCArg::Flags::OPTIONAL,
+                {"stats", RPCArg::Type::ARR, RPCArg::Flags::OPT,
                     "Specific stats to return (omit for all)"}
             },
             {RPCResult::Type::OBJ, "block statistics"},

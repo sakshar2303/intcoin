@@ -174,7 +174,7 @@ void RegisterControlRPCCommands(RPCServer& server)
             RPCCategory::CONTROL,
             "List all commands, or get help for a specified command.",
             {
-                {"command", RPCArg::Type::STR, RPCArg::Flags::OPTIONAL, "The command to get help on"}
+                {"command", RPCArg::Type::STR, RPCArg::Flags::OPT, "The command to get help on"}
             },
             {RPCResult::Type::STR, "help text"},
             {"help", "help \"getblockchaininfo\""},

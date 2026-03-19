@@ -1179,7 +1179,7 @@ void RegisterWalletRPCCommands(RPCServer& server)
             RPCCategory::WALLET,
             "Generate a new INTcoin address.",
             {
-                {"label", RPCArg::Type::STR, RPCArg::Flags::OPTIONAL, "Label for address"},
+                {"label", RPCArg::Type::STR, RPCArg::Flags::OPT, "Label for address"},
             },
             {RPCResult::Type::STR, "address"},
             {"getnewaddress", "getnewaddress \"myaddress\""},
@@ -1207,7 +1207,7 @@ void RegisterWalletRPCCommands(RPCServer& server)
             "getbalance",
             RPCCategory::WALLET,
             "Get the wallet balance.",
-            {{"minconf", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Minimum confirmations", "1"}},
+            {{"minconf", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Minimum confirmations", "1"}},
             {RPCResult::Type::NUM, "balance"},
             {"getbalance", "getbalance 6"},
             getbalance
@@ -1226,8 +1226,8 @@ void RegisterWalletRPCCommands(RPCServer& server)
             RPCCategory::WALLET,
             "List unspent transaction outputs.",
             {
-                {"minconf", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Minimum confirmations", "1"},
-                {"maxconf", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Maximum confirmations", "9999999"},
+                {"minconf", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Minimum confirmations", "1"},
+                {"maxconf", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Maximum confirmations", "9999999"},
             },
             {RPCResult::Type::ARR, "unspent outputs"},
             {"listunspent", "listunspent 6 9999999"},
@@ -1240,8 +1240,8 @@ void RegisterWalletRPCCommands(RPCServer& server)
             {
                 {"address", RPCArg::Type::STR, RPCArg::Flags::NONE, "Destination address"},
                 {"amount", RPCArg::Type::AMOUNT, RPCArg::Flags::NONE, "Amount in INT"},
-                {"comment", RPCArg::Type::STR, RPCArg::Flags::OPTIONAL, "Comment"},
-                {"subtractfee", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Subtract fee from amount", "false"},
+                {"comment", RPCArg::Type::STR, RPCArg::Flags::OPT, "Comment"},
+                {"subtractfee", RPCArg::Type::BOOL, RPCArg::Flags::OPT, "Subtract fee from amount", "false"},
             },
             {RPCResult::Type::STR_HEX, "txid"},
             {"sendtoaddress \"int1q...\" 0.1"},
@@ -1253,8 +1253,8 @@ void RegisterWalletRPCCommands(RPCServer& server)
             "Send to multiple addresses.",
             {
                 {"amounts", RPCArg::Type::OBJ, RPCArg::Flags::NONE, "{\"address\": amount, ...}"},
-                {"minconf", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Minimum confirmations", "1"},
-                {"comment", RPCArg::Type::STR, RPCArg::Flags::OPTIONAL, "Comment"},
+                {"minconf", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Minimum confirmations", "1"},
+                {"comment", RPCArg::Type::STR, RPCArg::Flags::OPT, "Comment"},
             },
             {RPCResult::Type::STR_HEX, "txid"},
             {"sendmany \"{\\\"int1q...\\\": 0.1, \\\"int1q...\\\": 0.2}\""},
@@ -1266,7 +1266,7 @@ void RegisterWalletRPCCommands(RPCServer& server)
             "Get detailed information about a wallet transaction.",
             {
                 {"txid", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Transaction ID"},
-                {"verbose", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Include decoded tx", "false"},
+                {"verbose", RPCArg::Type::BOOL, RPCArg::Flags::OPT, "Include decoded tx", "false"},
             },
             {RPCResult::Type::OBJ, "transaction details"},
             {"gettransaction \"txid\""},
@@ -1277,8 +1277,8 @@ void RegisterWalletRPCCommands(RPCServer& server)
             RPCCategory::WALLET,
             "List wallet transactions.",
             {
-                {"count", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Number to return", "10"},
-                {"skip", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Number to skip", "0"},
+                {"count", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Number to return", "10"},
+                {"skip", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Number to skip", "0"},
             },
             {RPCResult::Type::ARR, "transactions"},
             {"listtransactions", "listtransactions 20 0"},
@@ -1324,8 +1324,8 @@ void RegisterWalletRPCCommands(RPCServer& server)
             "Import a private key.",
             {
                 {"privkey", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Private key"},
-                {"label", RPCArg::Type::STR, RPCArg::Flags::OPTIONAL, "Label"},
-                {"rescan", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Rescan blockchain", "true"},
+                {"label", RPCArg::Type::STR, RPCArg::Flags::OPT, "Label"},
+                {"rescan", RPCArg::Type::BOOL, RPCArg::Flags::OPT, "Rescan blockchain", "true"},
             },
             {RPCResult::Type::NONE, ""},
             {"importprivkey \"privkey\""},
@@ -1346,7 +1346,7 @@ void RegisterWalletRPCCommands(RPCServer& server)
             "Bump the fee of an unconfirmed transaction using RBF.",
             {
                 {"txid", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Transaction ID to bump"},
-                {"options", RPCArg::Type::OBJ, RPCArg::Flags::OPTIONAL, "Options object"},
+                {"options", RPCArg::Type::OBJ, RPCArg::Flags::OPT, "Options object"},
             },
             {RPCResult::Type::OBJ, "bump result"},
             {"bumpfee \"txid\"", "bumpfee \"txid\" {\"fee_rate\": 10}"},
@@ -1358,7 +1358,7 @@ void RegisterWalletRPCCommands(RPCServer& server)
             "Create a PST to bump the fee of a transaction.",
             {
                 {"txid", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Transaction ID to bump"},
-                {"options", RPCArg::Type::OBJ, RPCArg::Flags::OPTIONAL, "Options object"},
+                {"options", RPCArg::Type::OBJ, RPCArg::Flags::OPT, "Options object"},
             },
             {RPCResult::Type::OBJ, "PST bump result"},
             {"psbtbumpfee \"txid\""},

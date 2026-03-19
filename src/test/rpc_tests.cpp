@@ -408,7 +408,7 @@ BOOST_AUTO_TEST_CASE(command_help)
         "Does something useful",
         {
             {"arg1", rpc::RPCArg::Type::STR, rpc::RPCArg::Flags::NONE, "First argument"},
-            {"arg2", rpc::RPCArg::Type::NUM, rpc::RPCArg::Flags::OPTIONAL, "Second argument", "10"}
+            {"arg2", rpc::RPCArg::Type::NUM, rpc::RPCArg::Flags::OPT, "Second argument", "10"}
         },
         {rpc::RPCResult::Type::OBJ, "result object"},
         {"mycommand \"foo\" 5"},

@@ -523,8 +523,8 @@ void RegisterMempoolRPCCommands(RPCServer& server)
             RPCCategory::BLOCKCHAIN,
             "Returns all transaction ids in memory pool.",
             {
-                {"verbose", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Include details", "false"},
-                {"mempool_sequence", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Include sequence", "false"},
+                {"verbose", RPCArg::Type::BOOL, RPCArg::Flags::OPT, "Include details", "false"},
+                {"mempool_sequence", RPCArg::Type::BOOL, RPCArg::Flags::OPT, "Include sequence", "false"},
             },
             {RPCResult::Type::ANY, "txids or details"},
             {"getrawmempool", "getrawmempool true"},
@@ -545,7 +545,7 @@ void RegisterMempoolRPCCommands(RPCServer& server)
             "Returns all in-mempool ancestors.",
             {
                 {"txid", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Transaction ID"},
-                {"verbose", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Include details", "false"},
+                {"verbose", RPCArg::Type::BOOL, RPCArg::Flags::OPT, "Include details", "false"},
             },
             {RPCResult::Type::ANY, "ancestor txids or details"},
             {"getmempoolancestors \"txid\""},
@@ -557,7 +557,7 @@ void RegisterMempoolRPCCommands(RPCServer& server)
             "Returns all in-mempool descendants.",
             {
                 {"txid", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Transaction ID"},
-                {"verbose", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Include details", "false"},
+                {"verbose", RPCArg::Type::BOOL, RPCArg::Flags::OPT, "Include details", "false"},
             },
             {RPCResult::Type::ANY, "descendant txids or details"},
             {"getmempooldescendants \"txid\""},
@@ -569,7 +569,7 @@ void RegisterMempoolRPCCommands(RPCServer& server)
             "Estimates the approximate fee per kilobyte needed for a transaction.",
             {
                 {"conf_target", RPCArg::Type::NUM, RPCArg::Flags::NONE, "Confirmation target in blocks"},
-                {"estimate_mode", RPCArg::Type::STR, RPCArg::Flags::OPTIONAL, "ECONOMICAL or CONSERVATIVE", "CONSERVATIVE"},
+                {"estimate_mode", RPCArg::Type::STR, RPCArg::Flags::OPT, "ECONOMICAL or CONSERVATIVE", "CONSERVATIVE"},
             },
             {RPCResult::Type::OBJ, "fee estimate"},
             {"estimatesmartfee 6", "estimatesmartfee 2 \"ECONOMICAL\""},

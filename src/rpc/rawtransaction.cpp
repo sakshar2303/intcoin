@@ -922,8 +922,8 @@ void RegisterRawTransactionRPCCommands(RPCServer& server)
             "Get raw transaction data.",
             {
                 {"txid", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Transaction ID"},
-                {"verbose", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Return JSON", "false"},
-                {"blockhash", RPCArg::Type::STR_HEX, RPCArg::Flags::OPTIONAL, "Block to search"},
+                {"verbose", RPCArg::Type::BOOL, RPCArg::Flags::OPT, "Return JSON", "false"},
+                {"blockhash", RPCArg::Type::STR_HEX, RPCArg::Flags::OPT, "Block to search"},
             },
             {RPCResult::Type::ANY, "transaction data"},
             {"getrawtransaction \"txid\"", "getrawtransaction \"txid\" true"},
@@ -954,7 +954,7 @@ void RegisterRawTransactionRPCCommands(RPCServer& server)
             {
                 {"inputs", RPCArg::Type::ARR, RPCArg::Flags::NONE, "[{\"txid\":\"id\",\"vout\":n}, ...]"},
                 {"outputs", RPCArg::Type::OBJ, RPCArg::Flags::NONE, "{\"address\": amount, ...}"},
-                {"locktime", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Lock time", "0"},
+                {"locktime", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Lock time", "0"},
             },
             {RPCResult::Type::STR_HEX, "transaction hex"},
             {"createrawtransaction \"[{...}]\" \"{...}\""},
@@ -967,7 +967,7 @@ void RegisterRawTransactionRPCCommands(RPCServer& server)
             {
                 {"hexstring", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Raw transaction hex"},
                 {"privkeys", RPCArg::Type::ARR, RPCArg::Flags::NONE, "Private keys (sk_hex:pk_hex)"},
-                {"prevtxs", RPCArg::Type::ARR, RPCArg::Flags::OPTIONAL, "Previous outputs"},
+                {"prevtxs", RPCArg::Type::ARR, RPCArg::Flags::OPT, "Previous outputs"},
             },
             {RPCResult::Type::OBJ, "{hex, complete}"},
             {"signrawtransactionwithkey \"hex\" \"[...]\""},
@@ -981,10 +981,10 @@ void RegisterRawTransactionRPCCommands(RPCServer& server)
             {
                 {"hexstring", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE,
                     "Raw transaction hex"},
-                {"maxfeerate", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL,
+                {"maxfeerate", RPCArg::Type::NUM, RPCArg::Flags::OPT,
                     "Reject transactions exceeding this fee rate (INT/kvB). "
                     "Set to 0 to disable.", "0.10"},
-                {"maxburnamount", RPCArg::Type::AMOUNT, RPCArg::Flags::OPTIONAL,
+                {"maxburnamount", RPCArg::Type::AMOUNT, RPCArg::Flags::OPT,
                     "Reject transactions with unspendable (OP_RETURN) outputs "
                     "exceeding this amount (INT). Set to 0 to disable.", "0.01"},
             },
@@ -999,7 +999,7 @@ void RegisterRawTransactionRPCCommands(RPCServer& server)
             "Test if raw transactions would be accepted.",
             {
                 {"rawtxs", RPCArg::Type::ARR, RPCArg::Flags::NONE, "Raw transaction hexes"},
-                {"maxfeerate", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Max fee rate"},
+                {"maxfeerate", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Max fee rate"},
             },
             {RPCResult::Type::ARR, "test results"},
             {"testmempoolaccept \"[...]\""},
@@ -1012,8 +1012,8 @@ void RegisterRawTransactionRPCCommands(RPCServer& server)
             {
                 {"inputs", RPCArg::Type::ARR, RPCArg::Flags::NONE, "[{\"txid\":\"id\",\"vout\":n}, ...]"},
                 {"outputs", RPCArg::Type::ARR, RPCArg::Flags::NONE, "[{\"address\": amount}, ...]"},
-                {"locktime", RPCArg::Type::NUM, RPCArg::Flags::OPTIONAL, "Lock time", "0"},
-                {"replaceable", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Allow RBF", "true"},
+                {"locktime", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Lock time", "0"},
+                {"replaceable", RPCArg::Type::BOOL, RPCArg::Flags::OPT, "Allow RBF", "true"},
             },
             {RPCResult::Type::STR, "base64-encoded PSBT"},
             {"createpsbt \"[{...}]\" \"[{...}]\""},
@@ -1025,7 +1025,7 @@ void RegisterRawTransactionRPCCommands(RPCServer& server)
             "Convert a signed or unsigned raw transaction to PSBT format.",
             {
                 {"hexstring", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Raw transaction hex"},
-                {"permitsigdata", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Keep existing signatures", "false"},
+                {"permitsigdata", RPCArg::Type::BOOL, RPCArg::Flags::OPT, "Keep existing signatures", "false"},
             },
             {RPCResult::Type::STR, "base64-encoded PSBT"},
             {"converttopsbt \"hex\""},
@@ -1055,7 +1055,7 @@ void RegisterRawTransactionRPCCommands(RPCServer& server)
             "Finalize a signed PSBT into a network-serializable transaction.",
             {
                 {"psbt", RPCArg::Type::STR, RPCArg::Flags::NONE, "Base64-encoded PSBT"},
-                {"extract", RPCArg::Type::BOOL, RPCArg::Flags::OPTIONAL, "Extract final tx hex", "true"},
+                {"extract", RPCArg::Type::BOOL, RPCArg::Flags::OPT, "Extract final tx hex", "true"},
             },
             {RPCResult::Type::OBJ, "{psbt, hex, complete}"},
             {"finalizepsbt \"psbt\""},
@@ -1085,7 +1085,7 @@ void RegisterRawTransactionRPCCommands(RPCServer& server)
             "Update a PSBT with UTXO information from wallet or chain.",
             {
                 {"psbt", RPCArg::Type::STR, RPCArg::Flags::NONE, "Base64-encoded PSBT"},
-                {"descriptors", RPCArg::Type::ARR, RPCArg::Flags::OPTIONAL, "Output descriptors"},
+                {"descriptors", RPCArg::Type::ARR, RPCArg::Flags::OPT, "Output descriptors"},
             },
             {RPCResult::Type::STR, "updated base64-encoded PSBT"},
             {"utxoupdatepsbt \"psbt\""},
