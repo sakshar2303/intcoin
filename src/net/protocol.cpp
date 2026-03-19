@@ -58,7 +58,7 @@ bool CMessageHeader::IsValid(const std::array<uint8_t, 4>& expectedMagic) const 
 std::string CInv::ToString() const {
     std::string typeStr;
     switch (type) {
-        case InvType::ERROR: typeStr = "ERROR"; break;
+        case InvType::ERR: typeStr = "ERROR"; break;
         case InvType::MSG_TX: typeStr = "TX"; break;
         case InvType::MSG_BLOCK: typeStr = "BLOCK"; break;
         case InvType::MSG_FILTERED_BLOCK: typeStr = "FILTERED_BLOCK"; break;
@@ -96,7 +96,7 @@ std::string RejectCodeToString(RejectCode code) {
         case RejectCode::MALFORMED: return "MALFORMED";
         case RejectCode::INVALID: return "INVALID";
         case RejectCode::OBSOLETE: return "OBSOLETE";
-        case RejectCode::DUPLICATE: return "DUPLICATE";
+        case RejectCode::ALREADY_HAVE: return "DUPLICATE";
         case RejectCode::NONSTANDARD: return "NONSTANDARD";
         case RejectCode::DUST: return "DUST";
         case RejectCode::INSUFFICIENTFEE: return "INSUFFICIENTFEE";

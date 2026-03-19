@@ -101,7 +101,7 @@ BOOST_AUTO_TEST_CASE(inventory_types) {
     BOOST_CHECK_EQUAL(txInv.GetCommand(), "tx");
     BOOST_CHECK_EQUAL(blockInv.GetCommand(), "block");
 
-    net::CInv errorInv(net::InvType::ERROR, uint256());
+    net::CInv errorInv(net::InvType::ERR, uint256());
     BOOST_CHECK(!errorInv.IsKnownType());
 }
 
@@ -5922,7 +5922,7 @@ BOOST_AUTO_TEST_SUITE(reject_message_tests)
 BOOST_AUTO_TEST_CASE(reject_code_strings) {
     BOOST_CHECK_EQUAL(net::RejectCodeToString(net::RejectCode::MALFORMED), "MALFORMED");
     BOOST_CHECK_EQUAL(net::RejectCodeToString(net::RejectCode::INVALID), "INVALID");
-    BOOST_CHECK_EQUAL(net::RejectCodeToString(net::RejectCode::DUPLICATE), "DUPLICATE");
+    BOOST_CHECK_EQUAL(net::RejectCodeToString(net::RejectCode::ALREADY_HAVE), "DUPLICATE");
     BOOST_CHECK_EQUAL(net::RejectCodeToString(net::RejectCode::INSUFFICIENTFEE), "INSUFFICIENTFEE");
 }
 
@@ -6344,7 +6344,7 @@ BOOST_AUTO_TEST_CASE(bloom_filter_const_relevance) {
 
 BOOST_AUTO_TEST_CASE(inv_type_validation) {
     // Test that known INV types are properly defined
-    BOOST_CHECK_EQUAL(static_cast<uint32_t>(net::InvType::ERROR), 0);
+    BOOST_CHECK_EQUAL(static_cast<uint32_t>(net::InvType::ERR), 0);
     BOOST_CHECK_EQUAL(static_cast<uint32_t>(net::InvType::MSG_TX), 1);
     BOOST_CHECK_EQUAL(static_cast<uint32_t>(net::InvType::MSG_BLOCK), 2);
     BOOST_CHECK_EQUAL(static_cast<uint32_t>(net::InvType::MSG_FILTERED_BLOCK), 3);

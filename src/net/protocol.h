@@ -155,7 +155,7 @@ namespace msg {
  * Inventory types for INV and GETDATA messages.
  */
 enum class InvType : uint32_t {
-    ERROR = 0,
+    ERR = 0,           // Not ERROR - conflicts with Windows macro
     MSG_TX = 1,
     MSG_BLOCK = 2,
     MSG_FILTERED_BLOCK = 3,
@@ -170,7 +170,7 @@ public:
     InvType type;
     uint256 hash;
 
-    CInv() : type{InvType::ERROR} {}
+    CInv() : type{InvType::ERR} {}
     CInv(InvType typeIn, const uint256& hashIn) : type{typeIn}, hash{hashIn} {}
 
     template<typename Stream>
@@ -209,7 +209,7 @@ enum class RejectCode : uint8_t {
     MALFORMED = 0x01,
     INVALID = 0x10,
     OBSOLETE = 0x11,
-    DUPLICATE = 0x12,
+    ALREADY_HAVE = 0x12,  // Not DUPLICATE - conflicts with Windows macro
     NONSTANDARD = 0x40,
     DUST = 0x41,
     INSUFFICIENTFEE = 0x42,
