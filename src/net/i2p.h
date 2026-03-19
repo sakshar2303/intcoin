@@ -199,7 +199,7 @@ enum class SAMResult {
     ALREADY_ACCEPTING,      // Already accepting on this session
 
     // Connection errors (not SAM protocol)
-    SOCKET_ERROR,           // Socket operation failed
+    SOCK_ERROR,             // Socket operation failed (not SOCKET_ERROR - Windows macro)
     CONNECTION_REFUSED,     // SAM router not available
     PROTOCOL_ERROR,         // Invalid SAM response
     SESSION_CLOSED,         // Session was closed

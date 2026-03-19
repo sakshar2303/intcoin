@@ -266,7 +266,7 @@ std::string SAMResultToString(SAMResult result) {
         case SAMResult::I2P_ERROR: return "I2P_ERROR";
         case SAMResult::INVALID_ID: return "INVALID_ID";
         case SAMResult::ALREADY_ACCEPTING: return "ALREADY_ACCEPTING";
-        case SAMResult::SOCKET_ERROR: return "SOCKET_ERROR";
+        case SAMResult::SOCK_ERROR: return "SOCKET_ERROR";
         case SAMResult::CONNECTION_REFUSED: return "CONNECTION_REFUSED";
         case SAMResult::PROTOCOL_ERROR: return "PROTOCOL_ERROR";
         case SAMResult::SESSION_CLOSED: return "SESSION_CLOSED";
@@ -705,7 +705,7 @@ std::unique_ptr<Socket> SAMSession::StreamConnect(const I2PDestination& destinat
         bytesSent);
 
     if (err != SocketError::SUCCESS || bytesSent != cmdStr.size()) {
-        m_lastError = SAMResult::SOCKET_ERROR;
+        m_lastError = SAMResult::SOCK_ERROR;
         m_lastErrorMessage = "Failed to send STREAM CONNECT";
         return nullptr;
     }
@@ -830,7 +830,7 @@ std::unique_ptr<Socket> SAMSession::StreamAccept(int timeoutMs, I2PDestination* 
         bytesSent);
 
     if (err != SocketError::SUCCESS || bytesSent != cmdStr.size()) {
-        m_lastError = SAMResult::SOCKET_ERROR;
+        m_lastError = SAMResult::SOCK_ERROR;
         m_lastErrorMessage = "Failed to send STREAM ACCEPT";
         return nullptr;
     }
@@ -1058,7 +1058,7 @@ SAMResult SAMSession::SendCommand(const std::string& command) {
         bytesSent);
 
     if (err != SocketError::SUCCESS || bytesSent != command.size()) {
-        m_lastError = SAMResult::SOCKET_ERROR;
+        m_lastError = SAMResult::SOCK_ERROR;
         m_lastErrorMessage = "Failed to send command: " + SocketErrorString(err);
         return m_lastError;
     }
@@ -1099,7 +1099,7 @@ SAMResult SAMSession::ReadResponse(std::string& response) {
         }
 
         if (err != SocketError::SUCCESS) {
-            m_lastError = SAMResult::SOCKET_ERROR;
+            m_lastError = SAMResult::SOCK_ERROR;
             m_lastErrorMessage = "Error reading response: " + SocketErrorString(err);
             return m_lastError;
         }
@@ -1166,7 +1166,7 @@ std::unique_ptr<Socket> SAMSession::CreateControlSocket() {
                      helloCmd.size(), bytesSent);
 
     if (err != SocketError::SUCCESS || bytesSent != helloCmd.size()) {
-        m_lastError = SAMResult::SOCKET_ERROR;
+        m_lastError = SAMResult::SOCK_ERROR;
         m_lastErrorMessage = "Failed to send HELLO on stream socket";
         return nullptr;
     }

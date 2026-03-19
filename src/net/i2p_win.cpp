@@ -25,7 +25,7 @@ std::string SAMResultToString(SAMResult result) {
         case SAMResult::I2P_ERROR: return "I2P_ERROR";
         case SAMResult::INVALID_ID: return "INVALID_ID";
         case SAMResult::ALREADY_ACCEPTING: return "ALREADY_ACCEPTING";
-        case SAMResult::SOCKET_ERROR: return "SOCKET_ERROR";
+        case SAMResult::SOCK_ERROR: return "SOCKET_ERROR";
         case SAMResult::CONNECTION_REFUSED: return "CONNECTION_REFUSED";
         case SAMResult::PROTOCOL_ERROR: return "PROTOCOL_ERROR";
         case SAMResult::SESSION_CLOSED: return "SESSION_CLOSED";
