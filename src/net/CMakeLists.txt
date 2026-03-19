@@ -32,9 +32,15 @@ list(APPEND NET_SOURCES
     upnp.cpp
     dnsseeds.cpp
     cjdns.cpp
-    i2p.cpp
     torcontrol.cpp
 )
+
+# I2P requires Unix sockets - use stubs on Windows
+if(WIN32)
+    list(APPEND NET_SOURCES i2p_win.cpp)
+else()
+    list(APPEND NET_SOURCES i2p.cpp)
+endif()
 
 # Header files
 set(NET_HEADERS
