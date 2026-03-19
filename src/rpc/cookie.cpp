@@ -95,7 +95,7 @@ static bool SetSecureFilePermissions(const std::filesystem::path& path)
     ea.grfInheritance = NO_INHERITANCE;
     ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
     ea.Trustee.TrusteeType = TRUSTEE_IS_USER;
-    ea.Trustee.ptstrName = reinterpret_cast<LPWSTR>(pUser->User.Sid);
+    ea.Trustee.ptstrName = reinterpret_cast<LPSTR>(pUser->User.Sid);
 
     PACL pACL = nullptr;
     if (SetEntriesInAcl(1, &ea, nullptr, &pACL) != ERROR_SUCCESS) {
