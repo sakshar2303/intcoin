@@ -146,6 +146,11 @@ bool IsBadPort(uint16_t port) {
 // ============================================================================
 
 bool IsUnixSocketPath(const std::string& name) {
+#ifdef _WIN32
+    // Unix domain sockets are not supported on Windows
+    (void)name;
+    return false;
+#else
     if (name.empty() || name.size() >= sizeof(sockaddr_un::sun_path)) {
         return false;
     }
@@ -163,6 +168,7 @@ bool IsUnixSocketPath(const std::string& name) {
 
     // Path doesn't exist yet - that's OK for binding
     return true;
+#endif
 }
 
 // ============================================================================
