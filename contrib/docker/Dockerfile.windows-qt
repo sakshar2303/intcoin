@@ -49,8 +49,8 @@ RUN wget -q https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.t
     make install && \
     cd .. && rm -rf zlib-1.3.1*
 
-# Build liboqs for MinGW
-RUN git clone --depth 1 --branch 0.12.0 https://github.com/open-quantum-safe/liboqs.git liboqs-src && \
+# Build liboqs 0.15.0 for MinGW (uses ML-DSA-87 / ML-KEM-1024 naming)
+RUN git clone --depth 1 --branch 0.15.0 https://github.com/open-quantum-safe/liboqs.git liboqs-src && \
     cd liboqs-src && \
     mkdir build && cd build && \
     cmake .. \
@@ -63,19 +63,20 @@ RUN git clone --depth 1 --branch 0.12.0 https://github.com/open-quantum-safe/lib
         -DOQS_BUILD_ONLY_LIB=ON \
         -DOQS_USE_OPENSSL=OFF \
         -DOQS_PERMIT_UNSUPPORTED_ARCHITECTURE=ON \
-        -DOQS_MINIMAL_BUILD="KEM_kyber_1024;SIG_dilithium_5" \
+        -DOQS_MINIMAL_BUILD="KEM_ml_kem_1024;SIG_ml_dsa_87" \
         -G Ninja && \
     ninja -j$(nproc) && \
     ninja install && \
     cd ../.. && rm -rf liboqs-src
 
-# Download Boost headers (header-only libs: multi_index, tuple)
-# No compilation needed - just extract headers
-RUN curl -L -o boost.tar.bz2 https://boostorg.jfrog.io/artifactory/main/release/1.90.0/source/boost_1_90_0.tar.bz2 && \
+# Download Boost 1.86.0 headers (header-only libs: multi_index, tuple)
+# No compilation needed - just extract headers (version.hpp is in boost/ directory)
+RUN curl -L -o boost.tar.bz2 https://boostorg.jfrog.io/artifactory/main/release/1.86.0/source/boost_1_86_0.tar.bz2 && \
     tar xjf boost.tar.bz2 && \
     mkdir -p /opt/win-deps/boost/include && \
-    cp -r boost_1_90_0/boost /opt/win-deps/boost/include/ && \
-    rm -rf boost.tar.bz2 boost_1_90_0
+    cp -r boost_1_86_0/boost /opt/win-deps/boost/include/ && \
+    ls /opt/win-deps/boost/include/boost/version.hpp && \
+    rm -rf boost.tar.bz2 boost_1_86_0
 
 # Install Qt 6.8.3 LTS for Windows using aqtinstall
 RUN python3 -m venv /opt/aqt-venv && \
