@@ -59,17 +59,17 @@ static const char* DisconnectReasonToString(DisconnectReason reason) {
         case DisconnectReason::NONE: return "none";
         case DisconnectReason::REQUESTED: return "requested by us";
         case DisconnectReason::PEER_REQUESTED: return "requested by peer";
-        case DisconnectReason::TIMEOUT: return "connection timed out";
+        case DisconnectReason::TIMEOUT_EXPIRED: return "connection timed out";
         case DisconnectReason::PROTOCOL_ERROR: return "protocol error";
         case DisconnectReason::HANDSHAKE_FAILED: return "handshake failed";
         case DisconnectReason::MISBEHAVING: return "peer misbehaving";
         case DisconnectReason::DUPLICATE_CONN: return "duplicate/self connection";
         case DisconnectReason::TOO_MANY_CONNECTIONS: return "too many connections";
         case DisconnectReason::BANNED: return "peer is banned";
-        case DisconnectReason::SOCKET_ERROR: return "socket error";
+        case DisconnectReason::SOCK_ERROR: return "socket error";
         case DisconnectReason::NETWORK_ERROR: return "network error";
         case DisconnectReason::CONNECTION_FAILED: return "connection failed";
-        case DisconnectReason::DISCONNECTED: return "peer disconnected";
+        case DisconnectReason::PEER_DISCONNECTED: return "peer disconnected";
         default: return "unknown";
     }
 }
@@ -1072,7 +1072,7 @@ void ConnectionManager::ProcessSocketRead(PeerId id)
         }
 
         if (err == SocketError::CONNECTION_RESET) {
-            peer->RequestDisconnect(DisconnectReason::DISCONNECTED);
+            peer->RequestDisconnect(DisconnectReason::PEER_DISCONNECTED);
             break;
         }
 
@@ -1481,7 +1481,7 @@ void ConnectionManager::CheckHandshakeTimeouts()
         auto state = peer->GetState();
         if (state == PeerState::HANDSHAKING || state == PeerState::CONNECTED) {
             if (peer->IsHandshakeTimedOut(HANDSHAKE_TIMEOUT_SECONDS)) {
-                peer->RequestDisconnect(DisconnectReason::TIMEOUT);
+                peer->RequestDisconnect(DisconnectReason::TIMEOUT_EXPIRED);
             }
         }
     }

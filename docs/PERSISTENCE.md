@@ -257,7 +257,7 @@ void SyncManager::CheckStalls() {
 
     if (elapsed > HEADERS_TIMEOUT) {
         // Disconnect stalled peer
-        DisconnectPeer(m_headersSyncPeer, DisconnectReason::TIMEOUT);
+        DisconnectPeer(m_headersSyncPeer, DisconnectReason::TIMEOUT_EXPIRED);
         // Try another peer
         RequestHeadersFromNextPeer();
     }

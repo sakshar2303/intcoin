@@ -37,17 +37,17 @@ const char* DisconnectReasonString(net::DisconnectReason reason) {
         case net::DisconnectReason::NONE: return "none";
         case net::DisconnectReason::REQUESTED: return "requested by us";
         case net::DisconnectReason::PEER_REQUESTED: return "requested by peer";
-        case net::DisconnectReason::TIMEOUT: return "connection timed out";
+        case net::DisconnectReason::TIMEOUT_EXPIRED: return "connection timed out";
         case net::DisconnectReason::PROTOCOL_ERROR: return "protocol error";
         case net::DisconnectReason::HANDSHAKE_FAILED: return "handshake failed";
         case net::DisconnectReason::MISBEHAVING: return "peer misbehaving";
         case net::DisconnectReason::DUPLICATE_CONN: return "duplicate/self connection";
         case net::DisconnectReason::TOO_MANY_CONNECTIONS: return "too many connections";
         case net::DisconnectReason::BANNED: return "peer is banned";
-        case net::DisconnectReason::SOCKET_ERROR: return "socket error";
+        case net::DisconnectReason::SOCK_ERROR: return "socket error";
         case net::DisconnectReason::NETWORK_ERROR: return "network error";
         case net::DisconnectReason::CONNECTION_FAILED: return "connection failed";
-        case net::DisconnectReason::DISCONNECTED: return "peer disconnected";
+        case net::DisconnectReason::PEER_DISCONNECTED: return "peer disconnected";
         default: return "unknown";
     }
 }

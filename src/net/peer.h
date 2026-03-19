@@ -55,17 +55,17 @@ enum class DisconnectReason {
     NONE,
     REQUESTED,          // We requested disconnect
     PEER_REQUESTED,     // Peer requested disconnect
-    TIMEOUT,            // Connection timed out
+    TIMEOUT_EXPIRED,    // Connection timed out (not TIMEOUT - Windows macro)
     PROTOCOL_ERROR,     // Protocol violation
     HANDSHAKE_FAILED,   // Handshake failed
     MISBEHAVING,        // Peer misbehaved
-    DUPLICATE_CONN,     // Duplicate connection (Note: DUPLICATE conflicts with Windows macro)
+    DUPLICATE_CONN,     // Duplicate connection
     TOO_MANY_CONNECTIONS,
     BANNED,
-    SOCKET_ERROR,
+    SOCK_ERROR,         // Socket error (not SOCKET_ERROR - Windows macro)
     NETWORK_ERROR,      // General network error
     CONNECTION_FAILED,  // Connection attempt failed
-    DISCONNECTED,       // Peer disconnected normally
+    PEER_DISCONNECTED,  // Peer disconnected normally (not DISCONNECTED - used elsewhere)
 };
 
 /**
