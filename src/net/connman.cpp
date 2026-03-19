@@ -2385,10 +2385,10 @@ size_t ConnectionManager::GetNodeCount(PeerDirection direction) const
 
         bool isInbound = (it->second == ConnectionType::INBOUND);
         switch (direction) {
-            case PeerDirection::IN:
+            case PeerDirection::INBOUND:
                 if (isInbound) ++count;
                 break;
-            case PeerDirection::OUT:
+            case PeerDirection::OUTBOUND:
                 if (!isInbound) ++count;
                 break;
             case PeerDirection::BOTH:

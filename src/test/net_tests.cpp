@@ -3921,12 +3921,11 @@ BOOST_AUTO_TEST_SUITE_END() // global_helper_tests
 
 BOOST_AUTO_TEST_SUITE(node_count_direction_tests)
 
-BOOST_AUTO_TEST_CASE(peer_direction_aliases) {
-    // Verify IN/INBOUND and OUT/OUTBOUND are aliases
-    BOOST_CHECK_EQUAL(static_cast<int>(net::PeerDirection::IN),
-                      static_cast<int>(net::PeerDirection::INBOUND));
-    BOOST_CHECK_EQUAL(static_cast<int>(net::PeerDirection::OUT),
-                      static_cast<int>(net::PeerDirection::OUTBOUND));
+BOOST_AUTO_TEST_CASE(peer_direction_values) {
+    // Verify INBOUND and OUTBOUND have distinct values
+    BOOST_CHECK(net::PeerDirection::INBOUND != net::PeerDirection::OUTBOUND);
+    BOOST_CHECK(net::PeerDirection::BOTH != net::PeerDirection::INBOUND);
+    BOOST_CHECK(net::PeerDirection::BOTH != net::PeerDirection::OUTBOUND);
 }
 
 BOOST_AUTO_TEST_CASE(connman_getnodecount_empty) {
@@ -3936,8 +3935,8 @@ BOOST_AUTO_TEST_CASE(connman_getnodecount_empty) {
 
     net::ConnectionManager connman(options);
 
-    BOOST_CHECK_EQUAL(connman.GetNodeCount(net::PeerDirection::IN), 0u);
-    BOOST_CHECK_EQUAL(connman.GetNodeCount(net::PeerDirection::OUT), 0u);
+    BOOST_CHECK_EQUAL(connman.GetNodeCount(net::PeerDirection::INBOUND), 0u);
+    BOOST_CHECK_EQUAL(connman.GetNodeCount(net::PeerDirection::OUTBOUND), 0u);
     BOOST_CHECK_EQUAL(connman.GetNodeCount(net::PeerDirection::BOTH), 0u);
 }
 

@@ -43,11 +43,9 @@ enum class PeerState {
  * Peer connection direction.
  */
 enum class PeerDirection {
-    IN,                 // Peer connected to us (alias for INBOUND)
-    OUT,                // We connected to peer (alias for OUTBOUND)
+    INBOUND,            // Peer connected to us
+    OUTBOUND,           // We connected to peer
     BOTH,               // Both directions (for counting)
-    INBOUND = IN,       // Backwards compatibility alias
-    OUTBOUND = OUT,     // Backwards compatibility alias
 };
 
 /**
