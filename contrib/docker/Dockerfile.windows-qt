@@ -78,15 +78,21 @@ RUN curl -L -o boost.tar.bz2 https://boostorg.jfrog.io/artifactory/main/release/
     ls /opt/win-deps/boost/include/boost/version.hpp && \
     rm -rf boost.tar.bz2 boost_1_86_0
 
-# Install Qt 6.8.3 LTS for Windows using aqtinstall
+# Install Qt 6.8.3 LTS - both Linux host tools and Windows target libraries
+# Host tools (moc, uic, rcc) must be native Linux executables
+# Target libraries are for Windows/MinGW linking
 RUN python3 -m venv /opt/aqt-venv && \
     /opt/aqt-venv/bin/pip install aqtinstall && \
+    /opt/aqt-venv/bin/aqt install-qt linux desktop 6.8.3 linux_gcc_64 \
+        --outputdir /opt/Qt-host && \
     /opt/aqt-venv/bin/aqt install-qt windows desktop 6.8.3 win64_mingw \
         --outputdir /opt/Qt && \
     rm -rf /root/.cache/pip
 
+# Qt paths for cross-compilation
+ENV QT_HOST_PATH=/opt/Qt-host/6.8.3/gcc_64
 ENV Qt6_DIR=/opt/Qt/6.8.3/mingw_64
-ENV PATH="${Qt6_DIR}/bin:${PATH}"
+ENV PATH="${QT_HOST_PATH}/bin:${PATH}"
 
 WORKDIR /build
 

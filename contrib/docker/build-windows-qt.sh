@@ -24,6 +24,7 @@ set(CMAKE_RC_COMPILER x86_64-w64-mingw32-windres)
 # Dependencies location
 set(DEPS_PREFIX /opt/win-deps)
 set(QT_PREFIX /opt/Qt/6.8.3/mingw_64)
+set(QT_HOST_PREFIX /opt/Qt-host/6.8.3/gcc_64)
 
 set(CMAKE_FIND_ROOT_PATH
     ${DEPS_PREFIX}/openssl
@@ -58,9 +59,10 @@ set(OQS_ROOT ${DEPS_PREFIX}/liboqs)
 set(OQS_INCLUDE_DIR ${DEPS_PREFIX}/liboqs/include)
 set(OQS_LIBRARY ${DEPS_PREFIX}/liboqs/lib/liboqs.a)
 
-# Qt6
+# Qt6 - target libraries (Windows) and host tools (Linux for moc/uic/rcc)
 set(Qt6_DIR ${QT_PREFIX}/lib/cmake/Qt6)
 set(CMAKE_PREFIX_PATH ${QT_PREFIX})
+set(QT_HOST_PATH ${QT_HOST_PREFIX})
 
 # Static linking
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -static-libgcc -static-libstdc++")
@@ -77,6 +79,7 @@ cd build-windows-qt
 cmake .. \
     -DCMAKE_TOOLCHAIN_FILE=/tmp/mingw-qt-toolchain.cmake \
     -DCMAKE_BUILD_TYPE=Release \
+    -DQT_HOST_PATH=/opt/Qt-host/6.8.3/gcc_64 \
     -DBUILD_GUI=ON \
     -DBUILD_WALLET_QT=ON \
     -DBUILD_TESTS=OFF \
