@@ -149,9 +149,9 @@ set_tests_properties(script_tests PROPERTIES LABELS "script")
 add_test(NAME consensus_tests COMMAND test_intcoin --run_test=amount_tests --run_test=consensus_params_tests --run_test=tx_validation_tests --run_test=block_validation_tests --run_test=difficulty_tests --run_test=validation_state_tests --run_test=consensus_integration_tests)
 set_tests_properties(consensus_tests PROPERTIES LABELS "consensus")
 
-# PoW tests (separate due to long runtime)
+# PoW tests (separate due to long runtime - RandomX init is slow)
 add_test(NAME pow_tests COMMAND test_intcoin --run_test=pow_tests)
-set_tests_properties(pow_tests PROPERTIES LABELS "pow" TIMEOUT 300)
+set_tests_properties(pow_tests PROPERTIES LABELS "pow" TIMEOUT 600)
 
 # Network module
 add_test(NAME net_tests COMMAND test_intcoin --run_test=protocol_tests --run_test=netaddress_tests --run_test=netmessage_tests --run_test=netparams_tests --run_test=banman_tests --run_test=transport_tests --run_test=peer_tests --run_test=connman_tests --run_test=handshake_tests --run_test=p2p_tests --run_test=selfconn_tests --run_test=pcp_tests --run_test=asmap_tests --run_test=netbase_tests --run_test=net_permissions_tests --run_test=addrdb_tests --run_test=privacy_net_tests --run_test=net_security_tests)
