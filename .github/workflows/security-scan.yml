@@ -41,7 +41,8 @@ jobs:
           ninja-build \
           libssl-dev \
           libboost-all-dev \
-          librocksdb-dev
+          libleveldb-dev \
+          libsnappy-dev
 
     - name: Cache liboqs
       id: cache-liboqs
@@ -229,7 +230,8 @@ jobs:
           ninja-build \
           libssl-dev \
           libboost-all-dev \
-          librocksdb-dev \
+          libleveldb-dev \
+          libsnappy-dev \
           libcurl4-openssl-dev \
           libsodium-dev \
           libjsoncpp-dev \

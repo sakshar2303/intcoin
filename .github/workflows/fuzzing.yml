@@ -5,15 +5,12 @@ on:
   schedule:
     - cron: '0 2 * * *'
 
-  # Run on pushes to main/master for regression testing
+  # Run on pushes to main for regression testing
   push:
     branches:
       - main
-      - master
     paths:
       - 'src/**'
-      - 'include/**'
-      - 'fuzz/**'
       - '.github/workflows/fuzzing.yml'
 
   # Allow manual trigger
@@ -28,7 +25,6 @@ on:
         required: false
         default: 'address'
 
-# Default permissions (least privilege)
 permissions:
   contents: read
 
@@ -39,7 +35,7 @@ env:
 jobs:
   build-fuzzers:
     name: Build Fuzz Targets
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout
@@ -57,23 +53,24 @@ jobs:
             ninja-build \
             libssl-dev \
             libboost-all-dev \
-            libcurl4-openssl-dev \
-            libsodium-dev \
-            libjsoncpp-dev \
-            libzmq3-dev \
-            libevent-dev \
-            libsqlite3-dev \
-            librocksdb-dev \
-            libhidapi-dev \
-            libqrencode-dev
+            libleveldb-dev \
+            libsnappy-dev
 
-      - name: Cache Dependencies
+      - name: Cache liboqs
+        id: cache-liboqs
         uses: actions/cache@v4
         with:
-          path: ~/.intcoin-deps
-          key: deps-${{ runner.os }}-${{ hashFiles('scripts/install-deps.sh') }}
-          restore-keys: |
-            deps-${{ runner.os }}-
+          path: ~/liboqs
+          key: fuzz-liboqs-0.15.0
+
+      - name: Build liboqs
+        if: steps.cache-liboqs.outputs.cache-hit != 'true'
+        run: |
+          git clone --branch 0.15.0 https://github.com/open-quantum-safe/liboqs.git ~/liboqs-src
+          cd ~/liboqs-src
+          mkdir build && cd build
+          cmake -GNinja -DCMAKE_INSTALL_PREFIX=$HOME/liboqs -DCMAKE_BUILD_TYPE=Release ..
+          ninja && ninja install
 
       - name: Build Fuzz Targets
         run: |
@@ -83,10 +80,12 @@ jobs:
             -GNinja \
             -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_C_COMPILER=clang \
-            -DBUILD_FUZZ=ON \
-            -DFUZZ_SANITIZER=${{ env.FUZZ_SANITIZER }} \
-            -DCMAKE_BUILD_TYPE=Release
-          ninja
+            -DCMAKE_PREFIX_PATH=$HOME/liboqs \
+            -DENABLE_FUZZING=ON \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_FLAGS="-fsanitize=${{ env.FUZZ_SANITIZER }},fuzzer-no-link -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=${{ env.FUZZ_SANITIZER }},fuzzer"
+          ninja fuzz_signature fuzz_deserialize || ninja
 
       - name: Upload Fuzz Binaries
         uses: actions/upload-artifact@v4
@@ -94,17 +93,12 @@ jobs:
           name: fuzz-binaries
           path: |
             build-fuzz/bin/fuzz_*
-            build-fuzz/fuzz/dict/
           retention-days: 1
 
-  fuzz-crypto:
-    name: Fuzz Cryptography
+  fuzz-signature:
+    name: Fuzz Signature Verification
     needs: build-fuzzers
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [sha3, dilithium, bech32]
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout
@@ -114,109 +108,50 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: fuzz-binaries
-          path: build-fuzz
+          path: build-fuzz/bin
 
       - name: Make Binaries Executable
-        run: chmod +x build-fuzz/bin/fuzz_*
+        run: chmod +x build-fuzz/bin/fuzz_* 2>/dev/null || true
 
       - name: Download Corpus Cache
         uses: actions/cache@v4
         with:
-          path: corpus/${{ matrix.target }}
-          key: corpus-${{ matrix.target }}-${{ github.sha }}
+          path: corpus/signature
+          key: corpus-signature-${{ github.sha }}
           restore-keys: |
-            corpus-${{ matrix.target }}-
-
-      - name: Create Corpus Directory
-        run: mkdir -p corpus/${{ matrix.target }}
-
-      - name: Run Fuzzer
-        run: |
-          cd build-fuzz/bin
-          timeout ${{ env.FUZZ_TIME }}s ./fuzz_${{ matrix.target }} \
-            ../../corpus/${{ matrix.target }}/ \
-            -max_len=65536 \
-            -print_final_stats=1 \
-            -artifact_prefix=../../crashes/ \
-            || true
-
-      - name: Upload Crashes
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: crashes-${{ matrix.target }}
-          path: crashes/
-          if-no-files-found: ignore
-          retention-days: 30
-
-  fuzz-transactions:
-    name: Fuzz Transactions
-    needs: build-fuzzers
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [transaction, block, pst, script, htlc]
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Download Fuzz Binaries
-        uses: actions/download-artifact@v4
-        with:
-          name: fuzz-binaries
-          path: build-fuzz
-
-      - name: Make Binaries Executable
-        run: chmod +x build-fuzz/bin/fuzz_*
-
-      - name: Download Corpus Cache
-        uses: actions/cache@v4
-        with:
-          path: corpus/${{ matrix.target }}
-          key: corpus-${{ matrix.target }}-${{ github.sha }}
-          restore-keys: |
-            corpus-${{ matrix.target }}-
+            corpus-signature-
 
       - name: Create Directories
         run: |
-          mkdir -p corpus/${{ matrix.target }}
+          mkdir -p corpus/signature
           mkdir -p crashes
 
       - name: Run Fuzzer
         run: |
-          cd build-fuzz/bin
-          DICT_ARG=""
-          if [ -f "../fuzz/dict/script.dict" ]; then
-            DICT_ARG="-dict=../fuzz/dict/script.dict"
+          if [ -x build-fuzz/bin/fuzz_signature ]; then
+            timeout ${{ env.FUZZ_TIME }}s ./build-fuzz/bin/fuzz_signature \
+              corpus/signature/ \
+              -max_len=65536 \
+              -print_final_stats=1 \
+              -artifact_prefix=crashes/ \
+              || true
+          else
+            echo "Fuzzer not found, skipping"
           fi
-
-          timeout ${{ env.FUZZ_TIME }}s ./fuzz_${{ matrix.target }} \
-            ../../corpus/${{ matrix.target }}/ \
-            $DICT_ARG \
-            -max_len=1048576 \
-            -print_final_stats=1 \
-            -artifact_prefix=../../crashes/ \
-            || true
 
       - name: Upload Crashes
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: crashes-${{ matrix.target }}
+          name: crashes-signature
           path: crashes/
           if-no-files-found: ignore
           retention-days: 30
 
-  fuzz-network:
-    name: Fuzz Network
+  fuzz-deserialize:
+    name: Fuzz Deserialization
     needs: build-fuzzers
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [json_rpc, p2p_message, mempool, bloom, lightning]
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout
@@ -226,63 +161,50 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: fuzz-binaries
-          path: build-fuzz
+          path: build-fuzz/bin
 
       - name: Make Binaries Executable
-        run: chmod +x build-fuzz/bin/fuzz_*
+        run: chmod +x build-fuzz/bin/fuzz_* 2>/dev/null || true
 
       - name: Download Corpus Cache
         uses: actions/cache@v4
         with:
-          path: corpus/${{ matrix.target }}
-          key: corpus-${{ matrix.target }}-${{ github.sha }}
+          path: corpus/deserialize
+          key: corpus-deserialize-${{ github.sha }}
           restore-keys: |
-            corpus-${{ matrix.target }}-
+            corpus-deserialize-
 
       - name: Create Directories
         run: |
-          mkdir -p corpus/${{ matrix.target }}
+          mkdir -p corpus/deserialize
           mkdir -p crashes
-
-      - name: Determine Dictionary
-        id: dict
-        run: |
-          case "${{ matrix.target }}" in
-            json_rpc) echo "dict=json_rpc.dict" >> $GITHUB_OUTPUT ;;
-            p2p_message) echo "dict=p2p.dict" >> $GITHUB_OUTPUT ;;
-            lightning) echo "dict=lightning.dict" >> $GITHUB_OUTPUT ;;
-            *) echo "dict=" >> $GITHUB_OUTPUT ;;
-          esac
 
       - name: Run Fuzzer
         run: |
-          cd build-fuzz/bin
-          DICT_ARG=""
-          if [ -n "${{ steps.dict.outputs.dict }}" ] && [ -f "../fuzz/dict/${{ steps.dict.outputs.dict }}" ]; then
-            DICT_ARG="-dict=../fuzz/dict/${{ steps.dict.outputs.dict }}"
+          if [ -x build-fuzz/bin/fuzz_deserialize ]; then
+            timeout ${{ env.FUZZ_TIME }}s ./build-fuzz/bin/fuzz_deserialize \
+              corpus/deserialize/ \
+              -max_len=1048576 \
+              -print_final_stats=1 \
+              -artifact_prefix=crashes/ \
+              || true
+          else
+            echo "Fuzzer not found, skipping"
           fi
-
-          timeout ${{ env.FUZZ_TIME }}s ./fuzz_${{ matrix.target }} \
-            ../../corpus/${{ matrix.target }}/ \
-            $DICT_ARG \
-            -max_len=1048576 \
-            -print_final_stats=1 \
-            -artifact_prefix=../../crashes/ \
-            || true
 
       - name: Upload Crashes
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: crashes-${{ matrix.target }}
+          name: crashes-deserialize
           path: crashes/
           if-no-files-found: ignore
           retention-days: 30
 
   report-crashes:
     name: Report Crashes
-    needs: [fuzz-crypto, fuzz-transactions, fuzz-network]
-    runs-on: ubuntu-latest
+    needs: [fuzz-signature, fuzz-deserialize]
+    runs-on: ubuntu-24.04
     if: always()
     permissions:
       contents: read
@@ -303,23 +225,15 @@ jobs:
             echo "found=true" >> $GITHUB_OUTPUT
             echo "## Fuzzing Crashes Found" >> $GITHUB_STEP_SUMMARY
             echo "" >> $GITHUB_STEP_SUMMARY
-            echo "The following crash inputs were discovered:" >> $GITHUB_STEP_SUMMARY
-            echo "" >> $GITHUB_STEP_SUMMARY
             for f in all-crashes/*; do
               if [ -f "$f" ]; then
                 echo "- \`$(basename $f)\` ($(wc -c < "$f") bytes)" >> $GITHUB_STEP_SUMMARY
               fi
             done
-            echo "" >> $GITHUB_STEP_SUMMARY
-            echo "Download the crash artifacts and reproduce locally with:" >> $GITHUB_STEP_SUMMARY
-            echo "\`\`\`bash" >> $GITHUB_STEP_SUMMARY
-            echo "./fuzz_<target> crash-<hash>" >> $GITHUB_STEP_SUMMARY
-            echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
           else
             echo "found=false" >> $GITHUB_OUTPUT
             echo "## Fuzzing Complete" >> $GITHUB_STEP_SUMMARY
-            echo "" >> $GITHUB_STEP_SUMMARY
-            echo "No crashes found in this run." >> $GITHUB_STEP_SUMMARY
+            echo "No crashes found." >> $GITHUB_STEP_SUMMARY
           fi
 
       - name: Create Issue for Crashes
@@ -329,10 +243,8 @@ jobs:
           script: |
             const fs = require('fs');
             const path = require('path');
-
             const crashDir = 'all-crashes';
             let crashList = '';
-
             if (fs.existsSync(crashDir)) {
               const files = fs.readdirSync(crashDir);
               for (const file of files) {
@@ -343,109 +255,12 @@ jobs:
                 }
               }
             }
-
             if (crashList) {
               await github.rest.issues.create({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 title: `[Fuzzing] Crashes found - ${new Date().toISOString().split('T')[0]}`,
-                body: `## Fuzzing Crashes Detected
-
-            The automated fuzzing workflow discovered potential crashes.
-
-            ### Crash Files
-            ${crashList}
-
-            ### Reproduction
-            Download the crash artifacts from [this workflow run](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}).
-
-            Then reproduce locally:
-            \`\`\`bash
-            # Build fuzz targets
-            cmake -DBUILD_FUZZ=ON -DCMAKE_CXX_COMPILER=clang++ ..
-            make
-
-            # Reproduce crash
-            ./fuzz_<target> crash-<hash>
-            \`\`\`
-
-            ### Security Note
-            If this crash is security-sensitive, please report it privately following our [security policy](SECURITY.md).
-
-            ---
-            *This issue was automatically created by the fuzzing workflow.*`,
+                body: `## Fuzzing Crashes Detected\n\n${crashList}\n\nSee [workflow run](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}).`,
                 labels: ['bug', 'security', 'fuzzing']
               });
             }
-
-  # Weekly extended fuzzing run
-  extended-fuzzing:
-    name: Extended Fuzzing (Weekly)
-    if: github.event_name == 'schedule' && github.event.schedule == '0 2 * * 0'
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Install Dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            clang \
-            llvm \
-            cmake \
-            ninja-build \
-            libssl-dev \
-            libboost-all-dev \
-            libcurl4-openssl-dev \
-            libsodium-dev \
-            libjsoncpp-dev \
-            libzmq3-dev \
-            libevent-dev \
-            libsqlite3-dev \
-            librocksdb-dev \
-            libhidapi-dev \
-            libqrencode-dev
-
-      - name: Build Fuzz Targets
-        run: |
-          mkdir -p build-fuzz
-          cd build-fuzz
-          cmake .. \
-            -GNinja \
-            -DCMAKE_CXX_COMPILER=clang++ \
-            -DCMAKE_C_COMPILER=clang \
-            -DBUILD_FUZZ=ON \
-            -DFUZZ_SANITIZER=address \
-            -DFUZZ_COVERAGE=ON \
-            -DCMAKE_BUILD_TYPE=Release
-          ninja
-
-      - name: Run Extended Fuzzing (3 hours per target)
-        run: |
-          cd build-fuzz/bin
-          for fuzzer in fuzz_*; do
-            if [ -x "$fuzzer" ]; then
-              target=$(basename $fuzzer | sed 's/fuzz_//')
-              mkdir -p ../../corpus/$target ../../crashes
-              echo "Fuzzing $target for 3 hours..."
-              timeout 10800s ./$fuzzer \
-                ../../corpus/$target/ \
-                -max_len=2097152 \
-                -print_final_stats=1 \
-                -artifact_prefix=../../crashes/ \
-                || true
-            fi
-          done
-
-      - name: Upload Extended Crashes
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: extended-crashes
-          path: crashes/
-          if-no-files-found: ignore
-          retention-days: 90

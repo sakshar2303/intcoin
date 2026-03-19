@@ -45,7 +45,7 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends \
           build-essential cmake ninja-build \
-          libssl-dev libboost-all-dev librocksdb-dev \
+          libssl-dev libboost-all-dev libleveldb-dev libsnappy-dev \
           libcurl4-openssl-dev libsodium-dev libjsoncpp-dev \
           libzmq3-dev libevent-dev libqrencode-dev \
           libhidapi-dev libsqlite3-dev libxkbcommon-dev \
@@ -58,7 +58,7 @@ jobs:
       if: matrix.os == 'macos-latest'
       run: |
         brew update
-        brew install cmake ninja openssl boost rocksdb qt@6 curl \
+        brew install cmake ninja openssl boost leveldb snappy qt@6 curl \
           libsodium jsoncpp zeromq libevent qrencode hidapi sqlite
 
     # ============================================================================
