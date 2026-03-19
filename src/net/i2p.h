@@ -211,6 +211,10 @@ enum class SAMResult {
  */
 std::string SAMResultToString(SAMResult result);
 
+#ifndef _WIN32
+// SAM Session and I2PSessionManager are not available on Windows
+// I2P support requires Unix socket operations and SAM router
+
 // ============================================================================
 // SAM Session
 // ============================================================================
@@ -582,6 +586,8 @@ private:
     std::thread m_reconnectThread;
     mutable std::mutex m_mutex;
 };
+
+#endif // !_WIN32
 
 // ============================================================================
 // Utility Functions
