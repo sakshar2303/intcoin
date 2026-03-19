@@ -363,6 +363,9 @@ I2PPrivateKey::I2PPrivateKey(const std::string& base64)
 // SAMSession
 // ============================================================================
 
+#ifndef _WIN32
+// Full I2P implementation for Unix platforms
+
 SAMSession::SAMSession() = default;
 
 SAMSession::~SAMSession() {
@@ -1487,5 +1490,55 @@ I2PDestination ServiceToI2PDestination(const CService& service) {
 CService GetDefaultSAMAddress() {
     return LookupNumeric(i2p::DEFAULT_SAM_HOST, i2p::DEFAULT_SAM_PORT);
 }
+
+#else
+// Windows stub implementation - I2P not supported on Windows builds
+// Note: I2P support requires SAM router and Unix socket operations
+
+SAMSession::SAMSession() = default;
+SAMSession::~SAMSession() {}
+SAMResult SAMSession::Connect(const std::string&, uint16_t) { return SAMResult::SOCKET_ERROR; }
+void SAMSession::Disconnect() {}
+bool SAMSession::IsConnected() const { return false; }
+SAMResult SAMSession::CreateSession(const std::string&, int) { return SAMResult::SOCKET_ERROR; }
+SAMResult SAMSession::CreateSession(const std::string&, const I2PPrivateKey&) { return SAMResult::SOCKET_ERROR; }
+I2PDestination SAMSession::GetDestination() const { return {}; }
+I2PPrivateKey SAMSession::GetPrivateKey() const { return {}; }
+std::string SAMSession::GetSessionId() const { return {}; }
+bool SAMSession::IsSessionActive() const { return false; }
+std::unique_ptr<Socket> SAMSession::StreamConnect(const I2PDestination&, int) { return nullptr; }
+std::unique_ptr<Socket> SAMSession::StreamConnect(const std::string&, int) { return nullptr; }
+std::unique_ptr<Socket> SAMSession::StreamAccept(int, I2PDestination*) { return nullptr; }
+SAMResult SAMSession::NamingLookup(const std::string&, I2PDestination&) { return SAMResult::SOCKET_ERROR; }
+SAMResult SAMSession::LookupMyDestination(I2PDestination&) { return SAMResult::SOCKET_ERROR; }
+SAMResult SAMSession::GenerateDestination(int, I2PPrivateKey&, I2PDestination&) { return SAMResult::SOCKET_ERROR; }
+SAMSession::Stats SAMSession::GetStats() const { return {}; }
+// Private methods
+SAMResult SAMSession::SendCommand(const std::string&) { return SAMResult::SOCKET_ERROR; }
+SAMResult SAMSession::ReadResponse(std::string&) { return SAMResult::SOCKET_ERROR; }
+SAMResult SAMSession::ParseResponse(const std::string&, std::unordered_map<std::string, std::string>&) { return SAMResult::SOCKET_ERROR; }
+SAMResult SAMSession::Hello() { return SAMResult::SOCKET_ERROR; }
+std::unique_ptr<Socket> SAMSession::CreateControlSocket() { return nullptr; }
+
+I2PSessionManager::I2PSessionManager() = default;
+I2PSessionManager::~I2PSessionManager() {}
+bool I2PSessionManager::Initialize(const Config&) { return false; }
+bool I2PSessionManager::Start() { return false; }
+void I2PSessionManager::Stop() {}
+std::unique_ptr<Socket> I2PSessionManager::Connect(const I2PDestination&, int) { return nullptr; }
+std::unique_ptr<Socket> I2PSessionManager::Connect(const std::string&, int) { return nullptr; }
+I2PDestination I2PSessionManager::GetDestination() const { return {}; }
+I2PPrivateKey I2PSessionManager::GetPrivateKey() const { return {}; }
+SAMResult I2PSessionManager::Lookup(const std::string&, I2PDestination&) { return SAMResult::SOCKET_ERROR; }
+SAMSession::Stats I2PSessionManager::GetStats() const { return {}; }
+void I2PSessionManager::AcceptLoop() {}
+void I2PSessionManager::ReconnectLoop() {}
+
+bool ValidateI2PDestination(const std::string&) { return false; }
+CService I2PDestinationToService(const I2PDestination&, uint16_t) { return {}; }
+I2PDestination ServiceToI2PDestination(const CService&) { return {}; }
+CService GetDefaultSAMAddress() { return {}; }
+
+#endif // _WIN32
 
 } // namespace net
