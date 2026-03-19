@@ -97,8 +97,8 @@ ENV PATH="${QT_HOST_PATH}/bin:${PATH}"
 
 WORKDIR /build
 
-# Build script
-COPY build-windows-qt.sh /opt/build-windows-qt.sh
+# Build script (path is relative to build context root)
+COPY contrib/docker/build-windows-qt.sh /opt/build-windows-qt.sh
 RUN chmod +x /opt/build-windows-qt.sh
 
 ENTRYPOINT ["/opt/build-windows-qt.sh"]
