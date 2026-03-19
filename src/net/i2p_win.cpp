@@ -49,111 +49,115 @@ CNetAddr I2PDestination::ToCNetAddr() const {
 // I2PPrivateKey stub implementation
 I2PPrivateKey::I2PPrivateKey(const std::string& base64) : m_base64(base64) {}
 
-// SAMSession stub implementations - I2P not supported on Windows
-SAMSession::SAMSession() = default;
-SAMSession::~SAMSession() {}
+} // namespace net
 
-SAMResult SAMSession::Connect(const std::string&, uint16_t) {
-    return SAMResult::SOCKET_ERROR;
+// SAMSession stub implementations - outside namespace, use qualified names
+net::SAMSession::SAMSession() = default;
+net::SAMSession::~SAMSession() {}
+
+net::SAMResult net::SAMSession::Connect(const std::string&, uint16_t) {
+    return net::SAMResult::SOCKET_ERROR;
 }
 
-void SAMSession::Disconnect() {}
+void net::SAMSession::Disconnect() {}
 
-bool SAMSession::IsConnected() const { return false; }
+bool net::SAMSession::IsConnected() const { return false; }
 
-SAMResult SAMSession::CreateSession(const std::string&, int) {
-    return SAMResult::SOCKET_ERROR;
+net::SAMResult net::SAMSession::CreateSession(const std::string&, int) {
+    return net::SAMResult::SOCKET_ERROR;
 }
 
-SAMResult SAMSession::CreateSession(const std::string&, const I2PPrivateKey&) {
-    return SAMResult::SOCKET_ERROR;
+net::SAMResult net::SAMSession::CreateSession(const std::string&, const net::I2PPrivateKey&) {
+    return net::SAMResult::SOCKET_ERROR;
 }
 
-I2PDestination SAMSession::GetDestination() const { return {}; }
+net::I2PDestination net::SAMSession::GetDestination() const { return {}; }
 
-I2PPrivateKey SAMSession::GetPrivateKey() const { return {}; }
+net::I2PPrivateKey net::SAMSession::GetPrivateKey() const { return {}; }
 
-std::string SAMSession::GetSessionId() const { return {}; }
+std::string net::SAMSession::GetSessionId() const { return {}; }
 
-bool SAMSession::IsSessionActive() const { return false; }
+bool net::SAMSession::IsSessionActive() const { return false; }
 
-std::unique_ptr<Socket> SAMSession::StreamConnect(const I2PDestination&, int) {
+std::unique_ptr<net::Socket> net::SAMSession::StreamConnect(const net::I2PDestination&, int) {
     return nullptr;
 }
 
-std::unique_ptr<Socket> SAMSession::StreamConnect(const std::string&, int) {
+std::unique_ptr<net::Socket> net::SAMSession::StreamConnect(const std::string&, int) {
     return nullptr;
 }
 
-std::unique_ptr<Socket> SAMSession::StreamAccept(int, I2PDestination*) {
+std::unique_ptr<net::Socket> net::SAMSession::StreamAccept(int, net::I2PDestination*) {
     return nullptr;
 }
 
-SAMResult SAMSession::NamingLookup(const std::string&, I2PDestination&) {
-    return SAMResult::SOCKET_ERROR;
+net::SAMResult net::SAMSession::NamingLookup(const std::string&, net::I2PDestination&) {
+    return net::SAMResult::SOCKET_ERROR;
 }
 
-SAMResult SAMSession::LookupMyDestination(I2PDestination&) {
-    return SAMResult::SOCKET_ERROR;
+net::SAMResult net::SAMSession::LookupMyDestination(net::I2PDestination&) {
+    return net::SAMResult::SOCKET_ERROR;
 }
 
-SAMResult SAMSession::GenerateDestination(int, I2PPrivateKey&, I2PDestination&) {
-    return SAMResult::SOCKET_ERROR;
+net::SAMResult net::SAMSession::GenerateDestination(int, net::I2PPrivateKey&, net::I2PDestination&) {
+    return net::SAMResult::SOCKET_ERROR;
 }
 
-SAMSession::Stats SAMSession::GetStats() const { return {}; }
+net::SAMSession::Stats net::SAMSession::GetStats() const { return {}; }
 
 // Private methods
-SAMResult SAMSession::SendCommand(const std::string&) {
-    return SAMResult::SOCKET_ERROR;
+net::SAMResult net::SAMSession::SendCommand(const std::string&) {
+    return net::SAMResult::SOCKET_ERROR;
 }
 
-SAMResult SAMSession::ReadResponse(std::string&) {
-    return SAMResult::SOCKET_ERROR;
+net::SAMResult net::SAMSession::ReadResponse(std::string&) {
+    return net::SAMResult::SOCKET_ERROR;
 }
 
-SAMResult SAMSession::ParseResponse(const std::string&,
-                                     std::unordered_map<std::string, std::string>&) {
-    return SAMResult::SOCKET_ERROR;
+net::SAMResult net::SAMSession::ParseResponse(const std::string&,
+                                               std::unordered_map<std::string, std::string>&) {
+    return net::SAMResult::SOCKET_ERROR;
 }
 
-SAMResult SAMSession::Hello() {
-    return SAMResult::SOCKET_ERROR;
+net::SAMResult net::SAMSession::Hello() {
+    return net::SAMResult::SOCKET_ERROR;
 }
 
-std::unique_ptr<Socket> SAMSession::CreateControlSocket() {
+std::unique_ptr<net::Socket> net::SAMSession::CreateControlSocket() {
     return nullptr;
 }
 
 // I2PSessionManager stub implementations
-I2PSessionManager::I2PSessionManager() = default;
-I2PSessionManager::~I2PSessionManager() {}
+net::I2PSessionManager::I2PSessionManager() = default;
+net::I2PSessionManager::~I2PSessionManager() {}
 
-bool I2PSessionManager::Initialize(const Config&) { return false; }
-bool I2PSessionManager::Start() { return false; }
-void I2PSessionManager::Stop() {}
+bool net::I2PSessionManager::Initialize(const Config&) { return false; }
+bool net::I2PSessionManager::Start() { return false; }
+void net::I2PSessionManager::Stop() {}
 
-std::unique_ptr<Socket> I2PSessionManager::Connect(const I2PDestination&, int) {
+std::unique_ptr<net::Socket> net::I2PSessionManager::Connect(const net::I2PDestination&, int) {
     return nullptr;
 }
 
-std::unique_ptr<Socket> I2PSessionManager::Connect(const std::string&, int) {
+std::unique_ptr<net::Socket> net::I2PSessionManager::Connect(const std::string&, int) {
     return nullptr;
 }
 
-I2PDestination I2PSessionManager::GetDestination() const { return {}; }
-I2PPrivateKey I2PSessionManager::GetPrivateKey() const { return {}; }
+net::I2PDestination net::I2PSessionManager::GetDestination() const { return {}; }
+net::I2PPrivateKey net::I2PSessionManager::GetPrivateKey() const { return {}; }
 
-SAMResult I2PSessionManager::Lookup(const std::string&, I2PDestination&) {
-    return SAMResult::SOCKET_ERROR;
+net::SAMResult net::I2PSessionManager::Lookup(const std::string&, net::I2PDestination&) {
+    return net::SAMResult::SOCKET_ERROR;
 }
 
-SAMSession::Stats I2PSessionManager::GetStats() const { return {}; }
+net::SAMSession::Stats net::I2PSessionManager::GetStats() const { return {}; }
 
-void I2PSessionManager::AcceptLoop() {}
-void I2PSessionManager::ReconnectLoop() {}
+void net::I2PSessionManager::AcceptLoop() {}
+void net::I2PSessionManager::ReconnectLoop() {}
 
 // Free functions
+namespace net {
+
 bool ValidateI2PDestination(const std::string&) { return false; }
 
 CService I2PDestinationToService(const I2PDestination&, uint16_t) {
