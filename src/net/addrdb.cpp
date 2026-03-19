@@ -260,7 +260,7 @@ bool SerializeFileDB(const std::string& prefix, const fs::path& path, const Data
     fs::path tmpPath = path.parent_path() / tmpfn;
 
     // Open temp file
-    FILE* file = fopen(tmpPath.c_str(), "wb");
+    FILE* file = fopen(tmpPath.string().c_str(), "wb");
     if (!file) {
         LOG_ERROR(logging::Category::NET,
             "SerializeFileDB: Failed to open " + tmpPath.string());
@@ -372,7 +372,7 @@ void DeserializeFileDB(const fs::path& path, Data& data) {
         throw DbNotFoundError();
     }
 
-    FILE* file = fopen(path.c_str(), "rb");
+    FILE* file = fopen(path.string().c_str(), "rb");
     if (!file) {
         throw DbNotFoundError();
     }

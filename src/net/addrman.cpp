@@ -978,7 +978,7 @@ bool AddrMan::Save() const
         file.close();
 
         // Atomic rename
-        std::rename(tmpPath.c_str(), path.c_str());
+        std::rename(tmpPath.string().c_str(), path.string().c_str());
 
         return true;
     } catch (...) {
