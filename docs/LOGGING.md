@@ -152,7 +152,7 @@ logging::GetLogger().Info(logging::Category::VALIDATION, __FILE__, msg);
 // Category-specific macros
 LogFork(logging::Level::INFO, "Checkpoint added at " + std::to_string(height));
 LogNet(logging::Level::DEBUG, "Peer disconnected: " + addr.ToString());
-LogValidation(logging::Level::ERROR, "Invalid block: " + reason);
+LogValidation(logging::Level::ERR, "Invalid block: " + reason);
 LogMining(logging::Level::INFO, "Block found: " + hash.GetHex());
 
 // General macros

@@ -981,7 +981,7 @@ BOOST_AUTO_TEST_CASE(level_to_string) {
     BOOST_CHECK_EQUAL(std::string(LevelToString(Level::DEBUG)), "DEBUG");
     BOOST_CHECK_EQUAL(std::string(LevelToString(Level::INFO)), "INFO");
     BOOST_CHECK_EQUAL(std::string(LevelToString(Level::WARNING)), "WARN");
-    BOOST_CHECK_EQUAL(std::string(LevelToString(Level::ERROR)), "ERROR");
+    BOOST_CHECK_EQUAL(std::string(LevelToString(Level::ERR)), "ERROR");
     BOOST_CHECK_EQUAL(std::string(LevelToString(Level::CRITICAL)), "CRIT");
 }
 
@@ -1036,7 +1036,7 @@ BOOST_AUTO_TEST_CASE(logger_level_filtering) {
 
     BOOST_CHECK_EQUAL(sink->entries.size(), 2);
     BOOST_CHECK(sink->entries[0].level == Level::WARNING);
-    BOOST_CHECK(sink->entries[1].level == Level::ERROR);
+    BOOST_CHECK(sink->entries[1].level == Level::ERR);
 
     logger.Shutdown();
 }

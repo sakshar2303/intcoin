@@ -23,7 +23,7 @@ const char* LevelToString(Level level) {
         case Level::DEBUG:    return "DEBUG";
         case Level::INFO:     return "INFO";
         case Level::WARNING:  return "WARN";
-        case Level::ERROR:    return "ERROR";
+        case Level::ERR:      return "ERROR";
         case Level::CRITICAL: return "CRIT";
         default:              return "???";
     }
@@ -110,7 +110,7 @@ static std::string FormatEntry(const LogEntry& entry, bool color) {
             case Level::DEBUG:    level_color = "\033[36m"; break;  // Cyan
             case Level::INFO:     level_color = "\033[32m"; break;  // Green
             case Level::WARNING:  level_color = "\033[33m"; break;  // Yellow
-            case Level::ERROR:    level_color = "\033[31m"; break;  // Red
+            case Level::ERR:      level_color = "\033[31m"; break;  // Red
             case Level::CRITICAL: level_color = "\033[35m"; break;  // Magenta
             default: break;
         }

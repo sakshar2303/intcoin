@@ -21,12 +21,12 @@ namespace logging {
  * Log severity levels.
  */
 enum class Level : uint8_t {
-    TRACE = 0,   // Detailed tracing (disabled in release)
-    DEBUG = 1,   // Debug information
-    INFO = 2,    // General informational messages
-    WARNING = 3, // Warning conditions
-    ERROR = 4,   // Error conditions
-    CRITICAL = 5 // Critical failures
+    TRACE = 0,     // Detailed tracing (disabled in release)
+    DEBUG = 1,     // Debug information
+    INFO = 2,      // General informational messages
+    WARNING = 3,   // Warning conditions
+    ERR = 4,       // Error conditions (not ERROR - conflicts with Windows macro)
+    CRITICAL = 5   // Critical failures
 };
 
 /**
@@ -185,7 +185,7 @@ public:
         Log(Level::WARNING, cat, src, msg);
     }
     void Error(Category cat, const std::string& src, const std::string& msg) {
-        Log(Level::ERROR, cat, src, msg);
+        Log(Level::ERR, cat, src, msg);
     }
     void Critical(Category cat, const std::string& src, const std::string& msg) {
         Log(Level::CRITICAL, cat, src, msg);

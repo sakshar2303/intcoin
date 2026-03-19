@@ -1072,7 +1072,7 @@ TorResult TorController::CreateHiddenService(const OnionServiceConfig& config,
     ++m_stats.repliesReceived;
 
     if (!reply.IsSuccess()) {
-        LogNet(logging::Level::ERROR, "ADD_ONION failed: " + reply.GetAllText());
+        LogNet(logging::Level::ERR, "ADD_ONION failed: " + reply.GetAllText());
         return TorResult::SERVICE_CREATE_FAILED;
     }
 
@@ -1324,7 +1324,7 @@ void TorController::ReconnectLoop() {
     }
 
     if (!m_shutdownRequested.load()) {
-        LogNet(logging::Level::ERROR, "Failed to reconnect to Tor after " +
+        LogNet(logging::Level::ERR, "Failed to reconnect to Tor after " +
                std::to_string(m_config.maxReconnectAttempts) + " attempts");
         SetState(TorControlState::DISCONNECTED);
     }
@@ -1350,7 +1350,7 @@ TorResult TorController::ReestablishServices() {
         OnionService newService;
         TorResult result = CreateHiddenService(config, newService);
         if (result != TorResult::SUCCESS) {
-            LogNet(logging::Level::ERROR, "Failed to re-establish service: " +
+            LogNet(logging::Level::ERR, "Failed to re-establish service: " +
                    oldService.serviceId);
             lastError = result;
         } else if (newService.serviceId != oldService.serviceId) {
