@@ -57,8 +57,10 @@ std::string FormatUpnpMapping(const UpnpMapping& mapping) {
 #ifdef _WIN32
 // Windows stub implementation - UPnP not supported on Windows builds
 // Use NAT-PMP/PCP instead which has Windows support
+// Note: Functions defined inline in header (IsSupported, IsInitialized, GetIgdInfo,
+// SetCallback, IsRenewalThreadRunning) must NOT be stubbed here.
 
-UpnpClient::UpnpClient(const UpnpConfig&) {}
+UpnpClient::UpnpClient(const UpnpConfig& config) : m_config(config) {}
 UpnpClient::~UpnpClient() {}
 UpnpResult UpnpClient::Initialize() { return UpnpResult::UNSUPPORTED; }
 UpnpResult UpnpClient::AddMapping(uint16_t, uint16_t, UpnpProtocol, UpnpMapping&) { return UpnpResult::UNSUPPORTED; }
@@ -70,25 +72,19 @@ std::vector<UpnpMapping> UpnpClient::GetMappings() const { return {}; }
 size_t UpnpClient::RenewMappings() { return 0; }
 void UpnpClient::StartRenewalThread() {}
 void UpnpClient::StopRenewalThread() {}
-bool UpnpClient::IsSupported() const { return false; }
-bool UpnpClient::IsInitialized() const { return false; }
-std::string UpnpClient::GetExternalAddress() const { return {}; }
-std::string UpnpClient::GetLocalAddress() const { return {}; }
-const IgdInfo& UpnpClient::GetIgdInfo() const { static IgdInfo empty; return empty; }
-void UpnpClient::SetCallback(std::function<void(const UpnpMapping&, UpnpResult)>) {}
+// Private methods
 UpnpResult UpnpClient::DiscoverIgd() { return UpnpResult::UNSUPPORTED; }
 UpnpResult UpnpClient::ParseSsdpResponse(const std::string&, std::string&) { return UpnpResult::UNSUPPORTED; }
 UpnpResult UpnpClient::FetchDeviceDescription(const std::string&) { return UpnpResult::UNSUPPORTED; }
 UpnpResult UpnpClient::ParseDeviceDescription(const std::string&) { return UpnpResult::UNSUPPORTED; }
 UpnpResult UpnpClient::ParseExternalIpResponse(const std::string&, std::string&) { return UpnpResult::UNSUPPORTED; }
+UpnpResult UpnpClient::ParseAddMappingResponse(const std::string&) { return UpnpResult::UNSUPPORTED; }
 UpnpResult UpnpClient::ParseGetMappingResponse(const std::string&, UpnpMapping&) { return UpnpResult::UNSUPPORTED; }
 void UpnpClient::RenewalLoop() {}
 void UpnpClient::NotifyCallback(const UpnpMapping&, UpnpResult) {}
 UpnpResult UpnpClient::SoapAction(const std::string&, const std::string&, std::string&) { return UpnpResult::UNSUPPORTED; }
 UpnpResult UpnpClient::HttpGet(const std::string&, std::string&) { return UpnpResult::UNSUPPORTED; }
 UpnpResult UpnpClient::HttpPost(const std::string&, const std::string&, const std::string&, std::string&) { return UpnpResult::UNSUPPORTED; }
-std::string UpnpClient::UpnpProtocolString(UpnpProtocol protocol) { return protocol == UpnpProtocol::TCP ? "TCP" : "UDP"; }
-UpnpResult UpnpClient::ParseSoapResponse(const std::string&, bool) { return UpnpResult::UNSUPPORTED; }
 
 #else
 // Full Unix implementation below
