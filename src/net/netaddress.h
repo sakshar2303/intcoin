@@ -19,6 +19,16 @@
 #include <ws2tcpip.h>
 // Windows uses ADDRESS_FAMILY instead of sa_family_t
 using sa_family_t = ADDRESS_FAMILY;
+// Undefine Windows macros that conflict with our method names
+#ifdef SetPort
+#undef SetPort
+#endif
+#ifdef SetPortA
+#undef SetPortA
+#endif
+#ifdef SetPortW
+#undef SetPortW
+#endif
 #else
 #include <sys/socket.h>
 #include <netinet/in.h>
