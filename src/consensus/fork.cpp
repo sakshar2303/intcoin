@@ -10,15 +10,24 @@
 #include <stdexcept>
 
 // Fork protection logging - uses the proper logging system
-#define LogForkInfo(fmt, ...) \
-    logging::GetLogger().Info(logging::Category::FORK, __FILE__, \
-        logging::FormatLogMessage(fmt, ##__VA_ARGS__))
-#define LogForkWarn(fmt, ...) \
-    logging::GetLogger().Warning(logging::Category::FORK, __FILE__, \
-        logging::FormatLogMessage(fmt, ##__VA_ARGS__))
-#define LogForkError(fmt, ...) \
-    logging::GetLogger().Error(logging::Category::FORK, __FILE__, \
-        logging::FormatLogMessage(fmt, ##__VA_ARGS__))
+// Use template functions for better cross-platform compatibility with printf-style formatting
+namespace {
+template<typename... Args>
+void LogForkInfo(const char* fmt, Args... args) {
+    logging::GetLogger().Info(logging::Category::FORK, __FILE__,
+        logging::FormatLogMessage(fmt, args...));
+}
+template<typename... Args>
+void LogForkWarn(const char* fmt, Args... args) {
+    logging::GetLogger().Warning(logging::Category::FORK, __FILE__,
+        logging::FormatLogMessage(fmt, args...));
+}
+template<typename... Args>
+void LogForkError(const char* fmt, Args... args) {
+    logging::GetLogger().Error(logging::Category::FORK, __FILE__,
+        logging::FormatLogMessage(fmt, args...));
+}
+} // anonymous namespace
 
 namespace consensus {
 
