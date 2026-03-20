@@ -29,11 +29,17 @@ set(QT_HOST_PREFIX /opt/Qt-host/6.8.3/gcc_64)
 set(CMAKE_FIND_ROOT_PATH
     ${DEPS_PREFIX}/openssl
     ${DEPS_PREFIX}/zlib
+    ${DEPS_PREFIX}/zstd
     ${DEPS_PREFIX}/liboqs
     ${DEPS_PREFIX}/boost
     ${QT_PREFIX}
     /usr/x86_64-w64-mingw32
 )
+
+# ZSTD (for Qt resource compression)
+set(ZSTD_ROOT ${DEPS_PREFIX}/zstd)
+set(ZSTD_INCLUDE_DIR ${DEPS_PREFIX}/zstd/include)
+set(ZSTD_LIBRARY ${DEPS_PREFIX}/zstd/lib/libzstd.a)
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
