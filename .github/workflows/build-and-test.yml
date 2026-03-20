@@ -634,6 +634,10 @@ jobs:
       with:
         submodules: recursive
 
+    - name: Build Docker image
+      run: |
+        docker build -f contrib/docker/Dockerfile.windows -t intcoin-windows:x64 .
+
     - name: Build Windows CLI binaries via Docker
       run: |
         docker run --rm \
@@ -663,6 +667,10 @@ jobs:
       uses: actions/checkout@v4
       with:
         submodules: recursive
+
+    - name: Build Docker image
+      run: |
+        docker build -f contrib/docker/Dockerfile.windows-qt -t intcoin-windows:qt .
 
     - name: Build Windows Qt wallet via Docker
       run: |
