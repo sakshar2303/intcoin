@@ -12,6 +12,10 @@
 #include <sstream>
 #include <stdexcept>
 
+// OpenSSL for AES-256-CTR encryption per BIP-129
+#include <openssl/evp.h>
+#include <openssl/err.h>
+
 namespace wallet {
 namespace bsms {
 
@@ -448,54 +452,50 @@ void BSMSEncryption::AES256CTR(
     size_t length,
     uint8_t* output)
 {
-    // AES-256-CTR implementation
-    // CTR mode: ciphertext = plaintext XOR AES_encrypt(counter)
+    // AES-256-CTR implementation using OpenSSL EVP API
+    // Per BIP-129: Use AES-256-CTR for BSMS encryption
 
-    // Counter block (16 bytes: IV + counter)
-    std::array<uint8_t, 16> counter;
-    std::copy(iv.begin(), iv.end(), counter.begin());
+    if (length == 0) {
+        return;
+    }
 
-    // We'll use a simple AES implementation here
-    // In production, this would use OpenSSL or a hardware-accelerated implementation
+    // Create cipher context
+    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+    if (!ctx) {
+        throw std::runtime_error("Failed to create cipher context");
+    }
 
-    // For now, we use a simplified software AES-256-CTR
-    // This is a placeholder - real implementation would use OpenSSL EVP_aes_256_ctr
+    // RAII cleanup
+    struct CtxCleanup {
+        EVP_CIPHER_CTX* ctx;
+        ~CtxCleanup() { EVP_CIPHER_CTX_free(ctx); }
+    } cleanup{ctx};
 
-    // Simplified XOR-based encryption (NOT secure - placeholder only)
-    // Real implementation should use proper AES-256-CTR
+    // Initialize AES-256-CTR
+    // For CTR mode, encryption and decryption are the same operation
+    if (EVP_EncryptInit_ex(ctx, EVP_aes_256_ctr(), nullptr,
+                           key.data(), iv.data()) != 1) {
+        throw std::runtime_error("Failed to initialize AES-256-CTR");
+    }
 
-    // Derive keystream using SHA3-256 in counter mode
-    // This is a workaround since we don't have direct AES access
-    // In production, use OpenSSL's AES-256-CTR
+    // Disable padding (CTR mode doesn't need padding)
+    EVP_CIPHER_CTX_set_padding(ctx, 0);
 
-    auto hasher = crypto::GetHasher();
-    size_t processed = 0;
-    uint64_t blockNum = 0;
+    // Encrypt/decrypt the data
+    int outLen = 0;
+    if (EVP_EncryptUpdate(ctx, output, &outLen, input, static_cast<int>(length)) != 1) {
+        throw std::runtime_error("AES-256-CTR encryption failed");
+    }
 
-    while (processed < length) {
-        // Create input for keystream: key || iv || block_number
-        std::vector<uint8_t> blockInput;
-        blockInput.reserve(32 + 16 + 8);
-        blockInput.insert(blockInput.end(), key.begin(), key.end());
-        blockInput.insert(blockInput.end(), iv.begin(), iv.end());
+    // Finalize (for CTR mode, this doesn't produce additional output)
+    int finalLen = 0;
+    if (EVP_EncryptFinal_ex(ctx, output + outLen, &finalLen) != 1) {
+        throw std::runtime_error("AES-256-CTR finalization failed");
+    }
 
-        // Append block number in little-endian
-        for (int i = 0; i < 8; ++i) {
-            blockInput.push_back(static_cast<uint8_t>((blockNum >> (i * 8)) & 0xFF));
-        }
-
-        // Generate keystream block using SHA3-256
-        crypto::HashBytes keystream = hasher->Hash(
-            crypto::ByteSpan{blockInput.data(), blockInput.size()});
-
-        // XOR with input
-        size_t blockLen = std::min(size_t(32), length - processed);
-        for (size_t i = 0; i < blockLen; ++i) {
-            output[processed + i] = input[processed + i] ^ keystream[i];
-        }
-
-        processed += blockLen;
-        ++blockNum;
+    // Verify we processed the expected amount
+    if (static_cast<size_t>(outLen + finalLen) != length) {
+        throw std::runtime_error("AES-256-CTR produced unexpected output length");
     }
 }
 

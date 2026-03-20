@@ -56,3 +56,19 @@ target_include_directories(intcoin_wallet
 
 # C++20 required
 target_compile_features(intcoin_wallet PUBLIC cxx_std_20)
+
+# OpenSSL is required for BSMS AES-256-CTR encryption (BIP-129)
+find_package(OpenSSL QUIET)
+if(NOT OpenSSL_FOUND)
+    include(FindPkgConfig)
+    pkg_check_modules(OPENSSL openssl)
+endif()
+
+if(OpenSSL_FOUND)
+    target_link_libraries(intcoin_wallet PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+elseif(OPENSSL_FOUND)
+    target_link_libraries(intcoin_wallet PRIVATE ${OPENSSL_LIBRARIES})
+    target_include_directories(intcoin_wallet PRIVATE ${OPENSSL_INCLUDE_DIRS})
+else()
+    message(WARNING "OpenSSL not found - BSMS encryption will not work")
+endif()

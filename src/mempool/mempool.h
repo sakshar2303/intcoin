@@ -338,6 +338,23 @@ public:
     std::vector<uint256> GetConflictingTxs(const CTransaction& tx) const;
 
     /**
+     * Prioritise a transaction by adjusting its fee delta.
+     *
+     * This modifies how the transaction is prioritized for inclusion in blocks
+     * by adjusting its "effective" fee without actually changing the transaction.
+     *
+     * Used by miners to:
+     * - Boost priority of specific transactions (positive delta)
+     * - Deprioritize specific transactions (negative delta)
+     * - Accept out-of-band payments for priority
+     *
+     * @param txid Transaction ID to prioritise
+     * @param fee_delta Fee delta in satoshis (can be negative)
+     * @return true if transaction found and prioritised, false otherwise
+     */
+    bool PrioritiseTx(const uint256& txid, CAmount fee_delta);
+
+    /**
      * Get the mempool entry spending a given outpoint.
      *
      * @param outpoint The output to check

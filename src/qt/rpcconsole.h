@@ -9,10 +9,12 @@
 #include <QDialog>
 #include <QCompleter>
 
+class QCheckBox;
 class QComboBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
+class QSpinBox;
 class QStringListModel;
 class QTabWidget;
 class QTableView;
@@ -35,8 +37,11 @@ public:
     explicit RPCConsole(QWidget* parent = nullptr);
     ~RPCConsole() override;
 
-    //! Show the specified tab (0=Info, 1=Console, 2=Network, 3=Peers, 4=Bans)
+    //! Show the specified tab (0=Info, 1=Console, 2=Network, 3=Peers, 4=Bans, 5=Debug Log)
     void ShowTab(int index);
+
+    //! Set the debug log file path
+    void SetDebugLogPath(const QString& path);
 
     //! Set node info
     void SetNodeInfo(const QString& name, const QString& version, const QString& network);
@@ -96,6 +101,9 @@ private Q_SLOTS:
     void OnPeerContextMenu(const QPoint& point);
     void OnDisconnectPeer();
     void OnBanPeer();
+    void OnRefreshDebugLog();
+    void OnOpenDebugLogFile();
+    void OnClearDebugLog();
 
 private:
     void SetupUI();
@@ -104,8 +112,10 @@ private:
     void SetupNetworkTab();
     void SetupPeersTab();
     void SetupBansTab();
+    void SetupDebugLogTab();
     void SetupAutoComplete();
     QString FormatBytes(quint64 bytes) const;
+    void LoadDebugLog(int maxLines = 1000);
 
     // Tab widget
     QTabWidget* m_tabWidget;
@@ -149,6 +159,15 @@ private:
     // Bans tab
     QWidget* m_bansTab;
     QTableView* m_bansTable;
+
+    // Debug log tab
+    QWidget* m_debugLogTab;
+    QTextEdit* m_debugLogOutput;
+    QCheckBox* m_autoScrollCheck;
+    QSpinBox* m_maxLinesSpinner;
+    QString m_debugLogPath;
+    QTimer* m_debugLogTimer;
+    qint64 m_lastLogPosition;
 
     // Command history
     QStringList m_commandHistory;

@@ -4,14 +4,64 @@
 
 #include <qt/embeddednode.h>
 
-#include <node/node.h>
+#include <consensus/validation.h>
+#include <net/connman.h>
+#include <net/netbase.h>
 #include <net/params.h>
+#include <node/node.h>
+#include <pow/pow.h>
+#include <pst/pst.h>
+#include <pst/pst_wallet.h>
+#include <storage/blockstore.h>
 #include <sync/ibd.h>
 #include <wallet/walletmanager.h>
 
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QThread>
+
+#include <sstream>
+
+namespace {
+
+// Hex encoding utilities
+const char HEX_CHARS[] = "0123456789abcdef";
+
+std::string HexStr(const std::vector<uint8_t>& data) {
+    std::string result;
+    result.reserve(data.size() * 2);
+    for (uint8_t byte : data) {
+        result += HEX_CHARS[(byte >> 4) & 0xF];
+        result += HEX_CHARS[byte & 0xF];
+    }
+    return result;
+}
+
+std::string HexStr(const CScript& script) {
+    return HexStr(std::vector<uint8_t>(script.begin(), script.end()));
+}
+
+std::vector<uint8_t> ParseHex(const std::string& str) {
+    std::vector<uint8_t> result;
+    result.reserve(str.size() / 2);
+
+    for (size_t i = 0; i + 1 < str.size(); i += 2) {
+        int hi = (str[i] >= '0' && str[i] <= '9') ? str[i] - '0' :
+                 (str[i] >= 'a' && str[i] <= 'f') ? str[i] - 'a' + 10 :
+                 (str[i] >= 'A' && str[i] <= 'F') ? str[i] - 'A' + 10 : -1;
+        int lo = (str[i+1] >= '0' && str[i+1] <= '9') ? str[i+1] - '0' :
+                 (str[i+1] >= 'a' && str[i+1] <= 'f') ? str[i+1] - 'a' + 10 :
+                 (str[i+1] >= 'A' && str[i+1] <= 'F') ? str[i+1] - 'A' + 10 : -1;
+
+        if (hi < 0 || lo < 0) {
+            return {};  // Invalid hex
+        }
+        result.push_back(static_cast<uint8_t>((hi << 4) | lo));
+    }
+    return result;
+}
+
+} // anonymous namespace
 
 namespace gui {
 
@@ -368,15 +418,150 @@ util::Result<QString> EmbeddedNode::GetBlockHash(int height)
 
 util::Result<QJsonObject> EmbeddedNode::GetBlock(const QString& hash, int verbosity)
 {
-    Q_UNUSED(hash);
-    Q_UNUSED(verbosity);
-    return util::Error<QJsonObject>("Not implemented - use RPC client mode");
+    if (!m_node || !m_node->IsRunning()) {
+        return util::Error<QJsonObject>("Node not running");
+    }
+
+    auto hashOpt = uint256::FromHex(hash.toStdString());
+    if (!hashOpt) {
+        return util::Error<QJsonObject>("Invalid block hash");
+    }
+
+    auto& chainState = m_node->GetChainState();
+    auto* pindex = chainState.GetBlockIndex(*hashOpt);
+
+    if (!pindex) {
+        return util::Error<QJsonObject>("Block not found");
+    }
+
+    QJsonObject result;
+    result["hash"] = hash;
+    result["confirmations"] = chainState.ActiveHeight() - pindex->nHeight + 1;
+    result["height"] = pindex->nHeight;
+    result["version"] = pindex->nVersion;
+    result["versionHex"] = QString::fromStdString(HexStr(std::vector<uint8_t>{
+        static_cast<uint8_t>(pindex->nVersion),
+        static_cast<uint8_t>(pindex->nVersion >> 8),
+        static_cast<uint8_t>(pindex->nVersion >> 16),
+        static_cast<uint8_t>(pindex->nVersion >> 24)}));
+    result["merkleroot"] = QString::fromStdString(pindex->hashMerkleRoot.ToString());
+    result["time"] = static_cast<qint64>(pindex->nTime);
+    result["nonce"] = static_cast<qint64>(pindex->nNonce);
+    result["bits"] = QString::fromStdString(HexStr(std::vector<uint8_t>{
+        static_cast<uint8_t>(pindex->nBits),
+        static_cast<uint8_t>(pindex->nBits >> 8),
+        static_cast<uint8_t>(pindex->nBits >> 16),
+        static_cast<uint8_t>(pindex->nBits >> 24)}));
+
+    if (pindex->pprev) {
+        result["previousblockhash"] = QString::fromStdString(pindex->pprev->GetBlockHash().ToString());
+    }
+
+    // For verbosity >= 1, include transaction list
+    if (verbosity >= 1 && pindex->HasData()) {
+        auto& blockStore = chainState.GetBlockStore();
+        CBlock block;
+        if (blockStore.ReadBlock(pindex->location, block)) {
+            QJsonArray txArray;
+            for (const auto& tx : block.vtx) {
+                if (verbosity == 1) {
+                    txArray.append(QString::fromStdString(tx->GetHash().ToString()));
+                } else {
+                    // verbosity == 2: include full transaction data
+                    QJsonObject txObj;
+                    txObj["txid"] = QString::fromStdString(tx->GetHash().ToString());
+                    txObj["version"] = tx->nVersion;
+                    txObj["locktime"] = static_cast<qint64>(tx->nLockTime);
+
+                    QJsonArray vinArray;
+                    for (const auto& vin : tx->vin) {
+                        QJsonObject vinObj;
+                        if (tx->IsCoinBase()) {
+                            vinObj["coinbase"] = QString::fromStdString(HexStr(vin.scriptSig));
+                        } else {
+                            vinObj["txid"] = QString::fromStdString(vin.prevout.hash.ToString());
+                            vinObj["vout"] = static_cast<int>(vin.prevout.n);
+                        }
+                        vinObj["sequence"] = static_cast<qint64>(vin.nSequence);
+                        vinArray.append(vinObj);
+                    }
+                    txObj["vin"] = vinArray;
+
+                    QJsonArray voutArray;
+                    int n = 0;
+                    for (const auto& vout : tx->vout) {
+                        QJsonObject voutObj;
+                        voutObj["value"] = static_cast<double>(vout.nValue) / COIN;
+                        voutObj["n"] = n++;
+                        QJsonObject scriptObj;
+                        scriptObj["hex"] = QString::fromStdString(HexStr(vout.scriptPubKey));
+                        voutObj["scriptPubKey"] = scriptObj;
+                        voutArray.append(voutObj);
+                    }
+                    txObj["vout"] = voutArray;
+
+                    txArray.append(txObj);
+                }
+            }
+            result["tx"] = txArray;
+            result["nTx"] = static_cast<int>(block.vtx.size());
+        }
+    }
+
+    return result;
 }
 
 util::Result<QJsonObject> EmbeddedNode::GetBlockHeader(const QString& hash)
 {
-    Q_UNUSED(hash);
-    return util::Error<QJsonObject>("Not implemented - use RPC client mode");
+    if (!m_node || !m_node->IsRunning()) {
+        return util::Error<QJsonObject>("Node not running");
+    }
+
+    auto hashOpt = uint256::FromHex(hash.toStdString());
+    if (!hashOpt) {
+        return util::Error<QJsonObject>("Invalid block hash");
+    }
+
+    auto& chainState = m_node->GetChainState();
+    auto* pindex = chainState.GetBlockIndex(*hashOpt);
+
+    if (!pindex) {
+        return util::Error<QJsonObject>("Block not found");
+    }
+
+    QJsonObject result;
+    result["hash"] = hash;
+    result["confirmations"] = chainState.ActiveHeight() - pindex->nHeight + 1;
+    result["height"] = pindex->nHeight;
+    result["version"] = pindex->nVersion;
+    result["versionHex"] = QString::fromStdString(HexStr(std::vector<uint8_t>{
+        static_cast<uint8_t>(pindex->nVersion),
+        static_cast<uint8_t>(pindex->nVersion >> 8),
+        static_cast<uint8_t>(pindex->nVersion >> 16),
+        static_cast<uint8_t>(pindex->nVersion >> 24)}));
+    result["merkleroot"] = QString::fromStdString(pindex->hashMerkleRoot.ToString());
+    result["time"] = static_cast<qint64>(pindex->nTime);
+    result["mediantime"] = static_cast<qint64>(pindex->GetMedianTimePast());
+    result["nonce"] = static_cast<qint64>(pindex->nNonce);
+    result["bits"] = QString::fromStdString(HexStr(std::vector<uint8_t>{
+        static_cast<uint8_t>(pindex->nBits),
+        static_cast<uint8_t>(pindex->nBits >> 8),
+        static_cast<uint8_t>(pindex->nBits >> 16),
+        static_cast<uint8_t>(pindex->nBits >> 24)}));
+    result["chainwork"] = QString::fromStdString(std::to_string(pindex->nChainWork));
+    result["nTx"] = static_cast<qint64>(pindex->nChainTx);
+
+    if (pindex->pprev) {
+        result["previousblockhash"] = QString::fromStdString(pindex->pprev->GetBlockHash().ToString());
+    }
+
+    // Get next block hash if exists in active chain
+    auto* activeNext = chainState.ActiveChain()[pindex->nHeight + 1];
+    if (activeNext && activeNext->pprev == pindex) {
+        result["nextblockhash"] = QString::fromStdString(activeNext->GetBlockHash().ToString());
+    }
+
+    return result;
 }
 
 // =========================================================================
@@ -405,7 +590,40 @@ util::Result<NetworkInfo> EmbeddedNode::GetNetworkInfo()
 
 util::Result<std::vector<PeerInfo>> EmbeddedNode::GetPeerInfo()
 {
-    return util::Error<std::vector<PeerInfo>>("Not implemented - use RPC client mode");
+    if (!m_node || !m_node->IsRunning()) {
+        return util::Error<std::vector<PeerInfo>>("Node not running");
+    }
+
+    auto& connman = m_node->GetConnMan();
+    std::vector<net::CNodeStats> vstats;
+    connman.GetNodeStats(vstats);
+
+    std::vector<PeerInfo> result;
+    result.reserve(vstats.size());
+
+    for (const auto& stats : vstats) {
+        PeerInfo peer;
+        peer.nodeId = stats.nodeid;
+        peer.address = stats.addr.ToString();
+        peer.addrLocal = stats.addrName;
+        peer.network = net::GetNetworkName(stats.network);
+        peer.version = stats.nVersion;
+        peer.subVersion = stats.strSubVer;
+        peer.isInbound = stats.fInbound;
+        peer.connTime = stats.nTimeConnected;
+        peer.lastSend = stats.nLastSend;
+        peer.lastRecv = stats.nLastRecv;
+        peer.bytesSent = stats.nSendBytes;
+        peer.bytesRecv = stats.nRecvBytes;
+        peer.pingTime = stats.dPingTime;
+        peer.pingWait = stats.dPingWait;
+        peer.startingHeight = stats.nStartingHeight;
+        peer.currentHeight = stats.nSyncHeight;
+        peer.banScore = stats.nMisbehavior;
+        result.push_back(std::move(peer));
+    }
+
+    return result;
 }
 
 util::Result<int> EmbeddedNode::GetConnectionCount()
@@ -419,27 +637,62 @@ util::Result<int> EmbeddedNode::GetConnectionCount()
 
 util::Result<void> EmbeddedNode::AddNode(const QString& address)
 {
-    Q_UNUSED(address);
-    return util::Error<void>("Not implemented");
+    if (!m_node || !m_node->IsRunning()) {
+        return util::Error<void>("Node not running");
+    }
+
+    auto& connman = m_node->GetConnMan();
+    std::string addrStr = address.toStdString();
+
+    // Add the node (connman handles address parsing)
+    if (!connman.AddNode(addrStr)) {
+        return util::Error<void>("Failed to add node (may already exist)");
+    }
+
+    return util::Ok();
 }
 
 util::Result<void> EmbeddedNode::DisconnectNode(const QString& address)
 {
-    Q_UNUSED(address);
-    return util::Error<void>("Not implemented");
+    if (!m_node || !m_node->IsRunning()) {
+        return util::Error<void>("Node not running");
+    }
+
+    auto& connman = m_node->GetConnMan();
+
+    // Try to find and disconnect the peer by address
+    bool found = false;
+    std::vector<net::PeerId> peerIds = connman.GetPeerIds();
+
+    for (auto peerId : peerIds) {
+        auto* peer = connman.GetPeer(peerId);
+        if (peer && peer->GetAddress().ToString() == address.toStdString()) {
+            connman.Disconnect(peerId, net::DisconnectReason::REQUESTED);
+            found = true;
+            break;
+        }
+    }
+
+    if (!found) {
+        return util::Error<void>("Node not found");
+    }
+
+    return util::Ok();
 }
 
 util::Result<void> EmbeddedNode::SetBan(const QString& subnet, bool add, int banTime)
 {
+    // Ban management requires BanMan which is not exposed through the node interface
+    // This would need to be added to the Node class to support ban operations
     Q_UNUSED(subnet);
     Q_UNUSED(add);
     Q_UNUSED(banTime);
-    return util::Error<void>("Not implemented");
+    return util::Error<void>("Ban management not available in embedded node mode");
 }
 
 std::vector<BanInfo> EmbeddedNode::GetBanList()
 {
-    // TODO: Implement when ban list is exposed through node interface
+    // Ban management requires BanMan which is not exposed through the node interface
     return {};
 }
 
@@ -479,7 +732,21 @@ util::Result<MempoolInfo> EmbeddedNode::GetMempoolInfo()
 
 util::Result<QStringList> EmbeddedNode::GetRawMempool()
 {
-    return util::Error<QStringList>("Not implemented - use RPC client mode");
+    if (!m_node || !m_node->IsRunning()) {
+        return util::Error<QStringList>("Node not running");
+    }
+
+    auto& mempool = m_node->GetMempool();
+    auto txids = mempool.GetAllTxIds();
+
+    QStringList result;
+    result.reserve(static_cast<int>(txids.size()));
+
+    for (const auto& txid : txids) {
+        result.append(QString::fromStdString(txid.ToString()));
+    }
+
+    return result;
 }
 
 // =========================================================================
@@ -728,19 +995,117 @@ util::Result<MiningInfo> EmbeddedNode::GetMiningInfo()
 
 util::Result<double> EmbeddedNode::GetNetworkHashPS(int nblocks)
 {
-    Q_UNUSED(nblocks);
-    return 0.0;
+    if (!m_node || !m_node->IsRunning()) {
+        return util::Error<double>("Node not running");
+    }
+
+    auto& chainState = m_node->GetChainState();
+    auto* tip = chainState.ActiveTip();
+
+    if (!tip || tip->nHeight == 0) {
+        return 0.0;
+    }
+
+    // Calculate network hash rate over nblocks
+    int blocks = std::min(nblocks, tip->nHeight);
+    if (blocks <= 0) {
+        blocks = 120;  // Default
+    }
+
+    auto* startBlock = tip->GetAncestor(tip->nHeight - blocks);
+    if (!startBlock) {
+        return 0.0;
+    }
+
+    // Calculate time difference and work difference
+    int64_t timeDiff = tip->GetBlockTime() - startBlock->GetBlockTime();
+    if (timeDiff <= 0) {
+        return 0.0;
+    }
+
+    // Work difference (approximate hash rate from difficulty)
+    CAmount workDiff = tip->nChainWork - startBlock->nChainWork;
+
+    // Hash rate = work / time
+    double hashRate = static_cast<double>(workDiff) / static_cast<double>(timeDiff);
+
+    return hashRate;
 }
 
 util::Result<BlockTemplate> EmbeddedNode::GetBlockTemplate()
 {
-    return util::Error<BlockTemplate>("Not implemented - use standalone miner");
+    if (!m_node || !m_node->IsRunning()) {
+        return util::Error<BlockTemplate>("Node not running");
+    }
+
+    if (IsInIBD()) {
+        return util::Error<BlockTemplate>("Cannot create block template during Initial Block Download");
+    }
+
+    auto& chainState = m_node->GetChainState();
+    auto* tip = chainState.ActiveTip();
+
+    if (!tip) {
+        return util::Error<BlockTemplate>("No active chain");
+    }
+
+    BlockTemplate tmpl;
+    tmpl.previousBlockHash = QString::fromStdString(tip->GetBlockHash().ToString());
+    tmpl.height = tip->nHeight + 1;
+    tmpl.curTime = std::time(nullptr);
+    tmpl.bits = tip->nBits;  // Would need proper difficulty calculation
+    tmpl.coinbaseValue = 5000 * COIN;  // Block subsidy (simplified)
+    tmpl.valid = true;
+
+    // Get transactions from mempool
+    auto& mempool = m_node->GetMempool();
+    auto txids = mempool.GetAllTxIds();
+
+    for (const auto& txid : txids) {
+        auto tx = mempool.Get(txid);
+        if (tx) {
+            // Serialize transaction to hex
+            std::ostringstream ss;
+            tx->Serialize(ss);
+            std::string data = ss.str();
+            std::string txHex = HexStr(std::vector<uint8_t>(data.begin(), data.end()));
+            tmpl.transactions.push_back(QString::fromStdString(txHex));
+        }
+    }
+
+    return tmpl;
 }
 
 util::Result<void> EmbeddedNode::SubmitBlock(const QString& hexData)
 {
-    Q_UNUSED(hexData);
-    return util::Error<void>("Not implemented - use standalone miner");
+    if (!m_node || !m_node->IsRunning()) {
+        return util::Error<void>("Node not running");
+    }
+
+    // Decode hex to block
+    auto blockData = ParseHex(hexData.toStdString());
+    if (blockData.empty()) {
+        return util::Error<void>("Invalid hex data");
+    }
+
+    // Deserialize block
+    CBlock block;
+    try {
+        std::string str(blockData.begin(), blockData.end());
+        std::istringstream stream(str);
+        block.Unserialize(stream);
+    } catch (const std::exception& e) {
+        return util::Error<void>(std::string("Failed to deserialize block: ") + e.what());
+    }
+
+    // Submit to node
+    std::string error;
+    auto blockPtr = std::make_shared<const CBlock>(block);
+    if (!m_node->SubmitBlock(blockPtr, error)) {
+        return util::Error<void>(error);
+    }
+
+    return util::Ok();
 }
 
 util::Result<void> EmbeddedNode::StartMining(const QString& address, int threads)
@@ -779,21 +1144,168 @@ util::Result<void> EmbeddedNode::StopMining()
 
 util::Result<QJsonObject> EmbeddedNode::GetRawTransaction(const QString& txid, bool verbose)
 {
-    Q_UNUSED(txid);
-    Q_UNUSED(verbose);
-    return util::Error<QJsonObject>("Not implemented - use RPC client mode");
+    if (!m_node || !m_node->IsRunning()) {
+        return util::Error<QJsonObject>("Node not running");
+    }
+
+    auto hashOpt = uint256::FromHex(txid.toStdString());
+    if (!hashOpt) {
+        return util::Error<QJsonObject>("Invalid transaction ID");
+    }
+
+    // First try mempool
+    auto& mempool = m_node->GetMempool();
+    CTransactionRef tx = mempool.Get(*hashOpt);
+
+    // If not in mempool, we would need a transaction index to find it on chain
+    // For now, return error if not in mempool
+    if (!tx) {
+        return util::Error<QJsonObject>("Transaction not found in mempool");
+    }
+
+    QJsonObject result;
+
+    if (!verbose) {
+        // Return just the hex
+        std::ostringstream ss;
+        tx->Serialize(ss);
+        std::string data = ss.str();
+        result["hex"] = QString::fromStdString(HexStr(
+            std::vector<uint8_t>(data.begin(), data.end())));
+        return result;
+    }
+
+    // Verbose output
+    result["txid"] = QString::fromStdString(tx->GetHash().ToString());
+    result["version"] = tx->nVersion;
+    result["locktime"] = static_cast<qint64>(tx->nLockTime);
+
+    QJsonArray vinArray;
+    for (const auto& vin : tx->vin) {
+        QJsonObject vinObj;
+        if (tx->IsCoinBase()) {
+            vinObj["coinbase"] = QString::fromStdString(HexStr(vin.scriptSig));
+        } else {
+            vinObj["txid"] = QString::fromStdString(vin.prevout.hash.ToString());
+            vinObj["vout"] = static_cast<int>(vin.prevout.n);
+            QJsonObject scriptSigObj;
+            scriptSigObj["hex"] = QString::fromStdString(HexStr(vin.scriptSig));
+            vinObj["scriptSig"] = scriptSigObj;
+        }
+        vinObj["sequence"] = static_cast<qint64>(vin.nSequence);
+        vinArray.append(vinObj);
+    }
+    result["vin"] = vinArray;
+
+    QJsonArray voutArray;
+    int n = 0;
+    for (const auto& vout : tx->vout) {
+        QJsonObject voutObj;
+        voutObj["value"] = static_cast<double>(vout.nValue) / COIN;
+        voutObj["n"] = n++;
+        QJsonObject scriptObj;
+        scriptObj["hex"] = QString::fromStdString(HexStr(vout.scriptPubKey));
+        voutObj["scriptPubKey"] = scriptObj;
+        voutArray.append(voutObj);
+    }
+    result["vout"] = voutArray;
+
+    return result;
 }
 
 util::Result<QJsonObject> EmbeddedNode::DecodeRawTransaction(const QString& hexTx)
 {
-    Q_UNUSED(hexTx);
-    return util::Error<QJsonObject>("Not implemented - use RPC client mode");
+    // Decode hex
+    auto txData = ParseHex(hexTx.toStdString());
+    if (txData.empty()) {
+        return util::Error<QJsonObject>("Invalid hex data");
+    }
+
+    // Deserialize transaction
+    CMutableTransaction mtx;
+    try {
+        std::string str(txData.begin(), txData.end());
+        std::istringstream stream(str);
+        mtx.Unserialize(stream);
+    } catch (const std::exception& e) {
+        return util::Error<QJsonObject>(std::string("Failed to deserialize transaction: ") + e.what());
+    }
+
+    CTransaction tx(mtx);
+
+    QJsonObject result;
+    result["txid"] = QString::fromStdString(tx.GetHash().ToString());
+    result["version"] = tx.nVersion;
+    result["locktime"] = static_cast<qint64>(tx.nLockTime);
+
+    QJsonArray vinArray;
+    for (const auto& vin : tx.vin) {
+        QJsonObject vinObj;
+        if (tx.IsCoinBase()) {
+            vinObj["coinbase"] = QString::fromStdString(HexStr(vin.scriptSig));
+        } else {
+            vinObj["txid"] = QString::fromStdString(vin.prevout.hash.ToString());
+            vinObj["vout"] = static_cast<int>(vin.prevout.n);
+            QJsonObject scriptSigObj;
+            scriptSigObj["hex"] = QString::fromStdString(HexStr(vin.scriptSig));
+            vinObj["scriptSig"] = scriptSigObj;
+        }
+        vinObj["sequence"] = static_cast<qint64>(vin.nSequence);
+        vinArray.append(vinObj);
+    }
+    result["vin"] = vinArray;
+
+    QJsonArray voutArray;
+    int n = 0;
+    for (const auto& vout : tx.vout) {
+        QJsonObject voutObj;
+        voutObj["value"] = static_cast<double>(vout.nValue) / COIN;
+        voutObj["n"] = n++;
+        QJsonObject scriptObj;
+        scriptObj["hex"] = QString::fromStdString(HexStr(vout.scriptPubKey));
+        voutObj["scriptPubKey"] = scriptObj;
+        voutArray.append(voutObj);
+    }
+    result["vout"] = voutArray;
+
+    return result;
 }
 
 util::Result<QString> EmbeddedNode::SendRawTransaction(const QString& hexTx)
 {
-    Q_UNUSED(hexTx);
-    return util::Error<QString>("Not implemented - use RPC client mode");
+    if (!m_node || !m_node->IsRunning()) {
+        return util::Error<QString>("Node not running");
+    }
+
+    if (IsInIBD()) {
+        return util::Error<QString>("Cannot send transactions during Initial Block Download");
+    }
+
+    // Decode hex
+    auto txData = ParseHex(hexTx.toStdString());
+    if (txData.empty()) {
+        return util::Error<QString>("Invalid hex data");
+    }
+
+    // Deserialize transaction
+    CMutableTransaction mtx;
+    try {
+        std::string str(txData.begin(), txData.end());
+        std::istringstream stream(str);
+        mtx.Unserialize(stream);
+    } catch (const std::exception& e) {
+        return util::Error<QString>(std::string("Failed to deserialize transaction: ") + e.what());
+    }
+
+    CTransactionRef tx = MakeTransactionRef(std::move(mtx));
+
+    // Accept and relay
+    std::string error;
+    if (!m_node->AcceptAndRelayTransaction(tx, error)) {
+        return util::Error<QString>(error);
+    }
+
+    return QString::fromStdString(tx->GetHash().ToString());
 }
 
 // =========================================================================
@@ -843,44 +1355,240 @@ util::Result<QJsonValue> EmbeddedNode::ExecuteRpc(const QString& method, const Q
 // PST (Partially Signed Transaction) Support
 // ============================================================================
 
-util::Result<QString> EmbeddedNode::CreateFundedPST(const QJsonArray& /*outputs*/, int64_t /*feeRate*/) {
-    // TODO: Implement PST creation
-    return util::Error<QString>("PST support not yet implemented in embedded node");
+util::Result<QString> EmbeddedNode::CreateFundedPST(const QJsonArray& outputs, int64_t feeRate) {
+    if (!m_wallet || !m_wallet->IsOpen()) {
+        return util::Error<QString>("Wallet not available");
+    }
+
+    // Parse outputs into recipients
+    std::vector<wallet::Recipient> recipients;
+    for (const auto& outputVal : outputs) {
+        QJsonObject outputObj = outputVal.toObject();
+        for (auto it = outputObj.begin(); it != outputObj.end(); ++it) {
+            auto destOpt = wallet::WalletManager::ParseAddress(it.key().toStdString());
+            if (!destOpt) {
+                return util::Error<QString>("Invalid address: " + it.key().toStdString());
+            }
+            wallet::Recipient recipient;
+            recipient.destination = *destOpt;
+            recipient.amount = static_cast<CAmount>(it.value().toDouble() * COIN);
+            recipients.push_back(std::move(recipient));
+        }
+    }
+
+    // Create PST from wallet
+    std::string error;
+    auto pstOpt = pst::CreatePSTFromWallet(*m_wallet, recipients, {}, feeRate, &error);
+    if (!pstOpt) {
+        return util::Error<QString>(error.empty() ? "Failed to create PST" : error);
+    }
+
+    return QString::fromStdString(pstOpt->ToBase64());
 }
 
-util::Result<QJsonObject> EmbeddedNode::DecodePST(const QString& /*pstBase64*/) {
-    // TODO: Implement PST decoding
-    return util::Error<QJsonObject>("PST support not yet implemented in embedded node");
+util::Result<QJsonObject> EmbeddedNode::DecodePST(const QString& pstBase64) {
+    pst::PSTError err;
+    auto pstOpt = pst::PartiallySignedTransaction::FromBase64(pstBase64.toStdString(), &err);
+    if (!pstOpt) {
+        return util::Error<QJsonObject>(std::string("Failed to decode PST: ") + pst::PSTErrorString(err));
+    }
+
+    const auto& p = *pstOpt;
+
+    QJsonObject result;
+    result["version"] = static_cast<int>(p.version);
+
+    if (p.tx) {
+        QJsonObject txObj;
+        txObj["txid"] = QString::fromStdString(CTransaction(*p.tx).GetHash().ToString());
+        txObj["version"] = p.tx->nVersion;
+        txObj["locktime"] = static_cast<qint64>(p.tx->nLockTime);
+
+        QJsonArray vinArray;
+        for (size_t i = 0; i < p.tx->vin.size(); ++i) {
+            const auto& vin = p.tx->vin[i];
+            QJsonObject vinObj;
+            vinObj["txid"] = QString::fromStdString(vin.prevout.hash.ToString());
+            vinObj["vout"] = static_cast<int>(vin.prevout.n);
+            vinObj["sequence"] = static_cast<qint64>(vin.nSequence);
+
+            // Add PST input info
+            if (i < p.inputs.size()) {
+                const auto& input = p.inputs[i];
+                vinObj["has_utxo"] = input.HasUTXO();
+                vinObj["is_finalized"] = input.IsFinalized();
+                vinObj["num_partial_sigs"] = static_cast<int>(input.partial_sigs.size());
+            }
+            vinArray.append(vinObj);
+        }
+        txObj["vin"] = vinArray;
+
+        QJsonArray voutArray;
+        for (size_t i = 0; i < p.tx->vout.size(); ++i) {
+            const auto& vout = p.tx->vout[i];
+            QJsonObject voutObj;
+            voutObj["value"] = static_cast<double>(vout.nValue) / COIN;
+            voutObj["n"] = static_cast<int>(i);
+            QJsonObject scriptObj;
+            scriptObj["hex"] = QString::fromStdString(HexStr(vout.scriptPubKey));
+            voutObj["scriptPubKey"] = scriptObj;
+            voutArray.append(voutObj);
+        }
+        txObj["vout"] = voutArray;
+
+        result["tx"] = txObj;
+    }
+
+    result["inputs_count"] = static_cast<int>(p.inputs.size());
+    result["outputs_count"] = static_cast<int>(p.outputs.size());
+
+    auto fee = p.GetFee();
+    if (fee) {
+        result["fee"] = static_cast<qint64>(*fee);
+    }
+
+    return result;
 }
 
-util::Result<INodeInterface::PSTAnalysis> EmbeddedNode::AnalyzePST(const QString& /*pstBase64*/) {
-    // TODO: Implement PST analysis
-    return util::Error<INodeInterface::PSTAnalysis>("PST support not yet implemented in embedded node");
+util::Result<INodeInterface::PSTAnalysis> EmbeddedNode::AnalyzePST(const QString& pstBase64) {
+    pst::PSTError err;
+    auto pstOpt = pst::PartiallySignedTransaction::FromBase64(pstBase64.toStdString(), &err);
+    if (!pstOpt) {
+        return util::Error<PSTAnalysis>(std::string("Failed to decode PST: ") + pst::PSTErrorString(err));
+    }
+
+    pst::PSTAnalysis analysis = pst::AnalyzePST(*pstOpt);
+
+    PSTAnalysis result;
+    result.inputsTotal = analysis.inputs_total;
+    result.inputsSigned = analysis.inputs_signed;
+    result.inputsFinalized = analysis.inputs_finalized;
+    result.isComplete = analysis.is_complete;
+    result.isSignable = analysis.is_signable;
+    result.missingUtxo = analysis.missing_utxo;
+    result.missingSigs = analysis.missing_sigs;
+    if (analysis.fee) {
+        result.fee = *analysis.fee;
+    }
+
+    return result;
 }
 
-util::Result<QString> EmbeddedNode::SignPST(const QString& /*pstBase64*/) {
-    // TODO: Implement PST signing
-    return util::Error<QString>("PST support not yet implemented in embedded node");
+util::Result<QString> EmbeddedNode::SignPST(const QString& pstBase64) {
+    if (!m_wallet || !m_wallet->IsOpen()) {
+        return util::Error<QString>("Wallet not available");
+    }
+
+    pst::PSTError err;
+    auto pstOpt = pst::PartiallySignedTransaction::FromBase64(pstBase64.toStdString(), &err);
+    if (!pstOpt) {
+        return util::Error<QString>(std::string("Failed to decode PST: ") + pst::PSTErrorString(err));
+    }
+
+    // Sign with wallet
+    size_t signed_count = pst::SignPSTWithWallet(*pstOpt, *m_wallet);
+    if (signed_count == 0) {
+        return util::Error<QString>("No inputs could be signed with wallet keys");
+    }
+
+    return QString::fromStdString(pstOpt->ToBase64());
 }
 
-util::Result<QString> EmbeddedNode::CombinePSTs(const QStringList& /*psts*/) {
-    // TODO: Implement PST combining
-    return util::Error<QString>("PST support not yet implemented in embedded node");
+util::Result<QString> EmbeddedNode::CombinePSTs(const QStringList& psts) {
+    std::vector<pst::PartiallySignedTransaction> pstList;
+    pstList.reserve(psts.size());
+
+    for (const auto& pstStr : psts) {
+        pst::PSTError err;
+        auto pstOpt = pst::PartiallySignedTransaction::FromBase64(pstStr.toStdString(), &err);
+        if (!pstOpt) {
+            return util::Error<QString>(std::string("Failed to decode PST: ") + pst::PSTErrorString(err));
+        }
+        pstList.push_back(std::move(*pstOpt));
+    }
+
+    pst::PSTError err;
+    auto combined = pst::CombinePSTs(pstList, &err);
+    if (!combined) {
+        return util::Error<QString>(std::string("Failed to combine PSTs: ") + pst::PSTErrorString(err));
+    }
+
+    return QString::fromStdString(combined->ToBase64());
 }
 
-util::Result<QString> EmbeddedNode::FinalizePST(const QString& /*pstBase64*/) {
-    // TODO: Implement PST finalization
-    return util::Error<QString>("PST support not yet implemented in embedded node");
+util::Result<QString> EmbeddedNode::FinalizePST(const QString& pstBase64) {
+    pst::PSTError err;
+    auto pstOpt = pst::PartiallySignedTransaction::FromBase64(pstBase64.toStdString(), &err);
+    if (!pstOpt) {
+        return util::Error<QString>(std::string("Failed to decode PST: ") + pst::PSTErrorString(err));
+    }
+
+    size_t finalized = pst::FinalizePST(*pstOpt);
+    if (finalized == 0) {
+        return util::Error<QString>("No inputs could be finalized");
+    }
+
+    return QString::fromStdString(pstOpt->ToBase64());
 }
 
-util::Result<QString> EmbeddedNode::ExtractPSTTransaction(const QString& /*pstBase64*/) {
-    // TODO: Implement PST extraction
-    return util::Error<QString>("PST support not yet implemented in embedded node");
+util::Result<QString> EmbeddedNode::ExtractPSTTransaction(const QString& pstBase64) {
+    pst::PSTError err;
+    auto pstOpt = pst::PartiallySignedTransaction::FromBase64(pstBase64.toStdString(), &err);
+    if (!pstOpt) {
+        return util::Error<QString>(std::string("Failed to decode PST: ") + pst::PSTErrorString(err));
+    }
+
+    auto txOpt = pst::ExtractTransaction(*pstOpt, &err);
+    if (!txOpt) {
+        return util::Error<QString>(std::string("Failed to extract transaction: ") + pst::PSTErrorString(err));
+    }
+
+    // Serialize to hex
+    std::ostringstream ss;
+    txOpt->Serialize(ss);
+    std::string data = ss.str();
+
+    return QString::fromStdString(HexStr(std::vector<uint8_t>(data.begin(), data.end())));
 }
 
-util::Result<QString> EmbeddedNode::ProcessAndSendPST(const QString& /*pstBase64*/) {
-    // TODO: Implement PST process and send
-    return util::Error<QString>("PST support not yet implemented in embedded node");
+util::Result<QString> EmbeddedNode::ProcessAndSendPST(const QString& pstBase64) {
+    if (!m_wallet || !m_wallet->IsOpen()) {
+        return util::Error<QString>("Wallet not available");
+    }
+
+    if (!m_node || !m_node->IsRunning()) {
+        return util::Error<QString>("Node not running");
+    }
+
+    if (IsInIBD()) {
+        return util::Error<QString>("Cannot send transactions during Initial Block Download");
+    }
+
+    pst::PSTError err;
+    auto pstOpt = pst::PartiallySignedTransaction::FromBase64(pstBase64.toStdString(), &err);
+    if (!pstOpt) {
+        return util::Error<QString>(std::string("Failed to decode PST: ") + pst::PSTErrorString(err));
+    }
+
+    // Sign if not complete
+    if (!pstOpt->IsComplete()) {
+        pst::SignPSTWithWallet(*pstOpt, *m_wallet);
+    }
+
+    // Process (finalize and extract)
+    std::string error;
+    auto txOpt = pst::ProcessPST(*pstOpt, &error);
+    if (!txOpt) {
+        return util::Error<QString>(error.empty() ? "Failed to process PST" : error);
+    }
+
+    // Broadcast
+    CTransactionRef txRef = MakeTransactionRef(*txOpt);
+    if (!m_node->AcceptAndRelayTransaction(txRef, error)) {
+        return util::Error<QString>(error);
+    }
+
+    return QString::fromStdString(txRef->GetHash().ToString());
 }
 
 } // namespace gui

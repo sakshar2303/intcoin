@@ -698,6 +698,96 @@ std::vector<uint256> Mempool::GetConflictingTxs(const CTransaction& tx) const
     return conflicts;
 }
 
+bool Mempool::PrioritiseTx(const uint256& txid, CAmount fee_delta)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto it = m_entries.find(txid);
+    if (it == m_entries.end()) {
+        return false;
+    }
+
+    MempoolEntry* entry = it->second.get();
+
+    // Remove from sorted sets (they use raw pointers, so position depends on fee)
+    m_by_fee_rate.erase(entry);
+    m_by_ancestor_fee.erase(entry);
+
+    // Update the fee
+    CAmount old_fee = entry->GetModifiedFee();
+    entry->UpdateFee(fee_delta);
+    CAmount new_fee = entry->GetModifiedFee();
+    CAmount actual_delta = new_fee - old_fee;
+
+    // Update total fee tracking
+    m_total_fee += actual_delta;
+
+    // Update ancestor/descendant fee stats for this entry and its relatives
+    // The entry's own ancestor fee needs to be updated
+    entry->UpdateAncestorState(0, 0, actual_delta);
+
+    // Update descendant fees for all ancestors
+    std::unordered_set<const MempoolEntry*> visited;
+    std::vector<const MempoolEntry*> queue;
+
+    for (const auto* parent : entry->GetParents()) {
+        queue.push_back(parent);
+    }
+
+    while (!queue.empty()) {
+        const MempoolEntry* curr = queue.back();
+        queue.pop_back();
+
+        if (visited.count(curr)) continue;
+        visited.insert(curr);
+
+        // Update descendant fee for this ancestor
+        auto anc_it = m_entries.find(curr->GetTxId());
+        if (anc_it != m_entries.end()) {
+            anc_it->second->UpdateDescendantState(0, 0, actual_delta);
+        }
+
+        for (const auto* p : curr->GetParents()) {
+            queue.push_back(p);
+        }
+    }
+
+    // Update ancestor fees for all descendants
+    visited.clear();
+    queue.clear();
+
+    for (const auto* child : entry->GetChildren()) {
+        queue.push_back(child);
+    }
+
+    while (!queue.empty()) {
+        const MempoolEntry* curr = queue.back();
+        queue.pop_back();
+
+        if (visited.count(curr)) continue;
+        visited.insert(curr);
+
+        // Update ancestor fee for this descendant
+        auto desc_it = m_entries.find(curr->GetTxId());
+        if (desc_it != m_entries.end()) {
+            desc_it->second->UpdateAncestorState(0, 0, actual_delta);
+        }
+
+        for (const auto* c : curr->GetChildren()) {
+            queue.push_back(c);
+        }
+    }
+
+    // Re-insert into sorted sets with new position
+    m_by_fee_rate.insert(entry);
+    m_by_ancestor_fee.insert(entry);
+
+    // Update pending confirmation tracking with new fee rate
+    UpdatePendingConfirmation(entry);
+
+    return true;
+}
+
 const MempoolEntry* Mempool::GetSpender(const COutPoint& outpoint) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);

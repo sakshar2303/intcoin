@@ -7,9 +7,12 @@
 #include <qt/guiconstants.h>
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
 #include <QDateTime>
+#include <QDesktopServices>
+#include <QFile>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -20,12 +23,15 @@
 #include <QMenu>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QSpinBox>
 #include <QStandardItemModel>
 #include <QStringListModel>
 #include <QTabWidget>
 #include <QTableView>
 #include <QTextEdit>
+#include <QTextStream>
 #include <QTimer>
+#include <QUrl>
 #include <QVBoxLayout>
 
 namespace gui {
@@ -65,6 +71,7 @@ RPCConsole::RPCConsole(QWidget* parent)
     , m_historyIndex(-1)
     , m_totalBytesIn(0)
     , m_totalBytesOut(0)
+    , m_lastLogPosition(0)
 {
     SetupUI();
     SetupAutoComplete();
@@ -75,6 +82,10 @@ RPCConsole::RPCConsole(QWidget* parent)
         // Request stats update from parent (placeholder)
     });
     m_statsTimer->start(1000);
+
+    // Debug log update timer (refresh every 2 seconds when tab is visible)
+    m_debugLogTimer = new QTimer(this);
+    connect(m_debugLogTimer, &QTimer::timeout, this, &RPCConsole::OnRefreshDebugLog);
 }
 
 RPCConsole::~RPCConsole() = default;
@@ -94,6 +105,7 @@ void RPCConsole::SetupUI()
     SetupNetworkTab();
     SetupPeersTab();
     SetupBansTab();
+    SetupDebugLogTab();
 
     mainLayout->addWidget(m_tabWidget);
 
@@ -546,6 +558,15 @@ void RPCConsole::OnTabChanged(int index)
     if (index == 1) {
         m_commandInput->setFocus();
     }
+
+    // Start/stop debug log timer based on tab visibility
+    // Tab 5 is the Debug Log tab
+    if (index == 5) {
+        OnRefreshDebugLog();  // Initial refresh
+        m_debugLogTimer->start(2000);  // Update every 2 seconds
+    } else {
+        m_debugLogTimer->stop();
+    }
 }
 
 void RPCConsole::OnPeerContextMenu(const QPoint& point)
@@ -622,6 +643,213 @@ bool RPCConsole::eventFilter(QObject* obj, QEvent* event)
     }
 
     return QDialog::eventFilter(obj, event);
+}
+
+void RPCConsole::SetupDebugLogTab()
+{
+    m_debugLogTab = new QWidget(this);
+    QVBoxLayout* layout = new QVBoxLayout(m_debugLogTab);
+
+    // Controls layout
+    QHBoxLayout* controlsLayout = new QHBoxLayout();
+
+    QPushButton* refreshBtn = new QPushButton(tr("Refresh"), m_debugLogTab);
+    connect(refreshBtn, &QPushButton::clicked, this, &RPCConsole::OnRefreshDebugLog);
+    controlsLayout->addWidget(refreshBtn);
+
+    QPushButton* openBtn = new QPushButton(tr("Open File"), m_debugLogTab);
+    connect(openBtn, &QPushButton::clicked, this, &RPCConsole::OnOpenDebugLogFile);
+    controlsLayout->addWidget(openBtn);
+
+    QPushButton* clearBtn = new QPushButton(tr("Clear Display"), m_debugLogTab);
+    connect(clearBtn, &QPushButton::clicked, this, &RPCConsole::OnClearDebugLog);
+    controlsLayout->addWidget(clearBtn);
+
+    controlsLayout->addStretch();
+
+    controlsLayout->addWidget(new QLabel(tr("Max lines:")));
+    m_maxLinesSpinner = new QSpinBox(m_debugLogTab);
+    m_maxLinesSpinner->setRange(100, 10000);
+    m_maxLinesSpinner->setValue(1000);
+    m_maxLinesSpinner->setSingleStep(100);
+    controlsLayout->addWidget(m_maxLinesSpinner);
+
+    m_autoScrollCheck = new QCheckBox(tr("Auto-scroll"), m_debugLogTab);
+    m_autoScrollCheck->setChecked(true);
+    controlsLayout->addWidget(m_autoScrollCheck);
+
+    layout->addLayout(controlsLayout);
+
+    // Debug log output
+    m_debugLogOutput = new QTextEdit(m_debugLogTab);
+    m_debugLogOutput->setReadOnly(true);
+    m_debugLogOutput->setStyleSheet(CONSOLE_STYLE);
+    m_debugLogOutput->setLineWrapMode(QTextEdit::NoWrap);
+    m_debugLogOutput->setPlaceholderText(tr("Debug log will appear here.\nSet the log file path to view logs."));
+
+    layout->addWidget(m_debugLogOutput);
+
+    m_tabWidget->addTab(m_debugLogTab, tr("Debug Log"));
+}
+
+void RPCConsole::SetDebugLogPath(const QString& path)
+{
+    m_debugLogPath = path;
+    m_lastLogPosition = 0;
+    LoadDebugLog(m_maxLinesSpinner ? m_maxLinesSpinner->value() : 1000);
+}
+
+void RPCConsole::LoadDebugLog(int maxLines)
+{
+    if (m_debugLogPath.isEmpty()) {
+        return;
+    }
+
+    QFile file(m_debugLogPath);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        m_debugLogOutput->setPlainText(tr("Cannot open debug log file: %1").arg(m_debugLogPath));
+        return;
+    }
+
+    // Read the last N lines
+    QStringList lines;
+    QTextStream in(&file);
+    in.setEncoding(QStringConverter::Utf8);
+
+    while (!in.atEnd()) {
+        lines.append(in.readLine());
+        if (lines.size() > maxLines) {
+            lines.removeFirst();
+        }
+    }
+
+    m_lastLogPosition = file.pos();
+    file.close();
+
+    // Format output with colors
+    QString html;
+    for (const QString& line : lines) {
+        QString color = "#e0e0e0";  // Default gray
+
+        // Color code based on log level
+        if (line.contains("[ERROR]") || line.contains("error:", Qt::CaseInsensitive)) {
+            color = colors::ERROR;
+        } else if (line.contains("[WARN]") || line.contains("warning:", Qt::CaseInsensitive)) {
+            color = "#ffaa00";  // Orange
+        } else if (line.contains("[INFO]")) {
+            color = colors::INFO;
+        } else if (line.contains("[DEBUG]")) {
+            color = "#888888";  // Dim gray
+        } else if (line.contains("net:") || line.contains("peer")) {
+            color = colors::CYAN;
+        } else if (line.contains("block") || line.contains("chain")) {
+            color = colors::PURPLE;
+        }
+
+        html += QString("<span style='color: %1;'>%2</span><br>")
+            .arg(color, line.toHtmlEscaped());
+    }
+
+    m_debugLogOutput->setHtml(html);
+
+    // Auto-scroll to bottom
+    if (m_autoScrollCheck && m_autoScrollCheck->isChecked()) {
+        QScrollBar* scrollBar = m_debugLogOutput->verticalScrollBar();
+        scrollBar->setValue(scrollBar->maximum());
+    }
+}
+
+void RPCConsole::OnRefreshDebugLog()
+{
+    if (m_debugLogPath.isEmpty()) {
+        return;
+    }
+
+    QFile file(m_debugLogPath);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return;
+    }
+
+    // Check if file has grown
+    qint64 fileSize = file.size();
+    if (fileSize == m_lastLogPosition) {
+        file.close();
+        return;  // No new content
+    }
+
+    // If file was truncated, reload from beginning
+    if (fileSize < m_lastLogPosition) {
+        m_lastLogPosition = 0;
+        file.close();
+        LoadDebugLog(m_maxLinesSpinner ? m_maxLinesSpinner->value() : 1000);
+        return;
+    }
+
+    // Seek to last position and read new content
+    file.seek(m_lastLogPosition);
+    QTextStream in(&file);
+    in.setEncoding(QStringConverter::Utf8);
+
+    QString newContent;
+    while (!in.atEnd()) {
+        QString line = in.readLine();
+        QString color = "#e0e0e0";
+
+        if (line.contains("[ERROR]") || line.contains("error:", Qt::CaseInsensitive)) {
+            color = colors::ERROR;
+        } else if (line.contains("[WARN]") || line.contains("warning:", Qt::CaseInsensitive)) {
+            color = "#ffaa00";
+        } else if (line.contains("[INFO]")) {
+            color = colors::INFO;
+        } else if (line.contains("[DEBUG]")) {
+            color = "#888888";
+        } else if (line.contains("net:") || line.contains("peer")) {
+            color = colors::CYAN;
+        } else if (line.contains("block") || line.contains("chain")) {
+            color = colors::PURPLE;
+        }
+
+        newContent += QString("<span style='color: %1;'>%2</span><br>")
+            .arg(color, line.toHtmlEscaped());
+    }
+
+    m_lastLogPosition = file.pos();
+    file.close();
+
+    if (!newContent.isEmpty()) {
+        // Append new content
+        QTextCursor cursor = m_debugLogOutput->textCursor();
+        cursor.movePosition(QTextCursor::End);
+        cursor.insertHtml(newContent);
+
+        // Limit total lines
+        int maxLines = m_maxLinesSpinner ? m_maxLinesSpinner->value() : 1000;
+        QTextDocument* doc = m_debugLogOutput->document();
+        while (doc->lineCount() > maxLines) {
+            cursor.movePosition(QTextCursor::Start);
+            cursor.movePosition(QTextCursor::Down, QTextCursor::KeepAnchor);
+            cursor.removeSelectedText();
+        }
+
+        // Auto-scroll
+        if (m_autoScrollCheck && m_autoScrollCheck->isChecked()) {
+            QScrollBar* scrollBar = m_debugLogOutput->verticalScrollBar();
+            scrollBar->setValue(scrollBar->maximum());
+        }
+    }
+}
+
+void RPCConsole::OnOpenDebugLogFile()
+{
+    if (!m_debugLogPath.isEmpty()) {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(m_debugLogPath));
+    }
+}
+
+void RPCConsole::OnClearDebugLog()
+{
+    m_debugLogOutput->clear();
+    m_debugLogOutput->setPlaceholderText(tr("Display cleared. Click Refresh to reload."));
 }
 
 QString RPCConsole::FormatBytes(quint64 bytes) const
