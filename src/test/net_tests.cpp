@@ -7429,7 +7429,7 @@ BOOST_AUTO_TEST_CASE(i2p_sam_result_strings) {
     BOOST_CHECK(!net::SAMResultToString(net::SAMResult::DUPLICATED_ID).empty());
     BOOST_CHECK(!net::SAMResultToString(net::SAMResult::INVALID_KEY).empty());
     BOOST_CHECK(!net::SAMResultToString(net::SAMResult::TIMEOUT).empty());
-    BOOST_CHECK(!net::SAMResultToString(net::SAMResult::SOCKET_ERROR).empty());
+    BOOST_CHECK(!net::SAMResultToString(net::SAMResult::SOCK_ERROR).empty());
 }
 
 BOOST_AUTO_TEST_CASE(i2p_session_not_connected) {
