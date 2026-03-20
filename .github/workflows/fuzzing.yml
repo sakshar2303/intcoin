@@ -82,6 +82,7 @@ jobs:
             -DCMAKE_C_COMPILER=clang \
             -DCMAKE_PREFIX_PATH=$HOME/liboqs \
             -DENABLE_FUZZING=ON \
+            -DBUILD_TESTS=OFF \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
             -DCMAKE_CXX_FLAGS="-fsanitize=${{ env.FUZZ_SANITIZER }},fuzzer-no-link -fno-omit-frame-pointer" \
