@@ -8,6 +8,41 @@ if(NOT Qt6_FOUND)
     return()
 endif()
 
+# Check if Qt is static (for plugin imports)
+get_target_property(qt_lib_type Qt6::Core TYPE)
+
+# Function to import platform plugins for static Qt builds
+function(import_plugins target)
+    if(qt_lib_type STREQUAL "STATIC_LIBRARY")
+        set(plugins Qt6::QMinimalIntegrationPlugin)
+        if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|FreeBSD)$")
+            list(APPEND plugins Qt6::QXcbIntegrationPlugin)
+        elseif(WIN32)
+            list(APPEND plugins Qt6::QWindowsIntegrationPlugin Qt6::QModernWindowsStylePlugin)
+        elseif(APPLE)
+            list(APPEND plugins Qt6::QCocoaIntegrationPlugin Qt6::QMacStylePlugin)
+        endif()
+        qt6_import_plugins(${target}
+            INCLUDE ${plugins}
+            EXCLUDE_BY_TYPE
+                accessiblebridge
+                platforms
+                platforms_darwin
+                xcbglintegrations
+                platformthemes
+                platforminputcontexts
+                generic
+                iconengines
+                imageformats
+                egldeviceintegrations
+                styles
+                networkaccess
+                networkinformation
+                tls
+        )
+    endif()
+endfunction()
+
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
@@ -183,25 +218,58 @@ else()
     message(STATUS "libqrencode not found - QR code support disabled")
 endif()
 
+# Exclude unwanted plugins from intcoin_qt library for static builds
+if(qt_lib_type STREQUAL "STATIC_LIBRARY")
+    qt6_import_plugins(intcoin_qt
+        EXCLUDE_BY_TYPE
+            accessiblebridge
+            platforms
+            platforms_darwin
+            xcbglintegrations
+            platformthemes
+            platforminputcontexts
+            generic
+            iconengines
+            imageformats
+            egldeviceintegrations
+            styles
+            networkaccess
+            networkinformation
+            tls
+    )
+endif()
+
 # Application executable (optional)
 if(BUILD_GUI)
     add_executable(intcoin-qt
         main.cpp
     )
 
+    # Windows resources (icon, version info)
+    add_windows_resources(intcoin-qt res/intcoin-qt-res.rc)
+    add_windows_application_manifest(intcoin-qt)
+
     target_link_libraries(intcoin-qt PRIVATE
         intcoin_qt
     )
 
-    # Windows system libraries (must be at end of link command)
-    # Listed twice because OpenSSL static lib also needs them
+    # Import Qt platform plugins for static builds
+    import_plugins(intcoin-qt)
+
+    # Windows-specific settings
     if(WIN32)
+        # Hide console window for GUI app
+        set_target_properties(intcoin-qt PROPERTIES WIN32_EXECUTABLE TRUE)
+
+        # Windows system libraries (must be at end of link command)
+        # Listed twice because OpenSSL static lib also needs them
         target_link_libraries(intcoin-qt PRIVATE
             ws2_32
             iphlpapi
             crypt32
             bcrypt
             advapi32
+            shlwapi     # Windows shell utilities
             zstd        # Qt resources compression
             ws2_32      # Needed again after OpenSSL
             crypt32     # Needed again after OpenSSL

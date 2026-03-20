@@ -6,6 +6,17 @@ project(INTcoin
     LANGUAGES CXX C
 )
 
+# CMake module path
+list(APPEND CMAKE_MODULE_PATH ${PROJECT_SOURCE_DIR}/cmake)
+
+# Windows resources support
+include(AddWindowsResources)
+
+# Version info for Windows manifests
+set(CLIENT_VERSION_MAJOR ${PROJECT_VERSION_MAJOR})
+set(CLIENT_VERSION_MINOR ${PROJECT_VERSION_MINOR})
+set(CLIENT_VERSION_BUILD ${PROJECT_VERSION_PATCH})
+
 # Check for minimum compiler versions
 # GCC 15+ recommended for full C++23 support
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")

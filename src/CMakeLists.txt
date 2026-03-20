@@ -59,6 +59,8 @@ add_subdirectory(bench)
 
 # Daemon executable
 add_executable(intcoind intcoind.cpp)
+add_windows_resources(intcoind intcoind-res.rc)
+add_windows_application_manifest(intcoind)
 target_link_libraries(intcoind
     PRIVATE
         intcoin_node
@@ -86,6 +88,8 @@ set_target_properties(intcoind PROPERTIES
 
 # CLI executable
 add_executable(intcoin-cli intcoin-cli.cpp)
+add_windows_resources(intcoin-cli intcoin-cli-res.rc)
+add_windows_application_manifest(intcoin-cli)
 target_link_libraries(intcoin-cli
     PRIVATE
         intcoin_rpc
@@ -98,6 +102,8 @@ set_target_properties(intcoin-cli PROPERTIES
 
 # Miner executable
 add_executable(intcoin-miner intcoin-miner.cpp)
+add_windows_resources(intcoin-miner intcoin-miner-res.rc)
+add_windows_application_manifest(intcoin-miner)
 target_link_libraries(intcoin-miner
     PRIVATE
         intcoin_mining
