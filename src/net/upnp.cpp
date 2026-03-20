@@ -5,19 +5,24 @@
 #include <net/upnp.h>
 
 #include <sstream>
-
-#ifndef _WIN32
-// Full UPnP implementation for Unix platforms
 #include <algorithm>
-#include <arpa/inet.h>
 #include <cstring>
+#include <regex>
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+#define close_socket closesocket
+#else
+#include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netdb.h>
 #include <netinet/in.h>
-#include <regex>
 #include <sys/socket.h>
 #include <unistd.h>
+#define close_socket close
 #endif
 
 namespace net {
@@ -54,40 +59,7 @@ std::string FormatUpnpMapping(const UpnpMapping& mapping) {
     return ss.str();
 }
 
-#ifdef _WIN32
-// Windows stub implementation - UPnP not supported on Windows builds
-// Use NAT-PMP/PCP instead which has Windows support
-// Note: Functions defined inline in header (IsSupported, IsInitialized, GetIgdInfo,
-// SetCallback, IsRenewalThreadRunning) must NOT be stubbed here.
-
-UpnpClient::UpnpClient(const UpnpConfig& config) : m_config(config) {}
-UpnpClient::~UpnpClient() {}
-UpnpResult UpnpClient::Initialize() { return UpnpResult::UNSUPPORTED; }
-UpnpResult UpnpClient::AddMapping(uint16_t, uint16_t, UpnpProtocol, UpnpMapping&) { return UpnpResult::UNSUPPORTED; }
-UpnpResult UpnpClient::RemoveMapping(uint16_t, UpnpProtocol) { return UpnpResult::UNSUPPORTED; }
-void UpnpClient::RemoveAllMappings() {}
-UpnpResult UpnpClient::GetExternalAddress(std::string&) { return UpnpResult::UNSUPPORTED; }
-UpnpResult UpnpClient::GetSpecificMapping(uint16_t, UpnpProtocol, UpnpMapping&) { return UpnpResult::UNSUPPORTED; }
-std::vector<UpnpMapping> UpnpClient::GetMappings() const { return {}; }
-size_t UpnpClient::RenewMappings() { return 0; }
-void UpnpClient::StartRenewalThread() {}
-void UpnpClient::StopRenewalThread() {}
-// Private methods
-UpnpResult UpnpClient::DiscoverIgd() { return UpnpResult::UNSUPPORTED; }
-UpnpResult UpnpClient::ParseSsdpResponse(const std::string&, std::string&) { return UpnpResult::UNSUPPORTED; }
-UpnpResult UpnpClient::FetchDeviceDescription(const std::string&) { return UpnpResult::UNSUPPORTED; }
-UpnpResult UpnpClient::ParseDeviceDescription(const std::string&) { return UpnpResult::UNSUPPORTED; }
-UpnpResult UpnpClient::ParseExternalIpResponse(const std::string&, std::string&) { return UpnpResult::UNSUPPORTED; }
-UpnpResult UpnpClient::ParseAddMappingResponse(const std::string&) { return UpnpResult::UNSUPPORTED; }
-UpnpResult UpnpClient::ParseGetMappingResponse(const std::string&, UpnpMapping&) { return UpnpResult::UNSUPPORTED; }
-void UpnpClient::RenewalLoop() {}
-void UpnpClient::NotifyCallback(const UpnpMapping&, UpnpResult) {}
-UpnpResult UpnpClient::SoapAction(const std::string&, const std::string&, std::string&) { return UpnpResult::UNSUPPORTED; }
-UpnpResult UpnpClient::HttpGet(const std::string&, std::string&) { return UpnpResult::UNSUPPORTED; }
-UpnpResult UpnpClient::HttpPost(const std::string&, const std::string&, const std::string&, std::string&) { return UpnpResult::UNSUPPORTED; }
-
-#else
-// Full Unix implementation below
+// Cross-platform UPnP implementation
 
 UpnpClient::UpnpClient(const UpnpConfig& config)
     : m_config(config) {}
@@ -166,7 +138,7 @@ UpnpResult UpnpClient::DiscoverIgd() {
     ssize_t sent = sendto(sock, searchRequest.c_str(), searchRequest.size(), 0,
                           (struct sockaddr*)&dest, sizeof(dest));
     if (sent < 0) {
-        close(sock);
+        close_socket(sock);
         return UpnpResult::NETWORK_ERROR;
     }
 
@@ -199,12 +171,12 @@ UpnpResult UpnpClient::DiscoverIgd() {
             m_igd.localAddress = localAddr;
             m_localAddress = localAddr;
 
-            close(sock);
+            close_socket(sock);
             return UpnpResult::SUCCESS;
         }
     }
 
-    close(sock);
+    close_socket(sock);
     return UpnpResult::NO_IGD_FOUND;
 }
 
@@ -582,13 +554,13 @@ UpnpResult UpnpClient::HttpGet(const std::string& url, std::string& response) {
 
     struct hostent* he = gethostbyname(host.c_str());
     if (!he) {
-        close(sock);
+        close_socket(sock);
         return UpnpResult::NETWORK_ERROR;
     }
     std::memcpy(&addr.sin_addr, he->h_addr, he->h_length);
 
     if (connect(sock, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
-        close(sock);
+        close_socket(sock);
         return UpnpResult::NETWORK_ERROR;
     }
 
@@ -601,7 +573,7 @@ UpnpResult UpnpClient::HttpGet(const std::string& url, std::string& response) {
 
     std::string reqStr = req.str();
     if (send(sock, reqStr.c_str(), reqStr.size(), 0) < 0) {
-        close(sock);
+        close_socket(sock);
         return UpnpResult::NETWORK_ERROR;
     }
 
@@ -615,7 +587,7 @@ UpnpResult UpnpClient::HttpGet(const std::string& url, std::string& response) {
         response += buffer;
     }
 
-    close(sock);
+    close_socket(sock);
 
     if (response.empty()) {
         return UpnpResult::TIMEOUT;
@@ -661,13 +633,13 @@ UpnpResult UpnpClient::HttpPost(const std::string& url, const std::string& body,
 
     struct hostent* he = gethostbyname(host.c_str());
     if (!he) {
-        close(sock);
+        close_socket(sock);
         return UpnpResult::NETWORK_ERROR;
     }
     std::memcpy(&addr.sin_addr, he->h_addr, he->h_length);
 
     if (connect(sock, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
-        close(sock);
+        close_socket(sock);
         return UpnpResult::NETWORK_ERROR;
     }
 
@@ -684,7 +656,7 @@ UpnpResult UpnpClient::HttpPost(const std::string& url, const std::string& body,
 
     std::string reqStr = req.str();
     if (send(sock, reqStr.c_str(), reqStr.size(), 0) < 0) {
-        close(sock);
+        close_socket(sock);
         return UpnpResult::NETWORK_ERROR;
     }
 
@@ -698,7 +670,7 @@ UpnpResult UpnpClient::HttpPost(const std::string& url, const std::string& body,
         response += buffer;
     }
 
-    close(sock);
+    close_socket(sock);
 
     if (response.empty()) {
         return UpnpResult::TIMEOUT;
@@ -718,7 +690,5 @@ UpnpResult UpnpClient::HttpPost(const std::string& url, const std::string& body,
 
     return UpnpResult::SUCCESS;
 }
-
-#endif // _WIN32
 
 } // namespace net

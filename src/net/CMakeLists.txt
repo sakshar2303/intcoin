@@ -35,12 +35,8 @@ list(APPEND NET_SOURCES
     torcontrol.cpp
 )
 
-# I2P requires Unix sockets - use stubs on Windows
-if(WIN32)
-    list(APPEND NET_SOURCES i2p_win.cpp)
-else()
-    list(APPEND NET_SOURCES i2p.cpp)
-endif()
+# I2P support - uses cross-platform TCP Socket class
+list(APPEND NET_SOURCES i2p.cpp)
 
 # Header files
 set(NET_HEADERS
