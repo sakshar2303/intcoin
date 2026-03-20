@@ -261,24 +261,34 @@ if(BUILD_GUI)
         # Hide console window for GUI app
         set_target_properties(intcoin-qt PROPERTIES WIN32_EXECUTABLE TRUE)
 
-        # Windows system libraries via target_link_libraries (dependency order)
+        # Windows system libraries needed by Qt and OpenSSL
+        # These must be linked for the static parts (OpenSSL, our libs)
         target_link_libraries(intcoin-qt PRIVATE
-            ws2_32
-            iphlpapi
-            crypt32
-            bcrypt
-            advapi32
-            shlwapi
+            ws2_32          # Windows sockets (OpenSSL, networking)
+            iphlpapi        # IP helper (networking)
+            crypt32         # Certificate store (OpenSSL)
+            bcrypt          # Cryptography (OpenSSL)
+            advapi32        # Registry, security (OpenSSL)
+            shlwapi         # Shell functions
+            userenv         # User environment
+            mpr             # Network resources
+            kernel32
+            user32
+            gdi32
+            winspool
+            shell32
+            ole32
+            oleaut32
+            uuid
+            comdlg32
         )
 
-        # These MUST appear at the absolute end of link command (after OpenSSL)
-        # Use target_link_options to ensure they come after all library dependencies
-        target_link_options(intcoin-qt PRIVATE
-            -lzstd          # Qt resource compression
-            -lws2_32        # Socket functions (needed by OpenSSL)
-            -lcrypt32       # Certificate functions (needed by OpenSSL)
-            -liphlpapi      # IP helper (needed by OpenSSL)
-        )
+        # Link zstd if available (for Qt resource compression with static builds)
+        find_library(ZSTD_LIBRARY NAMES zstd libzstd)
+        if(ZSTD_LIBRARY)
+            message(STATUS "Found zstd: ${ZSTD_LIBRARY}")
+            target_link_libraries(intcoin-qt PRIVATE ${ZSTD_LIBRARY})
+        endif()
     endif()
 
     install(TARGETS intcoin-qt DESTINATION bin)

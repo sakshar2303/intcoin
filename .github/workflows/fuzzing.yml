@@ -83,6 +83,7 @@ jobs:
             -DCMAKE_PREFIX_PATH=$HOME/liboqs \
             -DENABLE_FUZZING=ON \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
             -DCMAKE_CXX_FLAGS="-fsanitize=${{ env.FUZZ_SANITIZER }},fuzzer-no-link -fno-omit-frame-pointer" \
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=${{ env.FUZZ_SANITIZER }},fuzzer"
           ninja fuzz_signature fuzz_deserialize || ninja

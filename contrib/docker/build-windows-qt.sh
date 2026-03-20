@@ -70,9 +70,9 @@ set(Qt6_DIR ${QT_PREFIX}/lib/cmake/Qt6)
 set(CMAKE_PREFIX_PATH ${QT_PREFIX})
 set(QT_HOST_PATH ${QT_HOST_PREFIX})
 
-# Static linking
+# Static linking for C++ runtime only (Qt uses dynamic linking)
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -static-libgcc -static-libstdc++")
-set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -static")
+# Note: Don't use -static globally - Qt is dynamically linked and we ship DLLs
 
 # Note: Windows system libraries (ws2_32, crypt32, etc) are handled via
 # target_link_options in src/qt/CMakeLists.txt to ensure correct link order
