@@ -268,6 +268,14 @@ if(BUILD_GUI)
         set_target_properties(intcoin-qt PROPERTIES WIN32_EXECUTABLE TRUE)
 
         # Link zstd if available (for Qt resource compression)
+        # Qt6 from aqtinstall may add -lzstd as transitive dependency
+        # Add lib directories so linker can find it
+        if(ZSTD_ROOT)
+            target_link_directories(intcoin-qt PRIVATE ${ZSTD_ROOT}/lib)
+        endif()
+        if(DEPS_PREFIX)
+            target_link_directories(intcoin-qt PRIVATE ${DEPS_PREFIX}/zstd/lib)
+        endif()
         if(NOT ZSTD_LIBRARY)
             find_library(ZSTD_LIBRARY NAMES zstd libzstd libzstd.a
                 HINTS ${ZSTD_ROOT}/lib ${DEPS_PREFIX}/zstd/lib

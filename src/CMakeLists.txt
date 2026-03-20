@@ -86,6 +86,29 @@ set_target_properties(intcoind PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 )
 
+# Windows system libraries needed by OpenSSL and networking
+# Use linker groups to handle circular dependencies between static libraries
+if(WIN32)
+    target_link_options(intcoind PRIVATE
+        "LINKER:--start-group"
+    )
+    target_link_libraries(intcoind PRIVATE
+        ws2_32          # Windows sockets (OpenSSL, networking)
+        iphlpapi        # IP helper (networking)
+        crypt32         # Certificate store (OpenSSL)
+        bcrypt          # Cryptography (OpenSSL)
+        advapi32        # Registry, security (OpenSSL)
+        shlwapi         # Shell functions
+        userenv         # User environment
+        mpr             # Network resources
+        kernel32
+        user32
+    )
+    target_link_options(intcoind PRIVATE
+        "LINKER:--end-group"
+    )
+endif()
+
 # CLI executable
 add_executable(intcoin-cli intcoin-cli.cpp)
 add_windows_resources(intcoin-cli intcoin-cli-res.rc)
@@ -99,6 +122,28 @@ target_include_directories(intcoin-cli PRIVATE ${CMAKE_SOURCE_DIR}/src)
 set_target_properties(intcoin-cli PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 )
+
+# Windows system libraries needed by OpenSSL and networking
+if(WIN32)
+    target_link_options(intcoin-cli PRIVATE
+        "LINKER:--start-group"
+    )
+    target_link_libraries(intcoin-cli PRIVATE
+        ws2_32          # Windows sockets (OpenSSL, networking)
+        iphlpapi        # IP helper (networking)
+        crypt32         # Certificate store (OpenSSL)
+        bcrypt          # Cryptography (OpenSSL)
+        advapi32        # Registry, security (OpenSSL)
+        shlwapi         # Shell functions
+        userenv         # User environment
+        mpr             # Network resources
+        kernel32
+        user32
+    )
+    target_link_options(intcoin-cli PRIVATE
+        "LINKER:--end-group"
+    )
+endif()
 
 # Miner executable
 add_executable(intcoin-miner intcoin-miner.cpp)
@@ -119,3 +164,25 @@ target_include_directories(intcoin-miner PRIVATE ${CMAKE_SOURCE_DIR}/src)
 set_target_properties(intcoin-miner PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 )
+
+# Windows system libraries needed by OpenSSL and networking
+if(WIN32)
+    target_link_options(intcoin-miner PRIVATE
+        "LINKER:--start-group"
+    )
+    target_link_libraries(intcoin-miner PRIVATE
+        ws2_32          # Windows sockets (OpenSSL, networking)
+        iphlpapi        # IP helper (networking)
+        crypt32         # Certificate store (OpenSSL)
+        bcrypt          # Cryptography (OpenSSL)
+        advapi32        # Registry, security (OpenSSL)
+        shlwapi         # Shell functions
+        userenv         # User environment
+        mpr             # Network resources
+        kernel32
+        user32
+    )
+    target_link_options(intcoin-miner PRIVATE
+        "LINKER:--end-group"
+    )
+endif()
