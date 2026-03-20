@@ -122,6 +122,7 @@ option(BUILD_TESTS "Build unit tests" ON)
 option(BUILD_GUI "Build Qt GUI" ON)
 option(BUILD_MINER "Build standalone miner" ON)
 option(ENABLE_WALLET "Enable wallet functionality" ON)
+option(ENABLE_FUZZING "Build fuzz testing targets (requires Clang)" OFF)
 
 # Output directories
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
@@ -236,9 +237,11 @@ include_directories(${CMAKE_SOURCE_DIR}/src)
 # Add subdirectories
 add_subdirectory(src)
 
-# Tests
-if(BUILD_TESTS)
-    enable_testing()
+# Tests and fuzz targets
+if(BUILD_TESTS OR ENABLE_FUZZING)
+    if(BUILD_TESTS)
+        enable_testing()
+    endif()
     add_subdirectory(src/test)
 endif()
 
@@ -251,6 +254,7 @@ message(STATUS "  Build tests:    ${BUILD_TESTS}")
 message(STATUS "  Build GUI:      ${BUILD_GUI}")
 message(STATUS "  Build miner:    ${BUILD_MINER}")
 message(STATUS "  Enable wallet:  ${ENABLE_WALLET}")
+message(STATUS "  Enable fuzzing: ${ENABLE_FUZZING}")
 message(STATUS "  Use LevelDB:    ${USE_LEVELDB}")
 message(STATUS "  Use RandomX:    ${RANDOMX_FOUND}")
 message(STATUS "")

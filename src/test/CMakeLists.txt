@@ -1,4 +1,9 @@
-# INTcoin Unit Tests
+# INTcoin Unit Tests and Fuzz Targets
+
+# =============================================================================
+# Unit Tests (conditional on BUILD_TESTS)
+# =============================================================================
+if(BUILD_TESTS)
 
 # Test sources (consolidated - one file per module)
 set(TEST_SOURCES
@@ -225,10 +230,11 @@ set_tests_properties(security_tests PROPERTIES LABELS "security")
 add_test(NAME policy_tests COMMAND test_intcoin --run_test=policy_tests)
 set_tests_properties(policy_tests PROPERTIES LABELS "policy")
 
+endif() # BUILD_TESTS
+
 # =============================================================================
 # Fuzz testing targets (conditional on ENABLE_FUZZING)
 # =============================================================================
-option(ENABLE_FUZZING "Build fuzz testing targets" OFF)
 if(ENABLE_FUZZING)
     # Check for Clang (required for libFuzzer)
     if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
