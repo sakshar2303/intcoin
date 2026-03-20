@@ -259,6 +259,7 @@ if(ENABLE_FUZZING)
             PRIVATE
                 ${CMAKE_SOURCE_DIR}/src
         )
+        target_compile_definitions(fuzz_signature PRIVATE ENABLE_LIBFUZZER)
         target_compile_options(fuzz_signature PRIVATE -fsanitize=fuzzer)
         target_link_options(fuzz_signature PRIVATE -fsanitize=fuzzer)
 
@@ -277,6 +278,7 @@ if(ENABLE_FUZZING)
             PRIVATE
                 ${CMAKE_SOURCE_DIR}/src
         )
+        target_compile_definitions(fuzz_deserialize PRIVATE ENABLE_LIBFUZZER)
         target_compile_options(fuzz_deserialize PRIVATE -fsanitize=fuzzer)
         target_link_options(fuzz_deserialize PRIVATE -fsanitize=fuzzer)
 

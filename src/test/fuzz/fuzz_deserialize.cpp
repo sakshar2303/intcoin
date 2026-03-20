@@ -7,6 +7,7 @@
 #include <primitives/transaction.h>
 #include <primitives/block.h>
 #include <script/script.h>
+#include <script/interpreter.h>
 #include <util/serialize.h>
 #include <util/memory_safety.h>
 
@@ -128,7 +129,7 @@ FUZZ_TARGET(deserialize_script) {
         }
 
         // Test script type detection
-        bool is_p2pkh = script.IsPayToPubKeyHash();
+        bool is_p2pkh = script.IsPayToPublicKeyHash();
         bool is_p2sh = script.IsPayToScriptHash();
         bool is_return = script.IsUnspendable();
         (void)is_p2pkh;
