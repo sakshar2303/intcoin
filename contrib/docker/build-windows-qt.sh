@@ -74,14 +74,8 @@ set(QT_HOST_PATH ${QT_HOST_PREFIX})
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -static-libgcc -static-libstdc++")
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -static")
 
-# Windows system libraries - must be at very end of link command
-# ws2_32: sockets, DNS (getaddrinfo, WSA*, etc)
-# crypt32: certificate functions (CertOpenStore, etc)
-# iphlpapi: IP helper (GetAdaptersAddresses)
-# bcrypt: crypto (BCrypt*)
-# advapi32: security (registry, etc)
-# Using CMAKE_EXE_LINKER_FLAGS to ensure they appear at the end
-set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -lws2_32 -lcrypt32 -liphlpapi -lbcrypt -ladvapi32 -lws2_32 -lcrypt32")
+# Note: Windows system libraries (ws2_32, crypt32, etc) are handled via
+# target_link_options in src/qt/CMakeLists.txt to ensure correct link order
 TOOLCHAIN_EOF
 
 echo "Configuring CMake for Windows Qt cross-compilation..."

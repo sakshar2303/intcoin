@@ -261,18 +261,23 @@ if(BUILD_GUI)
         # Hide console window for GUI app
         set_target_properties(intcoin-qt PROPERTIES WIN32_EXECUTABLE TRUE)
 
-        # Windows system libraries (must be at end of link command)
-        # Listed twice because OpenSSL static lib also needs them
+        # Windows system libraries via target_link_libraries (dependency order)
         target_link_libraries(intcoin-qt PRIVATE
             ws2_32
             iphlpapi
             crypt32
             bcrypt
             advapi32
-            shlwapi     # Windows shell utilities
-            zstd        # Qt resources compression
-            ws2_32      # Needed again after OpenSSL
-            crypt32     # Needed again after OpenSSL
+            shlwapi
+        )
+
+        # These MUST appear at the absolute end of link command (after OpenSSL)
+        # Use target_link_options to ensure they come after all library dependencies
+        target_link_options(intcoin-qt PRIVATE
+            -lzstd          # Qt resource compression
+            -lws2_32        # Socket functions (needed by OpenSSL)
+            -lcrypt32       # Certificate functions (needed by OpenSSL)
+            -liphlpapi      # IP helper (needed by OpenSSL)
         )
     endif()
 
