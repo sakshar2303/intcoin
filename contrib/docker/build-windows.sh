@@ -58,7 +58,11 @@ set(OQS_LIBRARY ${DEPS_PREFIX}/liboqs/lib/liboqs.a)
 
 # Static linking
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -static-libgcc -static-libstdc++")
-set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -static -lws2_32 -liphlpapi -lcrypt32")
+set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -static")
+
+# Windows system libraries - must come at END of link line (after OpenSSL)
+# CMAKE_CXX_STANDARD_LIBRARIES appends to end of link command
+set(CMAKE_CXX_STANDARD_LIBRARIES "-lws2_32 -liphlpapi -lcrypt32 -lbcrypt -ladvapi32 -lshlwapi -luserenv -lmpr -lkernel32 -luser32 -lgdi32 -lwinspool -lshell32 -lole32 -loleaut32 -luuid -lcomdlg32")
 TOOLCHAIN_EOF
 
 echo "Configuring CMake for Windows cross-compilation..."
