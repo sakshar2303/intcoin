@@ -142,7 +142,7 @@ bool Config::ParseFileInternal(const std::filesystem::path& path,
         if (key == "includeconf") {
             std::filesystem::path includePath = value;
 
-            // Security: prevent path traversal
+            // Security: prevent path traversal - check raw value and normalized path
             if (value.find("..") != std::string::npos) {
                 errors.push_back(path.string() + ":" + std::to_string(lineNum) +
                                  ": Path traversal not allowed in includeconf");
@@ -154,8 +154,29 @@ bool Config::ParseFileInternal(const std::filesystem::path& path,
                 includePath = path.parent_path() / includePath;
             }
 
+            // Security: canonicalize and verify path stays within allowed directory
+            std::error_code ec;
+            auto canonicalPath = std::filesystem::weakly_canonical(includePath, ec);
+            if (ec) {
+                errors.push_back(path.string() + ":" + std::to_string(lineNum) +
+                                 ": Invalid include path: " + value);
+                continue;
+            }
+
+            // Verify canonical path doesn't escape config directory via symlinks
+            auto configDir = std::filesystem::weakly_canonical(path.parent_path(), ec);
+            if (!ec) {
+                std::string canonicalStr = canonicalPath.string();
+                std::string configDirStr = configDir.string();
+                if (canonicalStr.find(configDirStr) != 0) {
+                    errors.push_back(path.string() + ":" + std::to_string(lineNum) +
+                                     ": Include path escapes config directory");
+                    continue;
+                }
+            }
+
             // Recursively parse included file
-            if (!ParseFileInternal(includePath, network, errors, depth + 1)) {
+            if (!ParseFileInternal(canonicalPath, network, errors, depth + 1)) {
                 errors.push_back(path.string() + ":" + std::to_string(lineNum) +
                                  ": Failed to include: " + value);
             }

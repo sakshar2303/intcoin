@@ -244,19 +244,23 @@ void HTTPServer::HandleConnection(int clientSocket)
                 }
                 if (clPos != std::string::npos) {
                     size_t clStart = clPos + 15;  // strlen("Content-Length:")
-                    size_t clEnd = headers.find("\r\n", clStart);
-                    if (clEnd != std::string::npos) {
-                        std::string clStr = headers.substr(clStart, clEnd - clStart);
-                        // Trim whitespace
-                        while (!clStr.empty() && clStr[0] == ' ') clStr.erase(0, 1);
-                        try {
-                            contentLength = std::stoul(clStr);
-                            // Validate against max request size to prevent overflow
-                            if (contentLength > m_config.maxRequestSize) {
-                                contentLength = m_config.maxRequestSize;
+                    // Bounds check for clStart
+                    if (clStart <= headers.size()) {
+                        size_t clEnd = headers.find("\r\n", clStart);
+                        // Safe subtraction: clEnd found at position >= clStart
+                        if (clEnd != std::string::npos && clEnd >= clStart) {
+                            std::string clStr = headers.substr(clStart, clEnd - clStart);
+                            // Trim whitespace
+                            while (!clStr.empty() && clStr[0] == ' ') clStr.erase(0, 1);
+                            try {
+                                contentLength = std::stoul(clStr);
+                                // Validate against max request size to prevent overflow
+                                if (contentLength > m_config.maxRequestSize) {
+                                    contentLength = m_config.maxRequestSize;
+                                }
+                            } catch (...) {
+                                contentLength = 0;
                             }
-                        } catch (...) {
-                            contentLength = 0;
                         }
                     }
                 }
@@ -337,6 +341,10 @@ std::string HTTPServer::ParseHTTPRequest(const std::string& request,
         return "Headers incomplete";
     }
 
+    // Safe subtraction: headerEnd is found at position >= headerStart
+    if (headerEnd < headerStart) {
+        return "Invalid header structure";
+    }
     std::string headers = request.substr(headerStart, headerEnd - headerStart);
 
     // Find Authorization header
@@ -346,12 +354,16 @@ std::string HTTPServer::ParseHTTPRequest(const std::string& request,
     }
     if (authPos != std::string::npos) {
         size_t authStart = authPos + 14;  // strlen("Authorization:")
-        size_t authEnd = headers.find("\r\n", authStart);
-        if (authEnd != std::string::npos) {
-            authHeader = headers.substr(authStart, authEnd - authStart);
-            // Trim leading whitespace
-            while (!authHeader.empty() && authHeader[0] == ' ') {
-                authHeader.erase(0, 1);
+        // Bounds check for authStart
+        if (authStart <= headers.size()) {
+            size_t authEnd = headers.find("\r\n", authStart);
+            // Safe subtraction: authEnd found at position >= authStart
+            if (authEnd != std::string::npos && authEnd >= authStart) {
+                authHeader = headers.substr(authStart, authEnd - authStart);
+                // Trim leading whitespace
+                while (!authHeader.empty() && authHeader[0] == ' ') {
+                    authHeader.erase(0, 1);
+                }
             }
         }
     }
