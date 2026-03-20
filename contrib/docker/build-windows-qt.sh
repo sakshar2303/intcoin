@@ -66,7 +66,10 @@ set(QT_HOST_PATH ${QT_HOST_PREFIX})
 
 # Static linking
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -static-libgcc -static-libstdc++")
-set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -static -lws2_32 -liphlpapi -lcrypt32")
+set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -static")
+
+# Windows system libraries (added to standard libs so they link last)
+set(CMAKE_CXX_STANDARD_LIBRARIES "-lws2_32 -liphlpapi -lcrypt32 -lbcrypt -ladvapi32")
 TOOLCHAIN_EOF
 
 echo "Configuring CMake for Windows Qt cross-compilation..."
