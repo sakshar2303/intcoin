@@ -22,7 +22,7 @@ namespace logging {
  */
 enum class Level : uint8_t {
     TRACE = 0,     // Detailed tracing (disabled in release)
-    DEBUG = 1,     // Debug information
+    DBG = 1,       // Debug information (not DEBUG - conflicts with build macro)
     INFO = 2,      // General informational messages
     WARNING = 3,   // Warning conditions
     ERR = 4,       // Error conditions (not ERROR - conflicts with Windows macro)
@@ -176,7 +176,7 @@ public:
         Log(Level::TRACE, cat, src, msg);
     }
     void Debug(Category cat, const std::string& src, const std::string& msg) {
-        Log(Level::DEBUG, cat, src, msg);
+        Log(Level::DBG, cat, src, msg);
     }
     void Info(Category cat, const std::string& src, const std::string& msg) {
         Log(Level::INFO, cat, src, msg);

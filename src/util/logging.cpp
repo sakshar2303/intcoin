@@ -20,7 +20,7 @@ namespace logging {
 const char* LevelToString(Level level) {
     switch (level) {
         case Level::TRACE:    return "TRACE";
-        case Level::DEBUG:    return "DEBUG";
+        case Level::DBG:    return "DEBUG";
         case Level::INFO:     return "INFO";
         case Level::WARNING:  return "WARN";
         case Level::ERR:      return "ERROR";
@@ -107,7 +107,7 @@ static std::string FormatEntry(const LogEntry& entry, bool color) {
         reset = "\033[0m";
         switch (entry.level) {
             case Level::TRACE:    level_color = "\033[90m"; break;  // Gray
-            case Level::DEBUG:    level_color = "\033[36m"; break;  // Cyan
+            case Level::DBG:    level_color = "\033[36m"; break;  // Cyan
             case Level::INFO:     level_color = "\033[32m"; break;  // Green
             case Level::WARNING:  level_color = "\033[33m"; break;  // Yellow
             case Level::ERR:      level_color = "\033[31m"; break;  // Red

@@ -133,7 +133,7 @@ int main(int argc, char* argv[]) {
 
     // Initialize logging (Initialize adds default ConsoleSink automatically)
     if (config.debug) {
-        logging::GetLogger().Initialize(logging::Level::DEBUG, logging::Category::ALL);
+        logging::GetLogger().Initialize(logging::Level::DBG, logging::Category::ALL);
     } else {
         logging::GetLogger().Initialize(logging::Level::WARNING, logging::Category::ALL);
     }

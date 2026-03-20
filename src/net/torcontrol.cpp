@@ -301,7 +301,7 @@ TorResult TorControlConnection::Connect(const CService& address, int timeoutMs) 
     m_connected = true;
     m_recvBuffer.clear();
 
-    LogNet(logging::Level::DEBUG, "Connected to Tor control port " + address.ToString());
+    LogNet(logging::Level::DBG, "Connected to Tor control port " + address.ToString());
 
     return TorResult::SUCCESS;
 }
@@ -754,7 +754,7 @@ TorResult TorController::QueryProtocolInfo() {
         m_stats.torVersion = m_protocolInfo.torVersion;
     }
 
-    LogNet(logging::Level::DEBUG, "Tor version: " + m_protocolInfo.torVersion);
+    LogNet(logging::Level::DBG, "Tor version: " + m_protocolInfo.torVersion);
 
     return TorResult::SUCCESS;
 }

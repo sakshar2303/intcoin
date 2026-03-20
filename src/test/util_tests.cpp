@@ -978,7 +978,7 @@ BOOST_AUTO_TEST_SUITE(logging_tests)
 
 BOOST_AUTO_TEST_CASE(level_to_string) {
     BOOST_CHECK_EQUAL(std::string(LevelToString(Level::TRACE)), "TRACE");
-    BOOST_CHECK_EQUAL(std::string(LevelToString(Level::DEBUG)), "DEBUG");
+    BOOST_CHECK_EQUAL(std::string(LevelToString(Level::DBG)), "DEBUG");
     BOOST_CHECK_EQUAL(std::string(LevelToString(Level::INFO)), "INFO");
     BOOST_CHECK_EQUAL(std::string(LevelToString(Level::WARNING)), "WARN");
     BOOST_CHECK_EQUAL(std::string(LevelToString(Level::ERR)), "ERROR");
@@ -1008,9 +1008,9 @@ BOOST_AUTO_TEST_CASE(logger_initialization) {
     Logger& logger = GetLogger();
 
     logger.ClearSinks();
-    logger.Initialize(Level::DEBUG, Category::ALL);
+    logger.Initialize(Level::DBG, Category::ALL);
 
-    BOOST_CHECK_EQUAL(static_cast<int>(logger.GetMinLevel()), static_cast<int>(Level::DEBUG));
+    BOOST_CHECK_EQUAL(static_cast<int>(logger.GetMinLevel()), static_cast<int>(Level::DBG));
     BOOST_CHECK(logger.IsCategoryEnabled(Category::NET));
     BOOST_CHECK(logger.IsCategoryEnabled(Category::FORK));
 
@@ -1047,7 +1047,7 @@ BOOST_AUTO_TEST_CASE(logger_category_filtering) {
 
     auto sink = std::make_shared<TestSink>();
     logger.AddSink(sink);
-    logger.SetMinLevel(Level::DEBUG);
+    logger.SetMinLevel(Level::DBG);
     logger.SetEnabledCategories(Category::FORK | Category::CONSENSUS);
 
     // Should be filtered out (wrong category)
@@ -1092,7 +1092,7 @@ BOOST_AUTO_TEST_CASE(logger_log_count) {
 
     auto sink = std::make_shared<TestSink>();
     logger.AddSink(sink);
-    logger.SetMinLevel(Level::DEBUG);
+    logger.SetMinLevel(Level::DBG);
     logger.SetEnabledCategories(Category::ALL);
 
     uint64_t initial_count = logger.GetLogCount();
@@ -1112,7 +1112,7 @@ BOOST_AUTO_TEST_CASE(logger_flush) {
 
     auto sink = std::make_shared<TestSink>();
     logger.AddSink(sink);
-    logger.SetMinLevel(Level::DEBUG);
+    logger.SetMinLevel(Level::DBG);
     logger.SetEnabledCategories(Category::ALL);
 
     BOOST_CHECK_EQUAL(sink->flush_count, 0);
@@ -1134,7 +1134,7 @@ BOOST_AUTO_TEST_CASE(logger_multiple_sinks) {
     auto sink2 = std::make_shared<TestSink>();
     logger.AddSink(sink1);
     logger.AddSink(sink2);
-    logger.SetMinLevel(Level::DEBUG);
+    logger.SetMinLevel(Level::DBG);
     logger.SetEnabledCategories(Category::ALL);
 
     logger.Info(Category::NET, "test", "message");
@@ -1154,7 +1154,7 @@ BOOST_AUTO_TEST_CASE(logger_remove_sink) {
     auto sink2 = std::make_shared<TestSink>();
     logger.AddSink(sink1);
     logger.AddSink(sink2);
-    logger.SetMinLevel(Level::DEBUG);
+    logger.SetMinLevel(Level::DBG);
     logger.SetEnabledCategories(Category::ALL);
 
     logger.Info(Category::NET, "test", "message 1");
@@ -1183,7 +1183,7 @@ BOOST_AUTO_TEST_CASE(callback_sink) {
     Logger& logger = GetLogger();
     logger.ClearSinks();
     logger.AddSink(sink);
-    logger.SetMinLevel(Level::DEBUG);
+    logger.SetMinLevel(Level::DBG);
     logger.SetEnabledCategories(Category::ALL);
 
     logger.Info(Category::NET, "test", "callback test 1");
@@ -1223,7 +1223,7 @@ BOOST_AUTO_TEST_CASE(file_sink_write) {
         Logger& logger = GetLogger();
         logger.ClearSinks();
         logger.AddSink(sink);
-        logger.SetMinLevel(Level::DEBUG);
+        logger.SetMinLevel(Level::DBG);
         logger.SetEnabledCategories(Category::ALL);
 
         logger.Info(Category::FORK, "test", "file sink test message");
@@ -1260,7 +1260,7 @@ BOOST_AUTO_TEST_CASE(log_entry_timestamp) {
 
     auto sink = std::make_shared<TestSink>();
     logger.AddSink(sink);
-    logger.SetMinLevel(Level::DEBUG);
+    logger.SetMinLevel(Level::DBG);
     logger.SetEnabledCategories(Category::ALL);
 
     auto before = std::chrono::system_clock::now();
