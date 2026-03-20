@@ -194,6 +194,7 @@ if(BUILD_GUI)
     )
 
     # Windows system libraries (must be at end of link command)
+    # Listed twice because OpenSSL static lib also needs them
     if(WIN32)
         target_link_libraries(intcoin-qt PRIVATE
             ws2_32
@@ -201,6 +202,9 @@ if(BUILD_GUI)
             crypt32
             bcrypt
             advapi32
+            zstd        # Qt resources compression
+            ws2_32      # Needed again after OpenSSL
+            crypt32     # Needed again after OpenSSL
         )
     endif()
 
