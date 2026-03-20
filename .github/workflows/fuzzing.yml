@@ -76,6 +76,9 @@ jobs:
         run: |
           mkdir -p build-fuzz
           cd build-fuzz
+          # Build only fuzz targets - don't build regular executables
+          # The fuzz targets add -fsanitize=fuzzer via target_link_options in CMakeLists.txt
+          # We only apply the sanitizer (address/undefined) globally
           cmake .. \
             -GNinja \
             -DCMAKE_CXX_COMPILER=clang++ \
@@ -83,11 +86,13 @@ jobs:
             -DCMAKE_PREFIX_PATH=$HOME/liboqs \
             -DENABLE_FUZZING=ON \
             -DBUILD_TESTS=OFF \
+            -DBUILD_MINER=OFF \
+            -DBUILD_GUI=OFF \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
             -DCMAKE_CXX_FLAGS="-fsanitize=${{ env.FUZZ_SANITIZER }},fuzzer-no-link -fno-omit-frame-pointer" \
-            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=${{ env.FUZZ_SANITIZER }},fuzzer"
-          ninja fuzz_signature fuzz_deserialize || ninja
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=${{ env.FUZZ_SANITIZER }}"
+          ninja fuzz_signature fuzz_deserialize
 
       - name: Upload Fuzz Binaries
         uses: actions/upload-artifact@v4
