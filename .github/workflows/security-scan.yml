@@ -213,6 +213,7 @@ jobs:
     name: DAST (RPC Security)
     runs-on: ubuntu-24.04
     needs: [codeql]  # Only run DAST after build succeeds
+    timeout-minutes: 30  # Limit total job time
     permissions:
       contents: read
       security-events: write
@@ -273,6 +274,7 @@ jobs:
         make install
 
     - name: Build intcoind
+      timeout-minutes: 15
       run: |
         cmake -B build \
           -DCMAKE_BUILD_TYPE=Release \
@@ -289,6 +291,7 @@ jobs:
         mkdir -p /tmp/intcoin-dast-test
 
     - name: Start intcoind for DAST
+      timeout-minutes: 2
       run: |
         ./build/bin/intcoind \
           -datadir=/tmp/intcoin-dast-test \
@@ -296,10 +299,19 @@ jobs:
           -rpcuser=dasttest \
           -rpcpassword=dasttest123 \
           -rpcbind=127.0.0.1 \
-          -rpcport=2213 \
+          -rpcport=12211 \
           -daemon
-        # Wait for RPC to be ready
-        sleep 10
+        # Wait for RPC to be ready with health check
+        for i in {1..20}; do
+          if curl -s -u dasttest:dasttest123 -X POST http://127.0.0.1:12211 \
+            -H "Content-Type: application/json" \
+            -d '{"jsonrpc":"2.0","method":"getblockchaininfo","params":[],"id":1}' | grep -q "result"; then
+            echo "RPC ready"
+            break
+          fi
+          echo "Waiting for RPC... ($i/20)"
+          sleep 1
+        done
 
     - name: Install Nuclei
       run: |
@@ -308,6 +320,7 @@ jobs:
         chmod +x nuclei
 
     - name: Run Nuclei RPC security scan
+      timeout-minutes: 5
       continue-on-error: true
       run: |
         # Create custom RPC security template
@@ -369,6 +382,7 @@ jobs:
           -j -o nuclei-results.json || true
 
     - name: Run custom RPC security tests
+      timeout-minutes: 5
       continue-on-error: true
       run: |
         echo "=== RPC Security Tests ===" > dast-report.txt
