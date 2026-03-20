@@ -78,8 +78,8 @@ RUN curl -L -o boost.tar.gz https://github.com/boostorg/boost/releases/download/
 
 WORKDIR /build
 
-# Build script
-COPY build-windows.sh /opt/build-windows.sh
+# Build script (path is relative to build context root)
+COPY contrib/docker/build-windows.sh /opt/build-windows.sh
 RUN chmod +x /opt/build-windows.sh
 
 ENTRYPOINT ["/opt/build-windows.sh"]
