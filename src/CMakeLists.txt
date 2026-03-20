@@ -87,12 +87,10 @@ set_target_properties(intcoind PROPERTIES
 )
 
 # Windows system libraries needed by OpenSSL and networking
-# Use linker groups to handle circular dependencies between static libraries
+# Embed linker group flags directly in target_link_libraries to ensure proper ordering
 if(WIN32)
-    target_link_options(intcoind PRIVATE
-        "LINKER:--start-group"
-    )
     target_link_libraries(intcoind PRIVATE
+        "-Wl,--start-group"
         ws2_32          # Windows sockets (OpenSSL, networking)
         iphlpapi        # IP helper (networking)
         crypt32         # Certificate store (OpenSSL)
@@ -103,9 +101,7 @@ if(WIN32)
         mpr             # Network resources
         kernel32
         user32
-    )
-    target_link_options(intcoind PRIVATE
-        "LINKER:--end-group"
+        "-Wl,--end-group"
     )
 endif()
 
@@ -125,10 +121,8 @@ set_target_properties(intcoin-cli PROPERTIES
 
 # Windows system libraries needed by OpenSSL and networking
 if(WIN32)
-    target_link_options(intcoin-cli PRIVATE
-        "LINKER:--start-group"
-    )
     target_link_libraries(intcoin-cli PRIVATE
+        "-Wl,--start-group"
         ws2_32          # Windows sockets (OpenSSL, networking)
         iphlpapi        # IP helper (networking)
         crypt32         # Certificate store (OpenSSL)
@@ -139,9 +133,7 @@ if(WIN32)
         mpr             # Network resources
         kernel32
         user32
-    )
-    target_link_options(intcoin-cli PRIVATE
-        "LINKER:--end-group"
+        "-Wl,--end-group"
     )
 endif()
 
@@ -167,10 +159,8 @@ set_target_properties(intcoin-miner PROPERTIES
 
 # Windows system libraries needed by OpenSSL and networking
 if(WIN32)
-    target_link_options(intcoin-miner PRIVATE
-        "LINKER:--start-group"
-    )
     target_link_libraries(intcoin-miner PRIVATE
+        "-Wl,--start-group"
         ws2_32          # Windows sockets (OpenSSL, networking)
         iphlpapi        # IP helper (networking)
         crypt32         # Certificate store (OpenSSL)
@@ -181,8 +171,6 @@ if(WIN32)
         mpr             # Network resources
         kernel32
         user32
-    )
-    target_link_options(intcoin-miner PRIVATE
-        "LINKER:--end-group"
+        "-Wl,--end-group"
     )
 endif()
