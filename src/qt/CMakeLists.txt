@@ -202,6 +202,7 @@ target_link_libraries(intcoin_qt PUBLIC
     intcoin_node
     intcoin_wallet
     intcoin_rpc
+    intcoin_pst
     intcoin_script
 )
 
