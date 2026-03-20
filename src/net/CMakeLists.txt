@@ -110,3 +110,15 @@ target_include_directories(intcoin_net
 
 # C++20 required
 target_compile_features(intcoin_net PUBLIC cxx_std_20)
+
+# Windows system libraries (sockets, crypto, etc)
+if(WIN32)
+    target_link_libraries(intcoin_net
+        PUBLIC
+            ws2_32
+            iphlpapi
+            crypt32
+            bcrypt
+            advapi32
+    )
+endif()
