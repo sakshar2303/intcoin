@@ -283,11 +283,18 @@ if(BUILD_GUI)
             comdlg32
         )
 
-        # Link zstd if available (for Qt resource compression with static builds)
-        find_library(ZSTD_LIBRARY NAMES zstd libzstd)
-        if(ZSTD_LIBRARY)
+        # Link zstd if available (for Qt resource compression)
+        # Check if already set by toolchain, otherwise try to find it
+        if(NOT ZSTD_LIBRARY)
+            find_library(ZSTD_LIBRARY NAMES zstd libzstd libzstd.a
+                HINTS ${ZSTD_ROOT}/lib ${DEPS_PREFIX}/zstd/lib
+            )
+        endif()
+        if(ZSTD_LIBRARY AND EXISTS "${ZSTD_LIBRARY}")
             message(STATUS "Found zstd: ${ZSTD_LIBRARY}")
             target_link_libraries(intcoin-qt PRIVATE ${ZSTD_LIBRARY})
+        else()
+            message(STATUS "zstd not found - Qt6 zstd features will not be available")
         endif()
     endif()
 
