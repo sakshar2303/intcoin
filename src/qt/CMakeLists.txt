@@ -47,6 +47,12 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
+# Disable zstd compression for Qt resources (Qt from aqtinstall may not have zstd support)
+# Use zlib compression instead which is always available
+if(WIN32)
+    set(CMAKE_AUTORCC_OPTIONS "--compress-algo" "zlib" "--compress" "9")
+endif()
+
 # GUI utility sources (always built for testing)
 set(GUI_UTIL_SOURCES
     guiconstants.h
@@ -261,8 +267,22 @@ if(BUILD_GUI)
         # Hide console window for GUI app
         set_target_properties(intcoin-qt PROPERTIES WIN32_EXECUTABLE TRUE)
 
+        # Link zstd if available (for Qt resource compression)
+        if(NOT ZSTD_LIBRARY)
+            find_library(ZSTD_LIBRARY NAMES zstd libzstd libzstd.a
+                HINTS ${ZSTD_ROOT}/lib ${DEPS_PREFIX}/zstd/lib
+            )
+        endif()
+        if(ZSTD_LIBRARY AND EXISTS "${ZSTD_LIBRARY}")
+            message(STATUS "Found zstd: ${ZSTD_LIBRARY}")
+            target_link_libraries(intcoin-qt PRIVATE ${ZSTD_LIBRARY})
+        endif()
+
         # Windows system libraries needed by Qt and OpenSSL
-        # These must be linked for the static parts (OpenSSL, our libs)
+        # Use linker groups to handle circular dependencies between static libraries
+        target_link_options(intcoin-qt PRIVATE
+            "LINKER:--start-group"
+        )
         target_link_libraries(intcoin-qt PRIVATE
             ws2_32          # Windows sockets (OpenSSL, networking)
             iphlpapi        # IP helper (networking)
@@ -282,20 +302,9 @@ if(BUILD_GUI)
             uuid
             comdlg32
         )
-
-        # Link zstd if available (for Qt resource compression)
-        # Check if already set by toolchain, otherwise try to find it
-        if(NOT ZSTD_LIBRARY)
-            find_library(ZSTD_LIBRARY NAMES zstd libzstd libzstd.a
-                HINTS ${ZSTD_ROOT}/lib ${DEPS_PREFIX}/zstd/lib
-            )
-        endif()
-        if(ZSTD_LIBRARY AND EXISTS "${ZSTD_LIBRARY}")
-            message(STATUS "Found zstd: ${ZSTD_LIBRARY}")
-            target_link_libraries(intcoin-qt PRIVATE ${ZSTD_LIBRARY})
-        else()
-            message(STATUS "zstd not found - Qt6 zstd features will not be available")
-        endif()
+        target_link_options(intcoin-qt PRIVATE
+            "LINKER:--end-group"
+        )
     endif()
 
     install(TARGETS intcoin-qt DESTINATION bin)
