@@ -265,7 +265,10 @@ private:
 };
 
 /**
- * Simple WebSocket server for real-time updates (stub)
+ * Simple WebSocket server for real-time updates.
+ *
+ * Implements RFC 6455 WebSocket protocol for broadcasting blockchain events
+ * to connected clients. Supports new block and transaction notifications.
  */
 class WebSocketServer {
 public:
@@ -282,9 +285,38 @@ public:
     size_t GetConnectionCount() const;
 
 private:
+    // Server thread function
+    void AcceptLoop();
+
+    // Handle a single client connection
+    void HandleClient(int client_socket);
+
+    // Perform WebSocket handshake
+    bool PerformHandshake(int client_socket);
+
+    // Create WebSocket frame
+    static std::vector<uint8_t> CreateFrame(const std::string& payload, uint8_t opcode = 0x01);
+
+    // Send frame to a single client
+    bool SendFrame(int socket, const std::vector<uint8_t>& frame);
+
+    // Remove disconnected client
+    void RemoveClient(int socket);
+
     uint16_t m_port;
     std::string m_bind_address;
     std::atomic<bool> m_running{false};
+    int m_server_socket{-1};
+
+    // Connected clients
+    mutable std::mutex m_clients_mutex;
+    std::vector<int> m_client_sockets;
+
+    // Accept thread
+    std::thread m_accept_thread;
+
+    // Client handler threads
+    std::vector<std::thread> m_client_threads;
 };
 
 } // namespace explorer

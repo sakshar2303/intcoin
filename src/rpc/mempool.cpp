@@ -6,6 +6,7 @@
 
 #include <consensus/amount.h>
 #include <sync/ibd.h>
+#include <util/config.h>
 
 #include <algorithm>
 #include <cmath>
@@ -350,10 +351,19 @@ JSONValue estimatesmartfee(const JSONRPCRequest& request)
 
 JSONValue savemempool(const JSONRPCRequest& request)
 {
-    // Mempool persistence is not yet implemented
-    // This is a no-op for now
+    auto& mp = EnsureMempool();
+
+    // Get data directory from config
+    auto datadir = util::GetConfig().GetDataDir();
+    auto mempoolPath = datadir / "mempool.dat";
+
+    if (!mp.SaveToDisk(mempoolPath)) {
+        throw JSONRPCError(RPCErrorCode::INTERNAL_ERROR,
+            "Failed to save mempool to " + mempoolPath.string());
+    }
+
     JSONObject result;
-    result.emplace_back("filename", JSONValue{"mempool.dat"});
+    result.emplace_back("filename", JSONValue{mempoolPath.string()});
     return JSONValue{std::move(result)};
 }
 

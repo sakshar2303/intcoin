@@ -8,6 +8,10 @@
 #include <rpc/server.h>
 #include <storage/chainstate.h>
 
+namespace node {
+class Node;
+}
+
 namespace rpc {
 
 /**
@@ -19,6 +23,12 @@ void RegisterBlockchainRPCCommands(RPCServer& server);
  * Set the chain state manager for blockchain RPC.
  */
 void SetChainStateManager(storage::ChainStateManager* chainman);
+
+/**
+ * Set the node for blockchain RPC.
+ * Required for invalidateblock/reconsiderblock.
+ */
+void SetNode(node::Node* node);
 
 // Individual RPC handlers
 JSONValue getblockchaininfo(const JSONRPCRequest& request);

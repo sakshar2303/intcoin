@@ -1231,7 +1231,8 @@ util::Result<QJsonObject> EmbeddedNode::DecodeRawTransaction(const QString& hexT
         return util::Error<QJsonObject>(std::string("Failed to deserialize transaction: ") + e.what());
     }
 
-    CTransaction tx(mtx);
+    // Construct CTransaction from CMutableTransaction components
+    CTransaction tx(std::move(mtx.vin), std::move(mtx.vout), mtx.nVersion, mtx.nLockTime);
 
     QJsonObject result;
     result["txid"] = QString::fromStdString(tx.GetHash().ToString());
@@ -1400,7 +1401,9 @@ util::Result<QJsonObject> EmbeddedNode::DecodePST(const QString& pstBase64) {
 
     if (p.tx) {
         QJsonObject txObj;
-        txObj["txid"] = QString::fromStdString(CTransaction(*p.tx).GetHash().ToString());
+        // Create CTransaction from CMutableTransaction for hash computation
+        CTransactionRef txRef = MakeTransactionRef(*p.tx);
+        txObj["txid"] = QString::fromStdString(txRef->GetHash().ToString());
         txObj["version"] = p.tx->nVersion;
         txObj["locktime"] = static_cast<qint64>(p.tx->nLockTime);
 
@@ -1583,7 +1586,7 @@ util::Result<QString> EmbeddedNode::ProcessAndSendPST(const QString& pstBase64) 
     }
 
     // Broadcast
-    CTransactionRef txRef = MakeTransactionRef(*txOpt);
+    CTransactionRef txRef = MakeTransactionRef(std::move(*txOpt));
     if (!m_node->AcceptAndRelayTransaction(txRef, error)) {
         return util::Error<QString>(error);
     }

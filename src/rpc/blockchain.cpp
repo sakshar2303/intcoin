@@ -7,6 +7,7 @@
 #include <consensus/amount.h>
 #include <consensus/params.h>
 #include <consensus/validation.h>
+#include <node/node.h>
 #include <pow/difficulty.h>
 #include <util/serialize.h>
 
@@ -22,9 +23,25 @@ namespace rpc {
 // Note: Not static so it can be accessed by rawtransaction.cpp via extern
 storage::ChainStateManager* g_chainman = nullptr;
 
+// Global node pointer for block invalidation/reconsideration
+static node::Node* g_node = nullptr;
+
 void SetChainStateManager(storage::ChainStateManager* chainman)
 {
     g_chainman = chainman;
+}
+
+void SetNode(node::Node* n)
+{
+    g_node = n;
+}
+
+static node::Node& GetNode()
+{
+    if (!g_node) {
+        throw JSONRPCError(RPCErrorCode::INTERNAL_ERROR, "Node not initialized");
+    }
+    return *g_node;
 }
 
 static storage::ChainStateManager& GetChainman()
@@ -833,12 +850,11 @@ JSONValue invalidateblock(const JSONRPCRequest& request)
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "Block not found");
     }
 
-    // Mark the block as invalid
-    // Note: Full implementation requires chainstate block invalidation support
-    // For now, return error
-    throw JSONRPCError(RPCErrorCode::INTERNAL_ERROR,
-        "invalidateblock is not yet implemented. "
-        "This requires chainstate invalidation support.");
+    // Mark the block and descendants as invalid
+    std::string error;
+    if (!GetNode().InvalidateBlock(hash, error)) {
+        throw JSONRPCError(RPCErrorCode::INTERNAL_ERROR, error);
+    }
 
     return JSONValue{nullptr};
 }
@@ -874,12 +890,11 @@ JSONValue reconsiderblock(const JSONRPCRequest& request)
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "Block not found");
     }
 
-    // Reconsider the block
-    // Note: Full implementation requires chainstate reconsideration support
-    // For now, return error
-    throw JSONRPCError(RPCErrorCode::INTERNAL_ERROR,
-        "reconsiderblock is not yet implemented. "
-        "This requires chainstate reconsideration support.");
+    // Remove invalid status and reconsider the block
+    std::string error;
+    if (!GetNode().ReconsiderBlock(hash, error)) {
+        throw JSONRPCError(RPCErrorCode::INTERNAL_ERROR, error);
+    }
 
     return JSONValue{nullptr};
 }

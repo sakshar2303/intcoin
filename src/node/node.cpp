@@ -302,6 +302,7 @@ bool Node::InitRPC() {
     rpc::SetChainStateManager(m_chainState.get());
     rpc::SetMempool(m_mempool.get());
     rpc::SetConnectionManager(m_connman.get());
+    rpc::SetNode(this);
 
     // Initialize RPC server options
     rpc::RPCServerOptions rpcOptions;
@@ -379,6 +380,7 @@ void Node::ShutdownRPC() {
     rpc::SetChainStateManager(nullptr);
     rpc::SetMempool(nullptr);
     rpc::SetConnectionManager(nullptr);
+    rpc::SetNode(nullptr);
 }
 
 bool Node::WriteCookieFile() {

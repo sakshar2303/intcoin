@@ -1133,13 +1133,143 @@ void Explorer::NotifyNewTransaction(const CTransaction& tx) {
 }
 
 // ============================================================================
-// WebSocketServer stub implementation
+// WebSocketServer implementation (RFC 6455)
 // ============================================================================
+
+namespace {
+
+// Base64 encoding for WebSocket accept key
+static const char base64_chars[] =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    "abcdefghijklmnopqrstuvwxyz"
+    "0123456789+/";
+
+std::string Base64Encode(const uint8_t* data, size_t len) {
+    std::string result;
+    result.reserve(((len + 2) / 3) * 4);
+
+    for (size_t i = 0; i < len; i += 3) {
+        uint32_t n = (static_cast<uint32_t>(data[i]) << 16);
+        if (i + 1 < len) n |= (static_cast<uint32_t>(data[i + 1]) << 8);
+        if (i + 2 < len) n |= data[i + 2];
+
+        result.push_back(base64_chars[(n >> 18) & 0x3F]);
+        result.push_back(base64_chars[(n >> 12) & 0x3F]);
+        result.push_back((i + 1 < len) ? base64_chars[(n >> 6) & 0x3F] : '=');
+        result.push_back((i + 2 < len) ? base64_chars[n & 0x3F] : '=');
+    }
+
+    return result;
+}
+
+// Simple SHA-1 for WebSocket handshake (RFC 6455 requires it)
+// This is only used for the WebSocket accept key, not for security
+class SHA1 {
+public:
+    void Update(const uint8_t* data, size_t len) {
+        for (size_t i = 0; i < len; ++i) {
+            m_buffer[m_buffer_len++] = data[i];
+            if (m_buffer_len == 64) {
+                ProcessBlock();
+                m_total_len += 512;
+                m_buffer_len = 0;
+            }
+        }
+    }
+
+    void Update(const std::string& s) {
+        Update(reinterpret_cast<const uint8_t*>(s.data()), s.size());
+    }
+
+    std::array<uint8_t, 20> Final() {
+        uint64_t total_bits = m_total_len + m_buffer_len * 8;
+
+        // Padding
+        m_buffer[m_buffer_len++] = 0x80;
+        while (m_buffer_len != 56) {
+            if (m_buffer_len == 64) {
+                ProcessBlock();
+                m_buffer_len = 0;
+            }
+            m_buffer[m_buffer_len++] = 0;
+        }
+
+        // Length in bits (big-endian)
+        for (int i = 7; i >= 0; --i) {
+            m_buffer[m_buffer_len++] = static_cast<uint8_t>((total_bits >> (i * 8)) & 0xFF);
+        }
+        ProcessBlock();
+
+        std::array<uint8_t, 20> result;
+        for (int i = 0; i < 5; ++i) {
+            result[i * 4 + 0] = static_cast<uint8_t>((m_h[i] >> 24) & 0xFF);
+            result[i * 4 + 1] = static_cast<uint8_t>((m_h[i] >> 16) & 0xFF);
+            result[i * 4 + 2] = static_cast<uint8_t>((m_h[i] >> 8) & 0xFF);
+            result[i * 4 + 3] = static_cast<uint8_t>(m_h[i] & 0xFF);
+        }
+        return result;
+    }
+
+private:
+    void ProcessBlock() {
+        uint32_t w[80];
+        for (int i = 0; i < 16; ++i) {
+            w[i] = (static_cast<uint32_t>(m_buffer[i * 4]) << 24) |
+                   (static_cast<uint32_t>(m_buffer[i * 4 + 1]) << 16) |
+                   (static_cast<uint32_t>(m_buffer[i * 4 + 2]) << 8) |
+                   static_cast<uint32_t>(m_buffer[i * 4 + 3]);
+        }
+        for (int i = 16; i < 80; ++i) {
+            uint32_t val = w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16];
+            w[i] = (val << 1) | (val >> 31);
+        }
+
+        uint32_t a = m_h[0], b = m_h[1], c = m_h[2], d = m_h[3], e = m_h[4];
+
+        for (int i = 0; i < 80; ++i) {
+            uint32_t f, k;
+            if (i < 20) {
+                f = (b & c) | ((~b) & d);
+                k = 0x5A827999;
+            } else if (i < 40) {
+                f = b ^ c ^ d;
+                k = 0x6ED9EBA1;
+            } else if (i < 60) {
+                f = (b & c) | (b & d) | (c & d);
+                k = 0x8F1BBCDC;
+            } else {
+                f = b ^ c ^ d;
+                k = 0xCA62C1D6;
+            }
+
+            uint32_t temp = ((a << 5) | (a >> 27)) + f + e + k + w[i];
+            e = d;
+            d = c;
+            c = (b << 30) | (b >> 2);
+            b = a;
+            a = temp;
+        }
+
+        m_h[0] += a;
+        m_h[1] += b;
+        m_h[2] += c;
+        m_h[3] += d;
+        m_h[4] += e;
+    }
+
+    uint32_t m_h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
+    uint8_t m_buffer[64] = {};
+    size_t m_buffer_len = 0;
+    uint64_t m_total_len = 0;
+};
+
+// WebSocket GUID for accept key computation
+const std::string WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+} // anonymous namespace
 
 WebSocketServer::WebSocketServer(uint16_t port, const std::string& bind_address)
     : m_port(port), m_bind_address(bind_address) {
-    (void)m_port;  // Suppress unused warning until fully implemented
-    (void)m_bind_address;
 }
 
 WebSocketServer::~WebSocketServer() {
@@ -1147,24 +1277,291 @@ WebSocketServer::~WebSocketServer() {
 }
 
 bool WebSocketServer::Start() {
-    // Stub - not implemented yet
-    return false;
+    if (m_running.load()) {
+        return true;
+    }
+
+    // Create socket
+    m_server_socket = socket(AF_INET, SOCK_STREAM, 0);
+    if (m_server_socket < 0) {
+        return false;
+    }
+
+    // Allow reuse
+    int opt = 1;
+    setsockopt(m_server_socket, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<char*>(&opt), sizeof(opt));
+
+    // Bind
+    struct sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(m_port);
+    if (m_bind_address == "0.0.0.0") {
+        addr.sin_addr.s_addr = INADDR_ANY;
+    } else {
+        inet_pton(AF_INET, m_bind_address.c_str(), &addr.sin_addr);
+    }
+
+    if (bind(m_server_socket, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) < 0) {
+#ifdef _WIN32
+        closesocket(m_server_socket);
+#else
+        close(m_server_socket);
+#endif
+        m_server_socket = -1;
+        return false;
+    }
+
+    // Listen
+    if (listen(m_server_socket, 10) < 0) {
+#ifdef _WIN32
+        closesocket(m_server_socket);
+#else
+        close(m_server_socket);
+#endif
+        m_server_socket = -1;
+        return false;
+    }
+
+    m_running = true;
+    m_accept_thread = std::thread(&WebSocketServer::AcceptLoop, this);
+
+    return true;
 }
 
 void WebSocketServer::Stop() {
+    if (!m_running.load()) {
+        return;
+    }
+
     m_running = false;
+
+    // Close server socket to unblock accept()
+    if (m_server_socket >= 0) {
+#ifdef _WIN32
+        closesocket(m_server_socket);
+#else
+        close(m_server_socket);
+#endif
+        m_server_socket = -1;
+    }
+
+    // Close all client sockets
+    {
+        std::lock_guard<std::mutex> lock(m_clients_mutex);
+        for (int sock : m_client_sockets) {
+#ifdef _WIN32
+            closesocket(sock);
+#else
+            close(sock);
+#endif
+        }
+        m_client_sockets.clear();
+    }
+
+    // Join accept thread
+    if (m_accept_thread.joinable()) {
+        m_accept_thread.join();
+    }
+
+    // Join client threads
+    for (auto& t : m_client_threads) {
+        if (t.joinable()) {
+            t.join();
+        }
+    }
+    m_client_threads.clear();
 }
 
-void WebSocketServer::Broadcast(const std::string& /*message*/) {
-    // Stub
+void WebSocketServer::AcceptLoop() {
+    while (m_running.load()) {
+        struct sockaddr_in client_addr{};
+        socklen_t client_len = sizeof(client_addr);
+
+        int client_socket = accept(m_server_socket,
+                                   reinterpret_cast<struct sockaddr*>(&client_addr),
+                                   &client_len);
+
+        if (client_socket < 0) {
+            if (!m_running.load()) {
+                break;
+            }
+            continue;
+        }
+
+        // Start handler thread for this client
+        m_client_threads.emplace_back(&WebSocketServer::HandleClient, this, client_socket);
+    }
 }
 
-void WebSocketServer::BroadcastJson(const std::string& /*event_type*/, const std::string& /*data*/) {
-    // Stub
+void WebSocketServer::HandleClient(int client_socket) {
+    // Perform WebSocket handshake
+    if (!PerformHandshake(client_socket)) {
+#ifdef _WIN32
+        closesocket(client_socket);
+#else
+        close(client_socket);
+#endif
+        return;
+    }
+
+    // Add to client list
+    {
+        std::lock_guard<std::mutex> lock(m_clients_mutex);
+        m_client_sockets.push_back(client_socket);
+    }
+
+    // Read loop (handle pings/pongs and detect disconnection)
+    uint8_t buffer[1024];
+    while (m_running.load()) {
+        ssize_t n = recv(client_socket, reinterpret_cast<char*>(buffer), sizeof(buffer), 0);
+        if (n <= 0) {
+            break;  // Disconnected
+        }
+
+        // Parse WebSocket frame
+        if (n >= 2) {
+            uint8_t opcode = buffer[0] & 0x0F;
+
+            if (opcode == 0x08) {
+                // Close frame
+                break;
+            } else if (opcode == 0x09) {
+                // Ping - respond with pong
+                auto pong = CreateFrame("", 0x0A);
+                SendFrame(client_socket, pong);
+            }
+            // Ignore other frames (we're broadcast-only)
+        }
+    }
+
+    // Remove from client list and close
+    RemoveClient(client_socket);
+#ifdef _WIN32
+    closesocket(client_socket);
+#else
+    close(client_socket);
+#endif
+}
+
+bool WebSocketServer::PerformHandshake(int client_socket) {
+    char buffer[4096];
+    ssize_t n = recv(client_socket, buffer, sizeof(buffer) - 1, 0);
+    if (n <= 0) {
+        return false;
+    }
+    buffer[n] = '\0';
+
+    std::string request(buffer);
+
+    // Check for WebSocket upgrade
+    if (request.find("Upgrade: websocket") == std::string::npos &&
+        request.find("Upgrade: WebSocket") == std::string::npos) {
+        return false;
+    }
+
+    // Extract Sec-WebSocket-Key
+    std::string key;
+    size_t key_pos = request.find("Sec-WebSocket-Key:");
+    if (key_pos == std::string::npos) {
+        key_pos = request.find("Sec-WebSocket-Key:");
+    }
+    if (key_pos != std::string::npos) {
+        size_t start = key_pos + 18;
+        while (start < request.size() && (request[start] == ' ' || request[start] == ':')) {
+            ++start;
+        }
+        size_t end = request.find("\r\n", start);
+        if (end != std::string::npos) {
+            key = request.substr(start, end - start);
+            // Trim whitespace
+            while (!key.empty() && (key.back() == ' ' || key.back() == '\t')) {
+                key.pop_back();
+            }
+        }
+    }
+
+    if (key.empty()) {
+        return false;
+    }
+
+    // Compute accept key: Base64(SHA1(key + WS_GUID))
+    SHA1 sha1;
+    sha1.Update(key);
+    sha1.Update(WS_GUID);
+    auto hash = sha1.Final();
+    std::string accept = Base64Encode(hash.data(), hash.size());
+
+    // Send response
+    std::ostringstream response;
+    response << "HTTP/1.1 101 Switching Protocols\r\n";
+    response << "Upgrade: websocket\r\n";
+    response << "Connection: Upgrade\r\n";
+    response << "Sec-WebSocket-Accept: " << accept << "\r\n";
+    response << "\r\n";
+
+    std::string resp_str = response.str();
+    ssize_t sent = send(client_socket, resp_str.c_str(), resp_str.size(), 0);
+    return sent == static_cast<ssize_t>(resp_str.size());
+}
+
+std::vector<uint8_t> WebSocketServer::CreateFrame(const std::string& payload, uint8_t opcode) {
+    std::vector<uint8_t> frame;
+    size_t len = payload.size();
+
+    // FIN bit + opcode
+    frame.push_back(0x80 | opcode);
+
+    // Length (unmasked - server to client)
+    if (len <= 125) {
+        frame.push_back(static_cast<uint8_t>(len));
+    } else if (len <= 65535) {
+        frame.push_back(126);
+        frame.push_back(static_cast<uint8_t>((len >> 8) & 0xFF));
+        frame.push_back(static_cast<uint8_t>(len & 0xFF));
+    } else {
+        frame.push_back(127);
+        for (int i = 7; i >= 0; --i) {
+            frame.push_back(static_cast<uint8_t>((len >> (i * 8)) & 0xFF));
+        }
+    }
+
+    // Payload
+    frame.insert(frame.end(), payload.begin(), payload.end());
+
+    return frame;
+}
+
+bool WebSocketServer::SendFrame(int socket, const std::vector<uint8_t>& frame) {
+    ssize_t sent = send(socket, reinterpret_cast<const char*>(frame.data()), frame.size(), 0);
+    return sent == static_cast<ssize_t>(frame.size());
+}
+
+void WebSocketServer::RemoveClient(int socket) {
+    std::lock_guard<std::mutex> lock(m_clients_mutex);
+    auto it = std::find(m_client_sockets.begin(), m_client_sockets.end(), socket);
+    if (it != m_client_sockets.end()) {
+        m_client_sockets.erase(it);
+    }
+}
+
+void WebSocketServer::Broadcast(const std::string& message) {
+    auto frame = CreateFrame(message);
+
+    std::lock_guard<std::mutex> lock(m_clients_mutex);
+    for (int sock : m_client_sockets) {
+        SendFrame(sock, frame);
+    }
+}
+
+void WebSocketServer::BroadcastJson(const std::string& event_type, const std::string& data) {
+    std::ostringstream json;
+    json << "{\"type\":\"" << event_type << "\",\"data\":" << data << "}";
+    Broadcast(json.str());
 }
 
 size_t WebSocketServer::GetConnectionCount() const {
-    return 0;
+    std::lock_guard<std::mutex> lock(m_clients_mutex);
+    return m_client_sockets.size();
 }
 
 } // namespace explorer
