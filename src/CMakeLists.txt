@@ -86,24 +86,9 @@ set_target_properties(intcoind PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 )
 
-# Windows system libraries needed by OpenSSL and networking
-# Embed linker group flags directly in target_link_libraries to ensure proper ordering
-if(WIN32)
-    target_link_libraries(intcoind PRIVATE
-        "-Wl,--start-group"
-        ws2_32          # Windows sockets (OpenSSL, networking)
-        iphlpapi        # IP helper (networking)
-        crypt32         # Certificate store (OpenSSL)
-        bcrypt          # Cryptography (OpenSSL)
-        advapi32        # Registry, security (OpenSSL)
-        shlwapi         # Shell functions
-        userenv         # User environment
-        mpr             # Network resources
-        kernel32
-        user32
-        "-Wl,--end-group"
-    )
-endif()
+# Note: Windows system libraries (ws2_32, crypt32, etc.) are added via
+# CMAKE_CXX_STANDARD_LIBRARIES in the toolchain to ensure they appear
+# at the END of the link line (after OpenSSL which needs them)
 
 # CLI executable
 add_executable(intcoin-cli intcoin-cli.cpp)
@@ -118,24 +103,6 @@ target_include_directories(intcoin-cli PRIVATE ${CMAKE_SOURCE_DIR}/src)
 set_target_properties(intcoin-cli PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 )
-
-# Windows system libraries needed by OpenSSL and networking
-if(WIN32)
-    target_link_libraries(intcoin-cli PRIVATE
-        "-Wl,--start-group"
-        ws2_32          # Windows sockets (OpenSSL, networking)
-        iphlpapi        # IP helper (networking)
-        crypt32         # Certificate store (OpenSSL)
-        bcrypt          # Cryptography (OpenSSL)
-        advapi32        # Registry, security (OpenSSL)
-        shlwapi         # Shell functions
-        userenv         # User environment
-        mpr             # Network resources
-        kernel32
-        user32
-        "-Wl,--end-group"
-    )
-endif()
 
 # Miner executable
 add_executable(intcoin-miner intcoin-miner.cpp)
@@ -156,21 +123,3 @@ target_include_directories(intcoin-miner PRIVATE ${CMAKE_SOURCE_DIR}/src)
 set_target_properties(intcoin-miner PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 )
-
-# Windows system libraries needed by OpenSSL and networking
-if(WIN32)
-    target_link_libraries(intcoin-miner PRIVATE
-        "-Wl,--start-group"
-        ws2_32          # Windows sockets (OpenSSL, networking)
-        iphlpapi        # IP helper (networking)
-        crypt32         # Certificate store (OpenSSL)
-        bcrypt          # Cryptography (OpenSSL)
-        advapi32        # Registry, security (OpenSSL)
-        shlwapi         # Shell functions
-        userenv         # User environment
-        mpr             # Network resources
-        kernel32
-        user32
-        "-Wl,--end-group"
-    )
-endif()

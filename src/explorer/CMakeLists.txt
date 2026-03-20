@@ -27,7 +27,5 @@ target_include_directories(intcoin_explorer
 # C++20 required
 target_compile_features(intcoin_explorer PUBLIC cxx_std_20)
 
-# Platform-specific socket libraries
-if(WIN32)
-    target_link_libraries(intcoin_explorer PRIVATE ws2_32)
-endif()
+# Note: Windows system libraries (ws2_32) are added via CMAKE_CXX_STANDARD_LIBRARIES
+# in the toolchain to ensure correct link order

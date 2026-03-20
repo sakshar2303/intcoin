@@ -76,10 +76,7 @@ else()
     target_link_libraries(intcoin_crypto PUBLIC OpenSSL::Crypto)
 endif()
 
-# Platform-specific libraries for RNG
-if(WIN32)
-    target_link_libraries(intcoin_crypto PRIVATE bcrypt)
-endif()
+# Note: Windows bcrypt is added via CMAKE_CXX_STANDARD_LIBRARIES in toolchain
 
 # Compiler features
 target_compile_features(intcoin_crypto PUBLIC cxx_std_20)

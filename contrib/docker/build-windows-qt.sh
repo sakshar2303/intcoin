@@ -74,8 +74,10 @@ set(QT_HOST_PATH ${QT_HOST_PREFIX})
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -static-libgcc -static-libstdc++")
 # Note: Don't use -static globally - Qt is dynamically linked and we ship DLLs
 
-# Note: Windows system libraries (ws2_32, crypt32, etc) are handled via
-# target_link_options in src/qt/CMakeLists.txt to ensure correct link order
+# Windows system libraries - must come at END of link line (after OpenSSL)
+# Use CACHE FORCE to ensure CMake's platform files don't override this
+set(CMAKE_CXX_STANDARD_LIBRARIES "-lws2_32 -liphlpapi -lcrypt32 -lbcrypt -ladvapi32 -lshlwapi -luserenv -lmpr -lkernel32 -luser32 -lgdi32 -lwinspool -lshell32 -lole32 -loleaut32 -luuid -lcomdlg32" CACHE STRING "" FORCE)
+set(CMAKE_C_STANDARD_LIBRARIES "${CMAKE_CXX_STANDARD_LIBRARIES}" CACHE STRING "" FORCE)
 TOOLCHAIN_EOF
 
 echo "Configuring CMake for Windows Qt cross-compilation..."
