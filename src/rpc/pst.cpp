@@ -7,7 +7,16 @@
 #include <pst/pst.h>
 #include <pst/pst_wallet.h>
 #include <rpc/util.h>
+#include <storage/chainstate.h>
+#include <util/serialize.h>
 #include <util/strencodings.h>
+#include <wallet/wallet.h>
+#include <wallet/walletmanager.h>
+
+// External: chainstate manager from blockchain.cpp
+namespace rpc {
+extern storage::ChainStateManager* g_chainman;
+}
 
 namespace rpc {
 
@@ -190,10 +199,18 @@ JSONValue createpst(const JSONRPCRequest& request) {
         for (const auto& [addr, amountVal] : obj) {
             CTxOut out;
             out.nValue = amountVal.getInt();
-            // TODO: Convert address to scriptPubKey
-            // For now, assume it's a hex scriptPubKey
-            if (IsHex(addr)) {
+
+            // Try to parse as address first
+            auto destOpt = wallet::WalletManager::ParseAddress(addr);
+            if (destOpt) {
+                CScript script = wallet::GetScriptForDestination(*destOpt);
+                out.scriptPubKey = std::vector<uint8_t>(script.begin(), script.end());
+            } else if (IsHex(addr)) {
+                // Fall back to hex scriptPubKey
                 out.scriptPubKey = ParseHex(addr);
+            } else {
+                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
+                    std::string("Invalid address or script: ") + addr);
             }
             outputs.push_back(out);
         }
@@ -367,8 +384,9 @@ JSONValue finalizepst(const JSONRPCRequest& request) {
         if (txOpt) {
             // Serialize transaction
             std::vector<uint8_t> txData;
-            // TODO: Proper tx serialization
-            result["hex"] = ""; // txOpt->GetHash().GetHex();
+            VectorWriter writer(txData);
+            txOpt->Serialize(writer);
+            result["hex"] = HexStr(txData);
             result["extracted"] = true;
         } else {
             result["extracted"] = false;
@@ -395,8 +413,25 @@ JSONValue utxoupdatepst(const JSONRPCRequest& request) {
             std::string("Failed to decode PST: ") + pst::PSTErrorString(error));
     }
 
-    // TODO: Look up UTXOs from UTXO set and fill in
-    // This requires access to the chainstate
+    // Look up UTXOs from chainstate and fill in
+    if (rpc::g_chainman && pstOpt->tx) {
+        auto& utxoSet = rpc::g_chainman->GetUTXOSet();
+
+        for (size_t i = 0; i < pstOpt->tx->vin.size(); ++i) {
+            auto& input = pstOpt->inputs[i];
+
+            // Skip if already has UTXO data
+            if (input.HasUTXO()) continue;
+
+            const auto& outpoint = pstOpt->tx->vin[i].prevout;
+            auto coinOpt = utxoSet.GetCoin(outpoint);
+
+            if (coinOpt && coinOpt->IsAvailable()) {
+                // Fill in witness UTXO (the output being spent)
+                input.witness_utxo = coinOpt->out;
+            }
+        }
+    }
 
     return pstOpt->ToBase64();
 }
@@ -481,9 +516,27 @@ JSONValue converttopst(const JSONRPCRequest& request) {
 
     auto txData = ParseHex(hexTx);
 
-    // TODO: Deserialize transaction and convert to PST
-    // For now, return a placeholder
+    // Deserialize transaction
     CMutableTransaction mtx;
+    try {
+        DataStream stream(txData);
+        mtx.Unserialize(stream);
+    } catch (const std::exception& e) {
+        throw JSONRPCError(RPC_DESERIALIZATION_ERROR,
+            std::string("TX decode failed: ") + e.what());
+    }
+
+    // Check for existing signatures if not permitted
+    if (!permitSigData) {
+        for (const auto& input : mtx.vin) {
+            if (!input.scriptSig.empty()) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER,
+                    "Inputs must not have scriptSigs. Use permitsigdata=true to override.");
+            }
+        }
+    }
+
+    // Create PST from transaction
     pst::PartiallySignedTransaction pst(mtx);
 
     return pst.ToBase64();
