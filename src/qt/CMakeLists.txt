@@ -193,6 +193,17 @@ if(BUILD_GUI)
         intcoin_qt
     )
 
+    # Windows system libraries (must be at end of link command)
+    if(WIN32)
+        target_link_libraries(intcoin-qt PRIVATE
+            ws2_32
+            iphlpapi
+            crypt32
+            bcrypt
+            advapi32
+        )
+    endif()
+
     install(TARGETS intcoin-qt DESTINATION bin)
 endif()
 
