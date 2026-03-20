@@ -6,6 +6,7 @@
 #define INTCOIN_TEST_FUZZ_FUZZ_H
 
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <span>
 #include <string>
