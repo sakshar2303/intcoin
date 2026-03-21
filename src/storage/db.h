@@ -5,6 +5,12 @@
 #ifndef INTCOIN_STORAGE_DB_H
 #define INTCOIN_STORAGE_DB_H
 
+// GCC 14 false positive: std::map with vector keys triggers spurious warning
+#if defined(__GNUC__) && __GNUC__ >= 14
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wstringop-overread"
+#endif
+
 #include <version.h>
 
 #include <cstdint>
@@ -387,5 +393,9 @@ inline std::string ToString(std::span<const uint8_t> span) {
 }
 
 } // namespace storage
+
+#if defined(__GNUC__) && __GNUC__ >= 14
+#pragma GCC diagnostic pop
+#endif
 
 #endif // INTCOIN_STORAGE_DB_H

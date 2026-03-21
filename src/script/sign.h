@@ -5,6 +5,13 @@
 #ifndef INTCOIN_SCRIPT_SIGN_H
 #define INTCOIN_SCRIPT_SIGN_H
 
+// GCC 14 false positive: std::map with vector keys triggers spurious warning
+// in lexicographical_compare_three_way when optimizing. Safe to ignore.
+#if defined(__GNUC__) && __GNUC__ >= 14
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wstringop-overread"
+#endif
+
 #include <script/script.h>
 #include <script/interpreter.h>
 #include <primitives/transaction.h>
@@ -247,5 +254,9 @@ CScript GetP2SHScript(const std::vector<uint8_t>& scripthash);
  * Create an OP_RETURN data carrier script.
  */
 CScript GetNullDataScript(const std::vector<uint8_t>& data);
+
+#if defined(__GNUC__) && __GNUC__ >= 14
+#pragma GCC diagnostic pop
+#endif
 
 #endif // INTCOIN_SCRIPT_SIGN_H

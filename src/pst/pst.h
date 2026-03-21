@@ -5,6 +5,12 @@
 #ifndef INTCOIN_PST_PST_H
 #define INTCOIN_PST_PST_H
 
+// GCC 14 false positive: std::map with vector keys triggers spurious warning
+#if defined(__GNUC__) && __GNUC__ >= 14
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wstringop-overread"
+#endif
+
 #include <consensus/amount.h>
 #include <primitives/transaction.h>
 #include <script/script.h>
@@ -494,5 +500,9 @@ std::optional<PartiallySignedTransaction> DecodePST(
 bool IsPSTString(const std::string& str);
 
 } // namespace pst
+
+#if defined(__GNUC__) && __GNUC__ >= 14
+#pragma GCC diagnostic pop
+#endif
 
 #endif // INTCOIN_PST_PST_H
