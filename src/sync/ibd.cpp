@@ -430,21 +430,23 @@ void IBDState::Recalculate()
                            (freshChain && meetsWork));
 
     // Debug logging
-    if (wasInIBD) {
-        std::cerr << "[IBD] Recalculate: height=" << m_tip_height
-                  << " peerHeight=" << m_best_peer_height
-                  << " tipRecent=" << tipRecent
-                  << " meetsWork=" << meetsWork
-                  << " caughtUp=" << caughtUp
-                  << " freshChain=" << freshChain
-                  << " shouldBeInIBD=" << shouldBeInIBD << std::endl;
-    }
+    std::cerr << "[IBD] Recalculate: height=" << m_tip_height
+              << " peerHeight=" << m_best_peer_height
+              << " wasInIBD=" << wasInIBD
+              << " tipRecent=" << tipRecent
+              << " meetsWork=" << meetsWork
+              << " caughtUp=" << caughtUp
+              << " freshChain=" << freshChain
+              << " shouldBeInIBD=" << shouldBeInIBD
+              << " m_in_ibd_before=" << m_in_ibd.load() << std::endl;
 
     // Only allow exiting IBD, never re-entering once completed
     if (wasInIBD && !shouldBeInIBD) {
         m_in_ibd = false;
         m_ibd_end_time = std::chrono::steady_clock::now();
         m_ever_completed = true;
+
+        std::cerr << "[IBD] Exited IBD! m_in_ibd is now " << m_in_ibd.load() << std::endl;
 
         // Trigger 100% milestone
         if (m_progress_callback) {
@@ -456,6 +458,8 @@ void IBDState::Recalculate()
             m_progress_callback(1.0);
         }
     }
+
+    std::cerr << "[IBD] After Recalculate: m_in_ibd=" << m_in_ibd.load() << std::endl;
 }
 
 bool IBDState::MeetsMinimumWork() const
