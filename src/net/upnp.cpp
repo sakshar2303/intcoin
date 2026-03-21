@@ -111,13 +111,13 @@ UpnpResult UpnpClient::DiscoverIgd() {
 
     // Set socket options
     int reuse = 1;
-    setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+    setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
 
     // Set timeout
     struct timeval tv;
     tv.tv_sec = m_config.discoveryTimeout / 1000;
     tv.tv_usec = (m_config.discoveryTimeout % 1000) * 1000;
-    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
 
     // SSDP M-SEARCH request
     std::string searchRequest =
@@ -544,8 +544,8 @@ UpnpResult UpnpClient::HttpGet(const std::string& url, std::string& response) {
     struct timeval tv;
     tv.tv_sec = m_config.requestTimeout / 1000;
     tv.tv_usec = (m_config.requestTimeout % 1000) * 1000;
-    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
 
     struct sockaddr_in addr;
     std::memset(&addr, 0, sizeof(addr));
@@ -623,8 +623,8 @@ UpnpResult UpnpClient::HttpPost(const std::string& url, const std::string& body,
     struct timeval tv;
     tv.tv_sec = m_config.requestTimeout / 1000;
     tv.tv_usec = (m_config.requestTimeout % 1000) * 1000;
-    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
 
     struct sockaddr_in addr;
     std::memset(&addr, 0, sizeof(addr));
