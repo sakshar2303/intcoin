@@ -235,6 +235,12 @@ private:
     // Receive buffer
     std::vector<uint8_t> m_recvBuffer;
 
+    // Partial message state: tracks when we've decrypted the length but
+    // are waiting for more data for the content. This prevents counter
+    // desync when DecryptMessage is called multiple times for one message.
+    bool m_lengthDecrypted{false};
+    uint32_t m_pendingContentLen{0};
+
     // Internal handshake methods
     TransportResult GenerateEphemeralKey();
     TransportResult ProcessPeerPublicKey(crypto::ByteSpan data, size_t& consumed);

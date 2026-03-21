@@ -464,39 +464,38 @@ TransportResult V2Transport::DecryptMessage(
         return TransportResult::NEED_MORE_DATA;
     }
 
-    // Debug: log buffer info and cipher counter before decrypt attempt
-    char hexBytes[64];
-    size_t hexLen = std::min(data.size(), size_t(16));
-    for (size_t i = 0; i < hexLen; i++) {
-        snprintf(hexBytes + i*3, 4, "%02x ", data[i]);
-    }
-    logging::GetLogger().Debug(logging::Category::NET, "transport.cpp:DecryptMessage",
-        std::string("Attempting decrypt: bufsize=") + std::to_string(data.size()) +
-        " counter=" + std::to_string(m_recvCipher->GetCounter()) +
-        " initiator=" + (m_handshake.isInitiator ? "yes" : "no") +
-        " first16=" + hexBytes);
+    uint32_t contentLen;
 
-    // Decrypt length
-    std::array<uint8_t, 3> lengthBytes;
-    auto err = m_recvCipher->Decrypt(
-        crypto::ByteSpan{},
-        data.subspan(0, encryptedLengthSize),
-        crypto::MutableByteSpan{lengthBytes.data(), 3});
+    // Check if we've already decrypted the length for this message
+    // (waiting for more data to arrive for the content)
+    if (m_lengthDecrypted) {
+        contentLen = m_pendingContentLen;
+        logging::GetLogger().Debug(logging::Category::NET, "transport.cpp:DecryptMessage",
+            "Using cached length=" + std::to_string(contentLen) +
+            " counter=" + std::to_string(m_recvCipher->GetCounter()));
+    } else {
+        // Decrypt length
+        std::array<uint8_t, 3> lengthBytes;
+        auto err = m_recvCipher->Decrypt(
+            crypto::ByteSpan{},
+            data.subspan(0, encryptedLengthSize),
+            crypto::MutableByteSpan{lengthBytes.data(), 3});
 
-    if (err != crypto::CryptoError::OK) {
-        logging::GetLogger().Warning(logging::Category::NET, "transport.cpp:DecryptMessage",
-            "Length decryption failed: counter=" + std::to_string(m_recvCipher->GetCounter()) +
-            " initiator=" + (m_handshake.isInitiator ? "yes" : "no"));
-        return TransportResult::DECRYPTION_FAILED;
-    }
+        if (err != crypto::CryptoError::OK) {
+            logging::GetLogger().Warning(logging::Category::NET, "transport.cpp:DecryptMessage",
+                "Length decryption failed: counter=" + std::to_string(m_recvCipher->GetCounter()) +
+                " initiator=" + (m_handshake.isInitiator ? "yes" : "no"));
+            return TransportResult::DECRYPTION_FAILED;
+        }
 
-    // Parse length (little-endian, 3 bytes)
-    uint32_t contentLen = static_cast<uint32_t>(lengthBytes[0]) |
-                          (static_cast<uint32_t>(lengthBytes[1]) << 8) |
-                          (static_cast<uint32_t>(lengthBytes[2]) << 16);
+        // Parse length (little-endian, 3 bytes)
+        contentLen = static_cast<uint32_t>(lengthBytes[0]) |
+                     (static_cast<uint32_t>(lengthBytes[1]) << 8) |
+                     (static_cast<uint32_t>(lengthBytes[2]) << 16);
 
-    if (contentLen > transport::V2_MAX_CONTENTS) {
-        return TransportResult::MESSAGE_TOO_LARGE;
+        if (contentLen > transport::V2_MAX_CONTENTS) {
+            return TransportResult::MESSAGE_TOO_LARGE;
+        }
     }
 
     // Calculate total encrypted content size
@@ -504,19 +503,35 @@ TransportResult V2Transport::DecryptMessage(
     size_t totalSize = encryptedLengthSize + encryptedContentSize;
 
     if (data.size() < totalSize) {
+        // Not enough data yet - cache the decrypted length to avoid re-decrypting
+        // (which would fail due to counter desync)
+        if (!m_lengthDecrypted) {
+            m_lengthDecrypted = true;
+            m_pendingContentLen = contentLen;
+            logging::GetLogger().Debug(logging::Category::NET, "transport.cpp:DecryptMessage",
+                "Waiting for content: need " + std::to_string(totalSize) +
+                " have " + std::to_string(data.size()) + " contentLen=" + std::to_string(contentLen));
+        }
         return TransportResult::NEED_MORE_DATA;
     }
 
     // Decrypt content
     std::vector<uint8_t> plaintext(contentLen);
-    err = m_recvCipher->Decrypt(
+    auto err = m_recvCipher->Decrypt(
         crypto::ByteSpan{},
         data.subspan(encryptedLengthSize, encryptedContentSize),
         crypto::MutableByteSpan{plaintext.data(), plaintext.size()});
 
     if (err != crypto::CryptoError::OK) {
+        // Content decryption failed - reset length state
+        m_lengthDecrypted = false;
+        m_pendingContentLen = 0;
         return TransportResult::DECRYPTION_FAILED;
     }
+
+    // Successfully decrypted - reset partial state
+    m_lengthDecrypted = false;
+    m_pendingContentLen = 0;
 
     // Parse decrypted message
     if (plaintext.size() < MESSAGE_HEADER_SIZE) {
