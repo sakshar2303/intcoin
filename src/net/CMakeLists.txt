@@ -19,6 +19,7 @@ set(NET_SOURCES
     bloom.cpp
     p2p_features.cpp
     txrequest.cpp
+    txreconciliation.cpp
 )
 
 # Layer 6: Connection & Transport
@@ -68,6 +69,7 @@ set(NET_HEADERS
     i2p.h
     torcontrol.h
     txrequest.h
+    txreconciliation.h
 )
 
 # Create static library
@@ -81,6 +83,22 @@ if(NOT OpenSSL_FOUND)
     pkg_check_modules(OPENSSL openssl)
 endif()
 
+# Find minisketch (required for BIP 330 Erlay)
+if(MINISKETCH_ROOT)
+    find_library(MINISKETCH_LIBRARY NAMES minisketch PATHS ${MINISKETCH_ROOT}/lib NO_DEFAULT_PATH)
+    set(MINISKETCH_INCLUDE_DIR ${MINISKETCH_ROOT}/include)
+else()
+    find_library(MINISKETCH_LIBRARY NAMES minisketch)
+    find_path(MINISKETCH_INCLUDE_DIR NAMES minisketch.h)
+endif()
+
+if(MINISKETCH_LIBRARY)
+    message(STATUS "Found minisketch: ${MINISKETCH_LIBRARY}")
+    add_definitions(-DHAVE_MINISKETCH)
+else()
+    message(WARNING "minisketch not found - using simplified sketch implementation")
+endif()
+
 # Link dependencies
 target_link_libraries(intcoin_net
     PUBLIC
@@ -89,6 +107,12 @@ target_link_libraries(intcoin_net
         intcoin_util
         Boost::headers
 )
+
+# Link minisketch if found
+if(MINISKETCH_LIBRARY)
+    target_link_libraries(intcoin_net PRIVATE ${MINISKETCH_LIBRARY})
+    target_include_directories(intcoin_net PRIVATE ${MINISKETCH_INCLUDE_DIR})
+endif()
 
 # Link OpenSSL if found
 if(OpenSSL_FOUND)

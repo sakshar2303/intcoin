@@ -19,6 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -229,6 +230,33 @@ public:
     WalletError SetAddressLabel(const std::string& address, const std::string& label);
 
     /**
+     * Import a watch-only address.
+     *
+     * Watch-only addresses are tracked for balance/transactions but we cannot
+     * spend from them (no private key).
+     *
+     * @param address Address to import
+     * @param label Optional label
+     * @return WalletError::OK on success
+     */
+    WalletError ImportWatchOnlyAddress(const std::string& address, const std::string& label = "");
+
+    /**
+     * Check if an address is watch-only.
+     */
+    bool IsWatchOnly(const std::string& address) const;
+
+    /**
+     * List watch-only addresses.
+     */
+    std::vector<AddressInfo> ListWatchOnlyAddresses() const;
+
+    /**
+     * Remove a watch-only address.
+     */
+    WalletError RemoveWatchOnlyAddress(const std::string& address);
+
+    /**
      * Check if we own an address.
      */
     bool IsMine(const std::string& address) const;
@@ -363,6 +391,15 @@ public:
      * Check if a transaction is abandoned.
      */
     bool IsAbandoned(const uint256& txid) const;
+
+    /**
+     * Set a label for a transaction.
+     *
+     * @param txid  Transaction ID
+     * @param label Label to set (empty to clear)
+     * @return true if label was set
+     */
+    bool SetTransactionLabel(const uint256& txid, const std::string& label);
 
     /**
      * Get unconfirmed transactions eligible for rebroadcast.
@@ -508,6 +545,9 @@ private:
     // Address tracking
     std::map<std::string, CKeyID> m_addressToKeyId;
     std::map<CKeyID, std::string> m_keyIdToAddress;
+
+    // Watch-only addresses (addresses we track but don't have keys for)
+    std::set<std::string> m_watchOnlyAddresses;
 
     // Transaction cache
     std::map<uint256, WalletTx> m_transactions;

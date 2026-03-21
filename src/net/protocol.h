@@ -123,6 +123,14 @@ namespace msg {
     // Transactions
     inline constexpr std::string_view TX = "tx";
     inline constexpr std::string_view MEMPOOL = "mempool";
+    inline constexpr std::string_view WTXIDRELAY = "wtxidrelay";  // BIP339: Signal wtxid relay support
+
+    // Transaction reconciliation (BIP330 Erlay)
+    inline constexpr std::string_view SENDTXRCNCL = "sendtxrcncl";  // Signal reconciliation support
+    inline constexpr std::string_view REQTXRCNCL = "reqtxrcncl";    // Request reconciliation
+    inline constexpr std::string_view TXRCNCL = "txrcncl";          // Reconciliation response
+    inline constexpr std::string_view SKETCH = "sketch";            // Minisketch data
+    inline constexpr std::string_view REQSKETCHEXT = "reqsketchext"; // Request extended sketch
 
     // Ping/Pong
     inline constexpr std::string_view PING = "ping";

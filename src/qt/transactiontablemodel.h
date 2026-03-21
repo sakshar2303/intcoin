@@ -28,10 +28,11 @@ public:
      */
     enum Column {
         Status = 0,
-        Date = 1,
-        Type = 2,
-        ToAddress = 3,
-        Amount = 4,
+        Watchonly = 1,
+        Date = 2,
+        Type = 3,
+        ToAddress = 4,
+        Amount = 5,
         ColumnCount
     };
 
@@ -50,7 +51,8 @@ public:
         StatusRole,
         RawAmountRole,
         FormattedAmountRole,
-        TxHexRole  // Raw transaction hex (fetched on demand via node interface)
+        TxHexRole,  // Raw transaction hex (fetched on demand via node interface)
+        WatchOnlyRole  // Whether transaction involves watch-only address
     };
 
     explicit TransactionTableModel(QObject* parent = nullptr);

@@ -294,6 +294,10 @@ struct PeerState {
     bool fAddrReceived{false};     // Have we received ADDR from this peer?
     bool fSupportsPostQuantum{false};  // Peer supports post-quantum protocols (NODE_PQ)
     bool fSupportsAddrV2{false};       // Peer supports BIP155 addrv2 format
+    bool fSupportsWtxidRelay{false};   // Peer supports BIP339 wtxid-based tx relay
+    bool fSentWtxidRelay{false};       // Have we sent WTXIDRELAY to this peer?
+    bool fSupportsTxReconciliation{false};  // Peer supports BIP330 Erlay
+    bool fSentSendTxRcncl{false};      // Have we sent SENDTXRCNCL to this peer?
 
     // GETADDR rate limiting using token bucket (prevent address scraping attacks)
     AddrRateLimiter addrRateLimiter;
@@ -573,6 +577,12 @@ private:
     bool ProcessMemPoolMessage(uint64_t peerId);
     bool ProcessSendHeadersMessage(uint64_t peerId);
     bool ProcessSendAddrV2Message(uint64_t peerId);  // BIP155
+    bool ProcessWtxidRelayMessage(uint64_t peerId);  // BIP339
+    bool ProcessSendTxRcnclMessage(uint64_t peerId, const std::vector<uint8_t>& payload);  // BIP330
+    bool ProcessReqTxRcnclMessage(uint64_t peerId, const std::vector<uint8_t>& payload);   // BIP330
+    bool ProcessTxRcnclMessage(uint64_t peerId, const std::vector<uint8_t>& payload);      // BIP330
+    bool ProcessSketchMessage(uint64_t peerId, const std::vector<uint8_t>& payload);       // BIP330
+    bool ProcessReqSketchExtMessage(uint64_t peerId, const std::vector<uint8_t>& payload); // BIP330
 
     // Compact block message handlers (BIP152)
     bool ProcessSendCmpctMessage(uint64_t peerId, const std::vector<uint8_t>& payload);

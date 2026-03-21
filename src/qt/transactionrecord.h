@@ -66,6 +66,8 @@ public:
         RecvWithAddress, // Received to our address
         RecvFromOther,   // Received from unknown
         SendToSelf,      // Sent to ourselves (change consolidation)
+        WatchOnlyRecv,   // Received to watch-only address
+        WatchOnlySend,   // Sent from watch-only address
     };
 
     TransactionRecord() = default;
@@ -84,6 +86,7 @@ public:
     QString label;          // Address label (if known)
     CAmount amount{0};      // Amount (negative = sent)
     CAmount fee{0};         // Fee (for sent transactions)
+    bool isWatchOnly{false}; // Involves watch-only address
 
     // Status
     TransactionStatus status;
@@ -112,6 +115,11 @@ public:
      * Check if this is a generated (coinbase) transaction.
      */
     bool IsGenerated() const;
+
+    /**
+     * Check if this involves a watch-only address.
+     */
+    bool IsWatchOnly() const { return isWatchOnly; }
 
     /**
      * Get the net amount (amount - fee for sent).

@@ -51,6 +51,8 @@ QVariant TransactionTableModel::data(const QModelIndex& index, int role) const
         switch (index.column()) {
         case Status:
             return FormatTxStatus(record);
+        case Watchonly:
+            return record.isWatchOnly ? QString::fromUtf8("\xf0\x9f\x91\x81") : QString();  // Eye emoji
         case Date:
             return FormatTxDate(record);
         case Type:
@@ -128,6 +130,9 @@ QVariant TransactionTableModel::data(const QModelIndex& index, int role) const
 
     case FormattedAmountRole:
         return INTcoinAmount::FormatWithUnit(record.amount, displayUnit_);
+
+    case WatchOnlyRole:
+        return record.isWatchOnly;
     }
 
     return QVariant();
@@ -142,6 +147,8 @@ QVariant TransactionTableModel::headerData(int section, Qt::Orientation orientat
     switch (section) {
     case Status:
         return tr("");
+    case Watchonly:
+        return tr("");  // Icon column, no header text
     case Date:
         return tr("Date");
     case Type:

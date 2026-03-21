@@ -28,7 +28,7 @@ BASE_CACHE := $(BASE_DIR)/built
 JOBS ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 
 # Package list (in dependency order)
-PACKAGES := openssl boost snappy leveldb liboqs
+PACKAGES := openssl boost snappy leveldb liboqs minisketch
 
 # Default target - MUST be before includes so it's the first rule
 all: $(PREFIX)/toolchain.cmake
@@ -93,6 +93,7 @@ $(PREFIX)/toolchain.cmake: $(foreach pkg,$(PACKAGES),$(PREFIX)/.stamp_$(pkg))
 	@echo "set(Boost_USE_STATIC_RUNTIME OFF)" >> $@
 	@echo "set(LEVELDB_ROOT \"$(PREFIX)\")" >> $@
 	@echo "set(LIBOQS_ROOT \"$(PREFIX)\")" >> $@
+	@echo "set(MINISKETCH_ROOT \"$(PREFIX)\")" >> $@
 	@echo "" >> $@
 	@echo "# Search paths" >> $@
 	@echo "set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)" >> $@

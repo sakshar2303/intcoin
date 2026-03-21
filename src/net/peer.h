@@ -283,6 +283,32 @@ public:
     size_t GetSendQueueSize() const;
     size_t GetSendQueueBytes() const;
 
+    // Partial send buffer (for when socket would block mid-send)
+    /**
+     * Queue raw bytes for sending when socket write would block.
+     * @param data Data bytes
+     * @param offset Start position of unsent data
+     * @return true if queued
+     */
+    bool QueuePartialSend(const std::vector<uint8_t>& data, size_t offset);
+
+    /**
+     * Check if there's pending partial send data.
+     */
+    bool HasPendingSendData() const;
+
+    /**
+     * Get pending send data.
+     * @return Pointer to pending data and its size, or nullptr if none
+     */
+    const uint8_t* GetPendingSendData() const;
+    size_t GetPendingSendSize() const;
+
+    /**
+     * Consume sent bytes from pending buffer.
+     */
+    void ConsumePendingSendData(size_t bytes);
+
     // Receive buffer
     /**
      * Append data to receive buffer.
@@ -460,6 +486,10 @@ private:
     mutable std::mutex m_sendMutex;
     std::queue<CNetMessage> m_sendQueue;
     size_t m_sendQueueBytes{0};  // Track total bytes in send queue
+
+    // Pending send buffer (raw bytes waiting to be sent, protected by m_sendMutex)
+    std::vector<uint8_t> m_pendingSendBuffer;
+    size_t m_pendingSendOffset{0};  // Start of unsent data
 
     // Receive buffer (not thread-safe, caller must synchronize)
     // Uses offset-based consumption with periodic compaction for O(1) amortized consume

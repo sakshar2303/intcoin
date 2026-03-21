@@ -609,6 +609,56 @@ size_t ConnectionManager::ProcessPeerMessages(PeerId id)
         ++messagesProcessed;
     }
 
+    // Helper lambda to send data over socket with partial send handling
+    auto sendDataToSocket = [&](const uint8_t* data, size_t len, size_t& totalSent) -> bool {
+        Socket* sock = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(m_socketMutex);
+            sock = GetSocket(id);
+        }
+        if (!sock) return false;
+
+        totalSent = 0;
+        while (totalSent < len) {
+            size_t bytesSent;
+            SocketError err = sock->Send(data + totalSent, len - totalSent, bytesSent);
+
+            if (err == SocketError::WOULD_BLOCK) {
+                // Socket would block - caller should queue remaining data
+                return false;
+            }
+
+            if (err != SocketError::SUCCESS) {
+                peer->RequestDisconnect(DisconnectReason::NETWORK_ERROR);
+                return false;
+            }
+
+            totalSent += bytesSent;
+        }
+        return true;
+    };
+
+    // First, drain any pending partial send data from previous WOULD_BLOCK
+    if (peer->HasPendingSendData()) {
+        size_t pendingSize = peer->GetPendingSendSize();
+        const uint8_t* pendingData = peer->GetPendingSendData();
+
+        size_t bytesSent = 0;
+        bool complete = sendDataToSocket(pendingData, pendingSize, bytesSent);
+
+        if (bytesSent > 0) {
+            peer->ConsumePendingSendData(bytesSent);
+            peer->GetStats().nBytesSent += bytesSent;
+            peer->UpdateLastSend();
+            m_totalBytesSent.fetch_add(bytesSent);
+        }
+
+        if (!complete) {
+            // Still have pending data, don't process new messages
+            return messagesProcessed;
+        }
+    }
+
     // Process send queue (with per-iteration message limit to prevent monopolization)
     size_t messageCount = 0;
     while (peer->HasMessagesToSend() && messageCount < MAX_MESSAGES_PER_SOCKET_WRITE) {
@@ -624,39 +674,24 @@ size_t ConnectionManager::ProcessPeerMessages(PeerId id)
         }
 
         // Send encrypted message over socket
-        Socket* sock = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(m_socketMutex);
-            sock = GetSocket(id);
+        size_t bytesSent = 0;
+        bool complete = sendDataToSocket(data.data(), data.size(), bytesSent);
+
+        if (bytesSent > 0) {
+            peer->GetStats().nBytesSent += bytesSent;
+            peer->UpdateLastSend();
+            m_totalBytesSent.fetch_add(bytesSent);
         }
-        if (sock) {
-            size_t offset = 0;
-            while (offset < data.size()) {
-                size_t bytesSent;
-                SocketError err = sock->Send(data.data() + offset, data.size() - offset, bytesSent);
 
-                if (err == SocketError::WOULD_BLOCK) {
-                    // TODO: Queue remaining data for later send
-                    // For now, just retry on next ProcessPeerData call
-                    break;
-                }
-
-                if (err != SocketError::SUCCESS) {
-                    peer->RequestDisconnect(DisconnectReason::NETWORK_ERROR);
-                    break;
-                }
-
-                offset += bytesSent;
-            }
-
-            if (offset == data.size()) {
-                // All data sent successfully
-                peer->GetStats().nBytesSent += data.size();
-                peer->GetStats().nMessagesSent++;
-                peer->UpdateLastSend();
-                m_totalBytesSent.fetch_add(data.size());
-            }
+        if (complete) {
+            // All data sent successfully
+            peer->GetStats().nMessagesSent++;
+        } else if (bytesSent < data.size()) {
+            // Partial send - queue remaining data for later
+            peer->QueuePartialSend(data, bytesSent);
+            break;  // Don't process more messages until pending is drained
         }
+
         ++messageCount;
     }
 

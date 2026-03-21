@@ -1,0 +1,273 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#include <wallet/signmessage.h>
+#include <wallet/walletmanager.h>
+#include <crypto/impl/sha3/sha3.h>
+#include <util/logging.h>
+
+#include <cstring>
+
+namespace wallet {
+namespace signmessage {
+
+// Message signing magic string
+static const std::string MESSAGE_MAGIC = "INTcoin Signed Message:\n";
+
+std::string GetMessageMagic() {
+    return MESSAGE_MAGIC;
+}
+
+// Base64 encoding table
+static const char* BASE64_CHARS =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+std::string EncodeSignature(const std::vector<uint8_t>& sig) {
+    std::string result;
+    result.reserve((sig.size() + 2) / 3 * 4);
+
+    size_t i = 0;
+    while (i < sig.size()) {
+        uint32_t octet_a = i < sig.size() ? sig[i++] : 0;
+        uint32_t octet_b = i < sig.size() ? sig[i++] : 0;
+        uint32_t octet_c = i < sig.size() ? sig[i++] : 0;
+
+        uint32_t triple = (octet_a << 16) + (octet_b << 8) + octet_c;
+
+        result += BASE64_CHARS[(triple >> 18) & 0x3F];
+        result += BASE64_CHARS[(triple >> 12) & 0x3F];
+        result += (i > sig.size() + 1) ? '=' : BASE64_CHARS[(triple >> 6) & 0x3F];
+        result += (i > sig.size()) ? '=' : BASE64_CHARS[triple & 0x3F];
+    }
+
+    return result;
+}
+
+std::optional<std::vector<uint8_t>> DecodeSignature(const std::string& encoded) {
+    // Build decode table
+    static int decode_table[256];
+    static bool table_init = false;
+    if (!table_init) {
+        std::memset(decode_table, -1, sizeof(decode_table));
+        for (int i = 0; i < 64; ++i) {
+            decode_table[static_cast<unsigned char>(BASE64_CHARS[i])] = i;
+        }
+        table_init = true;
+    }
+
+    std::vector<uint8_t> result;
+    result.reserve(encoded.size() * 3 / 4);
+
+    int val = 0;
+    int valb = -8;
+
+    for (char c : encoded) {
+        if (c == '=') break;
+        if (decode_table[static_cast<unsigned char>(c)] == -1) {
+            if (std::isspace(c)) continue;
+            return std::nullopt;  // Invalid character
+        }
+
+        val = (val << 6) + decode_table[static_cast<unsigned char>(c)];
+        valb += 6;
+        if (valb >= 0) {
+            result.push_back(static_cast<uint8_t>((val >> valb) & 0xFF));
+            valb -= 8;
+        }
+    }
+
+    return result;
+}
+
+uint256 MessageHash(const std::string& message) {
+    // Compute: SHA3-256(magic || message)
+    std::vector<uint8_t> data;
+    data.reserve(MESSAGE_MAGIC.size() + message.size());
+    data.insert(data.end(), MESSAGE_MAGIC.begin(), MESSAGE_MAGIC.end());
+    data.insert(data.end(), message.begin(), message.end());
+
+    crypto::SHA3_256 hasher;
+    hasher.Init();
+    hasher.Update(crypto::ByteSpan{data.data(), data.size()});
+    auto result = hasher.Finalize();
+
+    uint256 hash;
+    std::memcpy(hash.data(), result.data(), 32);
+    return hash;
+}
+
+uint256 TaggedHash(const std::string& tag, const std::vector<uint8_t>& msg) {
+    // TaggedHash(tag, msg) = SHA3-256(SHA3-256(tag) || SHA3-256(tag) || msg)
+
+    // Hash the tag
+    crypto::SHA3_256 tagHasher;
+    tagHasher.Init();
+    tagHasher.Update(crypto::ByteSpan{reinterpret_cast<const uint8_t*>(tag.data()), tag.size()});
+    auto tagHash = tagHasher.Finalize();
+
+    // Combine: tagHash || tagHash || msg
+    std::vector<uint8_t> data;
+    data.reserve(64 + msg.size());
+    data.insert(data.end(), tagHash.begin(), tagHash.end());
+    data.insert(data.end(), tagHash.begin(), tagHash.end());
+    data.insert(data.end(), msg.begin(), msg.end());
+
+    crypto::SHA3_256 hasher;
+    hasher.Init();
+    hasher.Update(crypto::ByteSpan{data.data(), data.size()});
+    auto result = hasher.Finalize();
+
+    uint256 hash;
+    std::memcpy(hash.data(), result.data(), 32);
+    return hash;
+}
+
+uint256 SignedMessage::GetMessageHash() const {
+    return MessageHash(message);
+}
+
+std::optional<SignedMessage> SignMessage(
+    WalletManager& wallet,
+    const std::string& address,
+    const std::string& message,
+    SignatureFormat format)
+{
+    // Find the key for this address
+    auto destOpt = WalletManager::ParseAddress(address);
+    if (!destOpt) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "signmessage.cpp:SignMessage",
+            "BIP322: Invalid address: " + address);
+        return std::nullopt;
+    }
+
+    // Check if we own this address
+    if (!wallet.IsMine(address)) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "signmessage.cpp:SignMessage",
+            "BIP322: Address not in wallet: " + address);
+        return std::nullopt;
+    }
+
+    // Get the private key - need to extract CKeyID from the variant
+    if (!std::holds_alternative<CKeyID>(*destOpt)) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "signmessage.cpp:SignMessage",
+            "BIP322: Address type not supported for signing: " + address);
+        return std::nullopt;
+    }
+
+    const CKeyID& keyId = std::get<CKeyID>(*destOpt);
+    auto keyOpt = wallet.GetKey(keyId);
+    if (!keyOpt) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "signmessage.cpp:SignMessage",
+            "BIP322: Failed to get key for address: " + address);
+        return std::nullopt;
+    }
+
+    // Compute message hash
+    uint256 msgHash = MessageHash(message);
+
+    // Sign the hash
+    std::vector<uint8_t> signature;
+    if (!keyOpt->Sign(msgHash, signature)) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "signmessage.cpp:SignMessage",
+            "BIP322: Failed to sign message");
+        return std::nullopt;
+    }
+
+    SignedMessage result;
+    result.address = address;
+    result.message = message;
+    result.signature = EncodeSignature(signature);
+    result.format = format;
+
+    return result;
+}
+
+VerifyResult VerifyMessage(
+    const std::string& address,
+    const std::string& message,
+    const std::string& signature)
+{
+    VerifyResult result;
+    result.address = address;
+
+    // Decode signature
+    auto sigBytes = DecodeSignature(signature);
+    if (!sigBytes) {
+        result.error = "Invalid base64 signature";
+        return result;
+    }
+
+    // Parse address to get pubkey hash
+    auto destOpt = WalletManager::ParseAddress(address);
+    if (!destOpt) {
+        result.error = "Invalid address";
+        return result;
+    }
+
+    // For Dilithium, we need the public key to verify
+    // In a full implementation, we would extract it from the signature
+    // or look it up from a known source
+
+    // For now, we can't verify without the public key
+    // This would require either:
+    // 1. The signature to include the public key (larger but self-contained)
+    // 2. A lookup mechanism for known pubkeys
+
+    result.error = "Verification requires public key lookup (use verifymessage with wallet)";
+    return result;
+}
+
+VerifyResult VerifyMessageWithWallet(
+    WalletManager& wallet,
+    const std::string& address,
+    const std::string& message,
+    const std::string& signature)
+{
+    VerifyResult result;
+    result.address = address;
+
+    // Decode signature
+    auto sigBytes = DecodeSignature(signature);
+    if (!sigBytes) {
+        result.error = "Invalid base64 signature";
+        return result;
+    }
+
+    // Parse address
+    auto destOpt = WalletManager::ParseAddress(address);
+    if (!destOpt) {
+        result.error = "Invalid address";
+        return result;
+    }
+
+    // Extract CKeyID from the variant
+    if (!std::holds_alternative<CKeyID>(*destOpt)) {
+        result.error = "Address type not supported for verification";
+        return result;
+    }
+
+    const CKeyID& keyId = std::get<CKeyID>(*destOpt);
+
+    // Get pubkey from wallet
+    auto pubkeyOpt = wallet.GetPubKey(keyId);
+    if (!pubkeyOpt) {
+        result.error = "Public key not found in wallet";
+        return result;
+    }
+
+    // Compute message hash
+    uint256 msgHash = MessageHash(message);
+
+    // Verify signature
+    if (!pubkeyOpt->Verify(msgHash, *sigBytes)) {
+        result.error = "Signature verification failed";
+        return result;
+    }
+
+    result.valid = true;
+    return result;
+}
+
+} // namespace signmessage
+} // namespace wallet

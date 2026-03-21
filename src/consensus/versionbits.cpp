@@ -372,28 +372,49 @@ int32_t ComputeBlockVersion(
 // Version Bits Warnings
 // ============================================================================
 
-bool HasUnknownVersionBits(int32_t nVersion) {
+// Helper: Get bitmask of all known deployment bits
+static int32_t GetKnownBitsMask(const Params& params) {
+    int32_t knownBits = 0;
+    for (int i = 0; i < NumDeployments(); ++i) {
+        int bit = params.deployments[i].bit;
+        if (bit >= 0 && bit < VERSIONBITS_NUM_BITS) {
+            knownBits |= (1 << bit);
+        }
+    }
+    return knownBits;
+}
+
+bool HasUnknownVersionBits(int32_t nVersion, const Params& params) {
     // Check if version has the BIP9 top bits set
     if ((nVersion & VERSIONBITS_TOP_MASK) != VERSIONBITS_TOP_BITS) {
         // Not a BIP9-style version - no version bits to check
         return false;
     }
 
-    // TODO: Implement proper deployment bit checking
-    // This requires access to consensus params to know which bits are defined.
-    // For now, we consider all bits as "known" since we can't check deployments
-    // without the params object.
-
-    // Check if there are any signaling bits set (bits 0-28)
+    // Get signaling bits (bits 0-28)
     int32_t signalBits = nVersion & ~VERSIONBITS_TOP_MASK;
 
-    // Without params access, we can't determine which bits are unknown
-    // Return false (no unknown bits) to avoid false positives
-    (void)signalBits;  // Suppress unused warning
-    return false;
+    // Get known deployment bits
+    int32_t knownBits = GetKnownBitsMask(params);
+
+    // Check if any signaling bits are not in known deployments
+    int32_t unknownBits = signalBits & ~knownBits;
+
+    return unknownBits != 0;
 }
 
-int WarnUnknownVersionBits(int32_t nVersion, int height, const uint256& hash) {
+bool HasUnknownVersionBits(int32_t nVersion) {
+    // Overload without params - check if version has BIP9 format
+    // and any signaling bits (conservative: all bits are unknown)
+    if ((nVersion & VERSIONBITS_TOP_MASK) != VERSIONBITS_TOP_BITS) {
+        return false;
+    }
+
+    int32_t signalBits = nVersion & ~VERSIONBITS_TOP_MASK;
+    return signalBits != 0;
+}
+
+int WarnUnknownVersionBits(int32_t nVersion, int height, const uint256& hash, const Params& params) {
     // Don't warn during IBD - we're catching up on historical blocks
     // and warnings would spam the log. We'll check properly once synced.
     if (blocksync::IsInitialBlockDownload()) {
@@ -405,13 +426,37 @@ int WarnUnknownVersionBits(int32_t nVersion, int height, const uint256& hash) {
         return 0;
     }
 
-    // TODO: Implement proper deployment bit checking
-    // This requires access to consensus params to know which bits are defined.
-    // For now, we don't warn since we can't determine unknown bits without params.
+    // Get signaling bits and known bits
+    int32_t signalBits = nVersion & ~VERSIONBITS_TOP_MASK;
+    int32_t knownBits = GetKnownBitsMask(params);
+    int32_t unknownBits = signalBits & ~knownBits;
+
+    if (unknownBits == 0) {
+        return 0;
+    }
+
+    // Count unknown bits
+    int unknownCount = 0;
+    for (int i = 0; i < VERSIONBITS_NUM_BITS; ++i) {
+        if (unknownBits & (1 << i)) {
+            ++unknownCount;
+        }
+    }
+
+    // Log warning
+    logging::GetLogger().Warning(logging::Category::CONSENSUS, "versionbits.cpp:WarnUnknownVersionBits",
+        "Block at height " + std::to_string(height) + " (" + hash.ToString().substr(0, 16) + "...) " +
+        "signals unknown version bits: 0x" + std::to_string(unknownBits));
+
+    return unknownCount;
+}
+
+int WarnUnknownVersionBits(int32_t nVersion, int height, const uint256& hash) {
+    // Overload without params - can't determine which bits are unknown
+    // Don't warn without proper context
+    (void)nVersion;
     (void)height;
     (void)hash;
-    (void)nVersion;
-
     return 0;
 }
 

@@ -13,7 +13,10 @@ set(WALLET_SOURCES
     bsms_session.cpp
     coincontrol.cpp
     coinselection.cpp
+    dnspayments.cpp
     fees.cpp
+    labels.cpp
+    signmessage.cpp
     timelock_recovery.cpp
 )
 
@@ -30,7 +33,10 @@ set(WALLET_HEADERS
     bsms_session.h
     coincontrol.h
     coinselection.h
+    dnspayments.h
     fees.h
+    labels.h
+    signmessage.h
     timelock_recovery.h
 )
 

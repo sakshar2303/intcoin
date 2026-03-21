@@ -222,6 +222,7 @@ void TransactionView::SetModel(TransactionTableModel* model)
 
     // Set column widths
     m_transactionView->setColumnWidth(TransactionTableModel::Status, STATUS_COLUMN_WIDTH);
+    m_transactionView->setColumnWidth(TransactionTableModel::Watchonly, WATCHONLY_COLUMN_WIDTH);
     m_transactionView->setColumnWidth(TransactionTableModel::Date, DATE_COLUMN_WIDTH);
     m_transactionView->setColumnWidth(TransactionTableModel::Type, TYPE_COLUMN_WIDTH);
     m_transactionView->setColumnWidth(TransactionTableModel::Amount, AMOUNT_COLUMN_WIDTH);
@@ -374,11 +375,70 @@ void TransactionView::OnBumpFee()
     QModelIndexList selection = m_transactionView->selectionModel()->selectedRows();
     if (selection.isEmpty()) return;
 
-    QString txid = selection.at(0).data(TransactionTableModel::TxHashRole).toString();
+    if (!m_walletModel || !m_walletModel->node()) {
+        Q_EMIT messageRequested(tr("Error"), tr("Wallet not available."), 0);
+        return;
+    }
 
-    // TODO: Open bump fee dialog
-    Q_EMIT messageRequested(tr("Bump Fee"),
-        tr("Fee bumping is not yet implemented."), 0);
+    QString txid = selection.at(0).data(TransactionTableModel::TxHashRole).toString();
+    int confirmations = selection.at(0).data(TransactionTableModel::ConfirmationsRole).toInt();
+
+    // Can only bump unconfirmed transactions
+    if (confirmations > 0) {
+        Q_EMIT messageRequested(tr("Bump Fee"),
+            tr("Cannot bump fee of a confirmed transaction."), 0);
+        return;
+    }
+
+    // Ask for new fee rate
+    bool ok;
+    double newFeeRate = QInputDialog::getDouble(this, tr("Bump Fee"),
+        tr("Enter new fee rate (sat/vB):\n\n"
+           "A higher fee rate will make the transaction confirm faster.\n"
+           "The default minimum fee rate is 1.0 sat/vB."),
+        2.0,  // default
+        1.0,  // minimum
+        1000.0,  // maximum
+        1,  // decimals
+        &ok);
+
+    if (!ok) {
+        return;  // User cancelled
+    }
+
+    // Call bumpfee RPC
+    QJsonArray params;
+    params.append(txid);
+    QJsonObject options;
+    options["fee_rate"] = newFeeRate;
+    params.append(options);
+
+    auto result = m_walletModel->node()->ExecuteRpc("bumpfee", params);
+
+    if (!result) {
+        Q_EMIT messageRequested(tr("Bump Fee Failed"),
+            QString::fromStdString(ErrorString(result)), 0);
+        return;
+    }
+
+    QJsonValue value = *result;
+    if (value.isObject()) {
+        QJsonObject obj = value.toObject();
+        QString newTxid = obj["txid"].toString();
+        double origFee = obj["origfee"].toDouble();
+        double newFee = obj["fee"].toDouble();
+
+        Q_EMIT messageRequested(tr("Fee Bumped Successfully"),
+            tr("Original fee: %1 INT\n"
+               "New fee: %2 INT\n\n"
+               "New transaction ID:\n%3")
+                .arg(origFee / 10000.0, 0, 'f', 4)
+                .arg(newFee / 10000.0, 0, 'f', 4)
+                .arg(newTxid), 0);
+    } else {
+        Q_EMIT messageRequested(tr("Fee Bumped"),
+            tr("Transaction fee has been increased."), 0);
+    }
 }
 
 void TransactionView::OnEditLabel()
@@ -559,8 +619,10 @@ void TransactionView::OnDoubleClicked(const QModelIndex& index)
 
 void TransactionView::UpdateWatchOnlyColumn(bool enabled)
 {
-    // Watch-only column not yet implemented in the model
-    // TODO: Add Watchonly column when watch-only wallet support is added
+    // Show/hide watch-only column and label
+    if (m_transactionView && m_transactionView->model()) {
+        m_transactionView->setColumnHidden(TransactionTableModel::Watchonly, !enabled);
+    }
     m_watchOnlyLabel->setVisible(enabled);
 }
 

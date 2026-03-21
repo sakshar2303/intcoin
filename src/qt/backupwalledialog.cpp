@@ -223,9 +223,8 @@ bool BackupWalletDialog::backupWalletFile()
         return false;
     }
 
-    // TODO: Get actual wallet path from model
-    // For now, use a placeholder
-    QString walletPath = QDir::homePath() + "/.intcoin/wallet.dat";
+    // Get wallet path from data directory
+    QString walletPath = gui::CombinePaths(gui::GetDataDir(), "wallet.dat");
 
     if (!QFile::exists(walletPath)) {
         QMessageBox::warning(this, tr("Backup Failed"),

@@ -4,7 +4,9 @@
 
 #include <qt/clientmodel.h>
 #include <qt/nodeinterface.h>
+#include <qt/guiutil.h>
 
+#include <QDir>
 #include <QTimer>
 
 ClientModel::ClientModel(gui::INodeInterface* node, QObject* parent)
@@ -148,14 +150,12 @@ double ClientModel::getMempoolMinFee() const
 
 QString ClientModel::getDataDir() const
 {
-    // TODO: Get from node configuration
-    return QString();
+    return gui::GetDataDir();
 }
 
 QString ClientModel::getBlocksDir() const
 {
-    // TODO: Get from node configuration
-    return QString();
+    return gui::CombinePaths(gui::GetDataDir(), "blocks");
 }
 
 // ============================================================================

@@ -61,6 +61,10 @@ QString TransactionRecord::GetTypeString() const
         return QObject::tr("Received");
     case Type::SendToSelf:
         return QObject::tr("Payment to yourself");
+    case Type::WatchOnlyRecv:
+        return QObject::tr("Watch-only received");
+    case Type::WatchOnlySend:
+        return QObject::tr("Watch-only sent");
     default:
         return QObject::tr("Unknown");
     }
@@ -70,14 +74,16 @@ bool TransactionRecord::IsSent() const
 {
     return type == Type::SendToAddress ||
            type == Type::SendToOther ||
-           type == Type::SendToSelf;
+           type == Type::SendToSelf ||
+           type == Type::WatchOnlySend;
 }
 
 bool TransactionRecord::IsReceived() const
 {
     return type == Type::RecvWithAddress ||
            type == Type::RecvFromOther ||
-           type == Type::Generated;
+           type == Type::Generated ||
+           type == Type::WatchOnlyRecv;
 }
 
 bool TransactionRecord::IsGenerated() const

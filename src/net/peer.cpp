@@ -198,6 +198,70 @@ size_t Peer::GetSendQueueBytes() const
     return m_sendQueueBytes;
 }
 
+bool Peer::QueuePartialSend(const std::vector<uint8_t>& data, size_t offset)
+{
+    if (offset >= data.size()) {
+        return true;  // Nothing to queue
+    }
+
+    std::lock_guard<std::mutex> lock(m_sendMutex);
+
+    // Check size limit
+    size_t remainingBytes = data.size() - offset;
+    if (m_pendingSendBuffer.size() - m_pendingSendOffset + remainingBytes > MAX_SEND_QUEUE_SIZE) {
+        return false;  // Would exceed limit
+    }
+
+    // Compact pending buffer if there's consumed data at the front
+    if (m_pendingSendOffset > 0) {
+        m_pendingSendBuffer.erase(m_pendingSendBuffer.begin(),
+                                   m_pendingSendBuffer.begin() + m_pendingSendOffset);
+        m_pendingSendOffset = 0;
+    }
+
+    // Append remaining bytes
+    m_pendingSendBuffer.insert(m_pendingSendBuffer.end(),
+                                data.begin() + offset, data.end());
+    return true;
+}
+
+bool Peer::HasPendingSendData() const
+{
+    std::lock_guard<std::mutex> lock(m_sendMutex);
+    return m_pendingSendBuffer.size() > m_pendingSendOffset;
+}
+
+const uint8_t* Peer::GetPendingSendData() const
+{
+    // Note: Caller must hold appropriate lock or ensure single-threaded access
+    if (m_pendingSendBuffer.empty() || m_pendingSendOffset >= m_pendingSendBuffer.size()) {
+        return nullptr;
+    }
+    return m_pendingSendBuffer.data() + m_pendingSendOffset;
+}
+
+size_t Peer::GetPendingSendSize() const
+{
+    std::lock_guard<std::mutex> lock(m_sendMutex);
+    if (m_pendingSendOffset >= m_pendingSendBuffer.size()) {
+        return 0;
+    }
+    return m_pendingSendBuffer.size() - m_pendingSendOffset;
+}
+
+void Peer::ConsumePendingSendData(size_t bytes)
+{
+    std::lock_guard<std::mutex> lock(m_sendMutex);
+
+    m_pendingSendOffset += bytes;
+
+    // If all data consumed, clear the buffer
+    if (m_pendingSendOffset >= m_pendingSendBuffer.size()) {
+        m_pendingSendBuffer.clear();
+        m_pendingSendOffset = 0;
+    }
+}
+
 bool Peer::AppendRecvData(const uint8_t* data, size_t len)
 {
     // Calculate current logical size (unprocessed data)

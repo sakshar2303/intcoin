@@ -321,6 +321,9 @@ void CoinControlDialog::updateView()
             }
 
             // Create child item for this UTXO
+            COutPoint outpoint(uint256::FromHex(utxo.txid).value_or(uint256()), utxo.vout);
+            bool isLocked = CoinControlState::IsLocked(outpoint);
+
             auto* item = createTreeItem(
                 QString::fromStdString(utxo.txid),
                 utxo.vout,
@@ -329,7 +332,7 @@ void CoinControlDialog::updateView()
                 QString::fromStdString(utxo.label),
                 utxo.confirmations,
                 utxo.timestamp,
-                false);  // TODO: track locked coins
+                isLocked);
 
             parent->addChild(item);
 
@@ -342,6 +345,9 @@ void CoinControlDialog::updateView()
     } else {
         // List mode - flat list
         for (const auto& utxo : utxos) {
+            COutPoint outpoint(uint256::FromHex(utxo.txid).value_or(uint256()), utxo.vout);
+            bool isLocked = CoinControlState::IsLocked(outpoint);
+
             auto* item = createTreeItem(
                 QString::fromStdString(utxo.txid),
                 utxo.vout,
@@ -350,7 +356,7 @@ void CoinControlDialog::updateView()
                 QString::fromStdString(utxo.label),
                 utxo.confirmations,
                 utxo.timestamp,
-                false);
+                isLocked);
 
             m_treeWidget->addTopLevelItem(item);
         }

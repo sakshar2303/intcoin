@@ -9,9 +9,11 @@
 #include <policy/rbf.h>
 #include <primitives/address.h>
 #include <wallet/hdchain.h>
+#include <wallet/labels.h>
 #include <wallet/txbuilder.h>
 
 #include <algorithm>
+#include <fstream>
 #include <chrono>
 #include <iomanip>
 #include <mutex>
@@ -969,6 +971,105 @@ JSONValue importprivkey(const JSONRPCRequest& request)
 }
 
 // ============================================================================
+// importaddress - Watch-only address import
+// ============================================================================
+
+/**
+ * importaddress - Import an address as watch-only.
+ *
+ * Watch-only addresses are tracked for balance/transactions but cannot be spent.
+ */
+JSONValue importaddress(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing address parameter");
+    }
+
+    auto& ctx = EnsureWalletContext();
+    if (!ctx.manager) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Wallet manager not available");
+    }
+
+    std::string address = request.getParam(0).getString();
+
+    std::string label;
+    if (request.paramCount() >= 2 && request.getParam(1).isString()) {
+        label = request.getParam(1).getString();
+    }
+
+    // Validate address format
+    auto dest = wallet::DecodeDestination(address);
+    if (!dest) {
+        throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Invalid address");
+    }
+
+    // Import as watch-only
+    auto err = ctx.manager->ImportWatchOnlyAddress(address, label);
+    if (err != wallet::WalletError::OK) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR,
+            "Failed to import address: " + wallet::WalletErrorToString(err));
+    }
+
+    return JSONValue{JSONObject{
+        {"success", JSONValue{true}},
+        {"address", JSONValue{address}},
+        {"iswatchonly", JSONValue{true}},
+    }};
+}
+
+/**
+ * listwatchonly - List all watch-only addresses.
+ */
+JSONValue listwatchonly(const JSONRPCRequest& request)
+{
+    auto& ctx = EnsureWalletContext();
+    if (!ctx.manager) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Wallet manager not available");
+    }
+
+    auto addresses = ctx.manager->ListWatchOnlyAddresses();
+
+    JSONArray result;
+    for (const auto& info : addresses) {
+        result.push_back(JSONValue{JSONObject{
+            {"address", JSONValue{info.address}},
+            {"label", JSONValue{info.label}},
+            {"iswatchonly", JSONValue{true}},
+        }});
+    }
+
+    return JSONValue{std::move(result)};
+}
+
+/**
+ * removewatchonly - Remove a watch-only address.
+ */
+JSONValue removewatchonly(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing address parameter");
+    }
+
+    auto& ctx = EnsureWalletContext();
+    if (!ctx.manager) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Wallet manager not available");
+    }
+
+    std::string address = request.getParam(0).getString();
+
+    auto err = ctx.manager->RemoveWatchOnlyAddress(address);
+    if (err != wallet::WalletError::OK) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR,
+            "Failed to remove watch-only address: " + wallet::WalletErrorToString(err));
+    }
+
+    return JSONValue{JSONObject{
+        {"success", JSONValue{true}},
+        {"removed", JSONValue{address}},
+    }};
+}
+
+// ============================================================================
 // getwalletinfo
 // ============================================================================
 
@@ -1168,6 +1269,162 @@ static JSONValue psbtbumpfee(const JSONRPCRequest& request) {
 }
 
 // ============================================================================
+// BIP 329: Wallet Labels Export/Import
+// ============================================================================
+
+/**
+ * exportlabels ( "filename" )
+ *
+ * Export wallet labels in BIP 329 format.
+ *
+ * Arguments:
+ *   1. filename  (string, optional) Output file path. If omitted, returns data directly.
+ *
+ * Returns: (object) Export result with labels data and statistics.
+ */
+JSONValue exportlabels(const JSONRPCRequest& request)
+{
+    auto& ctx = EnsureWalletContext();
+
+    if (!ctx.HasManager()) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Wallet manager not available");
+    }
+
+    // Get optional filename parameter
+    std::optional<std::string> filename;
+    if (request.paramCount() > 0 && request.getParam(0).isString()) {
+        filename = request.getParam(0).getString();
+    }
+
+    // Export labels using the labels module
+    std::vector<wallet::labels::LabelRecord> records;
+    wallet::labels::ExportStats stats;
+
+    if (!wallet::labels::ExportLabels(*ctx.manager, records, stats)) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Failed to export labels");
+    }
+
+    // Convert to JSON Lines format
+    std::string jsonlines = wallet::labels::ExportToJSONLines(records);
+
+    // If filename provided, write to file
+    if (filename) {
+        std::ofstream file(*filename);
+        if (!file.is_open()) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+                "Cannot open file for writing: " + *filename);
+        }
+        file << jsonlines;
+        file.close();
+
+        if (file.fail()) {
+            throw JSONRPCError(RPCErrorCode::WALLET_ERROR,
+                "Failed to write labels file: " + *filename);
+        }
+    }
+
+    // Build result
+    JSONObject result;
+    if (filename) {
+        result.emplace_back("file", JSONValue{*filename});
+    } else {
+        result.emplace_back("labels", JSONValue{jsonlines});
+    }
+    result.emplace_back("count", JSONValue{static_cast<int64_t>(stats.Total())});
+
+    JSONObject counts;
+    counts.emplace_back("tx", JSONValue{static_cast<int64_t>(stats.tx_count)});
+    counts.emplace_back("addr", JSONValue{static_cast<int64_t>(stats.addr_count)});
+    counts.emplace_back("pubkey", JSONValue{static_cast<int64_t>(stats.pubkey_count)});
+    counts.emplace_back("input", JSONValue{static_cast<int64_t>(stats.input_count)});
+    counts.emplace_back("output", JSONValue{static_cast<int64_t>(stats.output_count)});
+    counts.emplace_back("xpub", JSONValue{static_cast<int64_t>(stats.xpub_count)});
+    result.emplace_back("counts", JSONValue{std::move(counts)});
+
+    return JSONValue{std::move(result)};
+}
+
+/**
+ * importlabels "labels" | "filename"
+ *
+ * Import wallet labels from BIP 329 format.
+ *
+ * Arguments:
+ *   1. input  (string, required) JSON Lines string or file path
+ *
+ * Returns: (object) Import result with statistics.
+ */
+JSONValue importlabels(const JSONRPCRequest& request)
+{
+    auto& ctx = EnsureWalletContext();
+
+    if (!ctx.HasManager()) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Wallet manager not available");
+    }
+
+    if (request.paramCount() < 1) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing labels parameter");
+    }
+
+    if (!request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Labels must be a string");
+    }
+
+    std::string input = request.getParam(0).getString();
+    std::string jsonlines;
+
+    // Check if input is a file path or raw JSON Lines data
+    // If it starts with '{' or '[', treat as raw data; otherwise try as file
+    if (!input.empty() && input[0] != '{' && input[0] != '[') {
+        // Try to read as file
+        std::ifstream file(input);
+        if (file.is_open()) {
+            std::stringstream buffer;
+            buffer << file.rdbuf();
+            jsonlines = buffer.str();
+            file.close();
+        } else {
+            // Not a valid file, treat as raw JSON Lines
+            jsonlines = input;
+        }
+    } else {
+        jsonlines = input;
+    }
+
+    // Parse JSON Lines
+    std::vector<wallet::labels::LabelRecord> records;
+    std::vector<std::string> parseErrors;
+    if (!wallet::labels::ParseJSONLines(jsonlines, records, parseErrors)) {
+        if (!parseErrors.empty()) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+                "Failed to parse labels: " + parseErrors[0]);
+        }
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Failed to parse labels");
+    }
+
+    // Import labels
+    wallet::labels::ImportStats stats;
+    bool success = wallet::labels::ImportLabels(*ctx.manager, records, stats);
+
+    // Build result
+    JSONObject result;
+    result.emplace_back("success", JSONValue{success && stats.errors == 0});
+    result.emplace_back("imported", JSONValue{static_cast<int64_t>(stats.imported)});
+    result.emplace_back("skipped", JSONValue{static_cast<int64_t>(stats.skipped)});
+    result.emplace_back("errors", JSONValue{static_cast<int64_t>(stats.errors)});
+
+    if (!stats.error_messages.empty()) {
+        JSONArray errorArray;
+        for (const auto& msg : stats.error_messages) {
+            errorArray.push_back(JSONValue{msg});
+        }
+        result.emplace_back("error_messages", JSONValue{std::move(errorArray)});
+    }
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
 // Registration
 // ============================================================================
 
@@ -1332,6 +1589,39 @@ void RegisterWalletRPCCommands(RPCServer& server)
             importprivkey
         },
         {
+            "importaddress",
+            RPCCategory::WALLET,
+            "Import an address as watch-only.\n"
+            "Watch-only addresses are tracked for transactions but cannot be spent.",
+            {
+                {"address", RPCArg::Type::STR, RPCArg::Flags::NONE, "Address to import"},
+                {"label", RPCArg::Type::STR, RPCArg::Flags::OPT, "Label for the address"},
+            },
+            {RPCResult::Type::OBJ, "import result"},
+            {"importaddress \"int1q...\"", "importaddress \"int1q...\" \"My watch-only\""},
+            importaddress
+        },
+        {
+            "listwatchonly",
+            RPCCategory::WALLET,
+            "List all watch-only addresses.",
+            {},
+            {RPCResult::Type::ARR, "watch-only addresses"},
+            {"listwatchonly"},
+            listwatchonly
+        },
+        {
+            "removewatchonly",
+            RPCCategory::WALLET,
+            "Remove a watch-only address.",
+            {
+                {"address", RPCArg::Type::STR, RPCArg::Flags::NONE, "Address to remove"},
+            },
+            {RPCResult::Type::OBJ, "removal result"},
+            {"removewatchonly \"int1q...\""},
+            removewatchonly
+        },
+        {
             "getwalletinfo",
             RPCCategory::WALLET,
             "Get wallet state info.",
@@ -1363,6 +1653,31 @@ void RegisterWalletRPCCommands(RPCServer& server)
             {RPCResult::Type::OBJ, "PST bump result"},
             {"psbtbumpfee \"txid\""},
             psbtbumpfee
+        },
+        // BIP 329: Wallet Labels
+        {
+            "exportlabels",
+            RPCCategory::WALLET,
+            "Export wallet labels in BIP 329 format.\n"
+            "Returns JSON Lines format with label records for addresses and transactions.",
+            {
+                {"filename", RPCArg::Type::STR, RPCArg::Flags::OPT, "Output file path (if omitted, returns data directly)"},
+            },
+            {RPCResult::Type::OBJ, "export result"},
+            {"exportlabels", "exportlabels \"/path/to/labels.jsonl\""},
+            exportlabels
+        },
+        {
+            "importlabels",
+            RPCCategory::WALLET,
+            "Import wallet labels from BIP 329 format.\n"
+            "Accepts JSON Lines string or file path.",
+            {
+                {"input", RPCArg::Type::STR, RPCArg::Flags::NONE, "JSON Lines string or file path"},
+            },
+            {RPCResult::Type::OBJ, "import result"},
+            {"importlabels \"{\\\"type\\\":\\\"addr\\\",...}\"", "importlabels \"/path/to/labels.jsonl\""},
+            importlabels
         },
     };
 

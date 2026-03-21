@@ -9,6 +9,7 @@
 #include <wallet/wallet.h>
 #include <wallet/txbuilder.h>
 #include <wallet/walletdb.h>
+#include <wallet/walletmanager.h>
 
 #include <memory>
 
@@ -25,6 +26,7 @@ class RPCServer;
 struct WalletContext {
     wallet::WalletDB* walletdb{nullptr};
     wallet::WalletUTXOSet* utxoset{nullptr};
+    wallet::WalletManager* manager{nullptr};  // Full wallet manager (BIP 329 labels, etc.)
     std::function<int()> getChainHeight;
     std::function<wallet::CTxDestination()> getChangeAddress;
 
@@ -33,6 +35,7 @@ struct WalletContext {
     std::map<wallet::CKeyID, wallet::CPubKey>* pubkeys{nullptr};
 
     bool IsValid() const { return walletdb != nullptr; }
+    bool HasManager() const { return manager != nullptr; }
 };
 
 /**

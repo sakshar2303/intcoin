@@ -187,6 +187,18 @@ int32_t ComputeBlockVersion(
  * @param nVersion Block version to check
  * @param height Block height (for logging)
  * @param hash Block hash (for logging)
+ * @param params Consensus parameters with deployment definitions
+ * @return Number of unknown bits detected
+ */
+int WarnUnknownVersionBits(int32_t nVersion, int height, const uint256& hash, const Params& params);
+
+/**
+ * Warn about unknown version bits in a block header.
+ * Overload without params - checks against no known bits.
+ *
+ * @param nVersion Block version to check
+ * @param height Block height (for logging)
+ * @param hash Block hash (for logging)
  * @return Number of unknown bits detected
  */
 int WarnUnknownVersionBits(int32_t nVersion, int height, const uint256& hash);
@@ -195,7 +207,17 @@ int WarnUnknownVersionBits(int32_t nVersion, int height, const uint256& hash);
  * Check if a block version signals unknown rules (BIP9 style).
  *
  * @param nVersion Block version to check
+ * @param params Consensus parameters with deployment definitions
  * @return true if version has bits we don't recognize
+ */
+bool HasUnknownVersionBits(int32_t nVersion, const Params& params);
+
+/**
+ * Check if a block version signals unknown rules (BIP9 style).
+ * Overload without params - treats all bits as unknown.
+ *
+ * @param nVersion Block version to check
+ * @return true if version has any signaling bits set
  */
 bool HasUnknownVersionBits(int32_t nVersion);
 
