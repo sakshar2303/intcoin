@@ -46,6 +46,12 @@ struct EmbeddedNodeConfig {
     int64_t pruneTarget{0};  // bytes
     bool walletEnabled{true};
     QString walletFile;
+
+    // Proxy settings (for Tor)
+    QString proxy;            // SOCKS5 proxy (e.g., "127.0.0.1:9050")
+    QString onionProxy;       // Separate proxy for .onion addresses
+    bool useTor{false};       // Auto-detect and use Tor if available
+    bool randomizeCredentials{true}; // Use random user/pass per connection (Tor stream isolation)
 };
 
 /**

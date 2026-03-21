@@ -4,6 +4,7 @@
 
 #include <net/connman.h>
 #include <net/dnsseeds.h>
+#include <net/netbase.h>
 #include <net/selfconn.h>
 #include <net/upnp.h>
 #include <util/logging.h>
@@ -272,17 +273,53 @@ PeerId ConnectionManager::Connect(const CService& addr, ConnectionType connType)
     logging::GetLogger().Info(logging::Category::NET, "connman.cpp:Connect",
         "Initiating " + connTypeStr + " connection to " + addrStr);
 
-    // Create socket
-    auto socket = std::make_unique<Socket>();
-    SocketOptions opts;
-    opts.nonBlocking = true;
-    opts.connectTimeout = m_options.nConnectTimeout * 1000;
+    // Check if we should use a proxy for this connection
+    std::optional<ProxySettings> proxySettings = GetProxy(addr.GetNetwork());
+    std::unique_ptr<Socket> socket;
+    bool connectionComplete = false;  // Track if connection is already established (proxy)
 
-    SocketError err = socket->Connect(addr, opts);
-    if (err != SocketError::SUCCESS && err != SocketError::IN_PROGRESS) {
-        logging::GetLogger().Warning(logging::Category::NET, "connman.cpp:Connect",
-            "Failed to connect to " + addrStr + ": socket error");
-        return -1;
+    if (proxySettings && proxySettings->proxy.IsValid()) {
+        // Use SOCKS5 proxy
+        Proxy proxy(proxySettings->proxy, proxySettings->randomizeCredentials);
+        bool proxyFailed = false;
+
+        logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:Connect",
+            "Connecting through proxy " + proxy.ToString() + " to " + addrStr);
+
+        socket = ::net::ConnectThroughProxy(proxy, static_cast<const CNetAddr&>(addr).ToString(), addr.GetPort(), proxyFailed);
+
+        if (!socket) {
+            if (proxyFailed) {
+                logging::GetLogger().Warning(logging::Category::NET, "connman.cpp:Connect",
+                    "Failed to connect to proxy " + proxy.ToString());
+            } else {
+                logging::GetLogger().Warning(logging::Category::NET, "connman.cpp:Connect",
+                    "Proxy connection to " + addrStr + " failed (SOCKS5 error)");
+            }
+            return -1;
+        }
+
+        // Set non-blocking after SOCKS5 handshake completes
+        socket->SetNonBlocking(true);
+        connectionComplete = true;  // Proxy connection is already established
+
+        logging::GetLogger().Info(logging::Category::NET, "connman.cpp:Connect",
+            "Connected through proxy to " + addrStr);
+    } else {
+        // Direct connection
+        socket = std::make_unique<Socket>();
+        SocketOptions opts;
+        opts.nonBlocking = true;
+        opts.connectTimeout = m_options.nConnectTimeout * 1000;
+
+        SocketError err = socket->Connect(addr, opts);
+        if (err == SocketError::SUCCESS) {
+            connectionComplete = true;  // Immediate connection (local)
+        } else if (err != SocketError::IN_PROGRESS) {
+            logging::GetLogger().Warning(logging::Category::NET, "connman.cpp:Connect",
+                "Failed to connect to " + addrStr + ": socket error");
+            return -1;
+        }
     }
 
     // Create peer
@@ -327,19 +364,22 @@ PeerId ConnectionManager::Connect(const CService& addr, ConnectionType connType)
         m_netGroupManager.RecordConnection(addr, false /* outbound */);
     }
 
-    // If connection completed immediately (local connections)
-    if (err == SocketError::SUCCESS) {
-        std::lock_guard<std::mutex> lock(m_socketMutex);
-        if (auto* sock = GetSocket(id)) {
-            // Switch to read events
-            m_eventLoop.Modify(sock->GetHandle(), SocketEvent::READABLE | SocketEvent::ERR);
-        }
+    // If connection completed immediately (local or proxy connections)
+    if (connectionComplete) {
         auto* peerPtr = m_peerManager.GetPeer(id);
         if (peerPtr) {
             peerPtr->SetState(PeerState::CONNECTED);
             peerPtr->StartHandshake();  // Start handshake timer
         }
+        // Call OnPeerConnected FIRST to initialize handshake state
+        // (InitiateHandshake sends our public key and sets state to KEY_SENT)
         OnPeerConnected(id);
+
+        // THEN switch to READABLE events - now the transport is ready to receive
+        std::lock_guard<std::mutex> lock(m_socketMutex);
+        if (auto* sock = GetSocket(id)) {
+            m_eventLoop.Modify(sock->GetHandle(), SocketEvent::READABLE | SocketEvent::ERR);
+        }
     }
 
     return id;
@@ -2028,9 +2068,17 @@ std::optional<ProxySettings> ConnectionManager::GetProxy(Network netType) const
 {
     switch (netType) {
         case Network::ONION:
-            return m_options.onionProxy;
+            // Prefer onion-specific proxy, fall back to general proxy
+            if (m_options.onionProxy.has_value()) {
+                return m_options.onionProxy;
+            }
+            return m_options.proxy;
         case Network::I2P:
-            return m_options.i2pProxy;
+            // Prefer I2P-specific proxy, fall back to general proxy
+            if (m_options.i2pProxy.has_value()) {
+                return m_options.i2pProxy;
+            }
+            return m_options.proxy;
         default:
             return m_options.proxy;
     }

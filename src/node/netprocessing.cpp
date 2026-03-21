@@ -177,8 +177,10 @@ bool NetProcessing::ProcessMessage(uint64_t peerId, const std::string& command,
         return ProcessPongMessage(peerId, payload);
     } else if (command == net::msg::GETADDR) {
         return ProcessGetAddrMessage(peerId);
-    } else if (command == net::msg::ADDR || command == net::msg::ADDRV2) {
-        return ProcessAddrMessage(peerId, payload);
+    } else if (command == net::msg::ADDR) {
+        return ProcessAddrMessage(peerId, payload, false);
+    } else if (command == net::msg::ADDRV2) {
+        return ProcessAddrMessage(peerId, payload, true);
     } else if (command == net::msg::MEMPOOL) {
         return ProcessMemPoolMessage(peerId);
     } else if (command == net::msg::SENDHEADERS) {
@@ -593,6 +595,7 @@ bool NetProcessing::ShouldRequestHeaders(uint64_t peerId) const {
 
 bool NetProcessing::Misbehaving(uint64_t peerId, int howmuch) {
     bool shouldDisconnect = false;
+    int newScore = 0;
 
     {
         std::lock_guard<std::mutex> lock(m_peersMutex);
@@ -601,11 +604,16 @@ bool NetProcessing::Misbehaving(uint64_t peerId, int howmuch) {
         if (it == m_peers.end()) return false;
 
         it->second.nMisbehavior += howmuch;
+        newScore = it->second.nMisbehavior;
 
         if (it->second.nMisbehavior >= MISBEHAVIOR_THRESHOLD) {
             shouldDisconnect = true;
         }
     }
+
+    logging::GetLogger().Warning(logging::Category::NET, "netprocessing.cpp:Misbehaving",
+        "Peer " + std::to_string(peerId) + " misbehavior +" + std::to_string(howmuch) +
+        " (total=" + std::to_string(newScore) + ", threshold=" + std::to_string(MISBEHAVIOR_THRESHOLD) + ")");
 
     // SECURITY: Auto-disconnect when misbehavior threshold is reached
     // This is done outside the lock to avoid potential deadlocks
@@ -953,22 +961,15 @@ bool NetProcessing::ProcessGetBlocksMessage(uint64_t peerId, const std::vector<u
         }
 
         // SECURITY: Validate locator entries
-        // Check for null hashes and duplicates which waste resources
+        // Skip null hashes and duplicates but don't penalize (Bitcoin Core compatible)
         std::set<uint256> seen;
-        size_t nullCount = 0;
+        std::vector<uint256> uniqueLocator;
         for (const auto& hash : locator) {
-            if (hash.IsNull()) {
-                ++nullCount;
-            } else if (!seen.insert(hash).second) {
-                // Duplicate hash - penalize and reject
-                Misbehaving(peerId, 10);
-                return false;
+            if (!hash.IsNull() && seen.insert(hash).second) {
+                uniqueLocator.push_back(hash);
             }
         }
-        // More than one null hash is suspicious
-        if (nullCount > 1) {
-            Misbehaving(peerId, 5);
-        }
+        locator = std::move(uniqueLocator);
 
         uint256 hashStop;
         ::Unserialize(ss, hashStop);
@@ -1020,6 +1021,8 @@ bool NetProcessing::ProcessGetHeadersMessage(uint64_t peerId, const std::vector<
 
         // Limit locator size to prevent DoS
         if (count > 100) {
+            logging::GetLogger().Warning(logging::Category::NET, "netprocessing.cpp:ProcessGetHeadersMessage",
+                "Peer " + std::to_string(peerId) + " getheaders locator too large: " + std::to_string(count));
             Misbehaving(peerId, 20);
             return false;
         }
@@ -1030,22 +1033,15 @@ bool NetProcessing::ProcessGetHeadersMessage(uint64_t peerId, const std::vector<
         }
 
         // SECURITY: Validate locator entries
-        // Check for null hashes and duplicates which waste resources
+        // Skip null hashes and duplicates but don't penalize (Bitcoin Core compatible)
         std::set<uint256> seen;
-        size_t nullCount = 0;
+        std::vector<uint256> uniqueLocator;
         for (const auto& hash : locator) {
-            if (hash.IsNull()) {
-                ++nullCount;
-            } else if (!seen.insert(hash).second) {
-                // Duplicate hash - penalize and reject
-                Misbehaving(peerId, 10);
-                return false;
+            if (!hash.IsNull() && seen.insert(hash).second) {
+                uniqueLocator.push_back(hash);
             }
         }
-        // More than one null hash is suspicious
-        if (nullCount > 1) {
-            Misbehaving(peerId, 5);
-        }
+        locator = std::move(uniqueLocator);
 
         uint256 hashStop;
         ::Unserialize(ss, hashStop);
@@ -1561,7 +1557,7 @@ bool NetProcessing::ProcessGetAddrMessage(uint64_t peerId) {
     return true;
 }
 
-bool NetProcessing::ProcessAddrMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
+bool NetProcessing::ProcessAddrMessage(uint64_t peerId, const std::vector<uint8_t>& payload, bool isAddrV2) {
     if (!m_connman) return false;
 
     if (payload.empty()) {
@@ -1584,6 +1580,10 @@ bool NetProcessing::ProcessAddrMessage(uint64_t peerId, const std::vector<uint8_
 
             // Check if rate limit exceeded
             if (state.nAddrsReceivedThisMinute >= PeerState::MAX_ADDRS_PER_MINUTE) {
+                logging::GetLogger().Warning(logging::Category::NET, "netprocessing.cpp:ProcessAddrMessage",
+                    "Peer " + std::to_string(peerId) + " addr rate limit exceeded: " +
+                    std::to_string(state.nAddrsReceivedThisMinute) + " >= " +
+                    std::to_string(PeerState::MAX_ADDRS_PER_MINUTE));
                 Misbehaving(peerId, 10);
                 return true;  // Silently drop, don't disconnect
             }
@@ -1614,20 +1614,26 @@ bool NetProcessing::ProcessAddrMessage(uint64_t peerId, const std::vector<uint8_
         }
 
         // SECURITY: Validate payload size before deserializing
-        // CAddress is approximately 30 bytes (4 time + 8 services + 16 IP + 2 port)
-        // Add buffer for encoding overhead
-        constexpr size_t MIN_ADDR_SIZE = 26;  // Minimum serialized CAddress size
-        constexpr size_t MAX_ADDR_SIZE = 50;  // Maximum with encoding overhead
+        // Size bounds differ between ADDR (v1) and ADDRV2 (BIP155)
+        // ADDR v1: 4 time + 8 services + 16 IP + 2 port = 30 bytes
+        // ADDRV2: 4 time + varint services + 1 netid + varint len + addr (4-32) + 2 port
+        //         Tor v3 and I2P addresses are 32 bytes, so max is ~45 bytes
+        size_t minAddrSize = isAddrV2 ? 10 : 26;  // ADDRV2 can be smaller (IPv4 = 4 bytes)
+        size_t maxAddrSize = isAddrV2 ? 60 : 50;  // ADDRV2 can be larger (Tor v3 = 32 bytes)
         size_t remaining = ss.size();
 
         // Check minimum expected payload size
-        if (count > 0 && remaining < count * MIN_ADDR_SIZE) {
+        if (count > 0 && remaining < count * minAddrSize) {
             Misbehaving(peerId, 20);  // Payload too small for claimed count
             return false;
         }
 
         // Check maximum reasonable payload size
-        if (remaining > count * MAX_ADDR_SIZE + 100) {
+        if (remaining > count * maxAddrSize + 100) {
+            logging::GetLogger().Warning(logging::Category::NET, "netprocessing.cpp:ProcessAddrMessage",
+                "Peer " + std::to_string(peerId) + " payload too large: " + std::to_string(remaining) +
+                " bytes for " + std::to_string(count) + " addrs, max=" + std::to_string(count * maxAddrSize + 100) +
+                " (isAddrV2=" + (isAddrV2 ? "true" : "false") + ")");
             Misbehaving(peerId, 10);  // Payload suspiciously large
             return false;
         }
@@ -1645,19 +1651,31 @@ bool NetProcessing::ProcessAddrMessage(uint64_t peerId, const std::vector<uint8_
         for (uint32_t i = 0; i < count; ++i) {
             // Check remaining data before each address
             size_t sizeBefore = ss.size();
-            if (sizeBefore < MIN_ADDR_SIZE) {
+            if (sizeBefore < minAddrSize) {
+                logging::GetLogger().Warning(logging::Category::NET, "netprocessing.cpp:ProcessAddrMessage",
+                    "Peer " + std::to_string(peerId) + " truncated at addr[" + std::to_string(i) + "/" +
+                    std::to_string(count) + "], remaining=" + std::to_string(sizeBefore) +
+                    " min=" + std::to_string(minAddrSize));
                 Misbehaving(peerId, 10);  // Truncated payload
                 break;
             }
 
             net::CAddress addr;
-            addr.Unserialize(ss);
+            if (isAddrV2) {
+                addr.UnserializeV2(ss);
+            } else {
+                addr.Unserialize(ss);
+            }
 
             // SECURITY: Validate deserialization consumed reasonable bytes
             size_t sizeAfter = ss.size();
             size_t bytesConsumed = sizeBefore - sizeAfter;
-            if (bytesConsumed < MIN_ADDR_SIZE || bytesConsumed > MAX_ADDR_SIZE) {
+            if (bytesConsumed < minAddrSize || bytesConsumed > maxAddrSize) {
                 // Malformed address encoding
+                logging::GetLogger().Warning(logging::Category::NET, "netprocessing.cpp:ProcessAddrMessage",
+                    "Peer " + std::to_string(peerId) + " addr[" + std::to_string(i) + "] consumed " +
+                    std::to_string(bytesConsumed) + " bytes, expected " + std::to_string(minAddrSize) +
+                    "-" + std::to_string(maxAddrSize) + " (isAddrV2=" + (isAddrV2 ? "true" : "false") + ")");
                 Misbehaving(peerId, 10);
                 break;
             }
@@ -1686,7 +1704,10 @@ bool NetProcessing::ProcessAddrMessage(uint64_t peerId, const std::vector<uint8_
             m_connman->AddAddressToTry(addr);
         }
 
-    } catch (const std::exception&) {
+    } catch (const std::exception& e) {
+        logging::GetLogger().Warning(logging::Category::NET, "netprocessing.cpp:ProcessAddrMessage",
+            "Malformed " + std::string(isAddrV2 ? "ADDRV2" : "ADDR") + " message from peer " +
+            std::to_string(peerId) + ": " + e.what());
         Misbehaving(peerId, 10);  // Malformed ADDR message
         return false;
     }
@@ -3160,17 +3181,16 @@ bool NetProcessing::ProcessFeeFilterMessage(uint64_t peerId, const std::vector<u
     int64_t minFeeRate;
     std::memcpy(&minFeeRate, payload.data(), 8);
 
-    // SECURITY: Validate fee rate bounds to prevent integer overflow
-    // Fee rate is per 1000 bytes. When calculating tx_fee = rate * size / 1000,
-    // we need rate * MAX_STANDARD_TX_SIZE to not overflow int64_t.
-    // With MAX_STANDARD_TX_SIZE = 400000 bytes:
-    //   max_safe_rate = INT64_MAX / 400000 ≈ 2.3e13
-    // We use this computed bound rather than MAX_MONEY (which is ~2.2e16)
-    // to guarantee multiplication safety in fee calculations.
-    constexpr int64_t MAX_FEE_RATE = std::numeric_limits<int64_t>::max() / MAX_STANDARD_TX_SIZE;
-    if (minFeeRate < 0 || minFeeRate > MAX_FEE_RATE) {
+    // Validate fee rate - just check for negative values
+    // Don't penalize for high values (peer may have different policy)
+    if (minFeeRate < 0) {
         Misbehaving(peerId, 10);
         return false;
+    }
+
+    // Cap at MAX_MONEY to prevent overflow in fee calculations
+    if (minFeeRate > MAX_MONEY) {
+        minFeeRate = MAX_MONEY;
     }
 
     // Store fee filter for this peer

@@ -19,6 +19,8 @@
 #include <QTimer>
 #include <QTranslator>
 
+#include <crypto/crypto.h>
+
 #include <exception>
 #include <iostream>
 
@@ -398,6 +400,13 @@ int main(int argc, char* argv[])
     app.setStyleSheet(style->GenerateStylesheet());
 
     try {
+        // Initialize crypto library (required for key generation)
+        if (crypto::Initialize() != crypto::CryptoError::OK) {
+            QMessageBox::critical(nullptr, "Error",
+                "Failed to initialize cryptographic library");
+            return 1;
+        }
+
         // Parse command line
         CommandLineOptions opts = ParseCommandLine(app);
 

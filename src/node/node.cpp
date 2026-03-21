@@ -6,6 +6,7 @@
 #include <consensus/validation.h>
 #include <crypto/crypto.h>
 #include <crypto/interface/random.h>
+#include <net/netbase.h>
 #include <pow/pow.h>
 #include <rpc/blockchain.h>
 #include <rpc/control.h>
@@ -197,6 +198,37 @@ bool Node::InitNetwork() {
         net::CNetAddr addr;
         if (addr.SetFromString(ipStr)) {
             options.vExternalIP.push_back(addr);
+        }
+    }
+
+    // Parse proxy settings
+    if (!m_config.proxy.empty()) {
+        auto service = net::LookupNumeric(m_config.proxy);
+        if (service.IsValid()) {
+            net::ProxySettings proxySettings;
+            proxySettings.proxy = service;
+            proxySettings.randomizeCredentials = m_config.randomizeCredentials;
+            options.proxy = proxySettings;
+
+            // Also set as onion proxy if no separate onion proxy specified
+            if (m_config.onionProxy.empty()) {
+                options.onionProxy = proxySettings;
+            }
+
+            LogNet(logging::Level::INFO, "Using SOCKS5 proxy: " + m_config.proxy);
+        }
+    }
+
+    // Parse separate onion proxy if specified
+    if (!m_config.onionProxy.empty()) {
+        auto service = net::LookupNumeric(m_config.onionProxy);
+        if (service.IsValid()) {
+            net::ProxySettings proxySettings;
+            proxySettings.proxy = service;
+            proxySettings.randomizeCredentials = m_config.randomizeCredentials;
+            options.onionProxy = proxySettings;
+
+            LogNet(logging::Level::INFO, "Using Onion proxy: " + m_config.onionProxy);
         }
     }
 
@@ -460,6 +492,12 @@ bool Node::Start() {
     }
 
     m_state.store(NodeState::RUNNING);
+
+    // Immediately try to establish outbound connections
+    if (m_connman && m_connman->NeedsMoreOutbound()) {
+        m_connman->MaintainOutboundConnections();
+    }
+
     return true;
 }
 

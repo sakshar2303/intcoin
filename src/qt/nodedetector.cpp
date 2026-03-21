@@ -219,6 +219,11 @@ QStringList NodeDetector::BuildHostList() const
     // Always check localhost first
     hosts << "127.0.0.1" << "localhost" << "::1";
 
+    // Check public seed nodes (official INTcoin infrastructure)
+    hosts << "51.155.97.192"   // UK server
+           << "74.208.112.43"   // US server
+           << "87.106.23.239";  // EU server
+
     // Add any custom hosts
     hosts << m_config.additionalHosts;
 

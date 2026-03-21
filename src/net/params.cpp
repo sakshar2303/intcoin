@@ -35,6 +35,10 @@ ChainParams MainnetNetParams() {
         CService("74.208.112.43", 2210),   // US server
         CService("87.106.23.239", 2210),   // EU server
         CService("51.155.97.192", 2210),   // UK server
+        // Tor hidden services (use these when Tor is available)
+        CService("2hjferbjbcva7xpph5ypu5hbwo4nk34gxk5r3rrl65qbxopl4vvfikid.onion", 2210),  // US
+        CService("xaxvkklqb64opv6ypi264ypb6gphklzkddaezqnrkpjru2vp4gueriid.onion", 2210),  // EU
+        CService("x6sdsy7vfr2fllvsv44izjamzdnl6vxqx4l3gopye6rgirny6kb3hrqd.onion", 2210),  // UK
     };
 
     // Bech32 prefix

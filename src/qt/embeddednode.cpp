@@ -195,6 +195,15 @@ bool EmbeddedNode::InitializeNode()
     nodeConfig.enableRpc = true;
     nodeConfig.rpcPort = m_config.rpcPort;
 
+    // Configure proxy settings
+    if (!m_config.proxy.isEmpty()) {
+        nodeConfig.proxy = m_config.proxy.toStdString();
+    }
+    if (!m_config.onionProxy.isEmpty()) {
+        nodeConfig.onionProxy = m_config.onionProxy.toStdString();
+    }
+    nodeConfig.randomizeCredentials = m_config.randomizeCredentials;
+
     m_initProgress = 0.2;
     Q_EMIT initProgress(0.2, tr("Initializing node..."));
 

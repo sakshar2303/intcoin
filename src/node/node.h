@@ -71,6 +71,11 @@ struct NodeConfig {
     std::string rpcUser;
     std::string rpcPassword;
 
+    // Proxy (for Tor/I2P/SOCKS5)
+    std::string proxy;             // SOCKS5 proxy (e.g., "127.0.0.1:9050")
+    std::string onionProxy;        // Separate proxy for .onion addresses
+    bool randomizeCredentials{true}; // Use random user/pass per connection (Tor stream isolation)
+
     // Debug
     bool debug{false};
     std::string debugCategories;

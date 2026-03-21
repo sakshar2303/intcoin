@@ -4,6 +4,27 @@
 
 #include <qt/nodemanager.h>
 
+#include <util/logging.h>
+
+#include <QStandardPaths>
+#include <QTcpSocket>
+
+namespace {
+
+// Check if Tor SOCKS5 proxy is available
+bool IsTorAvailable(uint16_t port = 9050)
+{
+    QTcpSocket socket;
+    socket.connectToHost("127.0.0.1", port);
+    bool connected = socket.waitForConnected(1000);  // 1 second timeout
+    if (connected) {
+        socket.disconnectFromHost();
+    }
+    return connected;
+}
+
+} // anonymous namespace
+
 namespace gui {
 
 NodeManager::NodeManager(QObject* parent)
@@ -34,6 +55,15 @@ void NodeManager::SetRpcCredentials(const QString& user, const QString& password
 
 void NodeManager::Initialize()
 {
+    // Initialize logging with file output
+    QString dataPath = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    std::string logPath = (dataPath + "/debug.log").toStdString();
+    auto& logger = logging::Logger::Instance();
+    logger.Initialize(logging::Level::DBG, logging::Category::ALL);
+    logger.AddSink(std::make_shared<logging::FileSink>(logPath));
+    logger.AddSink(std::make_shared<logging::ConsoleSink>());
+    logger.Info(logging::Category::NET, "NodeManager", "Logging initialized to " + logPath);
+
     Q_EMIT progress(0, tr("Starting initialization..."));
 
     switch (m_startupMode) {
@@ -132,6 +162,15 @@ bool NodeManager::StartEmbeddedNode()
     config.dataDir = m_dataDir;
     config.port = NodeDetector::GetDefaultP2PPort(m_network);
     config.rpcPort = NodeDetector::GetDefaultRpcPort(m_network);
+
+    // Auto-detect Tor and use it if available
+    // This provides privacy and bypasses IP-based connection limits
+    if (IsTorAvailable()) {
+        config.proxy = "127.0.0.1:9050";
+        config.useTor = true;
+        config.randomizeCredentials = true;  // Stream isolation
+        Q_EMIT progress(12, tr("Tor detected - using SOCKS5 proxy for connections..."));
+    }
 
     if (!embeddedNode->Start(config)) {
         Q_EMIT initFailed(tr("Failed to start embedded node"));

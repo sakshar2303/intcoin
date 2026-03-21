@@ -577,7 +577,7 @@ std::vector<AddressInfo> WalletManager::ListAddresses(const std::string& purpose
         info.address = EncodeAddress(entry.dest);
         info.label = entry.label;
         info.purpose = entry.purpose;
-        info.ismine = IsMine(entry.dest);
+        info.ismine = IsMineLocked(entry.dest);
 
         result.push_back(std::move(info));
     }
@@ -692,13 +692,26 @@ WalletError WalletManager::RemoveWatchOnlyAddress(const std::string& address)
 bool WalletManager::IsMine(const std::string& address) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+    return IsMineLocked(address);
+}
+
+bool WalletManager::IsMineLocked(const std::string& address) const
+{
+    // Assumes mutex is already held
     return m_addressToKeyId.find(address) != m_addressToKeyId.end();
 }
 
 bool WalletManager::IsMine(const CTxDestination& dest) const
 {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return IsMineLocked(dest);
+}
+
+bool WalletManager::IsMineLocked(const CTxDestination& dest) const
+{
+    // Assumes mutex is already held
     std::string address = EncodeAddress(dest);
-    return IsMine(address);
+    return IsMineLocked(address);
 }
 
 // ============================================================================

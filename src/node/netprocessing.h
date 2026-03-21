@@ -573,7 +573,7 @@ private:
     bool ProcessPingMessage(uint64_t peerId, const std::vector<uint8_t>& payload);
     bool ProcessPongMessage(uint64_t peerId, const std::vector<uint8_t>& payload);
     bool ProcessGetAddrMessage(uint64_t peerId);
-    bool ProcessAddrMessage(uint64_t peerId, const std::vector<uint8_t>& payload);
+    bool ProcessAddrMessage(uint64_t peerId, const std::vector<uint8_t>& payload, bool isAddrV2);
     bool ProcessMemPoolMessage(uint64_t peerId);
     bool ProcessSendHeadersMessage(uint64_t peerId);
     bool ProcessSendAddrV2Message(uint64_t peerId);  // BIP155

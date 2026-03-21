@@ -569,6 +569,8 @@ private:
     std::string DeriveAddress(uint32_t account, uint32_t change, uint32_t index);
     std::string GetNewAddressLocked(const std::string& label);
     std::string GetNewChangeAddressLocked();
+    bool IsMineLocked(const std::string& address) const;
+    bool IsMineLocked(const CTxDestination& dest) const;
     CKeyID GetKeyIdForAddress(const std::string& address) const;
     void LoadKeysFromDB();
     void LoadTransactionsFromDB();
