@@ -573,6 +573,16 @@ bool ChannelKeyManager::CanRevoke(uint64_t commitment_number) const
     return index >= m_remote_secrets.GetMinIndex();
 }
 
+std::optional<uint256> ChannelKeyManager::GetRemoteSecret(uint64_t commitment_number) const
+{
+    uint64_t index = CommitmentSecretGenerator::MAX_INDEX - commitment_number;
+    uint256 secret;
+    if (m_remote_secrets.DeriveSecret(index, secret)) {
+        return secret;
+    }
+    return std::nullopt;
+}
+
 CScript ChannelKeyManager::GetFundingScript() const
 {
     return LightningKeyDerivation::DeriveFundingScript(

@@ -39,6 +39,28 @@ const char* ChannelResultToString(ChannelResult result)
 }
 
 // ============================================================================
+// Signature Verification Helper
+// ============================================================================
+
+namespace {
+
+// Verify a commitment signature from the remote party
+bool VerifyCommitmentSignature(
+    const CommitmentTx& commitment,
+    const std::vector<uint8_t>& signature,
+    const wallet::CPubKey& remote_funding_pubkey)
+{
+    if (signature.empty()) {
+        return false;
+    }
+
+    // Verify the signature against the sighash
+    return remote_funding_pubkey.Verify(commitment.sighash, signature);
+}
+
+}  // namespace
+
+// ============================================================================
 // ChannelId
 // ============================================================================
 
@@ -223,7 +245,11 @@ ChannelResult Channel::ReceiveFundingCreated(
     // Build and verify our first commitment
     m_current_local_commitment = BuildLocalCommitment();
 
-    // TODO: Verify the signature on our commitment
+    // Verify the signature on our commitment
+    if (!VerifyCommitmentSignature(m_current_local_commitment, signature,
+                                    m_funding.remote_funding_pubkey)) {
+        return ChannelResult::INVALID_SIGNATURE;
+    }
 
     m_current_local_commitment.remote_sig = signature;
     m_state = ChannelState::FUNDING_CREATED;
@@ -240,7 +266,11 @@ ChannelResult Channel::ReceiveFundingSigned(const std::vector<uint8_t>& signatur
     // Build and verify our first commitment
     m_current_local_commitment = BuildLocalCommitment();
 
-    // TODO: Verify the signature on our commitment
+    // Verify the signature on our commitment
+    if (!VerifyCommitmentSignature(m_current_local_commitment, signature,
+                                    m_funding.remote_funding_pubkey)) {
+        return ChannelResult::INVALID_SIGNATURE;
+    }
 
     m_current_local_commitment.remote_sig = signature;
     m_state = ChannelState::AWAITING_FUNDING_DEPTH;
@@ -405,9 +435,12 @@ std::pair<ChannelResult, std::vector<uint8_t>> Channel::SignCommitment()
     // Build the remote's commitment transaction
     m_current_remote_commitment = BuildRemoteCommitment();
 
-    // Sign it
-    // TODO: Actual signature generation
-    std::vector<uint8_t> signature;  // Placeholder
+    // Sign it with our funding key
+    std::vector<uint8_t> signature;
+    const wallet::CKey& funding_key = m_key_manager.GetSecrets().funding;
+    if (!funding_key.Sign(m_current_remote_commitment.sighash, signature)) {
+        return {ChannelResult::INTERNAL_ERROR, {}};
+    }
 
     // Update HTLC states
     m_htlc_manager.OnCommitmentSigned(m_remote_commitment_number, false);
@@ -429,7 +462,11 @@ ChannelResult Channel::ReceiveCommitmentSigned(
     // Build our commitment transaction
     auto new_commitment = BuildLocalCommitment();
 
-    // TODO: Verify the signature
+    // Verify the signature from remote party
+    if (!VerifyCommitmentSignature(new_commitment, signature,
+                                    m_funding.remote_funding_pubkey)) {
+        return ChannelResult::INVALID_SIGNATURE;
+    }
 
     // Update state
     m_current_local_commitment = std::move(new_commitment);
@@ -570,12 +607,15 @@ std::pair<ChannelResult, std::vector<uint8_t>> Channel::SignClosing(CAmount fee_
         remote_amount,
         fee_satoshis);
 
-    // Sign
-    [[maybe_unused]] uint256 sighash = ClosingTxBuilder::ComputeClosingSighash(
+    // Sign with our funding key
+    uint256 sighash = ClosingTxBuilder::ComputeClosingSighash(
         closing_tx, m_funding.funding_script, m_funding.funding_satoshis);
 
-    // TODO: Actual signature generation using sighash
     std::vector<uint8_t> signature;
+    const wallet::CKey& funding_key = m_key_manager.GetSecrets().funding;
+    if (!funding_key.Sign(sighash, signature)) {
+        return {ChannelResult::INTERNAL_ERROR, {}};
+    }
 
     m_last_closing_fee = fee_satoshis;
     m_state = ChannelState::CLOSING_NEGOTIATION;
@@ -650,16 +690,100 @@ std::pair<ChannelResult, std::vector<CTransaction>> Channel::HandleBreach(
         return {ChannelResult::INVALID_COMMITMENT, penalty_txs};
     }
 
-    // Get the revocation secret
-    [[maybe_unused]] uint256 revocation_secret;
-    // TODO: Derive from stored secrets and use to build penalty txs
+    // Get the revocation secret from stored secrets
+    auto revocation_secret_opt = m_key_manager.GetRemoteSecret(commitment_number);
+    if (!revocation_secret_opt) {
+        return {ChannelResult::INVALID_COMMITMENT, penalty_txs};
+    }
+    uint256 revocation_secret = *revocation_secret_opt;
 
-    // Build penalty transactions
-    // For now, return empty - full implementation would create penalty txs
+    // Get our revocation basepoint secret for signing
+    const wallet::CKey& revocation_basepoint_secret = m_key_manager.GetSecrets().revocation;
+
+    // Determine destination script for penalty funds
+    // Use shutdown script if set, otherwise derive from payment key
+    CScript destination;
+    if (!m_local_shutdown_script.empty()) {
+        destination = m_local_shutdown_script;
+    } else {
+        // Create P2PKH script to our payment pubkey
+        const wallet::CPubKey& payment_pubkey = m_key_manager.GetBasepoints().payment;
+        destination = CScript() << OP_DUP << OP_HASH160
+                                << std::vector<uint8_t>(payment_pubkey.begin(), payment_pubkey.end())
+                                << OP_EQUALVERIFY << OP_CHECKSIG;
+    }
+
+    // Parse the revoked commitment to identify outputs
+    // The to_local output is typically the first non-dust output with a CSV-locked script
+    std::vector<CommitmentOutput> htlc_outputs;
+    std::optional<CommitmentOutput> to_local_output;
+
+    for (size_t i = 0; i < revoked_commitment.vout.size(); ++i) {
+        const CTxOut& out = revoked_commitment.vout[i];
+
+        // Skip dust outputs
+        if (out.nValue < m_local_config.dust_limit_satoshis) {
+            continue;
+        }
+
+        // Create a CommitmentOutput for each output
+        // In a revoked commitment from the remote party, the "to_local" output
+        // (from their perspective) is what we can claim with the revocation key
+        CommitmentOutput co;
+        co.output_index = static_cast<uint32_t>(i);
+        co.amount_sat = out.nValue;
+        co.script_pubkey = CScript(out.scriptPubKey.begin(), out.scriptPubKey.end());
+
+        // For simplicity, treat the largest output as to_local (their balance)
+        // and other non-standard outputs as potential HTLCs
+        // A full implementation would parse the script to identify output types
+        if (!to_local_output || out.nValue > to_local_output->amount_sat) {
+            if (to_local_output) {
+                // Previous candidate becomes an HTLC candidate
+                htlc_outputs.push_back(*to_local_output);
+            }
+            co.type = CommitmentOutputType::TO_LOCAL;
+            to_local_output = co;
+        } else {
+            // Treat as potential HTLC
+            co.type = CommitmentOutputType::OFFERED_HTLC;
+            htlc_outputs.push_back(co);
+        }
+    }
+
+    // Build penalty transaction for to_local output
+    if (to_local_output) {
+        CTransaction penalty = PenaltyTxBuilder::BuildToLocalPenalty(
+            revoked_commitment,
+            *to_local_output,
+            revocation_secret,
+            revocation_basepoint_secret,
+            destination,
+            m_feerate_per_kw);
+
+        if (!penalty.vin.empty()) {
+            penalty_txs.push_back(std::move(penalty));
+        }
+    }
+
+    // Build penalty transactions for HTLC outputs
+    auto htlc_penalties = PenaltyTxBuilder::BuildHtlcPenalties(
+        revoked_commitment,
+        htlc_outputs,
+        revocation_secret,
+        revocation_basepoint_secret,
+        destination,
+        m_feerate_per_kw);
+
+    for (auto& tx : htlc_penalties) {
+        penalty_txs.push_back(std::move(tx));
+    }
+
     m_state = ChannelState::BREACHED;
     m_close_type = CloseType::BREACH_REMEDY;
 
-    EmitEvent(ChannelEvent::Type::BREACH_DETECTED, "Revoked commitment detected");
+    EmitEvent(ChannelEvent::Type::BREACH_DETECTED,
+              "Revoked commitment detected, " + std::to_string(penalty_txs.size()) + " penalty tx(s) created");
 
     return {ChannelResult::OK, penalty_txs};
 }

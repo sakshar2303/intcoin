@@ -413,6 +413,12 @@ public:
     bool CanRevoke(uint64_t commitment_number) const;
 
     /**
+     * Get the remote party's per-commitment secret for an old commitment.
+     * Returns the secret if we have it stored, otherwise returns null.
+     */
+    std::optional<uint256> GetRemoteSecret(uint64_t commitment_number) const;
+
+    /**
      * Get the funding script for this channel.
      */
     CScript GetFundingScript() const;
