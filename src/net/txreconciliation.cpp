@@ -22,14 +22,13 @@ static std::atomic<bool> g_erlay_enabled{true};
 
 // SipHash implementation for short ID computation
 // Based on SipHash-2-4
-static uint64_t SipHashRound(uint64_t v0, uint64_t v1, uint64_t v2, uint64_t v3) {
+static void SipHashRound(uint64_t& v0, uint64_t& v1, uint64_t& v2, uint64_t& v3) {
     v0 += v1; v1 = (v1 << 13) | (v1 >> 51); v1 ^= v0;
     v0 = (v0 << 32) | (v0 >> 32);
     v2 += v3; v3 = (v3 << 16) | (v3 >> 48); v3 ^= v2;
     v0 += v3; v3 = (v3 << 21) | (v3 >> 43); v3 ^= v0;
     v2 += v1; v1 = (v1 << 17) | (v1 >> 47); v1 ^= v2;
     v2 = (v2 << 32) | (v2 >> 32);
-    return v0 ^ v1 ^ v2 ^ v3;
 }
 
 static uint64_t SipHash(uint64_t k0, uint64_t k1, const uint8_t* data, size_t len) {

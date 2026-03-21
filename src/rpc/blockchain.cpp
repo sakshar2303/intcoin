@@ -31,9 +31,12 @@ void SetChainStateManager(storage::ChainStateManager* chainman)
     g_chainman = chainman;
 }
 
+// Sets the global node pointer for RPC operations.
+// Note: The node object must outlive all RPC calls (typically program lifetime).
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 void SetNode(node::Node* n)
 {
-    g_node = n;
+    g_node = n;  // NOLINT(clang-analyzer-core.StackAddressEscape) - intentional: node persists for program lifetime
 }
 
 static node::Node& GetNode()
@@ -1052,6 +1055,14 @@ JSONValue getblockstats(const JSONRPCRequest& request)
 // Registration
 // ============================================================================
 
+/**
+ * Register blockchain RPC commands with the server.
+ * Commands include: getblockchaininfo, getbestblockhash, getblockcount,
+ * getblockhash, getblock, getblockheader, getchaintips, getdifficulty,
+ * gettxout, gettxoutsetinfo, getchaintxstats, getblockstats,
+ * waitfornewblock, waitforblock, waitforblockheight, invalidateblock,
+ * reconsiderblock.
+ */
 void RegisterBlockchainRPCCommands(RPCServer& server)
 {
     std::vector<RPCCommand> commands = {

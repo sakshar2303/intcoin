@@ -65,37 +65,37 @@ static std::string EscapeJSON(const std::string& str) {
 static std::string UnescapeJSON(const std::string& str) {
     std::string result;
     result.reserve(str.size());
-    for (size_t i = 0; i < str.size(); ++i) {
+    size_t i = 0;
+    while (i < str.size()) {
         if (str[i] == '\\' && i + 1 < str.size()) {
-            switch (str[i + 1]) {
-                case '"': result += '"'; ++i; break;
-                case '\\': result += '\\'; ++i; break;
-                case 'b': result += '\b'; ++i; break;
-                case 'f': result += '\f'; ++i; break;
-                case 'n': result += '\n'; ++i; break;
-                case 'r': result += '\r'; ++i; break;
-                case 't': result += '\t'; ++i; break;
-                case 'u':
-                    if (i + 5 < str.size()) {
-                        // Parse \uXXXX
-                        std::string hex = str.substr(i + 2, 4);
-                        try {
-                            int codepoint = std::stoi(hex, nullptr, 16);
-                            if (codepoint < 128) {
-                                result += static_cast<char>(codepoint);
-                            }
-                            i += 5;
-                        } catch (...) {
-                            result += str[i];
-                        }
-                    } else {
-                        result += str[i];
+            char next = str[i + 1];
+            if (next == '"') { result += '"'; i += 2; }
+            else if (next == '\\') { result += '\\'; i += 2; }
+            else if (next == 'b') { result += '\b'; i += 2; }
+            else if (next == 'f') { result += '\f'; i += 2; }
+            else if (next == 'n') { result += '\n'; i += 2; }
+            else if (next == 'r') { result += '\r'; i += 2; }
+            else if (next == 't') { result += '\t'; i += 2; }
+            else if (next == 'u' && i + 5 < str.size()) {
+                // Parse \uXXXX
+                std::string hex = str.substr(i + 2, 4);
+                try {
+                    int codepoint = std::stoi(hex, nullptr, 16);
+                    if (codepoint < 128) {
+                        result += static_cast<char>(codepoint);
                     }
-                    break;
-                default: result += str[i]; break;
+                    i += 6;
+                } catch (...) {
+                    result += str[i];
+                    ++i;
+                }
+            } else {
+                result += str[i];
+                ++i;
             }
         } else {
             result += str[i];
+            ++i;
         }
     }
     return result;

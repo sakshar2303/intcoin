@@ -1126,6 +1126,12 @@ JSONValue recovery_status(const JSONRPCRequest& request)
 // Registration
 // ============================================================================
 
+/**
+ * Register BIP-129 BSMS (Bitcoin Secure Multisig Setup) RPC commands.
+ * Commands include: bsms_coordinator_init, bsms_coordinator_add_signer,
+ * bsms_coordinator_finalize, bsms_signer_init, bsms_signer_get_descriptor,
+ * bsms_signer_parse_descriptor, bsms_parse_token.
+ */
 void RegisterBSMSRPCCommands(RPCServer& server)
 {
     std::vector<RPCCommand> commands = {

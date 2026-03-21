@@ -668,6 +668,12 @@ JSONValue getnodeaddresses(const JSONRPCRequest& request)
 // Registration
 // ============================================================================
 
+/**
+ * Register network RPC commands with the server.
+ * Commands include: getnetworkinfo, getpeerinfo, getconnectioncount,
+ * addnode, disconnectnode, ping, setban, listbanned, clearbanned,
+ * getnettotals, getaddrmaninfo, addpeeraddress, getnodeaddresses.
+ */
 void RegisterNetworkRPCCommands(RPCServer& server)
 {
     std::vector<RPCCommand> commands = {

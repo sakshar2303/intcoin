@@ -666,12 +666,10 @@ JSONValue prioritisetransaction(const JSONRPCRequest& request)
     // Apply the priority
     bool success = ctx.mempool->PrioritiseTx(txid, fee_delta);
 
-    if (!success) {
-        // Transaction might not be in mempool yet - that's okay per Bitcoin Core behavior
-        // The priority will be applied if/when the transaction enters the mempool
-        // For now, we just return true indicating the priority was recorded
-        // Note: Full implementation would store pending priorities for future transactions
-    }
+    // Transaction might not be in mempool yet - that's okay per Bitcoin Core behavior
+    // The priority will be applied if/when the transaction enters the mempool
+    // Note: Full implementation would store pending priorities for future transactions
+    (void)success;
 
     return JSONValue{true};
 }

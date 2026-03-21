@@ -28,12 +28,6 @@ uint256 HashSHA3(const std::vector<uint8_t>& data) {
     return uint256(std::span<const uint8_t>(result.data(), result.size()));
 }
 
-uint256 HashSHA3(const uint8_t* data, size_t len) {
-    crypto::SHA3_256 hasher;
-    hasher.Update(std::span<const uint8_t>(data, len));
-    auto result = hasher.Finalize();
-    return uint256(std::span<const uint8_t>(result.data(), result.size()));
-}
 
 // Get pubkey as a vector
 std::vector<uint8_t> PubKeyToVec(const wallet::CPubKey& pk) {

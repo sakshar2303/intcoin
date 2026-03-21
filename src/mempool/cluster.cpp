@@ -468,8 +468,7 @@ void ClusterManager::SplitClusterIfNeeded(Cluster* cluster,
         }
     }
 
-    // Move smaller components to new clusters
-    [[maybe_unused]] uint64_t original_cluster_id = cluster->GetId();
+    // Move smaller components to new clusters (original cluster keeps largest component)
     for (size_t i = 0; i < components.size(); ++i) {
         if (i == largest_idx) {
             continue;  // Keep largest in original cluster

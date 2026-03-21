@@ -165,14 +165,17 @@ bool Config::ParseFileInternal(const std::filesystem::path& path,
 
             // Verify canonical path doesn't escape config directory via symlinks
             auto configDir = std::filesystem::weakly_canonical(path.parent_path(), ec);
-            if (!ec) {
-                std::string canonicalStr = canonicalPath.string();
-                std::string configDirStr = configDir.string();
-                if (canonicalStr.find(configDirStr) != 0) {
-                    errors.push_back(path.string() + ":" + std::to_string(lineNum) +
-                                     ": Include path escapes config directory");
-                    continue;
-                }
+            if (ec) {
+                errors.push_back(path.string() + ":" + std::to_string(lineNum) +
+                                 ": Cannot verify include path safety");
+                continue;
+            }
+            std::string canonicalStr = canonicalPath.string();
+            std::string configDirStr = configDir.string();
+            if (canonicalStr.find(configDirStr) != 0) {
+                errors.push_back(path.string() + ":" + std::to_string(lineNum) +
+                                 ": Include path escapes config directory");
+                continue;
             }
 
             // Recursively parse included file

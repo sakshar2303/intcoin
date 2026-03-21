@@ -913,6 +913,12 @@ JSONValue utxoupdatepsbt(const JSONRPCRequest& request)
 // Registration
 // ============================================================================
 
+/**
+ * Register raw transaction RPC commands with the server.
+ * Commands include: getrawtransaction, decoderawtransaction, decodescript,
+ * createrawtransaction, signrawtransactionwithkey, sendrawtransaction,
+ * combinerawtransaction.
+ */
 void RegisterRawTransactionRPCCommands(RPCServer& server)
 {
     std::vector<RPCCommand> commands = {

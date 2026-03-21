@@ -138,20 +138,24 @@ static std::string UrlDecode(const std::string& str) {
     std::string result;
     result.reserve(str.size());
 
-    for (size_t i = 0; i < str.size(); ++i) {
+    size_t i = 0;
+    while (i < str.size()) {
         if (str[i] == '%' && i + 2 < str.size()) {
             int hex;
             std::istringstream iss(str.substr(i + 1, 2));
             if (iss >> std::hex >> hex) {
                 result += static_cast<char>(hex);
-                i += 2;
+                i += 3;
             } else {
                 result += str[i];
+                ++i;
             }
         } else if (str[i] == '+') {
             result += ' ';
+            ++i;
         } else {
             result += str[i];
+            ++i;
         }
     }
 

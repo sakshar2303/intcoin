@@ -1428,6 +1428,14 @@ JSONValue importlabels(const JSONRPCRequest& request)
 // Registration
 // ============================================================================
 
+/**
+ * Register wallet RPC commands with the server.
+ * Commands include: getnewaddress, getaddressinfo, listaddresses, getbalance,
+ * getunconfirmedbalance, listunspent, sendtoaddress, sendmany, gettransaction,
+ * listtransactions, signmessage, verifymessage, dumpprivkey, dumpwallet,
+ * importprivkey, getwalletinfo, listwallets, keypoolrefill, walletpassphrase,
+ * walletlock, encryptwallet, walletpassphrasechange.
+ */
 void RegisterWalletRPCCommands(RPCServer& server)
 {
     std::vector<RPCCommand> commands = {

@@ -516,6 +516,12 @@ JSONValue getmempoolcluster(const JSONRPCRequest& request)
 // Registration
 // ============================================================================
 
+/**
+ * Register mempool RPC commands with the server.
+ * Commands include: getmempoolinfo, getrawmempool, getmempoolentry,
+ * getmempoolancestors, getmempooldescendants, estimatesmartfee,
+ * savemempool, testmempoolaccept, getmempoolcluster, gettxspendingprevout.
+ */
 void RegisterMempoolRPCCommands(RPCServer& server)
 {
     std::vector<RPCCommand> commands = {

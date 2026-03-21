@@ -668,10 +668,9 @@ std::optional<Invoice> Invoice::Decode(const std::string& encoded) {
 
     // Try to parse tagged fields
     std::vector<uint8_t> field_data(data.begin() + field_start, data.begin() + field_end);
-    if (!inv.DeserializeTaggedFields(field_data)) {
-        // May include signature bytes, try shorter
-        // For simplicity, assume no signature validation for now
-    }
+    // May include signature bytes - if deserialization fails, continue anyway
+    // For simplicity, assume no signature validation for now
+    (void)inv.DeserializeTaggedFields(field_data);
 
     return inv;
 }
