@@ -10,6 +10,7 @@
 #include <rpc/request.h>
 #include <script/script.h>
 #include <util/serialize.h>
+#include <version.h>
 
 #include <atomic>
 #include <chrono>
@@ -455,7 +456,7 @@ void P2PMiningThread(int threadId, MinerConfig& config, MiningStats& stats,
 }
 
 void PrintUsage(const char* progname) {
-    std::cout << "INTcoin Miner version 1.1.0\n\n";
+    std::cout << "INTcoin Miner version " << version::GetVersionString() << "\n\n";
     std::cout << "Usage: " << progname << " [options]\n\n";
     std::cout << "Options:\n";
     std::cout << "\nConnection Mode (choose one):\n";
@@ -481,7 +482,7 @@ void PrintUsage(const char* progname) {
 }
 
 void PrintVersion() {
-    std::cout << "INTcoin Miner version 1.1.0\n";
+    std::cout << "INTcoin Miner version " << version::GetVersionString() << "\n";
     std::cout << "Copyright (c) 2024-2026 The INTcoin Core developers\n";
     std::cout << "Features: RPC mode, P2P mode, V2 transport\n";
 }
@@ -688,7 +689,7 @@ int main(int argc, char* argv[]) {
     mining::InitializePoW(epochKey, false);
 
     // Print startup info
-    std::cout << "INTcoin Miner version 1.1.0" << std::endl;
+    std::cout << "INTcoin Miner version " << version::GetVersionString() << std::endl;
     if (config.p2pMode) {
         std::cout << "Mode: P2P (standalone)" << std::endl;
         std::cout << "Peer: " << config.p2pHost << ":" << config.p2pPort << std::endl;
