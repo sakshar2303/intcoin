@@ -68,10 +68,10 @@ static const QStringList RPC_COMMANDS = {
 
 RPCConsole::RPCConsole(QWidget* parent)
     : QDialog(parent)
+    , m_lastLogPosition(0)
     , m_historyIndex(-1)
     , m_totalBytesIn(0)
     , m_totalBytesOut(0)
-    , m_lastLogPosition(0)
 {
     SetupUI();
     SetupAutoComplete();
