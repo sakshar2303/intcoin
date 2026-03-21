@@ -578,17 +578,20 @@ void RPCConsole::OnClearConsole()
 void RPCConsole::OnTabChanged(int index)
 {
     // Focus command input when switching to console tab
-    if (index == 1) {
+    if (index == 1 && m_commandInput) {
         m_commandInput->setFocus();
     }
 
     // Start/stop debug log timer based on tab visibility
     // Tab 5 is the Debug Log tab
-    if (index == 5) {
-        OnRefreshDebugLog();  // Initial refresh
-        m_debugLogTimer->start(2000);  // Update every 2 seconds
-    } else {
-        m_debugLogTimer->stop();
+    // Note: Timer may be null during initial setup
+    if (m_debugLogTimer) {
+        if (index == 5) {
+            OnRefreshDebugLog();  // Initial refresh
+            m_debugLogTimer->start(2000);  // Update every 2 seconds
+        } else {
+            m_debugLogTimer->stop();
+        }
     }
 }
 

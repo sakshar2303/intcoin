@@ -9,7 +9,9 @@
 #include <qt/platformstyle.h>
 #include <qt/startupdialog.h>
 #include <qt/transactiontablemodel.h>
+#include <qt/walletmodel.h>
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QIcon>
@@ -164,6 +166,27 @@ public:
                 this, &INTcoinApplication::OnBlockConnected);
         connect(m_nodeManager, &gui::NodeManager::peersChanged,
                 this, &INTcoinApplication::OnPeersChanged);
+        connect(m_nodeManager, &gui::NodeManager::walletCreated,
+                this, &INTcoinApplication::OnWalletCreated);
+    }
+
+    ~INTcoinApplication()
+    {
+        // Ensure proper shutdown order
+        // 1. Delete main window first (stops UI updates)
+        if (m_mainWindow) {
+            delete m_mainWindow;
+            m_mainWindow = nullptr;
+        }
+
+        // 2. Delete wallet model (disconnects from node)
+        if (m_walletModel) {
+            delete m_walletModel;
+            m_walletModel = nullptr;
+        }
+
+        // 3. NodeManager will be deleted by Qt parent-child mechanism
+        // and will call Shutdown() in its destructor
     }
 
     void Start()
@@ -207,13 +230,20 @@ private Q_SLOTS:
             m_startupDialog = nullptr;
         }
 
+        // Create wallet model
+        m_walletModel = new WalletModel(m_nodeManager->GetNode(), nullptr, this);
+
         // Create and show main window
         m_mainWindow = new gui::INTcoinGUI();
+        m_mainWindow->SetWalletModel(m_walletModel);
         m_mainWindow->SetModels(m_addressModel, m_txModel);
         m_mainWindow->SetNodeInterface(m_nodeManager->GetNode());
 
-        // Update initial state
+        // Update initial state (loads addresses into model)
         UpdateFromNode();
+
+        // Refresh mining page addresses after model is populated
+        m_mainWindow->RefreshMiningAddresses();
 
         m_mainWindow->show();
     }
@@ -282,6 +312,32 @@ private Q_SLOTS:
                 m_mainWindow->UpdateNetworkInfo(count, 0, count);
             }
         }
+    }
+
+    void OnWalletCreated(const QString& mnemonic)
+    {
+        // Format mnemonic as numbered list
+        QStringList words = mnemonic.split(' ', Qt::SkipEmptyParts);
+        QString numberedList;
+        for (int i = 0; i < words.size(); ++i) {
+            numberedList += QString("%1.  %2\n").arg(i + 1, 2).arg(words[i]);
+        }
+
+        // Show mnemonic seed phrase in a dialog
+        QMessageBox msgBox;
+        msgBox.setIcon(QMessageBox::Warning);
+        msgBox.setWindowTitle(tr("New Wallet Created - SAVE YOUR SEED PHRASE"));
+        msgBox.setText(tr("<b>IMPORTANT: Write down your recovery seed phrase!</b><br><br>"
+                         "This is the <b>ONLY</b> time it will be shown.<br>"
+                         "Anyone with this phrase can access your funds.<br>"
+                         "Store it safely offline."));
+        msgBox.setInformativeText(numberedList);
+        msgBox.setStandardButtons(QMessageBox::Ok);
+
+        // Make the dialog wider to show the seed phrase clearly
+        msgBox.setStyleSheet("QLabel{min-width: 400px; font-family: monospace;}");
+
+        msgBox.exec();
     }
 
 private:
@@ -367,6 +423,7 @@ private:
     gui::INTcoinGUI* m_mainWindow{nullptr};
     gui::AddressTableModel* m_addressModel{nullptr};
     gui::TransactionTableModel* m_txModel{nullptr};
+    WalletModel* m_walletModel{nullptr};
 };
 
 /**

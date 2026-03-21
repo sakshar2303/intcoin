@@ -261,15 +261,16 @@ SyncProgress SyncManager::GetProgress() const {
     }
 
     // Calculate progress
-    if (progress.targetHeight > 0) {
+    if (m_state == SyncState::COMPLETE || m_state == SyncState::IDLE) {
+        // Already synced
+        progress.progress = 1.0;
+    } else if (progress.targetHeight > 0) {
         if (m_state == SyncState::HEADERS_DOWNLOAD) {
             progress.progress = static_cast<double>(progress.headerHeight) /
                                static_cast<double>(progress.targetHeight) * 0.5;
         } else if (m_state == SyncState::BLOCKS_DOWNLOAD) {
             progress.progress = 0.5 + static_cast<double>(progress.blockHeight) /
                                static_cast<double>(progress.headerHeight) * 0.5;
-        } else if (m_state == SyncState::COMPLETE) {
-            progress.progress = 1.0;
         }
     }
 

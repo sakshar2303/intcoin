@@ -130,8 +130,10 @@ void EmbeddedNode::Shutdown()
 {
     m_shutdownRequested = true;
 
+    // Stop and disconnect timer first to prevent callbacks during shutdown
     if (m_updateTimer) {
         m_updateTimer->stop();
+        m_updateTimer->disconnect();
     }
 
     // Close wallet first
@@ -256,8 +258,8 @@ bool EmbeddedNode::InitializeNode()
             std::string mnemonic;
             err = m_wallet->Create(walletPath.string(), mnemonic);
             if (err == wallet::WalletError::OK) {
-                Q_EMIT logMessage(0, tr("New wallet created. Backup your mnemonic: %1")
-                    .arg(QString::fromStdString(mnemonic)));
+                Q_EMIT logMessage(0, tr("New wallet created successfully."));
+                Q_EMIT walletCreated(QString::fromStdString(mnemonic));
             } else {
                 Q_EMIT logMessage(1, tr("Failed to create wallet: %1")
                     .arg(QString::fromStdString(wallet::WalletErrorString(err))));
@@ -299,6 +301,7 @@ bool EmbeddedNode::InitializeNode()
 
 void EmbeddedNode::OnUpdateTimer()
 {
+    if (m_shutdownRequested.load()) return;
     if (!m_initialized.load() || !m_node) return;
 
     PollUpdates();
@@ -306,6 +309,7 @@ void EmbeddedNode::OnUpdateTimer()
 
 void EmbeddedNode::PollUpdates()
 {
+    if (m_shutdownRequested.load()) return;
     if (!m_node || !m_node->IsRunning()) return;
 
     auto stats = m_node->GetStats();

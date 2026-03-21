@@ -112,18 +112,12 @@ Q_SIGNALS:
     void miningRequested(bool enable, const QString& address, int threads);
 
     /**
-     * Emitted when user requests to generate a new address.
-     */
-    void generateAddressRequested();
-
-    /**
      * Emitted when chain tip changes (for template refresh).
      */
     void tipChanged(int height, const uint256& hash);
 
 private Q_SLOTS:
     void OnStartStopClicked();
-    void OnGenerateAddressClicked();
     void OnAddressSelected(int index);
     void OnThreadCountChanged(int value);
     void OnTipCheckTimer();
@@ -143,7 +137,6 @@ private:
     // Address selection section
     QLabel* addressLabel_{nullptr};
     QComboBox* addressCombo_{nullptr};
-    QPushButton* generateAddressBtn_{nullptr};
 
     // Thread configuration
     QLabel* threadsLabel_{nullptr};

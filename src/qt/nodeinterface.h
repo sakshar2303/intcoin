@@ -613,6 +613,13 @@ Q_SIGNALS:
      * Emitted for log messages.
      */
     void logMessage(int level, const QString& message);
+
+    /**
+     * Emitted when a new wallet is created with its mnemonic seed phrase.
+     * This should be displayed to the user immediately and they should be
+     * prompted to write it down.
+     */
+    void walletCreated(const QString& mnemonic);
 };
 
 } // namespace gui

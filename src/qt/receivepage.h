@@ -17,6 +17,8 @@ class QPushButton;
 class QTableView;
 class QDoubleSpinBox;
 
+class WalletModel;
+
 namespace gui {
 
 class AddressTableModel;
@@ -52,6 +54,11 @@ class ReceivePage : public QWidget {
 public:
     explicit ReceivePage(QWidget* parent = nullptr);
     ~ReceivePage() override = default;
+
+    /**
+     * Set the wallet model for address generation.
+     */
+    void SetWalletModel(::WalletModel* model);
 
     /**
      * Set the address book model.
@@ -118,6 +125,7 @@ private:
     QTableView* addressTable_{nullptr};
 
     // Data
+    ::WalletModel* walletModel_{nullptr};
     AddressTableModel* addressModel_{nullptr};
     UnitDisplayType displayUnit_{UnitDisplayType::INT};
     QString currentAddress_;

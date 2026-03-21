@@ -13,6 +13,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
+#include <QLineEdit>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -84,17 +85,22 @@ void MiningPage::SetupUI()
     QHBoxLayout* addressSelectLayout = new QHBoxLayout();
 
     addressCombo_ = new QComboBox(this);
-    addressCombo_->setMinimumWidth(400);
+    addressCombo_->setMinimumWidth(500);
+    addressCombo_->setMinimumHeight(36);
+    addressCombo_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     addressCombo_->setEditable(true);
+    addressCombo_->setInsertPolicy(QComboBox::NoInsert);
     addressCombo_->setPlaceholderText(tr("Enter address or select from wallet..."));
+    // Use monospace font for addresses
+    QFont addrFont("Menlo, Monaco, Consolas, monospace");
+    addrFont.setPointSize(11);
+    addressCombo_->setFont(addrFont);
+    addressCombo_->lineEdit()->setFont(addrFont);
+    addressCombo_->lineEdit()->setReadOnly(false);
+    addressCombo_->lineEdit()->setClearButtonEnabled(true);
     connect(addressCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &MiningPage::OnAddressSelected);
     addressSelectLayout->addWidget(addressCombo_, 1);
-
-    generateAddressBtn_ = new QPushButton(tr("Generate New"), this);
-    generateAddressBtn_->setToolTip(tr("Generate a new address from your wallet"));
-    connect(generateAddressBtn_, &QPushButton::clicked, this, &MiningPage::OnGenerateAddressClicked);
-    addressSelectLayout->addWidget(generateAddressBtn_);
 
     addressLayout->addLayout(addressSelectLayout);
     mainLayout_->addWidget(addressGroup);
@@ -111,6 +117,8 @@ void MiningPage::SetupUI()
     threadSpinBox_ = new QSpinBox(this);
     threadSpinBox_->setRange(1, cpuCount * 2);
     threadSpinBox_->setValue(std::max(1, cpuCount - 1)); // Leave one core free
+    threadSpinBox_->setMinimumHeight(36);
+    threadSpinBox_->setMinimumWidth(80);
     threadSpinBox_->setToolTip(tr("Number of CPU threads to use for mining"));
     connect(threadSpinBox_, QOverload<int>::of(&QSpinBox::valueChanged),
             this, &MiningPage::OnThreadCountChanged);
@@ -311,9 +319,8 @@ void MiningPage::SetIBDState(bool inIBD)
         ibdWarningLabel_->setVisible(inIBD);
     }
 
-    // Enable/disable mining controls
-    if (addressCombo_) addressCombo_->setEnabled(!inIBD);
-    if (generateAddressBtn_) generateAddressBtn_->setEnabled(!inIBD);
+    // Enable/disable mining controls (but always allow address selection)
+    // Address combo stays enabled so user can prepare their mining address
     if (threadSpinBox_) threadSpinBox_->setEnabled(!inIBD && !isMining_);
 
     // Update start button state
@@ -362,12 +369,6 @@ void MiningPage::OnStartStopClicked()
     Q_EMIT miningRequested(!isMining_, address, threadSpinBox_->value());
 }
 
-void MiningPage::OnGenerateAddressClicked()
-{
-    Q_EMIT generateAddressRequested();
-    // The caller should add the new address and call RefreshAddresses()
-}
-
 void MiningPage::OnAddressSelected(int index)
 {
     Q_UNUSED(index);
@@ -404,7 +405,6 @@ void MiningPage::UpdateUI()
 
         // Disable config while mining
         addressCombo_->setEnabled(false);
-        generateAddressBtn_->setEnabled(false);
         threadSpinBox_->setEnabled(false);
     } else {
         startStopBtn_->setIcon(QIcon(":/icons/icons/mining/start.svg"));
@@ -419,7 +419,6 @@ void MiningPage::UpdateUI()
 
         // Enable config
         addressCombo_->setEnabled(true);
-        generateAddressBtn_->setEnabled(true);
         threadSpinBox_->setEnabled(true);
     }
 

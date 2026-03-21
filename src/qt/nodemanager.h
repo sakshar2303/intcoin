@@ -182,6 +182,7 @@ Q_SIGNALS:
     void balanceChanged(const WalletBalance& balance);
     void peersChanged(int count);
     void miningStatusChanged(bool mining, double hashRate, int blocksFound);
+    void walletCreated(const QString& mnemonic);
 
 private Q_SLOTS:
     void OnNodesDetected(const std::vector<DetectedNode>& nodes);

@@ -13,6 +13,7 @@
 #include <qt/overviewpage.h>
 #include <qt/platformstyle.h>
 #include <qt/receivepage.h>
+#include <qt/rpcconsole.h>
 #include <qt/sendcoinspage.h>
 #include <qt/settingsdialog.h>
 #include <qt/signverifymessagedialog.h>
@@ -22,8 +23,10 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
-#include <QIcon>
 #include <QCloseEvent>
+#include <QIcon>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
@@ -100,8 +103,6 @@ void INTcoinGUI::CreatePages()
     miningPage_ = new MiningPage(this);
     connect(miningPage_, &MiningPage::miningRequested,
             this, &INTcoinGUI::miningRequested);
-    connect(miningPage_, &MiningPage::generateAddressRequested,
-            this, &INTcoinGUI::generateMiningAddressRequested);
     centralStack_->addWidget(miningPage_);
 
     // Transactions page (simple table view for now)
@@ -282,6 +283,7 @@ void INTcoinGUI::CreateTrayIcon()
 void INTcoinGUI::SetWalletModel(WalletModel* model)
 {
     walletModel_ = model;
+    receivePage_->SetWalletModel(model);
 }
 
 void INTcoinGUI::SetModels(AddressTableModel* addressModel, TransactionTableModel* txModel)
@@ -320,18 +322,6 @@ void INTcoinGUI::SetNodeInterface(INodeInterface* node)
             }
         });
 
-        connect(this, &INTcoinGUI::generateMiningAddressRequested,
-                this, [this, node]() {
-            if (node->HasWallet()) {
-                auto result = node->GetNewAddress(tr("Mining"));
-                if (result) {
-                    miningPage_->RefreshAddresses();
-                    ShowNotification(tr("Address Generated"),
-                                     tr("New mining address: %1").arg(*result));
-                }
-            }
-        });
-
         // Connect IBD state changes to mining page
         connect(node, &INodeInterface::ibdStateChanged,
                 miningPage_, &MiningPage::SetIBDState);
@@ -354,6 +344,13 @@ void INTcoinGUI::SetDisplayUnit(UnitDisplayType unit)
     }
 
     UpdateWindowTitle();
+}
+
+void INTcoinGUI::RefreshMiningAddresses()
+{
+    if (miningPage_) {
+        miningPage_->RefreshAddresses();
+    }
 }
 
 void INTcoinGUI::UpdateBalance(CAmount balance, CAmount unconfirmed, CAmount immature)
@@ -509,9 +506,186 @@ void INTcoinGUI::ShowSettingsDialog()
 
 void INTcoinGUI::ShowDebugWindow()
 {
-    // Placeholder for debug/console window
-    ShowInfo(this, tr("Debug Window"),
-            tr("Debug window not implemented yet."));
+    // Create RPCConsole on first use (lazy initialization)
+    if (!rpcConsole_) {
+        rpcConsole_ = new RPCConsole(this);
+
+        // Set the debug log path
+        if (nodeInterface_) {
+            auto result = nodeInterface_->ExecuteRpc("getblockchaininfo");
+            if (result) {
+                // datadir would be in node config, for now use default
+            }
+        }
+
+        // Connect command execution to node interface
+        connect(rpcConsole_, &RPCConsole::commandRequested,
+                this, [this](const QString& command) {
+            if (!nodeInterface_) {
+                rpcConsole_->ShowResponse(tr("No node connection"), true);
+                return;
+            }
+
+            // Parse the command (method and params)
+            QStringList parts = command.split(' ', Qt::SkipEmptyParts);
+            if (parts.isEmpty()) {
+                return;
+            }
+
+            QString method = parts.takeFirst();
+            QJsonArray params;
+
+            // Parse remaining arguments
+            for (const QString& arg : parts) {
+                // Try to parse as number
+                bool ok;
+                int intVal = arg.toInt(&ok);
+                if (ok) {
+                    params.append(intVal);
+                    continue;
+                }
+                double doubleVal = arg.toDouble(&ok);
+                if (ok) {
+                    params.append(doubleVal);
+                    continue;
+                }
+                // Try to parse as bool
+                if (arg.toLower() == "true") {
+                    params.append(true);
+                    continue;
+                }
+                if (arg.toLower() == "false") {
+                    params.append(false);
+                    continue;
+                }
+                // Otherwise treat as string
+                params.append(arg);
+            }
+
+            // Execute the RPC command
+            auto result = nodeInterface_->ExecuteRpc(method, params);
+            if (result) {
+                QJsonDocument doc;
+                if (result.value().isObject()) {
+                    doc = QJsonDocument(result.value().toObject());
+                } else if (result.value().isArray()) {
+                    doc = QJsonDocument(result.value().toArray());
+                } else {
+                    // Simple value
+                    QString response = result.value().toVariant().toString();
+                    rpcConsole_->ShowResponse(response);
+                    return;
+                }
+                QString response = QString::fromUtf8(doc.toJson(QJsonDocument::Indented));
+                rpcConsole_->ShowResponse(response);
+            } else {
+                rpcConsole_->ShowResponse(QString::fromStdString(ErrorString(result)), true);
+            }
+        });
+
+        // Connect disconnect peer request
+        connect(rpcConsole_, &RPCConsole::disconnectPeerRequested,
+                this, [this](int peerId) {
+            if (!nodeInterface_) return;
+
+            // Get peer address from peer ID, then disconnect
+            auto peersResult = nodeInterface_->GetPeerInfo();
+            if (peersResult) {
+                for (const auto& peer : peersResult.value()) {
+                    if (peer.nodeId == peerId) {
+                        nodeInterface_->DisconnectNode(QString::fromStdString(peer.address));
+                        break;
+                    }
+                }
+            }
+        });
+
+        // Connect ban peer request
+        connect(rpcConsole_, &RPCConsole::banPeerRequested,
+                this, [this](int peerId) {
+            if (!nodeInterface_) return;
+
+            // Get peer address from peer ID, then ban
+            auto peersResult = nodeInterface_->GetPeerInfo();
+            if (peersResult) {
+                for (const auto& peer : peersResult.value()) {
+                    if (peer.nodeId == peerId) {
+                        // Extract IP without port for banning
+                        QString addr = QString::fromStdString(peer.address);
+                        int colonPos = addr.lastIndexOf(':');
+                        if (colonPos > 0) {
+                            addr = addr.left(colonPos);
+                        }
+                        nodeInterface_->SetBan(addr, true, 86400); // Ban for 24 hours
+                        break;
+                    }
+                }
+            }
+        });
+
+        // Connect network toggle request
+        connect(rpcConsole_, &RPCConsole::setNetworkActiveRequested,
+                this, [this](bool active) {
+            if (!nodeInterface_) return;
+            QJsonArray params;
+            params.append(active);
+            nodeInterface_->ExecuteRpc("setnetworkactive", params);
+        });
+    }
+
+    // Update current info before showing
+    if (nodeInterface_) {
+        // Update node info
+        auto netInfo = nodeInterface_->GetNetworkInfo();
+        if (netInfo) {
+            QString network = "mainnet";
+            if (nodeInterface_->GetNetwork() == NetworkType::TESTNET) network = "testnet";
+            else if (nodeInterface_->GetNetwork() == NetworkType::SIGNET) network = "signet";
+            else if (nodeInterface_->GetNetwork() == NetworkType::REGTEST) network = "regtest";
+
+            rpcConsole_->SetNodeInfo(
+                tr("INTcoin Core"),
+                netInfo->subversion,
+                network
+            );
+            rpcConsole_->SetNetworkInfo(netInfo->connections, netInfo->networkActive);
+        }
+
+        // Update blockchain info
+        auto chainInfo = nodeInterface_->GetBlockchainInfo();
+        if (chainInfo) {
+            rpcConsole_->SetBlockchainInfo(
+                chainInfo->headers,
+                chainInfo->blocks,
+                chainInfo->verificationProgress
+            );
+        }
+
+        // Update mempool info
+        auto mempoolInfo = nodeInterface_->GetMempoolInfo();
+        if (mempoolInfo) {
+            rpcConsole_->SetMempoolInfo(mempoolInfo->size, mempoolInfo->bytes);
+        }
+
+        // Update peer list
+        rpcConsole_->ClearPeers();
+        auto peersResult = nodeInterface_->GetPeerInfo();
+        if (peersResult) {
+            for (const auto& peer : peersResult.value()) {
+                rpcConsole_->AddPeer(
+                    static_cast<int>(peer.nodeId),
+                    QString::fromStdString(peer.address),
+                    QString::fromStdString(peer.subVersion),
+                    static_cast<int>(peer.pingTime * 1000), // Convert to ms
+                    peer.banScore
+                );
+            }
+        }
+    }
+
+    rpcConsole_->show();
+    rpcConsole_->raise();
+    rpcConsole_->activateWindow();
 }
 
 void INTcoinGUI::ShowSignMessageDialog()

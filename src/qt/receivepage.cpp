@@ -9,6 +9,7 @@
 #include <qt/intcoinamount.h>
 #include <qt/platformstyle.h>
 #include <qt/qrcodedialog.h>
+#include <qt/walletmodel.h>
 
 #include <QDoubleSpinBox>
 #include <QFrame>
@@ -20,7 +21,6 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QTableView>
-#include <QRandomGenerator>
 #include <QUrl>
 #include <QUrlQuery>
 #include <QVBoxLayout>
@@ -195,6 +195,11 @@ void ReceivePage::SetupUI()
     setLayout(mainLayout);
 }
 
+void ReceivePage::SetWalletModel(WalletModel* model)
+{
+    walletModel_ = model;
+}
+
 void ReceivePage::SetAddressTableModel(AddressTableModel* model)
 {
     addressModel_ = model;
@@ -222,9 +227,27 @@ void ReceivePage::SetDisplayUnit(UnitDisplayType unit)
 
 void ReceivePage::GenerateNewAddress()
 {
-    // In a real implementation, this would call the wallet to generate a new address
-    // For now, we'll simulate it
-    currentAddress_ = QString("int1q") + QString("test%1").arg(QRandomGenerator::global()->bounded(10000)).rightJustified(50, 'a');
+    if (!walletModel_) {
+        ShowWarning(this, tr("No Wallet"),
+                   tr("No wallet available to generate address."));
+        return;
+    }
+
+    QString label = labelEdit_ ? labelEdit_->text().trimmed() : QString();
+    QString address = walletModel_->getNewAddress(label);
+
+    if (address.isEmpty()) {
+        ShowWarning(this, tr("Address Generation Failed"),
+                   tr("Failed to generate a new address. Please try again."));
+        return;
+    }
+
+    // Add new address to the address table model
+    if (addressModel_) {
+        addressModel_->AddAddress(label, address, AddressTableModel::AddressType::Receiving);
+    }
+
+    currentAddress_ = address;
     UpdateCurrentAddress();
 
     Q_EMIT newAddressGenerated(currentAddress_);

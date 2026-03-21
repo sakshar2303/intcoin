@@ -28,6 +28,7 @@ class INodeInterface;
 class MiningPage;
 class OverviewPage;
 class ReceivePage;
+class RPCConsole;
 class SendCoinsPage;
 class TransactionTableModel;
 
@@ -71,6 +72,11 @@ public:
      * Set the display unit.
      */
     void SetDisplayUnit(UnitDisplayType unit);
+
+    /**
+     * Refresh the mining page address list.
+     */
+    void RefreshMiningAddresses();
 
 public Q_SLOTS:
     /**
@@ -133,11 +139,6 @@ Q_SIGNALS:
      * Emitted when user requests mining with specific parameters.
      */
     void miningRequested(bool enable, const QString& address, int threads);
-
-    /**
-     * Emitted when user requests to generate a new mining address.
-     */
-    void generateMiningAddressRequested();
 
 protected:
     void closeEvent(QCloseEvent* event) override;
@@ -216,6 +217,9 @@ private:
 
     // Node interface
     INodeInterface* nodeInterface_{nullptr};
+
+    // Debug window (lazy created)
+    RPCConsole* rpcConsole_{nullptr};
 
     // State
     AppSettings settings_;

@@ -157,6 +157,10 @@ bool NodeManager::StartEmbeddedNode()
                 Q_EMIT initFailed(error);
             });
 
+    // Connect walletCreated BEFORE Start() since it's emitted during initialization
+    connect(embeddedNode.get(), &EmbeddedNode::walletCreated,
+            this, &NodeManager::walletCreated);
+
     EmbeddedNodeConfig config;
     config.network = m_network;
     config.dataDir = m_dataDir;
@@ -266,6 +270,9 @@ void NodeManager::ConnectNodeSignals()
 
     connect(m_node.get(), &INodeInterface::miningStatusChanged,
             this, &NodeManager::miningStatusChanged);
+
+    // Note: walletCreated is connected in StartEmbeddedNode() before Start()
+    // to ensure we catch the signal during wallet initialization
 }
 
 } // namespace gui

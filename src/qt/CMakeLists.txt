@@ -316,6 +316,23 @@ if(BUILD_GUI)
         )
     endif()
 
+    # macOS-specific settings
+    if(APPLE)
+        set(MACOSX_BUNDLE_ICON_FILE intcoin.icns)
+        set(APP_ICON_MACOS ${CMAKE_CURRENT_SOURCE_DIR}/res/icons/intcoin.icns)
+        set_source_files_properties(${APP_ICON_MACOS} PROPERTIES
+            MACOSX_PACKAGE_LOCATION "Resources")
+        target_sources(intcoin-qt PRIVATE ${APP_ICON_MACOS})
+        set_target_properties(intcoin-qt PROPERTIES
+            MACOSX_BUNDLE TRUE
+            MACOSX_BUNDLE_BUNDLE_NAME "INTcoin-Qt"
+            MACOSX_BUNDLE_BUNDLE_VERSION "1.0.0"
+            MACOSX_BUNDLE_SHORT_VERSION_STRING "1.0.0"
+            MACOSX_BUNDLE_GUI_IDENTIFIER "org.international-coin.intcoin-qt"
+            MACOSX_BUNDLE_ICON_FILE "intcoin.icns"
+        )
+    endif()
+
     install(TARGETS intcoin-qt DESTINATION bin)
 endif()
 
