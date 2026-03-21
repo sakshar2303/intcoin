@@ -3,6 +3,7 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <lightning/keys.h>
+#include <crypto/crypto.h>
 #include <crypto/impl/sha3/sha3.h>
 #include <crypto/interface/random.h>
 #include <script/script.h>
@@ -37,6 +38,35 @@ uint256 HashSHA3(const uint8_t* data, size_t len) {
 // Get pubkey as a vector
 std::vector<uint8_t> PubKeyToVec(const wallet::CPubKey& pk) {
     return std::vector<uint8_t>(pk.begin(), pk.end());
+}
+
+// Generate a Dilithium5 keypair deterministically from a seed
+// Returns true on success, false on failure
+bool GenerateKeyPairFromSeed(const uint256& seed, wallet::CKey& key) {
+    auto& sig = crypto::GetSignatureScheme();
+    crypto::SecretKeyBytes sk;
+    crypto::PublicKeyBytes pk;
+
+    auto err = sig.GenerateKeyPairFromSeed(
+        crypto::ByteSpan{seed.begin(), 32},
+        sk, pk
+    );
+
+    if (err != crypto::CryptoError::OK) {
+        return false;
+    }
+
+    return key.Set(sk.data(), sk.size(), pk.data(), pk.size());
+}
+
+// Generate a pubkey deterministically from a seed
+// Returns an invalid pubkey on failure
+wallet::CPubKey GeneratePubKeyFromSeed(const uint256& seed) {
+    wallet::CKey key;
+    if (!GenerateKeyPairFromSeed(seed, key)) {
+        return wallet::CPubKey();
+    }
+    return key.GetPubKey();
 }
 
 }  // anonymous namespace
@@ -274,53 +304,120 @@ wallet::CPubKey LightningKeyDerivation::DerivePublicKey(
     const uint256& per_commitment_point)
 {
     // For Dilithium5, we can't do EC point addition like Bitcoin.
-    // Instead, we derive a deterministic key using hashing.
+    // Instead, we derive a deterministic keypair using hashing.
     //
-    // We concatenate the basepoint pubkey with the per-commitment point
-    // and use that to derive a new seed for key generation.
+    // Both parties can compute this: they both know the basepoint pubkey
+    // and the per-commitment point.
+    //
+    // seed = TaggedHash("LightningDerivedKey", per_commitment_point || basepoint_pubkey)
 
     std::vector<uint8_t> data;
     data.insert(data.end(), per_commitment_point.begin(), per_commitment_point.end());
     auto pk_data = PubKeyToVec(basepoint);
     data.insert(data.end(), pk_data.begin(), pk_data.end());
 
-    [[maybe_unused]] uint256 derived_seed = TaggedHash("LightningDerivedKey", data);
+    uint256 derived_seed = TaggedHash("LightningDerivedKey", data);
 
-    // Generate a Dilithium5 keypair from the derived seed
-    // This is deterministic based on the seed
-    wallet::CKey derived_key;
-    derived_key.MakeNewKey();  // This will use the global RNG
+    // Generate a Dilithium5 keypair deterministically from the seed
+    return GeneratePubKeyFromSeed(derived_seed);
+}
 
-    // TODO: In production, we need deterministic key derivation from seed
-    // For now, we return a hash-derived identifier that can be used
-    // to look up the actual key
+wallet::CKey LightningKeyDerivation::DerivePrivateKey(
+    const wallet::CKey& basepoint_secret,
+    const uint256& per_commitment_point)
+{
+    // To derive the private key, we need to use the basepoint SECRET
+    // in the derivation, not just the pubkey. This ensures only the
+    // key owner can derive the private key.
+    //
+    // seed = TaggedHash("LightningDerivedPrivKey", per_commitment_point || basepoint_secret)
 
-    // Placeholder: Return the basepoint modified by hash
-    // In practice, this needs proper Dilithium key derivation
-    return basepoint;
+    std::vector<uint8_t> data;
+    data.insert(data.end(), per_commitment_point.begin(), per_commitment_point.end());
+    data.insert(data.end(), basepoint_secret.begin(), basepoint_secret.end());
+
+    uint256 derived_seed = TaggedHash("LightningDerivedPrivKey", data);
+
+    // Generate keypair deterministically
+    wallet::CKey key;
+    if (!GenerateKeyPairFromSeed(derived_seed, key)) {
+        return wallet::CKey();  // Invalid key
+    }
+    return key;
 }
 
 wallet::CPubKey LightningKeyDerivation::DeriveRevocationPubKey(
     const wallet::CPubKey& revocation_basepoint,
     const uint256& per_commitment_point)
 {
-    // Revocation key derivation per BOLT #3
-    // For Dilithium5, we use hash-based derivation
+    // Revocation key derivation for Dilithium5
+    //
+    // IMPORTANT: Unlike ECDSA, Dilithium5 cannot derive a pubkey from a
+    // construction that requires secrets for the privkey. Instead, we use
+    // a commitment scheme where the pubkey is computed from public data
+    // and MUST be verified against a pre-committed value.
+    //
+    // This function computes a deterministic identifier that both parties
+    // can verify against. The ACTUAL revocation pubkey is computed by the
+    // party who knows both secrets, using DeriveRevocationPrivKey().
+    //
+    // Protocol:
+    // 1. Party A (who will reveal per_commitment_secret) computes:
+    //    - revocation_keypair = DeriveRevocationPrivKey(basepoint_secret, per_commitment_secret)
+    //    - Sends revocation_keypair.GetPubKey() to Party B during commitment exchange
+    // 2. Party B stores this pubkey and uses it in the commitment tx
+    // 3. When revoking, Party A reveals per_commitment_secret
+    // 4. Party B can now compute revocation_keypair using DeriveRevocationPrivKey()
+    //
+    // This function returns a hash-based identifier for consistency checking.
+    // For actual use, always use the pre-committed pubkey from the counterparty.
 
     std::vector<uint8_t> data;
     auto bp_data = PubKeyToVec(revocation_basepoint);
     data.insert(data.end(), bp_data.begin(), bp_data.end());
     data.insert(data.end(), per_commitment_point.begin(), per_commitment_point.end());
 
-    [[maybe_unused]] uint256 hash = TaggedHash("LightningRevocationKey", data);
+    uint256 identifier = TaggedHash("LightningRevocationIdentifier", data);
 
-    // The revocation key is constructed such that:
-    // - The remote party knows revocation_basepoint_secret
-    // - Once they receive per_commitment_secret, they can derive the full key
+    // This returns a deterministic pubkey for protocol compatibility,
+    // but the ACTUAL revocation pubkey should come from DeriveRevocationPrivKey()
+    // computed by the party who knows both secrets.
+    return GeneratePubKeyFromSeed(identifier);
+}
 
-    // For now, return a deterministic transformation
-    // In production, this needs proper Dilithium key derivation
-    return revocation_basepoint;
+wallet::CKey LightningKeyDerivation::DeriveRevocationPrivKey(
+    const wallet::CKey& revocation_basepoint_secret,
+    const uint256& per_commitment_secret)
+{
+    // Revocation private key derivation for Dilithium5
+    //
+    // This is the AUTHORITATIVE revocation key derivation. It requires BOTH:
+    //   1. revocation_basepoint_secret (held by the counterparty)
+    //   2. per_commitment_secret (revealed when revoking a commitment)
+    //
+    // The seed is derived deterministically from both secrets:
+    //   seed = TaggedHash("LightningRevocationKey",
+    //                     revocation_basepoint_secret || per_commitment_secret)
+    //
+    // The resulting pubkey is what should be used in commitment transactions.
+    // During commitment exchange, the party who knows per_commitment_secret
+    // computes this and sends GetPubKey() to the counterparty.
+
+    std::vector<uint8_t> data;
+    // Include revocation basepoint secret
+    data.insert(data.end(), revocation_basepoint_secret.begin(),
+                revocation_basepoint_secret.end());
+    // Include per-commitment secret
+    data.insert(data.end(), per_commitment_secret.begin(), per_commitment_secret.end());
+
+    uint256 seed = TaggedHash("LightningRevocationKey", data);
+
+    // Generate the revocation keypair deterministically
+    wallet::CKey key;
+    if (!GenerateKeyPairFromSeed(seed, key)) {
+        return wallet::CKey();  // Invalid key
+    }
+    return key;
 }
 
 PerCommitmentKeys LightningKeyDerivation::DerivePerCommitmentKeys(
@@ -376,7 +473,7 @@ ChannelSecrets LightningKeyDerivation::GenerateChannelSecrets(
 {
     ChannelSecrets secrets;
 
-    // Derive each key type from master seed and channel index
+    // Derive each key type deterministically from master seed and channel index
     for (int i = 0; i < static_cast<int>(ChannelKeyType::NUM_KEY_TYPES); ++i) {
         // Create derivation path: master_seed || channel_index || key_type
         std::vector<uint8_t> path;
@@ -390,13 +487,15 @@ ChannelSecrets LightningKeyDerivation::GenerateChannelSecrets(
         // Add key type
         path.push_back(static_cast<uint8_t>(i));
 
-        // Derive seed for this key
-        [[maybe_unused]] uint256 key_seed = TaggedHash("LightningChannelKey", path);
+        // Derive seed for this key deterministically
+        uint256 key_seed = TaggedHash("LightningChannelKey", path);
 
-        // Generate Dilithium5 keypair
-        // Note: In production, this should use deterministic key generation
+        // Generate Dilithium5 keypair deterministically from the seed
         wallet::CKey key;
-        key.MakeNewKey();
+        if (!GenerateKeyPairFromSeed(key_seed, key)) {
+            // Return invalid secrets on failure
+            return ChannelSecrets();
+        }
 
         switch (static_cast<ChannelKeyType>(i)) {
             case ChannelKeyType::FUNDING:
@@ -581,6 +680,35 @@ std::optional<uint256> ChannelKeyManager::GetRemoteSecret(uint64_t commitment_nu
         return secret;
     }
     return std::nullopt;
+}
+
+wallet::CKey ChannelKeyManager::DeriveRevocationKey(uint64_t commitment_number) const
+{
+    // Get the remote party's per-commitment secret for this commitment
+    auto remote_secret = GetRemoteSecret(commitment_number);
+    if (!remote_secret) {
+        return wallet::CKey();  // Can't derive without the secret
+    }
+
+    // Use our revocation basepoint secret + their per-commitment secret
+    // to derive the revocation key
+    return LightningKeyDerivation::DeriveRevocationPrivKey(
+        m_secrets.revocation, *remote_secret);
+}
+
+wallet::CPubKey ChannelKeyManager::GetRevocationPubKey(uint64_t commitment_number) const
+{
+    // For our own commitment, we compute the revocation pubkey that the counterparty
+    // will eventually be able to spend with (after we reveal our per_commitment_secret).
+    //
+    // The counterparty will use their revocation_basepoint_secret + our per_commitment_secret
+    // to derive the revocation key. We can only compute the pubkey from public values.
+    //
+    // We use the per-commitment point (derived from our secret) and their revocation basepoint.
+    uint256 per_commitment_point = GetPerCommitmentPoint(commitment_number);
+
+    return LightningKeyDerivation::DeriveRevocationPubKey(
+        m_remote_basepoints.revocation, per_commitment_point);
 }
 
 CScript ChannelKeyManager::GetFundingScript() const

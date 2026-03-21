@@ -149,6 +149,72 @@ JSONValue logging(const JSONRPCRequest& request)
 }
 
 // ============================================================================
+// getrpcinfo
+// ============================================================================
+
+JSONValue getrpcinfo(const JSONRPCRequest& request)
+{
+    auto& server = GetRPCServer();
+    auto stats = server.GetStats();
+
+    JSONObject result;
+
+    // Active commands
+    JSONArray activeCommands;
+    // In a real implementation, we'd track currently executing commands
+    // For now, return empty array
+    result.emplace_back("active_commands", JSONValue{std::move(activeCommands)});
+
+    // Logged in users (we don't track this)
+    result.emplace_back("logpath", JSONValue{""});
+
+    // RPC statistics
+    JSONObject statsObj;
+    statsObj.emplace_back("requests", JSONValue{static_cast<int64_t>(stats.nRequests)});
+    statsObj.emplace_back("errors", JSONValue{static_cast<int64_t>(stats.nErrors)});
+    statsObj.emplace_back("bytes_sent", JSONValue{static_cast<int64_t>(stats.nBytesSent)});
+    statsObj.emplace_back("bytes_recv", JSONValue{static_cast<int64_t>(stats.nBytesRecv)});
+    statsObj.emplace_back("start_time", JSONValue{stats.nStartTime});
+    result.emplace_back("stats", JSONValue{std::move(statsObj)});
+
+    // Server info
+    result.emplace_back("is_warmup", JSONValue{server.IsInWarmup()});
+    if (server.IsInWarmup()) {
+        result.emplace_back("warmup_status", JSONValue{server.GetWarmupStatus()});
+    }
+
+    // Command count
+    auto cmdNames = server.GetCommandNames();
+    result.emplace_back("command_count", JSONValue{static_cast<int64_t>(cmdNames.size())});
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// getindexinfo
+// ============================================================================
+
+JSONValue getindexinfo(const JSONRPCRequest& request)
+{
+    // Return index status (simplified - no indexes implemented yet)
+    JSONObject result;
+
+    // Transaction index
+    JSONObject txindex;
+    txindex.emplace_back("synced", JSONValue{false});
+    txindex.emplace_back("best_block_height", JSONValue{0});
+    result.emplace_back("txindex", JSONValue{std::move(txindex)});
+
+    // Block filter index
+    JSONObject blockfilterindex;
+    blockfilterindex.emplace_back("synced", JSONValue{false});
+    blockfilterindex.emplace_back("best_block_height", JSONValue{0});
+    result.emplace_back("basic block filter index", JSONValue{std::move(blockfilterindex)});
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
 // echo
 // ============================================================================
 
@@ -215,6 +281,26 @@ void RegisterControlRPCCommands(RPCServer& server)
             {RPCResult::Type::OBJ, "logging categories"},
             {"logging"},
             logging
+        },
+        {
+            "getrpcinfo",
+            RPCCategory::CONTROL,
+            "Returns details of the RPC server.",
+            {},
+            {RPCResult::Type::OBJ, "RPC server info including stats and active commands"},
+            {"getrpcinfo"},
+            getrpcinfo
+        },
+        {
+            "getindexinfo",
+            RPCCategory::CONTROL,
+            "Returns the status of one or all available indices currently running in the node.",
+            {
+                {"index_name", RPCArg::Type::STR, RPCArg::Flags::OPT, "The specific index to check status for"}
+            },
+            {RPCResult::Type::OBJ, "Index status info"},
+            {"getindexinfo"},
+            getindexinfo
         },
         {
             "echo",

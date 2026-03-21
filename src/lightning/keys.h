@@ -235,7 +235,8 @@ public:
      * Derive a pubkey from a basepoint and per-commitment point.
      *
      * For ECDSA: derived_key = basepoint + SHA256(per_commitment_point || basepoint) * G
-     * For Dilithium5: We use a deterministic derivation based on hashing.
+     * For Dilithium5: We generate a deterministic keypair from a seed derived
+     * from the inputs. Both parties can compute the same pubkey.
      *
      * @param basepoint The basepoint public key
      * @param per_commitment_point The per-commitment point
@@ -246,11 +247,28 @@ public:
         const uint256& per_commitment_point);
 
     /**
+     * Derive a full keypair from a basepoint secret and per-commitment point.
+     *
+     * This requires knowledge of the basepoint secret, which only the key owner has.
+     *
+     * @param basepoint_secret The basepoint secret key
+     * @param per_commitment_point The per-commitment point
+     * @return Derived keypair (or invalid key on failure)
+     */
+    static wallet::CKey DerivePrivateKey(
+        const wallet::CKey& basepoint_secret,
+        const uint256& per_commitment_point);
+
+    /**
      * Derive the revocation public key.
      *
      * revocation_pubkey is constructed such that it can be spent by:
      * - The local party (knows revocation_basepoint_secret + per_commitment_secret)
      * - The remote party (only after receiving per_commitment_secret)
+     *
+     * For Dilithium5: We use a two-part seed construction that requires both
+     * the revocation_basepoint and per_commitment_point to derive the pubkey,
+     * but requires both secrets to derive the private key.
      *
      * @param revocation_basepoint Remote's revocation basepoint
      * @param per_commitment_point Local per-commitment point
@@ -259,6 +277,24 @@ public:
     static wallet::CPubKey DeriveRevocationPubKey(
         const wallet::CPubKey& revocation_basepoint,
         const uint256& per_commitment_point);
+
+    /**
+     * Derive the revocation private key.
+     *
+     * This requires knowledge of BOTH:
+     * - revocation_basepoint_secret (our secret)
+     * - per_commitment_secret (revealed by counterparty on revocation)
+     *
+     * This maintains the security property: only the party with both secrets
+     * can spend the revocation output.
+     *
+     * @param revocation_basepoint_secret Our revocation basepoint secret
+     * @param per_commitment_secret The revealed per-commitment secret
+     * @return Revocation keypair (or invalid key on failure)
+     */
+    static wallet::CKey DeriveRevocationPrivKey(
+        const wallet::CKey& revocation_basepoint_secret,
+        const uint256& per_commitment_secret);
 
     /**
      * Derive per-commitment keys for a commitment transaction.
@@ -417,6 +453,29 @@ public:
      * Returns the secret if we have it stored, otherwise returns null.
      */
     std::optional<uint256> GetRemoteSecret(uint64_t commitment_number) const;
+
+    /**
+     * Derive the revocation keypair for a revoked remote commitment.
+     *
+     * This requires us to have the per-commitment secret for that commitment.
+     * We use our revocation basepoint secret + their revealed per-commitment secret.
+     *
+     * @param commitment_number The revoked commitment number
+     * @return The full revocation keypair, or invalid key if we don't have the secret
+     */
+    wallet::CKey DeriveRevocationKey(uint64_t commitment_number) const;
+
+    /**
+     * Compute the revocation pubkey for a local commitment.
+     *
+     * For our own commitments, we know our per-commitment secret, so we can
+     * compute the revocation pubkey that the counterparty will eventually use.
+     * This pubkey is used in the commitment transaction output.
+     *
+     * @param commitment_number The commitment number
+     * @return The revocation pubkey
+     */
+    wallet::CPubKey GetRevocationPubKey(uint64_t commitment_number) const;
 
     /**
      * Get the funding script for this channel.

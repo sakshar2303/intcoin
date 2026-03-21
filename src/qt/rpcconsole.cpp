@@ -51,19 +51,42 @@ static const QString CONSOLE_STYLE = R"(
 
 // Known RPC commands for auto-complete
 static const QStringList RPC_COMMANDS = {
+    // Blockchain
     "getblockchaininfo", "getbestblockhash", "getblockcount", "getblockhash",
     "getblock", "getblockheader", "getchaintips", "getdifficulty",
-    "gettxout", "gettxoutsetinfo", "getmempoolinfo", "getrawmempool",
-    "getmempoolentry", "getnetworkinfo", "getpeerinfo", "getconnectioncount",
+    "gettxout", "gettxoutsetinfo", "getchaintxstats", "getblockstats",
+    "waitfornewblock", "waitforblock", "waitforblockheight",
+    // Mempool
+    "getmempoolinfo", "getrawmempool", "getmempoolentry",
+    "getmempoolancestors", "getmempooldescendants", "estimatesmartfee",
+    // Network
+    "getnetworkinfo", "getpeerinfo", "getconnectioncount",
     "addnode", "ping", "setban", "listbanned", "clearbanned",
+    "getaddrmaninfo", "addpeeraddress", "getnodeaddresses",
+    // Wallet
     "getnewaddress", "getaddressinfo", "listaddresses", "getbalance",
     "getunconfirmedbalance", "listunspent", "sendtoaddress", "sendmany",
     "gettransaction", "listtransactions", "signmessage", "verifymessage",
-    "dumpprivkey", "getwalletinfo", "getrawtransaction", "decoderawtransaction",
-    "decodescript", "createrawtransaction", "signrawtransactionwithkey",
-    "sendrawtransaction", "testmempoolaccept", "getmininginfo", "getnetworkhashps",
-    "getblocktemplate", "submitblock", "submitheader", "generatetoaddress",
-    "prioritisetransaction", "help", "stop", "uptime", "getmemoryinfo"
+    "dumpprivkey", "getwalletinfo", "abandontransaction",
+    // Raw transactions
+    "getrawtransaction", "decoderawtransaction", "decodescript",
+    "createrawtransaction", "signrawtransactionwithkey",
+    "sendrawtransaction", "testmempoolaccept",
+    // PST (Partially Signed Transactions)
+    "createpst", "decodepst", "analyzepst", "combinepst",
+    "finalizepst", "utxoupdatepst", "joinpsts", "converttopst",
+    "walletcreatefundedpst", "walletprocesspst", "signpst", "sendpst",
+    // Mining
+    "getmininginfo", "getnetworkhashps", "getblocktemplate",
+    "submitblock", "submitheader", "generatetoaddress", "prioritisetransaction",
+    // Control
+    "help", "stop", "uptime", "getmemoryinfo", "logging",
+    "getrpcinfo", "getindexinfo",
+    // BSMS multisig
+    "bsmscoordinatorinit", "bsmscoordinatoraddkey", "bsmscoordinatorfinalize",
+    "bsmssignerinit", "bsmssignerprocess",
+    // Descriptor
+    "deriveaddresses", "getdescriptorinfo"
 };
 
 RPCConsole::RPCConsole(QWidget* parent)
