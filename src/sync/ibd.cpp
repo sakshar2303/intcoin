@@ -413,8 +413,17 @@ void IBDState::Recalculate()
     bool caughtUp = m_headers_synced &&
                     (m_best_peer_height <= 0 || m_tip_height >= m_best_peer_height);
 
-    // Exit IBD when all conditions are met
-    bool shouldBeInIBD = !(tipRecent && meetsWork && caughtUp);
+    // Special case for fresh chains: if we're at genesis (height 0) or very
+    // early in the chain AND no peers report higher heights, we should exit
+    // IBD. This handles the case where the genesis block timestamp is old
+    // (as it should be, since genesis is created before launch), but we're
+    // actually at the tip of a newly launched chain.
+    bool freshChain = (m_tip_height <= 10) &&
+                      (m_best_peer_height <= 0 || m_tip_height >= m_best_peer_height);
+
+    // Exit IBD when conditions are met, OR when it's a fresh chain launch
+    bool shouldBeInIBD = !((tipRecent && meetsWork && caughtUp) ||
+                           (freshChain && meetsWork));
 
     // Only allow exiting IBD, never re-entering once completed
     if (wasInIBD && !shouldBeInIBD) {

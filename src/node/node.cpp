@@ -92,6 +92,15 @@ bool Node::Initialize(const NodeConfig& config) {
         return false;
     }
 
+    // Initialize IBD state with current chain tip
+    // Note: We pass empty work since nChainWork is CAmount (int64), not uint256
+    // The minimum work check passes when m_min_chain_work is null (default)
+    if (auto* tip = m_chainState->ActiveTip()) {
+        blocksync::GetIBDState().UpdateTip(tip->nHeight,
+                                           tip->GetBlockTime(),
+                                           uint256());
+    }
+
     if (!InitMempool()) {
         m_chainState.reset();
         crypto::Shutdown();
@@ -587,6 +596,10 @@ NodeStats Node::GetStats() const {
 
     if (m_connman) {
         stats.connectionCount = m_connman->GetPeerCount();
+        stats.outboundCount = m_connman->GetOutboundCount();
+        stats.inboundCount = stats.connectionCount > stats.outboundCount
+                           ? stats.connectionCount - stats.outboundCount
+                           : 0;
     }
 
     if (m_mempool) {
@@ -885,6 +898,11 @@ bool Node::DisconnectBlock(const CBlock& block, std::string& error) {
         m_forkProtection.UpdateTip(tip->pprev->GetBlockHash(),
                                     tip->pprev->nHeight,
                                     tip->pprev->GetBlockTime());
+
+        // Update IBD state
+        blocksync::GetIBDState().UpdateTip(tip->pprev->nHeight,
+                                           tip->pprev->GetBlockTime(),
+                                           uint256());
     }
 
     // Notify callbacks
@@ -966,6 +984,11 @@ bool Node::ReconnectBlock(const CBlock& block, storage::CBlockIndex* pindex, std
     m_forkProtection.UpdateTip(pindex->GetBlockHash(),
                                 pindex->nHeight,
                                 pindex->GetBlockTime());
+
+    // Update IBD state
+    blocksync::GetIBDState().UpdateTip(pindex->nHeight,
+                                       pindex->GetBlockTime(),
+                                       uint256());
 
     // Notify callbacks
     OnBlockConnected(block, pindex->nHeight);
