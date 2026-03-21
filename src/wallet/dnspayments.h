@@ -26,6 +26,7 @@
  * Reference: https://github.com/bitcoin/bips/blob/master/bip-0353.mediawiki
  */
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
