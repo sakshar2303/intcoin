@@ -2055,12 +2055,17 @@ void NetProcessing::SendHeaders(uint64_t peerId, const std::vector<CBlockHeader>
 
     // Split into batches of MAX_HEADERS_RESULTS (2000)
     for (size_t i = 0; i < headers.size(); i += MAX_HEADERS_RESULTS) {
-        std::vector<CBlockHeader> batch(
-            headers.begin() + i,
-            headers.begin() + std::min(i + MAX_HEADERS_RESULTS, headers.size()));
+        size_t batchEnd = std::min(i + MAX_HEADERS_RESULTS, headers.size());
+        size_t batchSize = batchEnd - i;
 
         DataStream ss;
-        ::Serialize(ss, batch);
+        // Serialize count
+        ::Serialize(ss, CompactSize(batchSize));
+        // Serialize each header followed by txCount (0 for headers-only message)
+        for (size_t j = i; j < batchEnd; ++j) {
+            ::Serialize(ss, headers[j]);
+            ::Serialize(ss, CompactSize(0));  // txCount = 0
+        }
         std::vector<uint8_t> payload(ss.begin(), ss.end());
         m_connman->SendMessage(peerId, "headers", payload);
     }
