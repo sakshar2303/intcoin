@@ -942,6 +942,264 @@ BOOST_AUTO_TEST_CASE(v2_transport_multiple_messages) {
     }
 }
 
+// ============================================================================
+// Additional V2 Transport Edge Case Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(v2_transport_responder_cannot_initiate) {
+    crypto::Initialize();
+
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    net::V2Transport responder(magic, false);  // false = responder
+
+    // Responder should not be able to initiate handshake
+    std::vector<uint8_t> data;
+    auto result = responder.InitiateHandshake(data);
+    BOOST_CHECK(result == net::TransportResult::INVALID_STATE);
+    BOOST_CHECK(data.empty());
+}
+
+BOOST_AUTO_TEST_CASE(v2_transport_encrypt_before_established) {
+    crypto::Initialize();
+
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    net::V2Transport initiator(magic, true);
+
+    // Try to encrypt before handshake complete
+    std::vector<uint8_t> payload = {0x01, 0x02, 0x03};
+    net::CNetMessage msg(magic, "test", payload);
+    std::vector<uint8_t> encrypted;
+
+    auto result = initiator.EncryptMessage(msg, encrypted);
+    BOOST_CHECK(result == net::TransportResult::INVALID_STATE);
+    BOOST_CHECK(encrypted.empty());
+}
+
+BOOST_AUTO_TEST_CASE(v2_transport_decrypt_before_established) {
+    crypto::Initialize();
+
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    net::V2Transport initiator(magic, true);
+
+    // Try to decrypt before handshake complete
+    std::vector<uint8_t> fakeData(100, 0x42);
+    net::CNetMessage msg;
+    size_t consumed;
+
+    auto result = initiator.DecryptMessage(
+        crypto::ByteSpan{fakeData.data(), fakeData.size()}, consumed, msg);
+    BOOST_CHECK(result == net::TransportResult::INVALID_STATE);
+}
+
+BOOST_AUTO_TEST_CASE(v2_transport_empty_message) {
+    crypto::Initialize();
+
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    net::V2Transport initiator(magic, true);
+    net::V2Transport responder(magic, false);
+
+    // Complete handshake
+    std::vector<uint8_t> data;
+    size_t consumed;
+    initiator.InitiateHandshake(data);
+    std::vector<uint8_t> response;
+    responder.ProcessHandshake(crypto::ByteSpan{data.data(), data.size()}, consumed, response);
+    initiator.ProcessHandshake(crypto::ByteSpan{response.data(), response.size()}, consumed, data);
+    responder.ProcessHandshake(crypto::ByteSpan{data.data(), data.size()}, consumed, response);
+    initiator.ProcessHandshake(crypto::ByteSpan{response.data(), response.size()}, consumed, data);
+
+    BOOST_CHECK(initiator.IsReady());
+    BOOST_CHECK(responder.IsReady());
+
+    // Send empty payload message
+    std::vector<uint8_t> emptyPayload;
+    net::CNetMessage msg(magic, "ping", emptyPayload);
+
+    std::vector<uint8_t> encrypted;
+    BOOST_CHECK(initiator.EncryptMessage(msg, encrypted) == net::TransportResult::SUCCESS);
+
+    net::CNetMessage decrypted;
+    BOOST_CHECK(responder.DecryptMessage(
+        crypto::ByteSpan{encrypted.data(), encrypted.size()},
+        consumed, decrypted) == net::TransportResult::SUCCESS);
+
+    BOOST_CHECK_EQUAL(decrypted.GetCommand(), "ping");
+    BOOST_CHECK(decrypted.payload.empty());
+}
+
+BOOST_AUTO_TEST_CASE(v2_transport_max_message_size) {
+    crypto::Initialize();
+
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    net::V2Transport initiator(magic, true);
+    net::V2Transport responder(magic, false);
+
+    // Complete handshake
+    std::vector<uint8_t> data;
+    size_t consumed;
+    initiator.InitiateHandshake(data);
+    std::vector<uint8_t> response;
+    responder.ProcessHandshake(crypto::ByteSpan{data.data(), data.size()}, consumed, response);
+    initiator.ProcessHandshake(crypto::ByteSpan{response.data(), response.size()}, consumed, data);
+    responder.ProcessHandshake(crypto::ByteSpan{data.data(), data.size()}, consumed, response);
+    initiator.ProcessHandshake(crypto::ByteSpan{response.data(), response.size()}, consumed, data);
+
+    // Try to send oversized message (> 4MB)
+    std::vector<uint8_t> oversizedPayload(5 * 1024 * 1024, 0x42);  // 5MB
+    net::CNetMessage msg(magic, "test", oversizedPayload);
+
+    std::vector<uint8_t> encrypted;
+    auto result = initiator.EncryptMessage(msg, encrypted);
+    BOOST_CHECK(result == net::TransportResult::MESSAGE_TOO_LARGE);
+}
+
+BOOST_AUTO_TEST_CASE(v2_transport_partial_data_accumulation) {
+    crypto::Initialize();
+
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    net::V2Transport initiator(magic, true);
+    net::V2Transport responder(magic, false);
+
+    // Complete handshake
+    std::vector<uint8_t> data;
+    size_t consumed;
+    initiator.InitiateHandshake(data);
+    std::vector<uint8_t> response;
+    responder.ProcessHandshake(crypto::ByteSpan{data.data(), data.size()}, consumed, response);
+    initiator.ProcessHandshake(crypto::ByteSpan{response.data(), response.size()}, consumed, data);
+    responder.ProcessHandshake(crypto::ByteSpan{data.data(), data.size()}, consumed, response);
+    initiator.ProcessHandshake(crypto::ByteSpan{response.data(), response.size()}, consumed, data);
+
+    // Encrypt a message
+    std::vector<uint8_t> payload = {0x01, 0x02, 0x03, 0x04};
+    net::CNetMessage msg(magic, "test", payload);
+    std::vector<uint8_t> encrypted;
+    initiator.EncryptMessage(msg, encrypted);
+
+    // Try to decrypt with partial data (only first 10 bytes)
+    net::CNetMessage decrypted;
+    auto result = responder.DecryptMessage(
+        crypto::ByteSpan{encrypted.data(), std::min(encrypted.size(), size_t(10))},
+        consumed, decrypted);
+    BOOST_CHECK(result == net::TransportResult::NEED_MORE_DATA);
+
+    // Now provide full data
+    result = responder.DecryptMessage(
+        crypto::ByteSpan{encrypted.data(), encrypted.size()},
+        consumed, decrypted);
+    BOOST_CHECK(result == net::TransportResult::SUCCESS);
+    BOOST_CHECK(decrypted.payload == payload);
+}
+
+BOOST_AUTO_TEST_CASE(v2_transport_wrong_direction_keys) {
+    crypto::Initialize();
+
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    net::V2Transport initiator(magic, true);
+    net::V2Transport responder(magic, false);
+
+    // Complete handshake
+    std::vector<uint8_t> data;
+    size_t consumed;
+    initiator.InitiateHandshake(data);
+    std::vector<uint8_t> response;
+    responder.ProcessHandshake(crypto::ByteSpan{data.data(), data.size()}, consumed, response);
+    initiator.ProcessHandshake(crypto::ByteSpan{response.data(), response.size()}, consumed, data);
+    responder.ProcessHandshake(crypto::ByteSpan{data.data(), data.size()}, consumed, response);
+    initiator.ProcessHandshake(crypto::ByteSpan{response.data(), response.size()}, consumed, data);
+
+    // Encrypt message from initiator
+    std::vector<uint8_t> payload = {0x01, 0x02, 0x03};
+    net::CNetMessage msg(magic, "test", payload);
+    std::vector<uint8_t> encrypted;
+    initiator.EncryptMessage(msg, encrypted);
+
+    // Try to decrypt with initiator (wrong direction - should fail)
+    net::CNetMessage decrypted;
+    auto result = initiator.DecryptMessage(
+        crypto::ByteSpan{encrypted.data(), encrypted.size()},
+        consumed, decrypted);
+    // Should fail because initiator uses different recv key than its send key
+    BOOST_CHECK(result == net::TransportResult::DECRYPTION_FAILED);
+}
+
+BOOST_AUTO_TEST_CASE(v2_transport_replay_attack) {
+    crypto::Initialize();
+
+    std::array<uint8_t, 4> magic = {0x49, 0x4e, 0x54, 0x01};
+    net::V2Transport initiator(magic, true);
+    net::V2Transport responder(magic, false);
+
+    // Complete handshake
+    std::vector<uint8_t> data;
+    size_t consumed;
+    initiator.InitiateHandshake(data);
+    std::vector<uint8_t> response;
+    responder.ProcessHandshake(crypto::ByteSpan{data.data(), data.size()}, consumed, response);
+    initiator.ProcessHandshake(crypto::ByteSpan{response.data(), response.size()}, consumed, data);
+    responder.ProcessHandshake(crypto::ByteSpan{data.data(), data.size()}, consumed, response);
+    initiator.ProcessHandshake(crypto::ByteSpan{response.data(), response.size()}, consumed, data);
+
+    // Send first message
+    std::vector<uint8_t> payload1 = {0x01};
+    net::CNetMessage msg1(magic, "msg1", payload1);
+    std::vector<uint8_t> encrypted1;
+    initiator.EncryptMessage(msg1, encrypted1);
+
+    // Decrypt successfully
+    net::CNetMessage decrypted1;
+    auto result = responder.DecryptMessage(
+        crypto::ByteSpan{encrypted1.data(), encrypted1.size()},
+        consumed, decrypted1);
+    BOOST_CHECK(result == net::TransportResult::SUCCESS);
+
+    // Send second message to advance counter
+    std::vector<uint8_t> payload2 = {0x02};
+    net::CNetMessage msg2(magic, "msg2", payload2);
+    std::vector<uint8_t> encrypted2;
+    initiator.EncryptMessage(msg2, encrypted2);
+
+    net::CNetMessage decrypted2;
+    result = responder.DecryptMessage(
+        crypto::ByteSpan{encrypted2.data(), encrypted2.size()},
+        consumed, decrypted2);
+    BOOST_CHECK(result == net::TransportResult::SUCCESS);
+
+    // Try to replay first message - should fail due to counter mismatch
+    net::CNetMessage replayed;
+    result = responder.DecryptMessage(
+        crypto::ByteSpan{encrypted1.data(), encrypted1.size()},
+        consumed, replayed);
+    BOOST_CHECK(result == net::TransportResult::DECRYPTION_FAILED);
+}
+
+BOOST_AUTO_TEST_CASE(v2_transport_different_magic_bytes) {
+    crypto::Initialize();
+
+    std::array<uint8_t, 4> magic1 = {0x49, 0x4e, 0x54, 0x01};  // mainnet
+    std::array<uint8_t, 4> magic2 = {0x49, 0x4e, 0x54, 0x02};  // different network
+
+    net::V2Transport initiator(magic1, true);
+    net::V2Transport responder(magic2, false);  // Different magic!
+
+    // Handshake works at the KEM level (magic not involved in key exchange)
+    std::vector<uint8_t> data;
+    size_t consumed;
+    initiator.InitiateHandshake(data);
+    std::vector<uint8_t> response;
+    responder.ProcessHandshake(crypto::ByteSpan{data.data(), data.size()}, consumed, response);
+    initiator.ProcessHandshake(crypto::ByteSpan{response.data(), response.size()}, consumed, data);
+    responder.ProcessHandshake(crypto::ByteSpan{data.data(), data.size()}, consumed, response);
+    initiator.ProcessHandshake(crypto::ByteSpan{response.data(), response.size()}, consumed, data);
+
+    BOOST_CHECK(initiator.IsReady());
+    BOOST_CHECK(responder.IsReady());
+
+    // Session IDs differ because magic is included in key derivation
+    // This provides network isolation - mainnet and testnet nodes can't communicate
+    BOOST_CHECK(initiator.GetSessionId() != responder.GetSessionId());
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 // ============================================================================
