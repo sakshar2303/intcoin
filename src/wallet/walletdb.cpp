@@ -728,6 +728,47 @@ WalletError WalletDB::ReadMasterKey(uint32_t id, std::vector<uint8_t>& encrypted
     return err == storage::DBError::OK ? WalletError::OK : WalletError::DATABASE_ERROR;
 }
 
+WalletError WalletDB::WriteCryptoParams(const CryptoParams& params) {
+    if (!IsOpen()) return WalletError::DATABASE_ERROR;
+
+    DataStream ss;
+    params.Serialize(ss);
+
+    auto dbKey = MakeKey(DBKeys::CRYPTO);
+    std::vector<uint8_t> value(ss.begin(), ss.end());
+    auto err = m_db->Put(dbKey, value);
+
+    return err == storage::DBError::OK ? WalletError::OK : WalletError::DATABASE_ERROR;
+}
+
+WalletError WalletDB::ReadCryptoParams(CryptoParams& params) const {
+    if (!IsOpen()) return WalletError::DATABASE_ERROR;
+
+    auto dbKey = MakeKey(DBKeys::CRYPTO);
+    std::vector<uint8_t> value;
+    auto err = m_db->Get(dbKey, value);
+
+    if (err == storage::DBError::NOT_FOUND) {
+        return WalletError::KEY_NOT_FOUND;
+    }
+    if (err != storage::DBError::OK) {
+        return WalletError::DATABASE_ERROR;
+    }
+
+    DataStream ss(value);
+    params.Unserialize(ss);
+
+    return WalletError::OK;
+}
+
+bool WalletDB::IsEncrypted() const {
+    CryptoParams params;
+    if (ReadCryptoParams(params) != WalletError::OK) {
+        return false;
+    }
+    return params.IsSet();
+}
+
 // ============================================================================
 // Descriptors
 // ============================================================================

@@ -6,6 +6,8 @@
 
 #include <crypto/interface/random.h>
 #include <crypto/interface/hash.h>
+#include <crypto/impl/sha3/sha3.h>
+#include <crypto/impl/chacha20poly1305/chacha20poly1305.h>
 #include <primitives/address.h>
 #include <util/base64.h>
 
@@ -72,7 +74,7 @@ WalletError WalletManager::Create(const std::string& path, std::string& mnemonic
         return err;
     }
 
-    // Store encrypted master seed (TODO: encryption)
+    // Store master seed (unencrypted initially; use Encrypt() to enable encryption)
     std::vector<uint8_t> seedVec(seed.begin(), seed.begin() + MASTER_SEED_SIZE);
     err = m_db->WriteHDMasterSeed(seedVec);
     if (err != WalletError::OK) {
@@ -166,7 +168,26 @@ WalletError WalletManager::Open(const std::string& path)
         return WalletError::DATABASE_ERROR;
     }
 
-    // Load master seed
+    // Check if wallet is encrypted
+    bool encrypted = m_db->IsEncrypted();
+
+    // Load HD path indices (these are not encrypted)
+    m_db->ReadHDPathIndex(0, 0, m_nextExternalIndex);
+    m_db->ReadHDPathIndex(0, 1, m_nextInternalIndex);
+
+    // Load best block
+    m_db->ReadBestBlock(m_bestBlockHash, m_bestBlockHeight);
+
+    if (encrypted) {
+        // Wallet is encrypted - start in locked state
+        // Cannot load keys until unlocked
+        m_path = path;
+        m_open = true;
+        m_state = WalletState::LOCKED;
+        return WalletError::OK;
+    }
+
+    // Wallet is not encrypted - load master seed directly
     std::vector<uint8_t> seedVec;
     err = m_db->ReadHDMasterSeed(seedVec);
     if (err != WalletError::OK) {
@@ -179,13 +200,6 @@ WalletError WalletManager::Open(const std::string& path)
         m_db->Close();
         return WalletError::INVALID_KEY;
     }
-
-    // Load HD path indices
-    m_db->ReadHDPathIndex(0, 0, m_nextExternalIndex);
-    m_db->ReadHDPathIndex(0, 1, m_nextInternalIndex);
-
-    // Load best block
-    m_db->ReadBestBlock(m_bestBlockHash, m_bestBlockHeight);
 
     // Load keys from database
     LoadKeysFromDB();
@@ -240,24 +254,208 @@ WalletState WalletManager::GetState() const
 }
 
 // ============================================================================
-// Encryption (Placeholder)
+// Encryption
 // ============================================================================
+
+namespace {
+
+// Derive encryption key from passphrase using HKDF-SHA3-256
+void DeriveEncryptionKey(
+    const std::string& passphrase,
+    const std::array<uint8_t, CryptoParams::SALT_SIZE>& salt,
+    std::array<uint8_t, 32>& key)
+{
+    crypto::HKDF_SHA3_256 hkdf;
+
+    // Use passphrase as IKM (input key material)
+    std::vector<uint8_t> ikm(passphrase.begin(), passphrase.end());
+
+    // Info for domain separation
+    static const std::string info = "INTcoin Wallet Encryption v1";
+    std::vector<uint8_t> infoVec(info.begin(), info.end());
+
+    hkdf.DeriveKey(
+        crypto::ByteSpan{salt.data(), salt.size()},
+        crypto::ByteSpan{ikm.data(), ikm.size()},
+        crypto::ByteSpan{infoVec.data(), infoVec.size()},
+        crypto::MutableByteSpan{key.data(), key.size()});
+
+    // Clear sensitive data
+    std::fill(ikm.begin(), ikm.end(), 0);
+}
+
+} // namespace
 
 WalletError WalletManager::Encrypt(const std::string& passphrase)
 {
-    (void)passphrase;
-    return WalletError::INTERNAL_ERROR;  // Not implemented
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (!m_open) {
+        return WalletError::DATABASE_ERROR;
+    }
+
+    if (m_state == WalletState::LOCKED) {
+        return WalletError::LOCKED;
+    }
+
+    // Check if already encrypted
+    if (m_db->IsEncrypted()) {
+        return WalletError::ENCRYPTION_ERROR;
+    }
+
+    if (passphrase.empty()) {
+        return WalletError::INVALID_KEY;
+    }
+
+    // Read current unencrypted seed
+    std::vector<uint8_t> plainSeed;
+    auto err = m_db->ReadHDMasterSeed(plainSeed);
+    if (err != WalletError::OK) {
+        return err;
+    }
+
+    // Generate random salt and nonce
+    CryptoParams params;
+    crypto::GetStrongRandomBytes(
+        crypto::MutableByteSpan{params.salt.data(), params.salt.size()});
+    crypto::GetStrongRandomBytes(
+        crypto::MutableByteSpan{params.nonce.data(), params.nonce.size()});
+
+    // Derive encryption key
+    std::array<uint8_t, 32> encKey;
+    DeriveEncryptionKey(passphrase, params.salt, encKey);
+
+    // Encrypt seed using ChaCha20-Poly1305
+    crypto::ChaCha20Poly1305 aead;
+    std::vector<uint8_t> ciphertext(plainSeed.size() + aead.TagSize());
+
+    auto cryptoErr = aead.Encrypt(
+        crypto::ByteSpan{encKey.data(), encKey.size()},
+        crypto::ByteSpan{params.nonce.data(), params.nonce.size()},
+        crypto::ByteSpan{},  // No AAD
+        crypto::ByteSpan{plainSeed.data(), plainSeed.size()},
+        crypto::MutableByteSpan{ciphertext.data(), ciphertext.size()});
+
+    // Clear sensitive data
+    std::fill(encKey.begin(), encKey.end(), 0);
+    std::fill(plainSeed.begin(), plainSeed.end(), 0);
+
+    if (cryptoErr != crypto::CryptoError::OK) {
+        return WalletError::ENCRYPTION_ERROR;
+    }
+
+    // Store crypto params
+    err = m_db->WriteCryptoParams(params);
+    if (err != WalletError::OK) {
+        return err;
+    }
+
+    // Store encrypted seed (overwrites the unencrypted one)
+    err = m_db->WriteHDMasterSeed(ciphertext);
+    if (err != WalletError::OK) {
+        return err;
+    }
+
+    // Update state - wallet is now unlocked but encrypted
+    m_state = WalletState::UNLOCKED;
+
+    return WalletError::OK;
 }
 
 WalletError WalletManager::Unlock(const std::string& passphrase)
 {
-    (void)passphrase;
-    return WalletError::INTERNAL_ERROR;  // Not implemented
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (!m_open) {
+        return WalletError::DATABASE_ERROR;
+    }
+
+    if (m_state != WalletState::LOCKED) {
+        // Already unlocked or not encrypted
+        return WalletError::OK;
+    }
+
+    // Read crypto params
+    CryptoParams params;
+    auto err = m_db->ReadCryptoParams(params);
+    if (err != WalletError::OK) {
+        return WalletError::ENCRYPTION_ERROR;
+    }
+
+    // Read encrypted seed
+    std::vector<uint8_t> encryptedSeed;
+    err = m_db->ReadHDMasterSeed(encryptedSeed);
+    if (err != WalletError::OK) {
+        return err;
+    }
+
+    // Derive decryption key
+    std::array<uint8_t, 32> decKey;
+    DeriveEncryptionKey(passphrase, params.salt, decKey);
+
+    // Decrypt seed using ChaCha20-Poly1305
+    crypto::ChaCha20Poly1305 aead;
+    if (encryptedSeed.size() <= aead.TagSize()) {
+        std::fill(decKey.begin(), decKey.end(), 0);
+        return WalletError::ENCRYPTION_ERROR;
+    }
+
+    std::vector<uint8_t> plainSeed(encryptedSeed.size() - aead.TagSize());
+
+    auto cryptoErr = aead.Decrypt(
+        crypto::ByteSpan{decKey.data(), decKey.size()},
+        crypto::ByteSpan{params.nonce.data(), params.nonce.size()},
+        crypto::ByteSpan{},  // No AAD
+        crypto::ByteSpan{encryptedSeed.data(), encryptedSeed.size()},
+        crypto::MutableByteSpan{plainSeed.data(), plainSeed.size()});
+
+    // Clear key immediately
+    std::fill(decKey.begin(), decKey.end(), 0);
+
+    if (cryptoErr != crypto::CryptoError::OK) {
+        return WalletError::INVALID_KEY;
+    }
+
+    // Initialize HD master from decrypted seed
+    err = InitializeFromSeed(std::span<const uint8_t>(plainSeed.data(), plainSeed.size()));
+
+    // Clear plaintext seed
+    std::fill(plainSeed.begin(), plainSeed.end(), 0);
+
+    if (err != WalletError::OK) {
+        return err;
+    }
+
+    // Load keys and transactions now that we have the master key
+    LoadKeysFromDB();
+    LoadTransactionsFromDB();
+
+    m_state = WalletState::UNLOCKED;
+
+    return WalletError::OK;
 }
 
 void WalletManager::Lock()
 {
-    // Not implemented
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (m_state != WalletState::UNLOCKED) {
+        return;
+    }
+
+    // Clear HD master key from memory
+    m_hdMaster = std::make_unique<HDMasterKey>();
+
+    // Clear key caches
+    for (auto& [keyId, key] : m_keys) {
+        // Securely clear the key material
+        auto* keyData = const_cast<uint8_t*>(key.data());
+        std::fill(keyData, keyData + key.size(), 0);
+    }
+    m_keys.clear();
+    m_pubkeys.clear();
+
+    m_state = WalletState::LOCKED;
 }
 
 bool WalletManager::IsLocked() const

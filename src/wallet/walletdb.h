@@ -51,10 +51,52 @@ namespace DBKeys {
     // Encryption
     constexpr char MKEY[] = "mkey";         // Master encryption key: mkey<id> -> encrypted key
     constexpr char CKEY[] = "ckey";         // Crypted keys: ckey<keyid> -> encrypted secret
+    constexpr char CRYPTO[] = "crypto";     // Crypto params: crypto -> CryptoParams
 
     // Descriptor wallets (future)
     constexpr char DESC[] = "desc";         // Descriptors: desc<id> -> descriptor string
 }
+
+/**
+ * Encryption parameters for wallet encryption.
+ *
+ * Used with HKDF-SHA3-256 key derivation and ChaCha20-Poly1305 AEAD.
+ */
+struct CryptoParams {
+    static constexpr size_t SALT_SIZE = 32;
+    static constexpr size_t NONCE_SIZE = 12;
+    static constexpr uint32_t DEFAULT_ITERATIONS = 100000;
+
+    std::array<uint8_t, SALT_SIZE> salt{};      // Random salt for key derivation
+    std::array<uint8_t, NONCE_SIZE> nonce{};    // Nonce for AEAD encryption
+    uint32_t iterations{DEFAULT_ITERATIONS};     // KDF iterations (for future PBKDF2)
+    uint8_t version{1};                          // Encryption scheme version
+
+    bool IsSet() const {
+        // Check if salt is non-zero (indicates encryption is configured)
+        for (auto b : salt) {
+            if (b != 0) return true;
+        }
+        return false;
+    }
+
+    // Serialization
+    template<typename Stream>
+    void Serialize(Stream& s) const {
+        s.write(reinterpret_cast<const char*>(salt.data()), SALT_SIZE);
+        s.write(reinterpret_cast<const char*>(nonce.data()), NONCE_SIZE);
+        ::Serialize(s, iterations);
+        ::Serialize(s, version);
+    }
+
+    template<typename Stream>
+    void Unserialize(Stream& s) {
+        s.read(reinterpret_cast<char*>(salt.data()), SALT_SIZE);
+        s.read(reinterpret_cast<char*>(nonce.data()), NONCE_SIZE);
+        ::Unserialize(s, iterations);
+        ::Unserialize(s, version);
+    }
+};
 
 /**
  * Wallet transaction record.
@@ -361,6 +403,21 @@ public:
      * Read master encryption key.
      */
     WalletError ReadMasterKey(uint32_t id, std::vector<uint8_t>& encryptedKey) const;
+
+    /**
+     * Write encryption parameters (salt, nonce, iterations).
+     */
+    WalletError WriteCryptoParams(const CryptoParams& params);
+
+    /**
+     * Read encryption parameters.
+     */
+    WalletError ReadCryptoParams(CryptoParams& params) const;
+
+    /**
+     * Check if wallet is encrypted.
+     */
+    bool IsEncrypted() const;
 
     // ========================================================================
     // Descriptors
