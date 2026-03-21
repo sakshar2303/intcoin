@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <iostream>
 
 namespace blocksync {
 
@@ -32,6 +33,9 @@ void IBDState::SetMaxTipAge(int64_t seconds)
 void IBDState::UpdateTip(int height, int64_t time, const uint256& work)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+
+    std::cerr << "[IBD] UpdateTip called: height=" << height
+              << " time=" << time << std::endl;
 
     int oldHeight = m_tip_height;
 
@@ -424,6 +428,17 @@ void IBDState::Recalculate()
     // Exit IBD when conditions are met, OR when it's a fresh chain launch
     bool shouldBeInIBD = !((tipRecent && meetsWork && caughtUp) ||
                            (freshChain && meetsWork));
+
+    // Debug logging
+    if (wasInIBD) {
+        std::cerr << "[IBD] Recalculate: height=" << m_tip_height
+                  << " peerHeight=" << m_best_peer_height
+                  << " tipRecent=" << tipRecent
+                  << " meetsWork=" << meetsWork
+                  << " caughtUp=" << caughtUp
+                  << " freshChain=" << freshChain
+                  << " shouldBeInIBD=" << shouldBeInIBD << std::endl;
+    }
 
     // Only allow exiting IBD, never re-entering once completed
     if (wasInIBD && !shouldBeInIBD) {
