@@ -1441,7 +1441,9 @@ bool NetProcessing::ProcessHeadersMessage(uint64_t peerId, const std::vector<uin
         }
 
         return true;
-    } catch (const std::exception&) {
+    } catch (const std::exception& e) {
+        logging::GetLogger().Warning(logging::Category::NET, "netprocessing.cpp:ProcessHeadersMessage",
+            "Peer " + std::to_string(peerId) + " malformed HEADERS: " + std::string(e.what()));
         Misbehaving(peerId, 20);  // Malformed HEADERS message
         return false;
     }
