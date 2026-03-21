@@ -85,8 +85,8 @@ WalletError WalletManager::Create(const std::string& path, std::string& mnemonic
     // Write wallet version
     m_db->WriteVersion(WALLET_DB_VERSION);
 
-    // Generate initial receiving address
-    GetNewAddress("Default");
+    // Generate initial receiving address (use internal version - we already hold the lock)
+    GetNewAddressLocked("Default");
 
     m_path = path;
     m_open = true;
@@ -138,7 +138,7 @@ WalletError WalletManager::CreateFromMnemonic(const std::string& path,
     }
 
     m_db->WriteVersion(WALLET_DB_VERSION);
-    GetNewAddress("Default");
+    GetNewAddressLocked("Default");
 
     m_path = path;
     m_open = true;
@@ -471,6 +471,12 @@ bool WalletManager::IsLocked() const
 std::string WalletManager::GetNewAddress(const std::string& label)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+    return GetNewAddressLocked(label);
+}
+
+std::string WalletManager::GetNewAddressLocked(const std::string& label)
+{
+    // Assumes m_mutex is already held by caller
 
     if (!m_open) return "";
 
@@ -493,6 +499,12 @@ std::string WalletManager::GetNewAddress(const std::string& label)
 std::string WalletManager::GetNewChangeAddress()
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+    return GetNewChangeAddressLocked();
+}
+
+std::string WalletManager::GetNewChangeAddressLocked()
+{
+    // Assumes m_mutex is already held by caller
 
     if (!m_open) return "";
 
