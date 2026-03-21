@@ -264,14 +264,12 @@ void NetProcessing::SendMessages() {
 
     std::lock_guard<std::mutex> lock(m_peersMutex);
     for (auto& [peerId, state] : m_peers) {
-        // Skip peers that haven't completed protocol handshake (VERSION/VERACK exchange)
-        // Sending messages before VERSION violates the P2P protocol and will cause
-        // the remote peer to mark us as misbehaving.
+        // CRITICAL: Skip peers that haven't completed full protocol handshake
+        // (VERSION/VERACK exchange both directions). This matches Bitcoin Core's
+        // SendMessages() early return gate (fSuccessfullyConnected check).
+        // Sending messages before handshake completes violates the P2P protocol.
         auto* peer = m_connman ? m_connman->GetPeer(peerId) : nullptr;
-        if (!peer) continue;
-
-        const auto& handshake = peer->GetHandshakeState();
-        if (!handshake.versionSent.load() || !handshake.versionReceived.load()) {
+        if (!peer || !peer->IsHandshakeComplete()) {
             continue;  // Handshake not complete - don't send any messages yet
         }
 
@@ -712,18 +710,20 @@ bool NetProcessing::ProcessVersionMessage(uint64_t peerId, const std::vector<uin
         // Mark VERSION as received in handshake state
         peer->MarkVersionReceived();
 
-        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessVersionMessage",
-            "Sending VERACK to peer " + std::to_string(peerId) + " (" + peerAddr + ")");
-
-        // Send VERACK to acknowledge their VERSION
-        SendVerack(peerId);
-
-        // If we haven't sent our VERSION yet, send it now
+        // If we haven't sent our VERSION yet, send it now (BEFORE VERACK)
+        // This ensures the remote peer receives our VERSION before our VERACK,
+        // which is the expected P2P protocol order.
         if (!peer->GetHandshakeState().versionSent) {
             logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessVersionMessage",
                 "Sending VERSION to peer " + std::to_string(peerId) + " (" + peerAddr + ")");
             SendVersion(peerId);
         }
+
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessVersionMessage",
+            "Sending VERACK to peer " + std::to_string(peerId) + " (" + peerAddr + ")");
+
+        // Send VERACK to acknowledge their VERSION (after our VERSION is sent)
+        SendVerack(peerId);
 
     } catch (const std::exception& e) {
         logging::GetLogger().Warning(logging::Category::NET, "netprocessing.cpp:ProcessVersionMessage",
@@ -2595,9 +2595,9 @@ void NetProcessing::PeriodicMaintenance() {
         {
             std::lock_guard<std::mutex> lock(m_peersMutex);
             for (auto& [peerId, state] : m_peers) {
-                // Only request from fully connected outbound peers
+                // Only request from peers with completed protocol handshake (VERSION/VERACK)
                 auto* peer = m_connman->GetPeer(peerId);
-                if (peer && peer->IsConnected() && !peer->IsInbound() && !state.fGetAddrSent) {
+                if (peer && peer->IsHandshakeComplete() && !peer->IsInbound() && !state.fGetAddrSent) {
                     peersToRequest.push_back(peerId);
                 }
             }

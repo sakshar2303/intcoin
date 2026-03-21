@@ -634,6 +634,10 @@ size_t ConnectionManager::ProcessPeerMessages(PeerId id)
         }
 
         if (result != TransportResult::SUCCESS) {
+            logging::GetLogger().Warning(logging::Category::NET, "connman.cpp:ProcessSocket",
+                "DecryptMessage failed for peer " + std::to_string(id) +
+                " result=" + std::to_string(static_cast<int>(result)) +
+                " bufsize=" + std::to_string(peer->GetRecvBufferSize()));
             peer->RequestDisconnect(DisconnectReason::PROTOCOL_ERROR);
             break;
         }
@@ -709,6 +713,11 @@ size_t ConnectionManager::ProcessPeerMessages(PeerId id)
         auto result = transport.EncryptMessage(*msgOpt, data);
 
         if (result != TransportResult::SUCCESS) {
+            logging::GetLogger().Warning(logging::Category::NET, "connman.cpp:ProcessSocket",
+                "EncryptMessage failed for peer " + std::to_string(id) +
+                " cmd=" + msgOpt->header.GetCommand() +
+                " result=" + std::to_string(static_cast<int>(result)) +
+                " ready=" + (transport.IsReady() ? "yes" : "no"));
             peer->RequestDisconnect(DisconnectReason::PROTOCOL_ERROR);
             break;
         }

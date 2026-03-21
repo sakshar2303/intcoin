@@ -193,6 +193,20 @@ TransportResult V2Transport::DeriveSessionKeys()
     m_sendCipher->Initialize(crypto::ByteSpan{m_handshake.sendKey.data(), 32});
     m_recvCipher->Initialize(crypto::ByteSpan{m_handshake.recvKey.data(), 32});
 
+    // Debug: Log key fingerprints (first 4 bytes) and initial counters
+    char sendKeyFp[16], recvKeyFp[16];
+    snprintf(sendKeyFp, sizeof(sendKeyFp), "%02x%02x%02x%02x",
+        m_handshake.sendKey[0], m_handshake.sendKey[1],
+        m_handshake.sendKey[2], m_handshake.sendKey[3]);
+    snprintf(recvKeyFp, sizeof(recvKeyFp), "%02x%02x%02x%02x",
+        m_handshake.recvKey[0], m_handshake.recvKey[1],
+        m_handshake.recvKey[2], m_handshake.recvKey[3]);
+    logging::GetLogger().Debug(logging::Category::NET, "transport.cpp:DeriveSessionKeys",
+        std::string("Keys derived: initiator=") + (m_handshake.isInitiator ? "yes" : "no") +
+        " sendKeyFp=" + sendKeyFp + " recvKeyFp=" + recvKeyFp +
+        " sendCounter=" + std::to_string(m_sendCipher->GetCounter()) +
+        " recvCounter=" + std::to_string(m_recvCipher->GetCounter()));
+
     // SECURITY: Wipe ephemeral key material from memory
     // The session keys in m_handshake.sendKey/recvKey are still needed
     // but shared secrets and secret keys are no longer needed
@@ -385,6 +399,13 @@ TransportResult V2Transport::EncryptMessage(
         return TransportResult::MESSAGE_TOO_LARGE;
     }
 
+    // Debug: log message info and cipher counter before encrypt
+    logging::GetLogger().Debug(logging::Category::NET, "transport.cpp:EncryptMessage",
+        std::string("Encrypting '") + msg.header.GetCommand() + "' " +
+        "plaintext=" + std::to_string(plaintext.size()) + " bytes, " +
+        "counter=" + std::to_string(m_sendCipher->GetCounter()) +
+        " initiator=" + (m_handshake.isInitiator ? "yes" : "no"));
+
     // V2 encrypted message format:
     // [3 bytes: encrypted length] [ciphertext] [16 bytes: tag]
 
@@ -443,6 +464,18 @@ TransportResult V2Transport::DecryptMessage(
         return TransportResult::NEED_MORE_DATA;
     }
 
+    // Debug: log buffer info and cipher counter before decrypt attempt
+    char hexBytes[64];
+    size_t hexLen = std::min(data.size(), size_t(16));
+    for (size_t i = 0; i < hexLen; i++) {
+        snprintf(hexBytes + i*3, 4, "%02x ", data[i]);
+    }
+    logging::GetLogger().Debug(logging::Category::NET, "transport.cpp:DecryptMessage",
+        std::string("Attempting decrypt: bufsize=") + std::to_string(data.size()) +
+        " counter=" + std::to_string(m_recvCipher->GetCounter()) +
+        " initiator=" + (m_handshake.isInitiator ? "yes" : "no") +
+        " first16=" + hexBytes);
+
     // Decrypt length
     std::array<uint8_t, 3> lengthBytes;
     auto err = m_recvCipher->Decrypt(
@@ -451,6 +484,9 @@ TransportResult V2Transport::DecryptMessage(
         crypto::MutableByteSpan{lengthBytes.data(), 3});
 
     if (err != crypto::CryptoError::OK) {
+        logging::GetLogger().Warning(logging::Category::NET, "transport.cpp:DecryptMessage",
+            "Length decryption failed: counter=" + std::to_string(m_recvCipher->GetCounter()) +
+            " initiator=" + (m_handshake.isInitiator ? "yes" : "no"));
         return TransportResult::DECRYPTION_FAILED;
     }
 
