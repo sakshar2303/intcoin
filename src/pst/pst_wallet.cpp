@@ -153,8 +153,12 @@ std::optional<PartiallySignedTransaction> CreatePSTFromWallet(
     const std::vector<wallet::Recipient>& recipients,
     const wallet::CTxDestination& change_dest,
     CAmount fee_rate,
-    std::string* error)
+    std::string* error,
+    int* change_pos)
 {
+    // Initialize change position to -1 (no change)
+    if (change_pos) *change_pos = -1;
+
     // Calculate total output amount
     CAmount total_output = 0;
     for (const auto& recipient : recipients) {
@@ -233,6 +237,9 @@ std::optional<PartiallySignedTransaction> CreatePSTFromWallet(
         }
 
         if (wallet::IsValidDestination(changeDest)) {
+            // Record change position before adding
+            if (change_pos) *change_pos = static_cast<int>(outputs.size());
+
             CTxOut changeOut;
             changeOut.nValue = selection.change;
             CScript changeScript = wallet::GetScriptForDestination(changeDest);

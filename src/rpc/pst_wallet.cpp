@@ -97,9 +97,10 @@ JSONValue walletcreatedfundedpst(const JSONRPCRequest& request) {
         }
     }
 
-    // Create funded PST
+    // Create funded PST with change position tracking
     std::string error;
-    auto pstOpt = pst::CreatePSTFromWallet(wallet, recipients, {}, feeRate, &error);
+    int changePos = -1;
+    auto pstOpt = pst::CreatePSTFromWallet(wallet, recipients, {}, feeRate, &error, &changePos);
     if (!pstOpt) {
         throw JSONRPCError(RPC_WALLET_ERROR, error);
     }
@@ -109,7 +110,7 @@ JSONValue walletcreatedfundedpst(const JSONRPCRequest& request) {
 
     JSONObject result;
     result["pst"] = pstOpt->ToBase64();
-    result["changepos"] = static_cast<int64_t>(-1);  // TODO: Track change position
+    result["changepos"] = static_cast<int64_t>(changePos);
 
     auto fee = pstOpt->GetFee();
     if (fee) {

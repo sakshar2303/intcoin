@@ -420,7 +420,6 @@ JSONValue listdescriptors(const JSONRPCRequest& request)
     }
 
     bool showPrivate = GetOptionalBoolParam(request, 0, false);
-    (void)showPrivate;  // TODO: include private keys in descriptor if requested
 
     JSONArray descriptors;
 
@@ -441,9 +440,13 @@ JSONValue listdescriptors(const JSONRPCRequest& request)
                     static_cast<uint8_t>(masterPubKey.nFingerprint & 0xFF)
                 });
 
+                // Get key encoding (ixprv if showPrivate, ixpub otherwise)
+                std::string keyEncoding = showPrivate ?
+                    masterKey.Encode(true) : masterPubKey.Encode(true);
+
                 // External chain: m/44'/2210'/0'/0/*
                 std::string externalDesc = "pkh([" + fingerprint + "/44'/2210'/0'/0]" +
-                    masterPubKey.Encode(true) + "/*)";
+                    keyEncoding + "/*)";
 
                 JSONObject extObj;
                 extObj.emplace_back("desc", descriptor::AddChecksum(externalDesc));
@@ -455,7 +458,7 @@ JSONValue listdescriptors(const JSONRPCRequest& request)
 
                 // Internal chain: m/44'/2210'/0'/1/*
                 std::string internalDesc = "pkh([" + fingerprint + "/44'/2210'/0'/1]" +
-                    masterPubKey.Encode(true) + "/*)";
+                    keyEncoding + "/*)";
 
                 JSONObject intObj;
                 intObj.emplace_back("desc", descriptor::AddChecksum(internalDesc));
@@ -534,8 +537,21 @@ JSONValue importdescriptors(const JSONRPCRequest& request)
                 throw std::runtime_error("Failed to parse descriptor: " + parseError);
             }
 
-            // TODO: Actually import the descriptor into the wallet
-            // For now, just validate and acknowledge
+            // Import the descriptor into the wallet database
+            if (ctx->walletdb) {
+                // Add checksum if not present
+                std::string descWithChecksum = descStr;
+                if (descStr.find('#') == std::string::npos) {
+                    descWithChecksum = descriptor::AddChecksum(descStr);
+                }
+
+                uint32_t id = ctx->walletdb->GetNextDescriptorId();
+                auto err = ctx->walletdb->WriteDescriptor(id, descWithChecksum);
+                if (err != wallet::WalletError::OK) {
+                    throw std::runtime_error("Failed to write descriptor to wallet database");
+                }
+            }
+
             success = true;
 
         } catch (const std::exception& e) {

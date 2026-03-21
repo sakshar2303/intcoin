@@ -7,6 +7,7 @@
 #include <crypto/interface/random.h>
 #include <primitives/address.h>
 #include <rpc/wallet.h>
+#include <storage/chainstate.h>
 #include <util/logging.h>
 #include <util/serialize.h>
 
@@ -17,6 +18,9 @@
 #include <sstream>
 
 namespace rpc {
+
+// Defined in blockchain.cpp
+extern storage::ChainStateManager* g_chainman;
 
 // ============================================================================
 // Session and Plan Management (Global State)
@@ -728,8 +732,11 @@ JSONValue recovery_create(const JSONRPCRequest& request)
 
     auto& manager = EnsureRecoveryManager();
 
-    // TODO: Would need to get current height from chain state
+    // Get current height from chain state
     int currentHeight = 0;
+    if (g_chainman) {
+        currentHeight = g_chainman->ActiveHeight();
+    }
 
     // Would need to pass wallet manager here
     auto planId = manager.CreatePlan(nullptr, recoveryAddr, timelockDays, currentHeight);

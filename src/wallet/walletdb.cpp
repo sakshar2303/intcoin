@@ -729,6 +729,112 @@ WalletError WalletDB::ReadMasterKey(uint32_t id, std::vector<uint8_t>& encrypted
 }
 
 // ============================================================================
+// Descriptors
+// ============================================================================
+
+WalletError WalletDB::WriteDescriptor(uint32_t id, const std::string& desc) {
+    if (!IsOpen()) return WalletError::DATABASE_ERROR;
+
+    DataStream idStream;
+    idStream << id;
+
+    std::vector<uint8_t> key;
+    size_t prefixLen = std::strlen(DBKeys::DESC);
+    key.reserve(prefixLen + idStream.size());
+    key.insert(key.end(), DBKeys::DESC, DBKeys::DESC + prefixLen);
+    key.insert(key.end(), idStream.begin(), idStream.end());
+
+    std::vector<uint8_t> value(desc.begin(), desc.end());
+    auto err = m_db->Put(key, value);
+    return err == storage::DBError::OK ? WalletError::OK : WalletError::DATABASE_ERROR;
+}
+
+WalletError WalletDB::ReadDescriptor(uint32_t id, std::string& desc) const {
+    if (!IsOpen()) return WalletError::DATABASE_ERROR;
+
+    DataStream idStream;
+    idStream << id;
+
+    std::vector<uint8_t> key;
+    size_t prefixLen = std::strlen(DBKeys::DESC);
+    key.reserve(prefixLen + idStream.size());
+    key.insert(key.end(), DBKeys::DESC, DBKeys::DESC + prefixLen);
+    key.insert(key.end(), idStream.begin(), idStream.end());
+
+    std::vector<uint8_t> value;
+    auto err = m_db->Get(key, value);
+    if (err == storage::DBError::NOT_FOUND) {
+        return WalletError::KEY_NOT_FOUND;
+    }
+    if (err != storage::DBError::OK) {
+        return WalletError::DATABASE_ERROR;
+    }
+
+    desc = std::string(value.begin(), value.end());
+    return WalletError::OK;
+}
+
+WalletError WalletDB::EraseDescriptor(uint32_t id) {
+    if (!IsOpen()) return WalletError::DATABASE_ERROR;
+
+    DataStream idStream;
+    idStream << id;
+
+    std::vector<uint8_t> key;
+    size_t prefixLen = std::strlen(DBKeys::DESC);
+    key.reserve(prefixLen + idStream.size());
+    key.insert(key.end(), DBKeys::DESC, DBKeys::DESC + prefixLen);
+    key.insert(key.end(), idStream.begin(), idStream.end());
+
+    auto err = m_db->Delete(key);
+    return err == storage::DBError::OK ? WalletError::OK : WalletError::DATABASE_ERROR;
+}
+
+std::map<uint32_t, std::string> WalletDB::GetDescriptors() const {
+    std::map<uint32_t, std::string> result;
+    if (!IsOpen()) return result;
+
+    std::vector<uint8_t> prefix(DBKeys::DESC, DBKeys::DESC + std::strlen(DBKeys::DESC));
+
+    auto it = m_db->NewIterator();
+    it->Seek(prefix);
+
+    while (it->Valid()) {
+        auto key = it->Key();
+
+        // Check if still in the desc prefix
+        if (key.size() < prefix.size() ||
+            !std::equal(prefix.begin(), prefix.end(), key.begin())) {
+            break;
+        }
+
+        // Extract ID from key
+        if (key.size() >= prefix.size() + sizeof(uint32_t)) {
+            DataStream idStream;
+            idStream.write(reinterpret_cast<const char*>(key.data() + prefix.size()),
+                          key.size() - prefix.size());
+            uint32_t id;
+            idStream >> id;
+
+            auto value = it->Value();
+            result[id] = std::string(value.begin(), value.end());
+        }
+
+        it->Next();
+    }
+
+    return result;
+}
+
+uint32_t WalletDB::GetNextDescriptorId() const {
+    auto descriptors = GetDescriptors();
+    if (descriptors.empty()) {
+        return 0;
+    }
+    return descriptors.rbegin()->first + 1;
+}
+
+// ============================================================================
 // Batch Operations
 // ============================================================================
 

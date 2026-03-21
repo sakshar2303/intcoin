@@ -363,6 +363,41 @@ public:
     WalletError ReadMasterKey(uint32_t id, std::vector<uint8_t>& encryptedKey) const;
 
     // ========================================================================
+    // Descriptors
+    // ========================================================================
+
+    /**
+     * Write a descriptor.
+     *
+     * @param id   Unique descriptor ID (auto-incrementing recommended)
+     * @param desc Descriptor string with checksum
+     * @return WalletError::OK on success
+     */
+    WalletError WriteDescriptor(uint32_t id, const std::string& desc);
+
+    /**
+     * Read a descriptor.
+     */
+    WalletError ReadDescriptor(uint32_t id, std::string& desc) const;
+
+    /**
+     * Erase a descriptor.
+     */
+    WalletError EraseDescriptor(uint32_t id);
+
+    /**
+     * Get all descriptors.
+     *
+     * @return Map of descriptor ID to descriptor string
+     */
+    std::map<uint32_t, std::string> GetDescriptors() const;
+
+    /**
+     * Get next available descriptor ID.
+     */
+    uint32_t GetNextDescriptorId() const;
+
+    // ========================================================================
     // Batch operations
     // ========================================================================
 

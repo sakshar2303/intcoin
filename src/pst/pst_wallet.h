@@ -61,6 +61,7 @@ size_t SignPSTWithWallet(
  * @param change_dest   Change destination (if empty, generates new address)
  * @param fee_rate      Fee rate per KB
  * @param error         Output: error message if failed
+ * @param change_pos    Output: position of change output (-1 if no change)
  * @return PST ready for signing, or nullopt on error
  */
 std::optional<PartiallySignedTransaction> CreatePSTFromWallet(
@@ -68,7 +69,8 @@ std::optional<PartiallySignedTransaction> CreatePSTFromWallet(
     const std::vector<wallet::Recipient>& recipients,
     const wallet::CTxDestination& change_dest = {},
     CAmount fee_rate = DEFAULT_FEE_PER_KB,
-    std::string* error = nullptr);
+    std::string* error = nullptr,
+    int* change_pos = nullptr);
 
 /**
  * Process a complete PST - finalize and extract transaction.
