@@ -12,6 +12,7 @@
 #include <net/params.h>
 #include <node/netprocessing.h>
 #include <rpc/httpserver.h>
+#include <rpc/mining.h>
 #include <rpc/server.h>
 #include <storage/chainstate.h>
 #include <sync/syncman.h>
@@ -389,6 +390,9 @@ private:
     std::unique_ptr<NetProcessing> m_netProcessing;
     std::unique_ptr<blocksync::SyncManager> m_syncManager;
     consensus::ForkProtection m_forkProtection;
+
+    // Mining RPC context
+    rpc::MiningContext m_miningCtx;
 
     // Invalidated blocks
     std::set<uint256> m_invalidatedBlocks;

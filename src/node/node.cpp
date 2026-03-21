@@ -363,6 +363,12 @@ bool Node::InitRPC() {
     rpc::SetConnectionManager(m_connman.get());
     rpc::SetNode(this);
 
+    // Set up mining context
+    m_miningCtx.chainman = m_chainState.get();
+    m_miningCtx.mempool = m_mempool.get();
+    m_miningCtx.consensusParams = m_params;
+    rpc::SetMiningContext(&m_miningCtx);
+
     // Initialize RPC server options
     rpc::RPCServerOptions rpcOptions;
     rpcOptions.bind = m_config.rpcBindAddress;
@@ -436,6 +442,7 @@ void Node::ShutdownRPC() {
     DeleteCookieFile();
 
     // Clear RPC context
+    rpc::SetMiningContext(nullptr);
     rpc::SetChainStateManager(nullptr);
     rpc::SetMempool(nullptr);
     rpc::SetConnectionManager(nullptr);
