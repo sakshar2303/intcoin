@@ -1,6 +1,6 @@
 # INTcoin Advanced Consensus Features
 
-This document describes the advanced consensus features implemented in INTcoin v1.8.0+.
+This document describes the advanced consensus features implemented in INTcoin v1.0.0.
 
 ## Table of Contents
 

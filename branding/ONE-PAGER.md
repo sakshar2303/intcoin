@@ -79,7 +79,7 @@ Quantum computers pose an existential threat to traditional cryptocurrencies:
 | **P2P Port** | 2210 (mainnet), 12210 (testnet) |
 | **RPC Port** | 2211 (mainnet), 12211 (testnet) |
 | **Lightning** | Quantum-resistant payment channels |
-| **Smart Contracts** | IntSC VM (EVM-compatible, v1.4.0) |
+| **Smart Contracts** | IntSC VM (EVM-compatible) |
 
 ---
 
@@ -254,4 +254,4 @@ Distributed under the MIT software license.
 
 **INTcoin** • Quantum-Resistant • Decentralized • The Future is Secure
 
-*Version 1.1 - November 2025*
+*Version 1.0.0 - March 2026*

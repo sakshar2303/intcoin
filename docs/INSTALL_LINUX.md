@@ -786,7 +786,7 @@ rm -rf ~/.intcoin
 
 ---
 
-**Installation Guide Version**: 1.3
-**For INTcoin**: v1.6.0
+**Installation Guide Version**: 1.0
+**For INTcoin**: v1.0.0
 **Platform**: Linux
 **Last Updated**: March 17, 2026

@@ -71,7 +71,7 @@ The INTcoin wallet implements a hierarchical deterministic (HD) wallet based on 
 
 ### Wallet Types
 
-INTcoin v1.4.0 offers three wallet implementations:
+INTcoin v1.0.0 offers three wallet implementations:
 
 1. **Desktop Qt Wallet** - Full-featured GUI wallet with Lightning Network support
 2. **Mobile Wallets** - iOS and Android SPV wallets for on-the-go usage

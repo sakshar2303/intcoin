@@ -1,6 +1,6 @@
 # P2P Network Documentation
 
-This document describes INTcoin's peer-to-peer network layer, including peer discovery, connection management, security features, and enhancements through v1.5.17.
+This document describes INTcoin's peer-to-peer network layer, including peer discovery, connection management, and security features.
 
 **Note:** INTcoin's P2P implementation is original code designed for post-quantum security (SHA3-256 hashing, Dilithium5 signatures, Kyber1024 key exchange), not a port from other projects.
 

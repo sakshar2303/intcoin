@@ -27,7 +27,7 @@
 
 ## System Overview
 
-INTcoin v1.4.0 is designed as a multi-layered system with clear separation of concerns:
+INTcoin v1.0.0 is designed as a multi-layered system with clear separation of concerns:
 
 ```
 ┌──────────────────────────────────────────────────────────────────┐

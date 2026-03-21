@@ -24,7 +24,7 @@ INTcoin implements advanced Initial Block Download (IBD) optimizations to reduce
 
 ## Overview
 
-Traditional blockchain synchronization is single-threaded and requires validating every block from genesis. INTcoin v1.3.0 introduces two major IBD optimizations:
+Traditional blockchain synchronization is single-threaded and requires validating every block from genesis. INTcoin v1.0.0 introduces two major IBD optimizations:
 
 ### 1. **Parallel Block Validation**
 - Multi-threaded validation of block structure and Proof-of-Work
