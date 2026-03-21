@@ -1,48 +1,40 @@
 # INTcoin Wallet System
 
-**Version**: 1.5.16
-**Last Updated**: March 3, 2026
+**Version**: 1.0.0
+**Last Updated**: March 2026
 **Status**: Production Release
 
-## What's New in v1.5.16
+## v1.0.0 Features
 
-- **Column Access Null Guards**: `GetInt()`, `GetDouble()`, `IsNull()`, and `GetColumnCount()` now check for null `stmt_` (prevents crashes if statement failed to prepare)
-- **Backup Finish Validation**: `sqlite3_backup_finish()` return value now checked separately from step result (catches backup finalization errors)
-
-## What's New in v1.5.15
-
-- **Step() Null Safety**: `SQLiteStatement::Step()` now checks `Prepare()` result before calling `sqlite3_step()` (prevents null pointer dereference)
-- **Auto-Rollback on Commit Failure**: `CommitTransaction()` automatically rolls back if commit fails (prevents database deadlock)
-- **GetStatement() Error Handling**: Failed statement preparation now throws exception and cleans up (prevents use of invalid statements)
-- **Enhanced Backup Security**: Backup path validation now uses `realpath()` to prevent symlink-based path traversal attacks
-
-## What's New in v1.5.14
-
-- **Wallet Verification**: New `verifywallet` RPC method checks database integrity, key derivation, and address validity
-- **Wallet Recovery**: New `recoverwallet` RPC method re-derives addresses from HD seed and rescans blockchain
-- **Recovery Export**: New `exportrecoverydata` RPC method exports mnemonic and addresses for emergency recovery
-- **Thread Safety**: SQLiteWalletBackend now uses `std::shared_mutex` for concurrent read/exclusive write protection
-- **Null Pointer Fixes**: All public methods check database state before accessing (prevents crashes after Close())
+### Database Safety
+- **Column Access Null Guards**: `GetInt()`, `GetDouble()`, `IsNull()`, and `GetColumnCount()` check for null `stmt_`
+- **Step() Null Safety**: `SQLiteStatement::Step()` checks `Prepare()` result before calling `sqlite3_step()`
+- **Auto-Rollback on Commit Failure**: `CommitTransaction()` automatically rolls back if commit fails
+- **GetStatement() Error Handling**: Failed statement preparation throws exception and cleans up
+- **Thread Safety**: SQLiteWalletBackend uses `std::shared_mutex` for concurrent read/exclusive write
 - **IsOpen Guards**: Comprehensive validation ensures database is open before any operation
 
-## What's New in v1.5.3
+### Wallet Verification & Recovery
+- **Wallet Verification**: `verifywallet` RPC method checks database integrity, key derivation, and address validity
+- **Wallet Recovery**: `recoverwallet` RPC method re-derives addresses from HD seed and rescans blockchain
+- **Recovery Export**: `exportrecoverydata` RPC method exports mnemonic and addresses for emergency recovery
+- **Enhanced Backup Security**: Backup path validation uses `realpath()` to prevent symlink attacks
 
-- **Enhanced `sendtoaddress`**: New parameters for `subtractfeefromamount`, `replaceable`, `conf_target`
+### Enhanced RPC Methods
+- **Enhanced `sendtoaddress`**: Parameters for `subtractfeefromamount`, `replaceable`, `conf_target`
 - **Enhanced `listunspent`**: Full filtering with `minconf`, `maxconf`, `addresses`, `include_unsafe`, `query_options`
-- **Wallet Flags**: New `setwalletflag` method for configuring wallet behaviors (avoid_reuse for privacy)
-- **Wallet Migration**: New `migratewallet` method for migrating to descriptor format (or checking status)
-- **Amount Validation**: All INT amounts validated against overflow and maximum supply (21M INT)
-- **Query Caching**: Expensive wallet queries cached for better performance
+- **Wallet Flags**: `setwalletflag` method for configuring wallet behaviors (avoid_reuse for privacy)
+- **Wallet Migration**: `migratewallet` method for migrating to descriptor format
+- **Amount Validation**: All INT amounts validated against overflow and maximum supply
 
-## What's New in v1.4.0
-
-- Institutional Wallets: Multi-party approval, spending limits, audit logging
+### Institutional Features
+- Multi-party approval, spending limits, audit logging
 - Multi-Wallet Management: createwallet, loadwallet, unloadwallet, listwallets
 - Compact Block Filters: BIP 157/158 for lightweight clients
 - Fee Bumping: RBF with bumpfee and pstbumpfee methods
 - Advanced Coin Selection: Branch & Bound, Single Random Draw, Knapsack algorithms
 - Mobile Wallets: Native iOS and Android SPV wallets
-- Cross-Chain: Atomic swap and bridge support in desktop wallet
+- Cross-Chain: Atomic swap and bridge support
 
 ---
 
@@ -1160,7 +1152,7 @@ if (txs_result.IsOk()) {
 
 ## PST (Partially Signed Transactions)
 
-*Coming in v1.3.0*
+Coming soon
 
 INTcoin implements BIP 174-style PSTs adapted for post-quantum cryptography, enabling:
 
@@ -1234,7 +1226,7 @@ auto final_tx = combined.Extract();
 
 ## Output Descriptors
 
-*Coming in v1.3.0*
+Coming soon
 
 Output descriptors provide a human-readable format for describing how addresses are derived.
 
@@ -1498,7 +1490,7 @@ db.Close();
 
 ## Encryption
 
-### Kyber1024 Hybrid Wallet Encryption (v1.5.0+)
+### Kyber1024 Hybrid Wallet Encryption 
 
 INTcoin wallets use **hybrid post-quantum encryption** combining:
 - **Kyber1024** (ML-KEM-1024) for key encapsulation
@@ -1669,7 +1661,7 @@ if (create_result.IsOk()) {
 }
 ```
 
-### Wallet Integrity Verification (v1.5.14)
+### Wallet Integrity Verification 
 
 Verify wallet database and key integrity:
 
@@ -1700,7 +1692,7 @@ if (verify_result.IsOk()) {
 ./intcoin-cli verifywallet
 ```
 
-### Recover From Seed (v1.5.14)
+### Recover From Seed 
 
 Rebuild wallet addresses and transactions from HD seed:
 
@@ -1730,7 +1722,7 @@ if (recovery_result.IsOk()) {
 ./intcoin-cli recoverwallet 500 true true
 ```
 
-### Export Recovery Data (v1.5.14)
+### Export Recovery Data 
 
 Export mnemonic and addresses for emergency recovery:
 

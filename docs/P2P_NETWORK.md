@@ -17,7 +17,7 @@ INTcoin uses a decentralized P2P network for propagating blocks and transactions
 
 ## Network Architecture
 
-### Modular Source Organization (v1.5.0)
+### Modular Source Organization
 
 The P2P layer is organized into focused modules:
 
@@ -66,7 +66,7 @@ The P2P layer is organized into focused modules:
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-### CConnman - Connection Manager (v1.5.0)
+### CConnman - Connection Manager
 
 CConnman handles connection lifecycle and slot management:
 
@@ -105,7 +105,7 @@ class CConnman {
 - **Maximum Anchors**: 10 peers
 - **Maximum Feelers**: 2 concurrent
 
-## P2P Security Features (v1.2.2)
+## P2P Security Features
 
 INTcoin implements comprehensive P2P security mechanisms:
 
@@ -269,7 +269,7 @@ Benefits:
 - Better eclipse attack resistance
 - Uses INTcoin's native SHA3 (not SHA2)
 
-### Address Validation (v1.5.4)
+### Address Validation
 
 INTcoin validates addresses at multiple points to prevent invalid or self-referential addresses from persisting:
 
@@ -349,7 +349,7 @@ I2P seeds:
 - zps4bypv2uwmg6afkuol6r2imlpvrfz43gi3ax4viv76ubh477za.b32.i2p:2210 (EU)
 - pily7c47krcenpqdkvbsv223o7tmgujpj6o2t6zgzyzq2nxaw4rq.b32.i2p:2210 (UK)
 
-### Seed Node Relay (v1.5.5)
+### Seed Node Relay
 
 Seed nodes are automatically relayed to other peers via GETADDR responses:
 
@@ -378,7 +378,7 @@ for (const auto& seed : seeds) {
 - seed2.international-coin.org
 - seed3.international-coin.org
 
-### Parallel DNS Queries (v1.5.11)
+### Parallel DNS Queries
 
 DNS seeds are queried in parallel using `std::async` for faster bootstrap:
 
@@ -404,7 +404,7 @@ for (const auto& seed : SelectBestDNSSeeds(config.parallel_queries)) {
 - Quarantined seeds skipped (3 consecutive failures)
 - Quarantine expires after 30 minutes
 
-### DNS Seed Health Tracking (v1.5.9)
+### DNS Seed Health Tracking
 
 ```cpp
 struct DNSSeedInfo {
@@ -435,7 +435,7 @@ $ intcoin-cli getdnsseedinfo
 }
 ```
 
-**Health Persistence (v1.5.11):**
+**Health Persistence:**
 
 DNS seed health data is persisted to `~/.intcoin/dnsseed_health.dat`:
 
@@ -479,7 +479,7 @@ Discovery frequency adapts based on peer count:
 | 9-16 | 5 minutes | 5 minutes |
 | 17+ | 10 minutes | 5 minutes |
 
-## UPnP/NAT-PMP Port Mapping (v1.5.9)
+## UPnP/NAT-PMP Port Mapping
 
 Automatic port forwarding for nodes behind NAT routers.
 
@@ -498,7 +498,7 @@ struct PortMappingConfig {
 
 ### Protocol Priority
 
-1. **UPnP IGDv2** (v1.5.11) - Preferred for modern routers
+1. **UPnP IGDv2** - Preferred for modern routers
    - IPv6 SSDP discovery (ff02::c on port 1900)
    - WANIPv6FirewallControl for IPv6 pinholes
    - Enhanced status/error reporting
@@ -512,7 +512,7 @@ struct PortMappingConfig {
    - UDP to gateway:5351
    - RFC 6886 compliant
 
-### IGDv2 and IPv6 Support (v1.5.11)
+### IGDv2 and IPv6 Support
 
 Enhanced UPnP discovery with IGDv2 and IPv6:
 
@@ -571,7 +571,7 @@ node.RefreshPortMapping();
 node.RemovePortMapping();
 ```
 
-### Qt Integration (v1.5.11)
+### Qt Integration
 
 The Qt wallet's settings page wires directly to the P2P node:
 
@@ -604,7 +604,7 @@ After 3 consecutive refresh failures:
 2. Warning logged with manual port forwarding instructions
 3. Node continues operating (just without inbound)
 
-## Proxy Support (v1.2.0)
+## Proxy Support
 
 ### SOCKS5 Proxy Configuration
 
@@ -646,7 +646,7 @@ Full SOCKS5 implementation with:
 - Domain name addressing (`SOCKS5_ATYP_DOMAIN`)
 - Connection timeout handling
 
-## Eclipse Attack Detection (v1.2.0)
+## Eclipse Attack Detection
 
 ### Overview
 
@@ -690,7 +690,7 @@ node.GetEclipseDetector().SetAlertCallback(
 | Stale chain | +0.4 | No blocks for 30+ minutes |
 | Same height | +0.3 | All peers at same height for 10+ minutes |
 
-## Outbound Diversity (v1.2.0)
+## Outbound Diversity
 
 ### Purpose
 
@@ -731,7 +731,7 @@ auto stats = node.GetDiversityEnforcer().GetDiversityStats(peers, geo_manager);
 // stats.meets_policy
 ```
 
-### ASMap Support (v1.5.3)
+### ASMap Support
 
 ASMap files provide ASN (Autonomous System Number) mapping for IP addresses, enabling more accurate peer diversity than /16 subnet grouping.
 
@@ -755,7 +755,7 @@ ASMap files provide ASN (Autonomous System Number) mapping for IP addresses, ena
 - Generate from BGP route data using `kartograf` tool
 - Download pre-built files from routing data providers
 
-## Transaction Privacy: Dandelion++ (v1.5.9)
+## Transaction Privacy: Dandelion++
 
 Dandelion++ obscures the originating node of transactions to protect sender privacy.
 
@@ -768,7 +768,7 @@ Transactions propagate in two phases:
 | **Stem** | ~30 seconds | Relay to single peer per hop |
 | **Fluff** | Permanent | Broadcast to all peers |
 
-### P2P Enforcement (v1.5.9)
+### P2P Enforcement
 
 The TX handler properly routes through Dandelion++:
 
@@ -800,7 +800,7 @@ config.epoch_seconds = 600;          // 10 minute epochs
 config.stem_timeout_seconds = 30;    // Max stem phase duration
 ```
 
-### Monitoring (v1.5.11)
+### Monitoring
 
 ```bash
 $ intcoin-cli getdandelioninfo
@@ -832,7 +832,7 @@ $ intcoin-cli getdandelioninfo
 | `HandleReceivedTransactionDandelion()` | Route via stem/fluff logic |
 | `GetDandelionMetrics()` | Get enforcement statistics |
 
-### Runtime Configuration (v1.5.11)
+### Runtime Configuration
 
 Dandelion++ settings can be changed at runtime without restart:
 
@@ -872,7 +872,7 @@ $ intcoin-cli setdandelionconfig '{"enabled": true, "fluff_probability": 0.15, "
 - Stem timeout must be positive
 - Invalid values rejected with warning
 
-## Transaction Reconciliation: Erlay (v1.5.11)
+## Transaction Reconciliation: Erlay
 
 Erlay reduces transaction relay bandwidth by ~40% through set reconciliation using minisketch.
 
@@ -953,7 +953,7 @@ if (sketch_decode_failed) {
 }
 ```
 
-## Peer Health Monitoring (v1.2.0)
+## Peer Health Monitoring
 
 ### Health Status Levels
 
@@ -991,7 +991,7 @@ auto unhealthy = node.GetUnhealthyPeers();
 auto health = node.GetPeerHealthInfo(peer_id);
 ```
 
-## Reputation System (v1.2.0)
+## Reputation System
 
 ### Reputation Scoring
 
@@ -1048,7 +1048,7 @@ node.BanPeer(address, std::chrono::hours(24));
 
 Ban scores decay by 5 points every 5 minutes to allow recovery from transient issues.
 
-### Good Behavior Rewards (v1.5.1)
+### Good Behavior Rewards
 
 Peers can actively reduce their ban score through positive contributions:
 
@@ -1185,18 +1185,18 @@ DIVERSITY_MIN_COUNTRIES = 3
 HEALTH_PROBE_INTERVAL = 300 seconds
 HEALTH_MAX_CONSECUTIVE_FAILURES = 3
 
-// DoS protection (v1.5.1)
+// DoS protection
 MAX_RECV_BUFFER_SIZE = MAX_MESSAGE_SIZE + 256  // ~32.3MB
 MAX_INV_COUNT = 1000                           // Was 50000
 GETHEADERS_MIN_INTERVAL = 2000ms               // Was 500ms
 INV_MIN_INTERVAL = 500ms                       // Was 100ms
 INV_MAX_PER_SECOND = 5                         // Was 10
 
-// Good behavior rewards (v1.5.1)
+// Good behavior rewards
 GOOD_BLOCK_REWARD = 5                          // Ban score reduction
 GOOD_TX_REWARD = 1                             // Ban score reduction
 
-// Fork detection (v1.5.1)
+// Fork detection
 MAX_DEEP_LOCATOR_ATTEMPTS = 5                  // Was 3
 FORK_RETRY_INTERVAL = 5 minutes                // Was 10 minutes
 
@@ -1204,19 +1204,19 @@ FORK_RETRY_INTERVAL = 5 minutes                // Was 10 minutes
 MEMPOOL_MIN_INTERVAL = 30 seconds              // New: rate limit mempool requests
 MAX_RECENT_MESSAGES = 1000                     // Hard cap on per-peer message tracking
 
-// Memory limits (v1.5.3)
+// Memory limits
 MAX_PENDING_ANNOUNCEMENTS = 10000              // TxOrphanage pending limit
 MAX_DANDELION_TRANSACTIONS = 100000            // Dandelion tracking limit
 
-// Eviction (v1.5.3)
+// Eviction
 EVICTION_HEADROOM = 3                          // Peers evicted at once under pressure
 
-// Block download (v1.4.1)
+// Block download
 MAX_BLOCKS_IN_TRANSIT_PER_PEER = 16
 BLOCK_STALLING_TIMEOUT_BASE = 2 seconds
 BLOCK_STALLING_TIMEOUT_MAX = 64 seconds
 
-// Security bounds (v1.5.10)
+// Security bounds
 MAX_RECV_BUFFER_SIZE = 4 * 1024 * 1024          // 4MB per peer
 MAX_FORK_RECORDS = 100                           // Fork detection limit
 MAX_ORPHANED_REQUESTS = 1000                     // Orphaned block queue
@@ -1224,7 +1224,7 @@ MAX_NOTFOUND_PER_PEER = 1000                     // NOTFOUND tracking per peer
 VERACK_TIMEOUT = 360 seconds                     // Handshake timeout
 ```
 
-## P2P Security Hardening (v1.5.10)
+## P2P Security Hardening
 
 v1.5.10 implements comprehensive security hardening addressing concurrency safety, protocol validation, resource management, and error handling.
 
@@ -1420,7 +1420,7 @@ if (fee_rate > MAX_REASONABLE_FEE_RATE) {
 | `HasNotFound(peer_id, hash)` | Check NOTFOUND history |
 | `GetPeerNotFoundCount(peer_id)` | Get peer's NOTFOUND count |
 
-## P2P Improvements (v1.5.7)
+## P2P Improvements
 
 ### Geo-Aware Peer Selection
 
@@ -1598,7 +1598,7 @@ ConnectOnlyStatus status = node.GetConnectOnlyStatus();
 #           "inbound_disabled": true, "manual_connections": 1}
 ```
 
-### Dynamic IP Change Monitoring (v1.5.8)
+### Dynamic IP Change Monitoring
 
 ISPs can rotate dynamic IPs at any time, breaking P2P connections and potentially causing chain forks for miners. v1.5.8 implements comprehensive IP change detection and recovery.
 
@@ -1827,7 +1827,7 @@ When corruption is detected with auto-restart enabled:
 
 ---
 
-## P2P Improvements (v1.5.3)
+## P2P Improvements
 
 ### Thread-Safe Rate Limiting
 
@@ -2029,7 +2029,7 @@ inbound_count.fetch_sub(1);
 
 The fix uses `compare_exchange_weak` to atomically increment the counter only if below the limit, preventing concurrent threads from exceeding the maximum.
 
-## P2P Improvements (v1.5.1)
+## P2P Improvements
 
 ### DoS Protection Hardening
 
@@ -2070,7 +2070,7 @@ if (impl_->ban_manager.IsBanned(entry.address.ip)) {
 
 This prevents a vulnerability where banned peers could bypass bans through the automatic reconnection queue.
 
-**Exponential Backoff (v1.5.11):**
+**Exponential Backoff:**
 
 Reconnection attempts now use exponential backoff to prevent rapid retry floods:
 
@@ -2092,7 +2092,7 @@ std::chrono::seconds GetBackoffDelay() const {
 }
 ```
 
-**Storm Detection (v1.5.11):**
+**Storm Detection:**
 
 Rapid disconnect/reconnect cycles are detected and suppressed:
 
@@ -2154,7 +2154,7 @@ Fork detection parameters have been adjusted to reduce false positives:
 
 The increased attempt threshold prevents marking peers as forked during temporary network congestion, while the reduced retry interval allows faster recovery when forked peers upgrade their software.
 
-## P2P Improvements (v1.5.0)
+## P2P Improvements
 
 ### TxRequestTracker State Machine
 
@@ -2321,8 +2321,8 @@ if (!found_start && !locator_hashes.empty()) {
 |-------|------|-------------|
 | `on_fork_` | `atomic<bool>` | Peer is on a different chain |
 | `fork_detected_time_` | `steady_clock::time_point` | When fork was detected |
-| `MAX_DEEP_LOCATOR_ATTEMPTS` | 5 (v1.5.1) | Attempts before marking as forked |
-| `FORK_RETRY_INTERVAL` | 5 minutes (v1.5.1) | Time before retrying forked peer |
+| `MAX_DEEP_LOCATOR_ATTEMPTS` | 5 | Attempts before marking as forked |
+| `FORK_RETRY_INTERVAL` | 5 minutes | Time before retrying forked peer |
 
 **Automatic Behaviors**:
 1. When deep locator attempts exhausted (5 attempts), mark peer as `on_fork_`
@@ -2340,7 +2340,7 @@ HandleHeaders: peer 5 recovered from fork (received 2000 valid headers)
 
 ---
 
-## P2P Improvements (v1.4.1)
+## P2P Improvements
 
 ### Block Download Limits
 
@@ -2678,8 +2678,8 @@ GETDATA and GETHEADERS requests are now rate-limited per peer:
 | Message | Minimum Interval | Purpose |
 |---------|------------------|---------|
 | GETDATA | 100ms | Prevent block/tx request flooding |
-| GETHEADERS | 2000ms (v1.5.1) | Prevent header request flooding |
-| INV | 500ms (v1.5.1) | Prevent inventory flooding |
+| GETHEADERS | 2000ms | Prevent header request flooding |
+| INV | 500ms | Prevent inventory flooding |
 
 ```cpp
 // In Peer class (v1.5.1 values)
@@ -2843,7 +2843,7 @@ Benefits:
 | `include/intcoin/network_types.h` | Constants and enums |
 | `src/network/network.cpp` | Implementation |
 | `src/network/dandelion.cpp` | Dandelion++ routing |
-| `src/network/event_poller.cpp` | I/O multiplexing (v2.0) |
+| `src/network/event_poller.cpp` | I/O multiplexing |
 
 > **Note**: The event poller infrastructure (epoll/kqueue/WSAPoll) is implemented but not yet integrated into the main network loop. Currently, the network uses `select()` for I/O multiplexing which works correctly but doesn't scale to thousands of connections. Full event poller integration is planned for v2.0 to provide 10-100x better performance for high-peer-count deployments.
 
@@ -3470,7 +3470,7 @@ INTcoin provides comprehensive RPC methods for network monitoring and diagnostic
 | `getpqcinfo` | Post-quantum crypto adoption stats (Dilithium5/Kyber1024) |
 | `getreconnectionstats` | Reconnection queue statistics |
 | `getreconnectionqueue` | Current reconnection queue entries |
-| `getconnectionstats` | Connection failure and disconnect statistics (v1.5.12) |
+| `getconnectionstats` | Connection failure and disconnect statistics |
 | `listbanned` | List all banned IPs/subnets |
 
 ### Node Management
@@ -3484,7 +3484,7 @@ INTcoin provides comprehensive RPC methods for network monitoring and diagnostic
 | `setnetworkactive` | Enable/disable P2P networking |
 | `sendmsgtopeer` | Send P2P message to specific peer (debugging, v1.5.3) |
 
-### Debug Address Manager (v1.5.3)
+### Debug Address Manager
 
 The `getrawaddrman` RPC method provides raw inspection of the address manager's internal state for debugging and network analysis:
 
@@ -3529,7 +3529,7 @@ intcoin-cli getrawaddrman
 - Check address pool diversity
 - Trace address propagation
 
-### Send Message to Peer (v1.5.3)
+### Send Message to Peer
 
 The `sendmsgtopeer` RPC method enables sending raw P2P protocol messages to a specific peer for testing and debugging:
 
@@ -3597,11 +3597,11 @@ intcoin-cli getpeerbanscores
 # Monitor reconnection queue (for NAT'd peers)
 intcoin-cli getreconnectionstats
 
-# Get detailed connection failure statistics (v1.5.12)
+# Get detailed connection failure statistics
 intcoin-cli getconnectionstats
 ```
 
-## Connection Failure Diagnostics (v1.5.12)
+## Connection Failure Diagnostics
 
 INTcoin provides detailed connection failure tracking for troubleshooting network connectivity issues.
 
@@ -3706,7 +3706,7 @@ $ intcoin-cli getconnectionstats
 - Consider adjusting stall timeout
 - Monitor which peers are being disconnected
 
-## Headers Sync Optimization (v1.5.3)
+## Headers Sync Optimization
 
 INTcoin implements memory-optimized header synchronization with enhanced security:
 
@@ -3753,7 +3753,7 @@ if (!state.commitments.Matches(actual_index, hash)) {
 - Prevents pre-computation of malicious header responses
 - Uses cryptographically secure randomness
 
-## Full Package Relay (v1.5.3)
+## Full Package Relay
 
 INTcoin extends package relay beyond the basic 1-parent-1-child (1p1c) topology:
 

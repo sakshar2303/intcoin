@@ -1,11 +1,13 @@
 # INTcoin RPC API Documentation
 
-**Version**: 1.5.16
-**Last Updated**: March 14, 2026
+**Version**: 1.0.0
+**Last Updated**: March 2026
 
 This document describes the JSON-RPC API for interacting with the INTcoin daemon (`intcoind`).
 
-## What's New in v1.5.16
+## v1.0.0 Features
+
+### Ban Management RPCs
 
 ### Ban Management RPCs
 
@@ -48,7 +50,7 @@ Block template generation and consensus validation now use Digishield V5 from ge
 
 ---
 
-## What's New in v1.5.15
+### Blockchain RPC Improvements
 
 ### Blockchain RPC Improvements
 
@@ -81,7 +83,7 @@ This affects mempool transaction handling and fee estimation.
 
 ---
 
-## What's New in v1.5.14
+### Database Management RPCs
 
 ### Database Management RPC Methods
 
@@ -193,7 +195,7 @@ New methods for wallet integrity verification and recovery:
 
 ---
 
-## What's New in v1.5.8
+### Network Statistics RPCs
 
 ### Dynamic IP Change Monitoring
 
@@ -257,7 +259,7 @@ New RPC methods for monitoring and handling dynamic IP changes (critical for NAT
 
 ---
 
-## What's New in v1.5.9
+### Fee Estimation & NAT Support
 
 ### UPnP/NAT-PMP Port Mapping
 
@@ -302,7 +304,7 @@ New RPC methods for automatic port forwarding configuration:
 
 ---
 
-## What's New in v1.5.7
+### Connect-Only Mode
 
 ### Connect-Only Mode (Standalone Miners)
 
@@ -338,7 +340,7 @@ New RPC methods for standalone miners to disable peer discovery and inbound conn
 
 ---
 
-## What's New in v1.5.4
+### Address Validation
 
 ### Hardware Wallet Methods
 - `enumeratesigners` - List connected external hardware wallet signers (Ledger, Trezor)
@@ -348,7 +350,7 @@ New RPC methods for standalone miners to disable peer discovery and inbound conn
 
 ---
 
-## What's New in v1.5.3
+### Thread Safety & Performance
 
 ### Method-Level Authorization
 
@@ -375,7 +377,7 @@ All string parameters now validated against length limits:
 
 ---
 
-## What's New in v1.5.3 (Security Hardening)
+### Security Hardening
 
 ### RPC Security Improvements
 - **Amount validation**: All INT amount parameters now properly validated against overflow and maximum supply
@@ -394,9 +396,9 @@ Full suite of network diagnostic methods:
 - `getpeerbanscores` - Ban scores for all connected peers
 - `getforkinfo` - Detected chain fork information
 - `getpqcinfo` - Post-quantum crypto adoption statistics
-- `getreconnectionstats` - Reconnection queue statistics (v1.5.1)
+- `getreconnectionstats` - Reconnection queue statistics 
 - `getreconnectionqueue` - Current reconnection queue entries
-- `getconnectionstats` - Connection failure and disconnect statistics (v1.5.12)
+- `getconnectionstats` - Connection failure and disconnect statistics 
 
 ### Error Codes
 Added industry-standard error codes for better client compatibility:
@@ -409,7 +411,7 @@ Added industry-standard error codes for better client compatibility:
 
 ---
 
-## What's New in v1.5.0 (Full Feature Parity)
+### Full RPC Feature Set
 
 ### UTXO Snapshot Methods (4 methods)
 - `dumptxoutset` - Export UTXO set to binary file for assumeutxo
@@ -445,7 +447,7 @@ All wallet methods from v1.4.5 planned section are now implemented:
 - `listreceivedbyaddress` - List balances by receiving address
 - `send` - Modern transaction sending interface
 
-## What's New in v1.4.0 (Institutional Wallet Features)
+### Institutional Wallet Features
 
 ### Institutional Wallet Management (4 methods)
 - `inst_createwallet` - Create institutional wallet with policy controls
@@ -597,7 +599,7 @@ All wallet methods from v1.4.5 planned section are now implemented:
 
 ---
 
-## What's New in v1.3.0 (PST, Output Descriptors, BOLT #12 Offers)
+### PST & Output Descriptors
 
 ### PST Methods (6 methods)
 - `createpst` - Create an unsigned PST from inputs and outputs
@@ -680,7 +682,7 @@ All wallet methods from v1.4.5 planned section are now implemented:
 | `after(TIME)` | `after(1700000000)` | Absolute timelock |
 | `older(BLOCKS)` | `older(144)` | Relative timelock |
 
-## What's New in v1.0.1 (Exchange Integration)
+### Exchange Integration
 
 ### Exchange Operations (8 methods)
 - `exchange_generateaddresses` - Batch generate HD deposit addresses (up to 10,000)
@@ -725,7 +727,7 @@ All wallet methods from v1.4.5 planned section are now implemented:
   - Parameters: none
   - Returns: `{node_pubkey, alias, channels: {active, pending, closing}, balances: {local_msat, remote_msat, total_capacity_msat}, payments: {sent_count, received_count, fees_earned_msat}, synced_to_chain, synced_to_graph}`
 
-## What's New in v1.2.0 (Hardware Wallet Integration)
+### Hardware Wallet Integration
 
 ### Hardware Wallet - Device Management (5 methods)
 - `hw_enumerate` - List connected hardware wallets
@@ -761,7 +763,7 @@ All wallet methods from v1.4.5 planned section are now implemented:
 - `hsm_sign` - Sign with HSM key
 - `hsm_backup` - Export encrypted key backup
 
-## Previous: v1.7.0
+### Address Indexing
 
 - **Unified Address Indexing Infrastructure**: Complete backend support for address queries
 - **Address Index Methods** (backend implemented, RPC planned for v1.7.x):
@@ -777,7 +779,7 @@ All wallet methods from v1.4.5 planned section are now implemented:
   - `getlogsbycontract` - Query logs by contract address
 - **Index Maintenance CLI**: New `intcoin-reindex` tool for index verification and rebuild
 
-## Previous: v1.6.3
+### Compact Block Filters
 
 - **Fork Prevention & Ban Enforcement**: Automatic peer banning when ban score threshold exceeded
 - **Deep Reorg Punishment**: +100 ban score penalty for reorganization attempts >6 blocks
@@ -790,12 +792,12 @@ All wallet methods from v1.4.5 planned section are now implemented:
   - `getresyncstatus` - Check blockchain sync/reindex status
   - `reindex` - Trigger blockchain reindex (startup only)
 
-## Previous: v1.6.2
+### Descriptor Wallet
 
 - **Uptime RPC Fix**: `uptime` method now returns actual daemon uptime
 - **Debug Flag**: Added `-noibd` flag to force exit IBD mode for debugging
 
-## Previous: v1.6.1
+### Mempool Policy
 
 - **Wallet RPCs**: Full wallet management methods for exchanges and users
   - `getnewaddress`, `getbalance`, `sendtoaddress`, `sendmany`
@@ -803,14 +805,14 @@ All wallet methods from v1.4.5 planned section are now implemented:
   - `getwalletinfo`, `listaddresses`, `encryptwallet`
   - `walletpassphrase`, `walletlock`
 
-## Previous: v1.5.0
+### Privacy Enhancements
 
 - **Stealth Address RPCs**: One-time address generation and scanning
 - **CoinJoin RPCs**: Multi-party mixing session management
 - **Dandelion++ RPCs**: Transaction propagation privacy status
 - **Privacy RPC Extensions**: Enhanced privacy network control
 
-## Previous: v1.2.0-beta
+### Beta Features
 
 - Enhanced Mempool RPCs, Metrics RPCs, Bridge RPCs, Atomic Swap RPCs, SPV RPCs
 
@@ -835,8 +837,8 @@ All wallet methods from v1.4.5 planned section are now implemented:
   - [Enhanced Blockchain](#enhanced-blockchain-methods)
   - [Enhanced Mempool](#enhanced-mempool-methods)   - [Metrics & Monitoring](#metrics-and-monitoring-methods)   - [Atomic Swaps](#atomic-swap-methods)   - [Cross-Chain Bridges](#cross-chain-bridge-methods)   - [SPV & Bloom Filters](#spv-and-bloom-filter-methods)   - [Stealth Addresses](#stealth-address-methods)   - [CoinJoin](#coinjoin-methods)   - [Payjoin](#payjoin-methods)   - [Dandelion++](#dandelion-methods)   - [Fork Prevention & Ban Enforcement](#fork-prevention-and-ban-enforcement-methods)
   - [Resync & Maintenance](#resync-and-maintenance-methods)
-  - [Address Indexing](#address-indexing-methods) **(New in v1.7.0)**
-  - [Event Log Queries](#event-log-query-methods) **(New in v1.7.0)**
+  - [Address Indexing](#address-indexing-methods) **
+  - [Event Log Queries](#event-log-query-methods) **
   - [Index and Debug](#index-and-debug-methods)
 - [Examples](#examples)
 
@@ -1473,7 +1475,7 @@ Returns information about the P2P network.
 }
 ```
 
-**ASMap Fields** (v1.5.3):
+**ASMap Fields** :
 - `asmap_enabled`: Whether ASMap is loaded for ASN-aware peer diversity
 - `asmap_file`: Path to loaded ASMap file (only if enabled)
 - `asmap_size`: Size of ASMap data in bytes (only if enabled)
@@ -1592,7 +1594,7 @@ Open an outbound connection to a specified peer with a specific connection type.
 
 #### `getreconnectionstats`
 
-Returns statistics about the reconnection queue for outbound peers. (v1.5.1)
+Returns statistics about the reconnection queue for outbound peers. 
 
 **Parameters**: None
 
@@ -1630,7 +1632,7 @@ Returns statistics about the reconnection queue for outbound peers. (v1.5.1)
 
 #### `getreconnectionqueue`
 
-Returns the current reconnection queue entries. (v1.5.1)
+Returns the current reconnection queue entries. 
 
 **Parameters**: None
 
@@ -1664,7 +1666,7 @@ Returns the current reconnection queue entries. (v1.5.1)
 
 #### `getconnectionstats`
 
-Returns detailed connection failure and disconnect statistics for network diagnostics. (v1.5.12)
+Returns detailed connection failure and disconnect statistics for network diagnostics. 
 
 **Parameters**: None
 
@@ -2849,7 +2851,7 @@ Create a PST (Partially Signed Transaction) for bumping fee of an unconfirmed tr
 
 #### `bumpfeecpfp`
 
-Bump the fee of an unconfirmed transaction using CPFP (Child Pays For Parent). Creates a child transaction that spends an output from the parent with a high enough fee to incentivize miners to include both. (v1.5.3)
+Bump the fee of an unconfirmed transaction using CPFP (Child Pays For Parent). Creates a child transaction that spends an output from the parent with a high enough fee to incentivize miners to include both. 
 
 **Parameters**:
 - `txid` (string, required): The parent txid to bump
@@ -4976,7 +4978,7 @@ intcoin-cli stealth_generateonetimeaddress <stealth_address>
 
 ### stealth_scanparallel
 
-Scan transactions for stealth payments using parallel processing (v1.5.0).
+Scan transactions for stealth payments using parallel processing .
 
 **Syntax**:
 ```bash
@@ -5160,7 +5162,7 @@ intcoin-cli coinjoin_addcommitment <session_id> <commitment_hex>
 
 ### coinjoin_generatecommitment
 
-Generate a blinded output commitment (v1.5.0).
+Generate a blinded output commitment .
 
 **Syntax**:
 ```bash
@@ -5185,7 +5187,7 @@ intcoin-cli coinjoin_generatecommitment <address> <amount>
 
 ### coinjoin_revealoutput
 
-Reveal a committed output after all commitments are collected (v1.5.0).
+Reveal a committed output after all commitments are collected .
 
 **Syntax**:
 ```bash
@@ -5213,7 +5215,7 @@ intcoin-cli coinjoin_revealoutput <session_id> <commitment_hex> <address> <amoun
 
 ## Payjoin Methods
 
-Methods for Payjoin interactive payment protocol (v1.5.0).
+Methods for Payjoin interactive payment protocol .
 
 ### payjoin_send
 

@@ -1,7 +1,7 @@
 # INTcoin Qt Desktop Wallet
 
-**Version**: 1.5.2
-**Last Updated**: February 28, 2026
+**Version**: 1.0.0
+**Last Updated**: March 2026
 
 This document describes the INTcoin Qt desktop wallet features and usage.
 
@@ -19,7 +19,7 @@ The INTcoin Qt wallet provides a full-featured graphical interface for:
 
 ---
 
-## New Features in v1.5.3
+## Features
 
 ### Dynamic Fee Estimation
 

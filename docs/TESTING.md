@@ -1,27 +1,20 @@
 # INTcoin Testing Guide
 
-**Version**: 1.5.18
-**Last Updated**: March 7, 2026
+**Version**: 1.0.0
+**Last Updated**: March 2026
 **Test Status**: 64/64 test suites passing (100%)
 
 This document describes the testing framework, test suites, and how to run and write tests for INTcoin.
 
-## What's New in v1.5.18
+## v1.0.0 Test Coverage
 
-- 64 C++ Test Suites: Comprehensive unit test coverage
-- P2P modular architecture tests (CConnman, PeerDiscovery)
-- ThreadSanitizer (TSan) enabled in CI for race detection
-- AddressSanitizer (ASan) and UBSan CI coverage
-- Network tests for reconnection queue and self-connection detection
-- 100% Pass Rate: All tests passing
-
-## What's New in v1.4.0
-
-- 50 C++ Test Suites: Comprehensive unit test coverage
-- 27 Python Functional Tests: Full-stack integration testing
-- Institutional Wallet Tests: Multi-party approval and policy tests
-- REST API Tests: HTTP endpoint validation
-- 100% Pass Rate: All tests passing
+- **64 C++ Test Suites**: Comprehensive unit test coverage
+- **27 Python Functional Tests**: Full-stack integration testing
+- **P2P Architecture Tests**: CConnman, PeerDiscovery, reconnection
+- **Sanitizer Coverage**: ThreadSanitizer, AddressSanitizer, UBSan in CI
+- **Institutional Wallet Tests**: Multi-party approval and policy tests
+- **REST API Tests**: HTTP endpoint validation
+- **100% Pass Rate**: All tests passing
 
 ---
 
@@ -973,7 +966,7 @@ echo "All tests passed!"
 | P2P Security Tests | 10s | Comprehensive coverage |
 | **Total** | **~45s** | - |
 
-### Test Composition (v1.5.3)
+### Test Composition
 
 - **Unit Tests**: 35 suites (~25s total)
 - **Integration Tests**: 12 suites (~12s total)

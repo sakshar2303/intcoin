@@ -1,7 +1,7 @@
 # INTcoin Mempool Documentation
 
-**Version**: 1.6.0
-**Last Updated**: March 14, 2026
+**Version**: 1.0.0
+**Last Updated**: March 2026
 
 This document describes the INTcoin transaction memory pool (mempool) implementation, including the Replace-By-Fee (RBF) policy.
 
@@ -15,14 +15,14 @@ The mempool temporarily stores unconfirmed transactions before they are included
 - Replace-By-Fee (RBF) support with full BIP 125 compliance
 - Orphan transaction handling
 - Fee estimation
-- Persistence across restarts (enhanced in v1.5.14, v1.5.15, v1.5.16)
+- Persistence across restarts
 - Address indexing for pending transactions
-- Transaction deduplication via recent rejects filter (v1.5.3)
-- Read-write locking for improved concurrency (v1.5.3)
-- Thread-safe persistence with proper synchronization (v1.5.14)
-- Dependency tracking with proper cleanup on expiry (v1.5.15)
-- Complete state reconstruction on restore (v1.5.15)
-- Enhanced restore logging for truncation and data corruption (v1.5.16)
+- Transaction deduplication via recent rejects filter
+- Read-write locking for improved concurrency
+- Thread-safe persistence with proper synchronization
+- Dependency tracking with proper cleanup on expiry
+- Complete state reconstruction on restore
+- Enhanced restore logging for truncation and data corruption
 
 ---
 
@@ -64,7 +64,7 @@ required_fee = total_conflicting_fees + max(1, total_conflicting_fees / 10)
 
 This prevents fee-sniping attacks where an attacker could replace transactions with trivially small fee increases.
 
-#### Rule 3: No New Unconfirmed Inputs (v1.5.3)
+#### Rule 3: No New Unconfirmed Inputs
 The replacement transaction cannot introduce new unconfirmed inputs (BIP 125 Rule 3):
 - The replacement must not spend outputs from mempool transactions that the original didn't also spend
 - This prevents ancestor chain growth attacks
@@ -76,7 +76,7 @@ The replacement transaction cannot introduce new unconfirmed inputs (BIP 125 Rul
 // Replacement CAN spend outputs from conflicting transactions being replaced
 ```
 
-#### Rule 4: No Second-Level RBF (v1.5.3)
+#### Rule 4: No Second-Level RBF
 A transaction that was itself a replacement cannot be replaced again:
 - Prevents infinite replacement chains (DoS protection)
 - Once a transaction replaces another, it becomes "final" for replacement purposes
@@ -206,7 +206,7 @@ The mempool can persist across daemon restarts:
 - **On shutdown**: Automatically persists if `persist_on_shutdown = true`
 - **On startup**: Automatically restores from disk with validation
 
-### Persistence Format (v1.5.14)
+### Persistence Format
 
 The v2 persistence format includes enhanced error handling and validation:
 
@@ -221,12 +221,12 @@ The v2 persistence format includes enhanced error handling and validation:
 
 ### Thread Safety
 
-Persistence operations are thread-safe (v1.5.14):
+Persistence operations are thread-safe:
 
 - `Persist()` acquires `std::shared_lock` (allows concurrent reads during save)
 - `Restore()` acquires `std::unique_lock` (exclusive access during load)
 
-### Error Handling (v1.5.14)
+### Error Handling
 
 Enhanced error handling for robust persistence:
 
@@ -238,7 +238,7 @@ Enhanced error handling for robust persistence:
 | Count validation | Entry count capped at 100,000 |
 | Partial writes | Header updated with actual count on partial write |
 
-### Logging Improvements (v1.5.16)
+### Logging Improvements
 
 Enhanced logging for restore issues:
 
@@ -263,7 +263,7 @@ After restoring, the blockchain startup validates mempool entries:
 3. Removes transactions spending non-existent UTXOs
 4. Logs restoration statistics
 
-### State Reconstruction (v1.5.15)
+### State Reconstruction
 
 On restore, the mempool now fully reconstructs internal state:
 
@@ -309,7 +309,7 @@ MempoolStats stats = mempool.GetStats();
 ## Thread Safety
 
 The mempool implementation is fully thread-safe:
-- Uses `std::shared_mutex` for read-write locking (v1.5.3)
+- Uses `std::shared_mutex` for read-write locking
   - Read operations (`GetTransaction`, `GetStats`, etc.) use `shared_lock` for concurrent reads
   - Write operations (`AddTransaction`, `RemoveTransaction`) use `unique_lock` for exclusive access
 - UTXO lookups use the blockchain's thread-safe interface
@@ -317,7 +317,7 @@ The mempool implementation is fully thread-safe:
 
 ---
 
-## Transaction Deduplication (v1.5.3)
+## Transaction Deduplication
 
 The mempool implements a recent rejects filter to avoid re-validating transactions that were recently rejected:
 
@@ -434,7 +434,7 @@ bool NetProcessing::ProcessMemPoolMessage(uint64_t peerId) {
 
 ---
 
-## Performance Optimizations (v1.6.0)
+## Performance Optimizations
 
 ### Cached Transaction Size
 

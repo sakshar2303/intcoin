@@ -957,7 +957,7 @@ Critical fixes for chain synchronization issues:
 
 INTcoin implements BIP 9-style version bits for coordinating consensus rule changes (softforks). This allows miners to signal support for new features, enabling smooth network upgrades without hard forks.
 
-**Status**: ✅ Complete (v1.7.0)
+**Status**: ✅ Complete
 
 ### Why Version Bits?
 
@@ -1225,7 +1225,7 @@ cd build
 
 ---
 
-## Consensus Safety Enhancements (v1.7.0)
+## Consensus Safety Enhancements
 
 This section documents critical consensus safety improvements implemented in v1.7.0.
 

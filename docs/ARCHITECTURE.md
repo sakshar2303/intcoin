@@ -38,17 +38,17 @@ INTcoin v1.0.0 is designed as a multi-layered system with clear separation of co
 └──────────────────────────────────────────────────────────────────┘
                                ▲
 ┌──────────────────────────────────────────────────────────────────┐
-│               Address Indexing Layer (v1.7.0)                    │
+│               Address Indexing Layer                    │
 │  UTXO Index | Balance Cache | Rich List | Event Log | TxoSpender │
 └──────────────────────────────────────────────────────────────────┘
                                ▲
 ┌──────────────────────────────────────────────────────────────────┐
-│                  Cross-Chain Layer (v1.2.0)                      │
+│                  Cross-Chain Layer                      │
 │  Atomic Swaps | Bridges (ETH, BTC, BSC) | HTLC Contracts        │
 └──────────────────────────────────────────────────────────────────┘
                                ▲
 ┌──────────────────────────────────────────────────────────────────┐
-│              Monitoring & Metrics Layer (v1.2.0)                 │
+│              Monitoring & Metrics Layer                 │
 │  Prometheus Metrics | HTTP Endpoint | Grafana Integration        │
 └──────────────────────────────────────────────────────────────────┘
                                ▲
@@ -63,13 +63,13 @@ INTcoin v1.0.0 is designed as a multi-layered system with clear separation of co
 └──────────────────────────────────────────────────────────────────┘
                                ▲
 ┌──────────────────────────────────────────────────────────────────┐
-│                Enhanced Mempool Layer (v1.2.0)                   │
+│                Enhanced Mempool Layer                   │
 │  6-Level Priority | Persistence | Dependency Tracking            │
 └──────────────────────────────────────────────────────────────────┘
                                ▲
 ┌──────────────────────────────────────────────────────────────────┐
 │                    Network Layer                                 │
-│  Full Node P2P | SPV Protocol (v1.2.0) | Bloom Filters (v1.2.0) │
+│  Full Node P2P | SPV Protocol | Bloom Filters │
 │  Peer Discovery | Message Protocol | Privacy (Tor/I2P)           │
 └──────────────────────────────────────────────────────────────────┘
                                ▲
@@ -356,7 +356,7 @@ int1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh
 
 ## Network Layer
 
-### Modular P2P Architecture (v1.5.0)
+### Modular P2P Architecture
 
 INTcoin v1.5.0 introduces a modular P2P architecture, splitting the network layer into focused components:
 
@@ -490,8 +490,8 @@ m_connman->SetConnectionCallback([this](net::PeerId peerId, bool inbound) {
 - `getheaders` - Request block headers
 - `headers` - Block headers transmission
 - `ping` / `pong` - Keep-alive
-- `v2handshake` / `v2handshakersp` - Kyber1024 encrypted transport (v1.2.0)
-- `disabletx` - Block-relay-only mode signal (v1.2.0)
+- `v2handshake` / `v2handshakersp` - Kyber1024 encrypted transport
+- `disabletx` - Block-relay-only mode signal
 
 ### Peer Discovery (discovery.cpp)
 
@@ -511,7 +511,7 @@ class PeerDiscovery {
 };
 ```
 
-### Network Discovery Enhancements (v1.2.0)
+### Network Discovery Enhancements
 
 The network layer includes comprehensive discovery and security enhancements:
 
@@ -564,7 +564,7 @@ The network layer includes comprehensive discovery and security enhancements:
 
 See [P2P Network Documentation](P2P_NETWORK.md) for complete details.
 
-### Hardware Wallet Integration (v1.2.0)
+### Hardware Wallet Integration
 
 Post-quantum hardware wallet support for Ledger and Trezor devices:
 
@@ -612,11 +612,11 @@ u      | outpoint               | TxOut (UTXO)
 i      | address → tx_hash      | (Address index)
 c      | "chainstate"           | ChainState
 p      | peer_id                | PeerInfo
-C      | corruption_id          | CorruptionLogEntry (v1.5.12)
-H      | "utxo_hash"            | UTXOSetHash (v1.5.12)
+C      | corruption_id          | CorruptionLogEntry
+H      | "utxo_hash"            | UTXOSetHash
 ```
 
-### Resource Management (v1.5.15)
+### Resource Management
 
 BlockchainDB uses RAII throughout for exception-safe resource management:
 
@@ -633,7 +633,7 @@ class BlockchainDB::Impl {
 - Write batch (`batch_`) is `unique_ptr` - safely cleaned up on exceptions
 - Destructor is defaulted - no manual cleanup needed
 
-### Configurable Options (v1.5.15)
+### Configurable Options
 
 RocksDB can be tuned for different system configurations:
 
@@ -659,10 +659,10 @@ db.Open();
 
 ```cpp
 class BlockchainDB {
-    std::unique_ptr<rocksdb::DB> db_;  // RAII (v1.5.15)
+    std::unique_ptr<rocksdb::DB> db_;  // RAII
 
 public:
-    // Configuration (v1.5.15)
+    // Configuration
     void SetConfig(const BlockchainDBConfig& config);
     BlockchainDBConfig GetConfig() const;
 
@@ -674,7 +674,7 @@ public:
     std::optional<Transaction> GetTransaction(const uint256& hash) const;
     bool UpdateUTXOSet(const Block& block);
 
-    // Verification and repair (v1.5.12)
+    // Verification and repair
     Result<DatabaseVerificationResult> VerifyDatabase(VerificationLevel level);
     Result<DatabaseRepairResult> RepairDatabase(const std::vector<CorruptionInfo>& corruptions);
     Result<void> RestoreFromBackup(const std::string& backup_path);
@@ -682,7 +682,7 @@ public:
 };
 ```
 
-### Database Verification (v1.5.12)
+### Database Verification
 
 Four verification levels for different use cases:
 
@@ -701,7 +701,7 @@ Corruption types detected:
 - Chain discontinuity
 - RocksDB-level corruption
 
-### Database Repair (v1.5.12)
+### Database Repair
 
 Automatic repair for repairable corruption types:
 - `RebuildBlockIndex()` - Recreate from raw blocks
@@ -711,7 +711,7 @@ Automatic repair for repairable corruption types:
 - `TruncateChain()` - Remove blocks from height
 - `RestoreFromBackup()` - RocksDB BackupEngine restore
 
-### Batch Operations RAII (v1.5.14)
+### Batch Operations RAII
 
 Batch operations now use RAII for exception safety:
 
@@ -731,7 +731,7 @@ Benefits:
 - No memory leaks if exception occurs between BeginBatch and CommitBatch
 - Simplified destructor
 
-### Backup Engine RAII (v1.5.16)
+### Backup Engine RAII
 
 Backup engine operations now use RAII wrapper for exception safety:
 
@@ -751,7 +751,7 @@ std::unique_ptr<rocksdb::BackupEngine> backup_engine(raw_engine);
 
 Additionally, `PurgeOldBackups()` status is now checked and logged on failure.
 
-### Database RPC Methods (v1.5.14)
+### Database RPC Methods
 
 New RPC methods for database management:
 
@@ -886,11 +886,11 @@ Implements BOLT (Basis of Lightning Technology) specifications:
 - BOLT #9: Assigned Feature Flags
 - BOLT #10: DNS Bootstrap and Assisted Node Location
 - BOLT #11: Invoice Protocol for Lightning Payments
-- **BOLT #14: Multi-Path Payments** ✅ *New in v1.4.0*
+- **BOLT #14: Multi-Path Payments** ✅ 
 
 #### Lightning V2: Multi-Path Payments Architecture
 
-*New in v1.4.0*
+
 
 INTcoin's Lightning Network V2 implements BOLT 14 Multi-Path Payments (MPP) and Atomic Multi-Path Payments (AMP) for enhanced payment success rates and privacy.
 
@@ -1296,7 +1296,7 @@ if (result.valid) {
 
 ## Address Indexing Architecture
 
-*New in v1.7.0*
+
 
 The Address Indexing layer provides O(1) lookups for address-related queries, enabling efficient block explorer functionality and fast wallet operations.
 
@@ -1354,7 +1354,7 @@ The Address Indexing layer provides O(1) lookups for address-related queries, en
 
 ### TxoSpenderIndex
 
-*New in v1.5.3*
+
 
 The TxoSpenderIndex tracks which transaction spent each output, enabling efficient lookup of spending information for any UTXO. This is essential for block explorers and wallet history queries.
 
