@@ -1,0 +1,365 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#ifndef INTCOIN_LIGHTNING_ONION_H
+#define INTCOIN_LIGHTNING_ONION_H
+
+#include <primitives/uint256.h>
+#include <consensus/amount.h>
+#include <wallet/wallet.h>
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+namespace lightning {
+
+/**
+ * Onion routing constants per BOLT #4.
+ *
+ * Note: INTcoin uses larger keys (Dilithium5/Kyber1024) so packet sizes
+ * are adjusted accordingly.
+ */
+constexpr size_t ONION_VERSION = 0;
+constexpr size_t MAX_HOPS = 20;
+constexpr size_t HOP_PAYLOAD_SIZE = 65;      // Per-hop payload size
+constexpr size_t HMAC_SIZE = 32;             // SHA256 HMAC
+constexpr size_t SHARED_SECRET_SIZE = 32;    // ChaCha20-Poly1305 key size
+constexpr size_t ONION_PACKET_SIZE = 1366;   // Standard onion packet
+
+/**
+ * Short channel ID encoding.
+ *
+ * 8-byte encoding: block_height (3) | tx_index (3) | output_index (2)
+ */
+struct ShortChannelId {
+    uint64_t id{0};
+
+    ShortChannelId() = default;
+    explicit ShortChannelId(uint64_t id_) : id(id_) {}
+    ShortChannelId(uint32_t block, uint32_t tx, uint16_t output);
+
+    uint32_t GetBlockHeight() const;
+    uint32_t GetTxIndex() const;
+    uint16_t GetOutputIndex() const;
+
+    bool operator==(const ShortChannelId& other) const { return id == other.id; }
+    bool operator!=(const ShortChannelId& other) const { return id != other.id; }
+    bool operator<(const ShortChannelId& other) const { return id < other.id; }
+
+    std::string ToString() const;
+    bool IsNull() const { return id == 0; }
+};
+
+/**
+ * Per-hop payload for onion routing.
+ *
+ * Contains forwarding information for each hop in the route.
+ */
+struct HopPayload {
+    // Required fields
+    CAmount amt_to_forward{0};      // Amount to forward (in milli-INT)
+    uint32_t outgoing_cltv_value{0}; // CLTV for outgoing HTLC
+
+    // For intermediate hops
+    std::optional<ShortChannelId> short_channel_id;
+
+    // For final hop
+    std::optional<uint256> payment_secret;
+    std::optional<CAmount> total_mint;  // For MPP
+
+    // TLV extension data
+    std::vector<uint8_t> tlv_records;
+
+    /**
+     * Serialize to TLV format (BOLT #4).
+     */
+    std::vector<uint8_t> Serialize() const;
+
+    /**
+     * Deserialize from TLV format.
+     */
+    static std::optional<HopPayload> Deserialize(const std::vector<uint8_t>& data);
+
+    /**
+     * Check if this is a final hop payload.
+     */
+    bool IsFinalHop() const { return !short_channel_id.has_value(); }
+};
+
+/**
+ * Hop data for route construction.
+ */
+struct RouteHop {
+    wallet::CPubKey pubkey;         // Node public key
+    ShortChannelId short_channel_id; // Channel to use
+    CAmount fee_mint{0};            // Fee for this hop
+    uint32_t cltv_expiry_delta{0};  // CLTV delta
+};
+
+/**
+ * Complete payment route.
+ */
+struct PaymentRoute {
+    std::vector<RouteHop> hops;
+    CAmount total_amount_mint{0};   // Total payment amount
+    uint32_t total_cltv_expiry{0};  // Final CLTV
+    CAmount total_fees_mint{0};     // Total routing fees
+
+    bool IsValid() const { return !hops.empty() && hops.size() <= MAX_HOPS; }
+};
+
+/**
+ * Onion packet structure.
+ */
+struct OnionPacket {
+    uint8_t version{ONION_VERSION};
+    std::vector<uint8_t> public_key;  // Ephemeral public key (Kyber1024: 1568 bytes)
+    std::vector<uint8_t> hop_payloads; // Encrypted payloads
+    std::array<uint8_t, HMAC_SIZE> hmac;
+
+    /**
+     * Serialize to bytes.
+     */
+    std::vector<uint8_t> Serialize() const;
+
+    /**
+     * Deserialize from bytes.
+     */
+    static std::optional<OnionPacket> Deserialize(const std::vector<uint8_t>& data);
+};
+
+/**
+ * Result of processing an onion packet.
+ */
+struct OnionProcessResult {
+    enum class Type {
+        FORWARD,    // Forward to next hop
+        FINAL,      // We are the final destination
+        ERROR       // Processing error
+    };
+
+    Type type{Type::ERROR};
+    HopPayload payload;
+    OnionPacket next_packet;  // For forwarding
+    uint16_t error_code{0};
+    std::string error_message;
+};
+
+/**
+ * Onion error codes per BOLT #4.
+ */
+enum class OnionErrorCode : uint16_t {
+    INVALID_REALM = 0x4001,
+    TEMPORARY_NODE_FAILURE = 0x2002,
+    PERMANENT_NODE_FAILURE = 0x2003,
+    REQUIRED_NODE_FEATURE_MISSING = 0x2005,
+    INVALID_ONION_VERSION = 0x8006,
+    INVALID_ONION_HMAC = 0x8007,
+    INVALID_ONION_KEY = 0x8008,
+    AMOUNT_BELOW_MINIMUM = 0x100B,
+    FEE_INSUFFICIENT = 0x100C,
+    INCORRECT_CLTV_EXPIRY = 0x100D,
+    EXPIRY_TOO_SOON = 0x100E,
+    INCORRECT_OR_UNKNOWN_PAYMENT_DETAILS = 0x400F,
+    FINAL_INCORRECT_CLTV_EXPIRY = 0x4012,
+    FINAL_INCORRECT_HTLC_AMOUNT = 0x4013,
+    CHANNEL_DISABLED = 0x1014,
+    TEMPORARY_CHANNEL_FAILURE = 0x1007,
+    PERMANENT_CHANNEL_FAILURE = 0x1008,
+    REQUIRED_CHANNEL_FEATURE_MISSING = 0x1009,
+    UNKNOWN_NEXT_PEER = 0x100A,
+    MPP_TIMEOUT = 0x4017
+};
+
+/**
+ * Onion error for payment failures.
+ */
+struct OnionError {
+    OnionErrorCode code;
+    std::vector<uint8_t> data;  // Additional error data
+    std::vector<uint8_t> hmacs; // HMACs for error source identification
+
+    /**
+     * Serialize the error.
+     */
+    std::vector<uint8_t> Serialize() const;
+
+    /**
+     * Encrypt error for return path.
+     */
+    std::vector<uint8_t> Encrypt(const std::vector<uint256>& shared_secrets) const;
+
+    /**
+     * Decrypt and identify error source.
+     */
+    static std::optional<std::pair<OnionError, size_t>> Decrypt(
+        const std::vector<uint8_t>& encrypted,
+        const std::vector<uint256>& shared_secrets);
+};
+
+/**
+ * Onion packet builder.
+ *
+ * Constructs Sphinx-style onion packets for payment routing.
+ */
+class OnionBuilder {
+public:
+    /**
+     * Build an onion packet for a payment route.
+     *
+     * @param route Payment route with hop information
+     * @param payment_hash Payment hash for the HTLC
+     * @param session_key Ephemeral session key (random)
+     * @return Onion packet and shared secrets for error decryption
+     */
+    static std::pair<OnionPacket, std::vector<uint256>> BuildOnion(
+        const PaymentRoute& route,
+        const uint256& payment_hash,
+        const std::vector<uint8_t>& session_key);
+
+    /**
+     * Generate a random session key.
+     */
+    static std::vector<uint8_t> GenerateSessionKey();
+
+    /**
+     * Derive shared secret with a hop.
+     *
+     * Uses SHA3-256(ephemeral_key || hop_pubkey) for simplified key derivation.
+     * In production, this would use Kyber1024 key encapsulation.
+     */
+    static uint256 DeriveSharedSecret(
+        const std::vector<uint8_t>& session_key,
+        const wallet::CPubKey& hop_pubkey);
+
+    /**
+     * Generate stream cipher bytes for payload encryption.
+     */
+    static std::vector<uint8_t> GenerateStream(
+        const uint256& shared_secret,
+        size_t length);
+
+    /**
+     * Compute HMAC for packet authentication.
+     */
+    static std::array<uint8_t, HMAC_SIZE> ComputeHMAC(
+        const uint256& shared_secret,
+        const std::vector<uint8_t>& data);
+
+    /**
+     * Blind the ephemeral key for the next hop.
+     */
+    static std::vector<uint8_t> BlindKey(
+        const std::vector<uint8_t>& ephemeral_key,
+        const uint256& shared_secret);
+};
+
+/**
+ * Onion packet processor.
+ *
+ * Processes incoming onion packets to extract routing information.
+ */
+class OnionProcessor {
+public:
+    /**
+     * Initialize with our node's private key.
+     */
+    explicit OnionProcessor(const wallet::CKey& node_key);
+
+    /**
+     * Process an incoming onion packet.
+     *
+     * @param packet The onion packet to process
+     * @param associated_data Additional authenticated data (payment hash)
+     * @return Processing result (forward/final/error)
+     */
+    OnionProcessResult Process(
+        const OnionPacket& packet,
+        const uint256& associated_data);
+
+    /**
+     * Create an error reply.
+     *
+     * @param error_code Error code
+     * @param shared_secret Shared secret for this hop
+     * @return Encrypted error for return path
+     */
+    std::vector<uint8_t> CreateErrorReply(
+        OnionErrorCode error_code,
+        const uint256& shared_secret);
+
+private:
+    wallet::CPubKey m_node_pubkey;
+
+    /**
+     * Decrypt and verify the packet.
+     */
+    std::optional<std::pair<HopPayload, OnionPacket>> DecryptPacket(
+        const OnionPacket& packet,
+        const uint256& shared_secret);
+};
+
+/**
+ * Payment path with onion construction.
+ */
+class PaymentPath {
+public:
+    PaymentPath() = default;
+
+    /**
+     * Build a payment path to destination.
+     *
+     * @param hops Route hops
+     * @param payment_hash Payment hash
+     * @param final_cltv Final CLTV expiry
+     * @param payment_secret Payment secret for final hop
+     * @param total_mint Total payment amount (for MPP)
+     */
+    bool Build(
+        const std::vector<RouteHop>& hops,
+        const uint256& payment_hash,
+        uint32_t final_cltv,
+        const uint256& payment_secret,
+        CAmount total_mint);
+
+    /**
+     * Get the onion packet.
+     */
+    const OnionPacket& GetOnionPacket() const { return m_onion; }
+
+    /**
+     * Get shared secrets for error decryption.
+     */
+    const std::vector<uint256>& GetSharedSecrets() const { return m_shared_secrets; }
+
+    /**
+     * Get the amount for the first HTLC.
+     */
+    CAmount GetFirstHopAmount() const;
+
+    /**
+     * Get the CLTV for the first HTLC.
+     */
+    uint32_t GetFirstHopCLTV() const;
+
+    /**
+     * Decode an error reply.
+     *
+     * @param error_reply Encrypted error
+     * @return Error code and failing hop index
+     */
+    std::optional<std::pair<OnionErrorCode, size_t>> DecodeError(
+        const std::vector<uint8_t>& error_reply) const;
+
+private:
+    PaymentRoute m_route;
+    OnionPacket m_onion;
+    std::vector<uint256> m_shared_secrets;
+};
+
+} // namespace lightning
+
+#endif // INTCOIN_LIGHTNING_ONION_H
