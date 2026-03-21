@@ -30,10 +30,8 @@ BaseIndex::BaseIndex() = default;
 
 BaseIndex::~BaseIndex() {
     // Ensure stopped before destruction
-    // Note: Cannot call any methods that use GetName() here as it is pure virtual
-    // and the derived class has already been destroyed
-    m_destructing = true;
-
+    // Note: GetName() is pure virtual and the derived class has already been destroyed,
+    // so logging methods use m_cached_name instead.
     if (m_sync_thread.joinable()) {
         // Signal stop
         {
@@ -55,6 +53,9 @@ BaseIndex::~BaseIndex() {
 
 bool BaseIndex::Start(storage::ChainStateManager& chainstate,
                       const std::filesystem::path& datadir) {
+    // Cache name immediately to avoid calling pure virtual during destruction
+    m_cached_name = GetName();
+
     LogIndex("Starting index");
 
     m_chainstate = &chainstate;
@@ -219,7 +220,10 @@ double BaseIndex::GetProgress() const {
 }
 
 std::string BaseIndex::GetDBName() const {
-    std::string name = GetName();
+    // Use cached name if available (set in Start()), otherwise call GetName()
+    // This is safe because GetDBName() is only called during Start() before
+    // the name is cached, or from InitDB() which is called from Start()
+    std::string name = m_cached_name.empty() ? GetName() : m_cached_name;
     // Convert to lowercase
     std::transform(name.begin(), name.end(), name.begin(),
                    [](unsigned char c) { return std::tolower(c); });
@@ -227,21 +231,21 @@ std::string BaseIndex::GetDBName() const {
 }
 
 void BaseIndex::LogIndex(const std::string& message) const {
-    // Skip logging during destruction to avoid pure virtual function calls
-    if (m_destructing) return;
-    LOG_INFO(logging::Category::DB, "[" + GetName() + "] " + message);
+    // Use cached name to avoid calling pure virtual GetName() during destruction
+    const std::string& name = m_cached_name.empty() ? "Index" : m_cached_name;
+    LOG_INFO(logging::Category::DB, "[" + name + "] " + message);
 }
 
 void BaseIndex::LogIndexError(const std::string& message) const {
-    // Skip logging during destruction to avoid pure virtual function calls
-    if (m_destructing) return;
-    LOG_ERROR(logging::Category::DB, "[" + GetName() + "] " + message);
+    // Use cached name to avoid calling pure virtual GetName() during destruction
+    const std::string& name = m_cached_name.empty() ? "Index" : m_cached_name;
+    LOG_ERROR(logging::Category::DB, "[" + name + "] " + message);
 }
 
 void BaseIndex::LogIndexDebug(const std::string& message) const {
-    // Skip logging during destruction to avoid pure virtual function calls
-    if (m_destructing) return;
-    LOG_DEBUG(logging::Category::DB, "[" + GetName() + "] " + message);
+    // Use cached name to avoid calling pure virtual GetName() during destruction
+    const std::string& name = m_cached_name.empty() ? "Index" : m_cached_name;
+    LOG_DEBUG(logging::Category::DB, "[" + name + "] " + message);
 }
 
 void BaseIndex::SyncLoop() {
