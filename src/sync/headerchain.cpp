@@ -396,10 +396,10 @@ bool HeaderChain::CheckDifficultyTransition(const CBlockHeader& header,
         return CBlockHeader();
     };
 
-    // Get expected nBits using Digishield algorithm
+    // Get expected nBits using Digishield V5 algorithm (matches miner)
     // Store header in local variable to avoid taking address of temporary
     CBlockHeader prevHeader = prev->GetBlockHeader();
-    uint32_t expectedBits = mining::GetNextWorkRequired(
+    uint32_t expectedBits = mining::GetNextWorkRequiredV5(
         &prevHeader,
         newHeight,
         m_params,
