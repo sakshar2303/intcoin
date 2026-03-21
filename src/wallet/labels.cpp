@@ -125,6 +125,9 @@ static std::optional<std::string> ExtractJSONString(const std::string& json, con
     }
     if (endQuote >= json.size()) return std::nullopt;
 
+    // Bounds check to prevent integer underflow
+    if (endQuote <= startQuote) return std::nullopt;
+
     return UnescapeJSON(json.substr(startQuote + 1, endQuote - startQuote - 1));
 }
 
