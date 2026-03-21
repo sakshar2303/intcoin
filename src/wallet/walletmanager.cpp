@@ -85,12 +85,13 @@ WalletError WalletManager::Create(const std::string& path, std::string& mnemonic
     // Write wallet version
     m_db->WriteVersion(WALLET_DB_VERSION);
 
-    // Generate initial receiving address (use internal version - we already hold the lock)
-    GetNewAddressLocked("Default");
-
+    // Mark wallet as open before generating address
     m_path = path;
     m_open = true;
     m_state = WalletState::UNENCRYPTED;
+
+    // Generate initial receiving address (use internal version - we already hold the lock)
+    GetNewAddressLocked("Default");
 
     return WalletError::OK;
 }
@@ -138,11 +139,14 @@ WalletError WalletManager::CreateFromMnemonic(const std::string& path,
     }
 
     m_db->WriteVersion(WALLET_DB_VERSION);
-    GetNewAddressLocked("Default");
 
+    // Mark wallet as open before generating address
     m_path = path;
     m_open = true;
     m_state = WalletState::UNENCRYPTED;
+
+    // Generate initial receiving address
+    GetNewAddressLocked("Default");
 
     return WalletError::OK;
 }
