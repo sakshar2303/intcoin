@@ -55,6 +55,24 @@ bool Node::Initialize(const NodeConfig& config) {
     m_state.store(NodeState::INITIALIZING);
     m_config = config;
 
+    // Validate and canonicalize datadir to prevent path injection attacks
+    // CodeQL cpp/path-injection: Environment-derived paths are validated here
+    if (!m_config.datadir.is_absolute()) {
+        m_state.store(NodeState::SHUTDOWN);
+        return false;
+    }
+
+    std::error_code ec;
+    if (std::filesystem::exists(m_config.datadir)) {
+        m_config.datadir = std::filesystem::canonical(m_config.datadir, ec);
+    } else {
+        m_config.datadir = std::filesystem::weakly_canonical(m_config.datadir, ec);
+    }
+    if (ec) {
+        m_state.store(NodeState::SHUTDOWN);
+        return false;
+    }
+
     // Initialize crypto subsystem
     crypto::Initialize();
 
@@ -384,6 +402,7 @@ void Node::ShutdownRPC() {
 }
 
 bool Node::WriteCookieFile() {
+    // m_config.datadir is validated and canonicalized in Initialize()
     m_cookiePath = m_config.datadir / ".cookie";
 
     std::ofstream cookieFile(m_cookiePath);
