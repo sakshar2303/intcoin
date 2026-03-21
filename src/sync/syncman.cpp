@@ -34,16 +34,9 @@ SyncManager::~SyncManager() = default;
 bool SyncManager::Initialize(const Consensus::Params& params, const CBlockHeader& genesis) {
     std::lock_guard<std::mutex> lock(m_mutex);
 
-    fprintf(stderr, "[SyncManager] Initialize: genesis hash = %s\n",
-            genesis.GetHash().ToString().c_str());
-
     if (!m_headerChain.Initialize(genesis, params)) {
-        fprintf(stderr, "[SyncManager] Initialize: HeaderChain initialization FAILED\n");
         return false;
     }
-
-    fprintf(stderr, "[SyncManager] Initialize: HeaderChain height = %d\n",
-            m_headerChain.GetHeight());
 
     m_state = SyncState::IDLE;
     m_lastBlockHeight = 0;
@@ -164,19 +157,6 @@ void SyncManager::ProcessHeaders(uint64_t peerId, const std::vector<CBlockHeader
     // Add headers to chain
     std::string error;
     size_t accepted = m_headerChain.AddHeaders(headers, error);
-
-    // Debug: Log header processing results
-    if (accepted == 0 && !headers.empty()) {
-        // All headers rejected - log why
-        fprintf(stderr, "[SyncManager] ProcessHeaders: 0 of %zu headers accepted. Error: %s. First header prevHash: %s\n",
-                headers.size(),
-                error.empty() ? "none" : error.c_str(),
-                headers[0].hashPrevBlock.ToString().substr(0, 16).c_str());
-    } else if (accepted > 0 && accepted < headers.size()) {
-        // Partial acceptance
-        fprintf(stderr, "[SyncManager] ProcessHeaders: %zu of %zu headers accepted. Error on next: %s\n",
-                accepted, headers.size(), error.c_str());
-    }
 
     if (accepted > 0) {
         // Update metrics
@@ -939,31 +919,24 @@ void SyncManager::RequestHeaders() {
 }
 
 void SyncManager::RequestBlocks() {
-    fprintf(stderr, "[SyncManager] RequestBlocks called. inFlight=%zu maxInFlight=%zu multiPeer=%d\n",
-            m_blocksInFlight.size(), m_maxBlocksInFlight, m_multiPeerSyncEnabled);
-
     // Check backpressure
     if (ShouldPauseRequests()) {
-        fprintf(stderr, "[SyncManager] RequestBlocks: paused due to backpressure\n");
         return;
     }
 
     // Don't request more if we have enough in flight
     if (m_blocksInFlight.size() >= m_maxBlocksInFlight) {
-        fprintf(stderr, "[SyncManager] RequestBlocks: at max blocks in flight\n");
         return;
     }
 
     // Use multi-peer mode if we've transitioned, or if IBD is complete
     // This follows BIP-130 principles for efficient synchronization
     if (m_multiPeerSyncEnabled || !blocksync::IsInitialBlockDownload()) {
-        fprintf(stderr, "[SyncManager] RequestBlocks: using multi-peer mode\n");
         RequestBlocksMultiPeer();
         return;
     }
 
     // Still in single-peer IBD mode
-    fprintf(stderr, "[SyncManager] RequestBlocks: using single-peer mode\n");
     RequestBlocksSinglePeer();
 }
 
@@ -1020,14 +993,9 @@ void SyncManager::UpdateState() {
         }
     }
 
-    // Debug: Log state transition check
-    fprintf(stderr, "[SyncManager] UpdateState: state=%s headerHeight=%d targetHeight=%d lastBlockHeight=%d\n",
-            SyncStateToString(m_state), headerHeight, targetHeight, m_lastBlockHeight);
-
     if (m_state == SyncState::HEADERS_DOWNLOAD) {
         // Check if headers are caught up
         if (headerHeight >= targetHeight) {
-            fprintf(stderr, "[SyncManager] Transitioning HEADERS_DOWNLOAD -> BLOCKS_DOWNLOAD\n");
             m_state = SyncState::BLOCKS_DOWNLOAD;
             RequestBlocks();
         }
