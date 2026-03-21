@@ -3,6 +3,7 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <crypto/crypto.h>
+#include <mining/coinbase.h>
 #include <mining/p2p_client.h>
 #include <pow/pow.h>
 #include <primitives/address.h>
@@ -288,6 +289,22 @@ void MiningThread(int threadId, MinerConfig& config, MiningStats& stats) {
 
     std::cout << "Mining thread " << threadId << " started" << std::endl;
 
+    // Decode mining address and create coinbase script
+    CScript coinbaseScript;
+    uint160 addrHash;
+    bool isPubkeyHash = false;
+
+    if (!DecodeHash160(config.minerAddress, addrHash, isPubkeyHash)) {
+        std::cerr << "Thread " << threadId << ": Invalid mining address: "
+                  << config.minerAddress << std::endl;
+        return;
+    }
+
+    // Create P2PKH-style coinbase script
+    std::vector<uint8_t> hashVec(addrHash.begin(), addrHash.end());
+    coinbaseScript << OP_DUP << OP_HASH160;
+    coinbaseScript << hashVec << OP_EQUALVERIFY << OP_CHECKSIG;
+
     while (!g_shutdown) {
         // Get block template
         rpc::JSONArray params;
@@ -309,51 +326,83 @@ void MiningThread(int threadId, MinerConfig& config, MiningStats& stats) {
         std::string prevHash = tmpl["previousblockhash"].getString();
         uint32_t curTime = static_cast<uint32_t>(tmpl["curtime"].getInt());
         std::string bits = tmpl["bits"].getString();
-        std::string coinbaseValue = tmpl.hasKey("coinbasevalue") ?
-            std::to_string(tmpl["coinbasevalue"].getInt()) : "0";
+        int32_t height = static_cast<int32_t>(tmpl["height"].getInt());
+        CAmount coinbaseValue = tmpl.hasKey("coinbasevalue") ?
+            static_cast<CAmount>(tmpl["coinbasevalue"].getInt()) : 0;
 
-        // Build block header
-        CBlockHeader header;
-        header.nVersion = version;
-        header.hashPrevBlock.SetHex(prevHash);
-        header.nTime = curTime;
-        header.nBits = static_cast<uint32_t>(std::stoul(bits, nullptr, 16));
-        header.nNonce = 0;
+        // Build full block
+        CBlock block;
+        block.nVersion = version;
+        block.hashPrevBlock.SetHex(prevHash);
+        block.nTime = curTime;
+        block.nBits = static_cast<uint32_t>(std::stoul(bits, nullptr, 16));
+        block.nNonce = 0;
 
-        // For now, use a placeholder merkle root
-        // In production, build coinbase and compute merkle tree
-        std::vector<uint8_t> merkleData(32, 0);
-        if (tmpl.hasKey("merkleroot")) {
-            auto mrHex = tmpl["merkleroot"].getString();
-            auto mrBytes = fromHex(mrHex);
-            if (mrBytes.size() == 32) {
-                std::memcpy(merkleData.data(), mrBytes.data(), 32);
+        // Build coinbase transaction
+        CTransactionRef coinbaseTx = mining::CreateCoinbase(
+            height, coinbaseScript, coinbaseValue, 0, "INTcoin Miner");
+        if (!coinbaseTx) {
+            std::cerr << "Thread " << threadId << ": Failed to create coinbase" << std::endl;
+            std::this_thread::sleep_for(std::chrono::seconds(5));
+            continue;
+        }
+        block.vtx.push_back(coinbaseTx);
+
+        // Add transactions from template (if any)
+        if (tmpl.hasKey("transactions") && tmpl["transactions"].isArray()) {
+            const auto& txArray = tmpl["transactions"].getArray();
+            for (const auto& txObj : txArray) {
+                if (txObj.hasKey("data")) {
+                    auto txHex = txObj["data"].getString();
+                    auto txData = fromHex(txHex);
+                    DataStream ss(txData);
+                    CMutableTransaction mtx;
+                    ss >> mtx;
+                    block.vtx.push_back(MakeTransactionRef(std::move(mtx)));
+                }
             }
         }
-        std::memcpy(header.hashMerkleRoot.begin(), merkleData.data(), 32);
+
+        // Compute merkle root
+        block.hashMerkleRoot = BlockMerkleRoot(block);
 
         // Mine nonces
         uint64_t startNonce = static_cast<uint64_t>(threadId) * (UINT64_MAX / config.threads);
         uint64_t noncesPerBatch = 100000;
 
         for (uint64_t nonce = startNonce; nonce < startNonce + noncesPerBatch && !g_shutdown; nonce++) {
-            header.nNonce = nonce;
+            block.nNonce = nonce;
 
             // Check proof of work
-            if (mining::GetPoW().CheckProof(header)) {
+            if (mining::GetPoW().CheckProof(block)) {
                 stats.blocksFound++;
                 std::cout << "\nBlock found by thread " << threadId << "!" << std::endl;
-                std::cout << "  Hash: " << header.GetHash().ToString() << std::endl;
+                std::cout << "  Height: " << height << std::endl;
+                std::cout << "  Hash: " << block.GetHash().ToString() << std::endl;
                 std::cout << "  Nonce: " << nonce << std::endl;
 
+                // Serialize block to hex
+                DataStream ss;
+                ss << block;
+                std::string blockHex = toHex(std::vector<uint8_t>(ss.data(), ss.data() + ss.size()));
+
                 // Submit block via RPC
-                // (In production, serialize full block and submit)
                 rpc::JSONArray submitParams;
-                submitParams.push_back(rpc::JSONValue(header.GetHash().ToString()));
+                submitParams.push_back(rpc::JSONValue(blockHex));
                 auto submitResult = rpc.call("submitblock", submitParams);
                 if (submitResult.has_value()) {
-                    std::cout << "  Block submitted successfully!" << std::endl;
+                    auto& result = *submitResult;
+                    if (result.isNull()) {
+                        std::cout << "  Block accepted!" << std::endl;
+                    } else if (result.isString()) {
+                        std::cout << "  Block rejected: " << result.getString() << std::endl;
+                    }
+                } else {
+                    std::cerr << "  Failed to submit block" << std::endl;
                 }
+
+                // Get a new template after finding a block
+                break;
             }
 
             stats.hashesComputed++;
