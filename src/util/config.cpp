@@ -179,6 +179,7 @@ bool Config::ParseFileInternal(const std::filesystem::path& path,
             }
 
             // Recursively parse included file
+            // codeql[cpp/PT] - False positive: path validated above (no "..", canonicalized, within config dir)
             if (!ParseFileInternal(canonicalPath, network, errors, depth + 1)) {
                 errors.push_back(path.string() + ":" + std::to_string(lineNum) +
                                  ": Failed to include: " + value);

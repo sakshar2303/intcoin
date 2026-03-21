@@ -248,6 +248,7 @@ void HTTPServer::HandleConnection(int clientSocket)
                     if (clStart <= headers.size()) {
                         size_t clEnd = headers.find("\r\n", clStart);
                         // Safe subtraction: clEnd found at position >= clStart
+                        // codeql[cpp/IntegerOverflow] - False positive: guarded by clEnd >= clStart check
                         if (clEnd != std::string::npos && clEnd >= clStart) {
                             std::string clStr = headers.substr(clStart, clEnd - clStart);
                             // Trim whitespace
@@ -358,6 +359,7 @@ std::string HTTPServer::ParseHTTPRequest(const std::string& request,
         if (authStart <= headers.size()) {
             size_t authEnd = headers.find("\r\n", authStart);
             // Safe subtraction: authEnd found at position >= authStart
+            // codeql[cpp/IntegerOverflow] - False positive: guarded by authEnd >= authStart check
             if (authEnd != std::string::npos && authEnd >= authStart) {
                 authHeader = headers.substr(authStart, authEnd - authStart);
                 // Trim leading whitespace

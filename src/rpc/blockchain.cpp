@@ -36,7 +36,8 @@ void SetChainStateManager(storage::ChainStateManager* chainman)
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 void SetNode(node::Node* n)
 {
-    g_node = n;  // NOLINT(clang-analyzer-core.StackAddressEscape) - intentional: node persists for program lifetime
+    // codeql[cpp/stack-address-escape] - False positive: caller passes long-lived node object (program lifetime)
+    g_node = n;
 }
 
 static node::Node& GetNode()

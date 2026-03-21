@@ -251,7 +251,7 @@ CryptoError Dilithium5Signature::GenerateKeyPairFromSeed(ByteSpan seed, SecretKe
 
     // Install the deterministic RNG callback with thread-safety and exception safety
     // Note: tl_seeded_rng points to local 'rng' but is cleared before function returns
-    // NOLINTNEXTLINE(clang-analyzer-core.StackAddressEscape) - cleared at function exit
+    // codeql[cpp/stack-address-escape] - False positive: pointer cleared at lines 270-271 before return
     tl_seeded_rng = &rng;
     tl_use_deterministic_rng = true;
 
