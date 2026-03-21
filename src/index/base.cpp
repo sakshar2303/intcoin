@@ -30,8 +30,10 @@ BaseIndex::BaseIndex() = default;
 
 BaseIndex::~BaseIndex() {
     // Ensure stopped before destruction
-    // Note: Cannot call LogIndex() here as GetName() is pure virtual
+    // Note: Cannot call any methods that use GetName() here as it is pure virtual
     // and the derived class has already been destroyed
+    m_destructing = true;
+
     if (m_sync_thread.joinable()) {
         // Signal stop
         {
@@ -43,7 +45,7 @@ BaseIndex::~BaseIndex() {
         // Wait for thread
         m_sync_thread.join();
 
-        // Save state and close database (no virtual calls)
+        // Save state silently (logging disabled during destruction)
         SaveBestBlock();
         if (m_db) {
             m_db->Close();
@@ -225,14 +227,20 @@ std::string BaseIndex::GetDBName() const {
 }
 
 void BaseIndex::LogIndex(const std::string& message) const {
+    // Skip logging during destruction to avoid pure virtual function calls
+    if (m_destructing) return;
     LOG_INFO(logging::Category::DB, "[" + GetName() + "] " + message);
 }
 
 void BaseIndex::LogIndexError(const std::string& message) const {
+    // Skip logging during destruction to avoid pure virtual function calls
+    if (m_destructing) return;
     LOG_ERROR(logging::Category::DB, "[" + GetName() + "] " + message);
 }
 
 void BaseIndex::LogIndexDebug(const std::string& message) const {
+    // Skip logging during destruction to avoid pure virtual function calls
+    if (m_destructing) return;
     LOG_DEBUG(logging::Category::DB, "[" + GetName() + "] " + message);
 }
 

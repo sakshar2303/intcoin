@@ -998,7 +998,7 @@ JSONValue importaddress(const JSONRPCRequest& request)
     }
 
     // Validate address format
-    auto dest = wallet::DecodeDestination(address);
+    auto dest = wallet::WalletManager::ParseAddress(address);
     if (!dest) {
         throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Invalid address");
     }
@@ -1007,7 +1007,7 @@ JSONValue importaddress(const JSONRPCRequest& request)
     auto err = ctx.manager->ImportWatchOnlyAddress(address, label);
     if (err != wallet::WalletError::OK) {
         throw JSONRPCError(RPCErrorCode::WALLET_ERROR,
-            "Failed to import address: " + wallet::WalletErrorToString(err));
+            std::string("Failed to import address: ") + wallet::WalletErrorString(err));
     }
 
     return JSONValue{JSONObject{
@@ -1060,7 +1060,7 @@ JSONValue removewatchonly(const JSONRPCRequest& request)
     auto err = ctx.manager->RemoveWatchOnlyAddress(address);
     if (err != wallet::WalletError::OK) {
         throw JSONRPCError(RPCErrorCode::WALLET_ERROR,
-            "Failed to remove watch-only address: " + wallet::WalletErrorToString(err));
+            std::string("Failed to remove watch-only address: ") + wallet::WalletErrorString(err));
     }
 
     return JSONValue{JSONObject{

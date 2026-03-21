@@ -290,6 +290,7 @@ private:
     // State
     std::atomic<IndexState> m_state{IndexState::INITIALIZING};
     std::atomic<bool> m_stop_requested{false};
+    std::atomic<bool> m_destructing{false};  // Flag to prevent virtual calls during destruction
 
     // Best block tracking
     mutable std::mutex m_best_block_mutex;

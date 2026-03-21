@@ -1,0 +1,936 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#include <lightning/channel.h>
+#include <crypto/interface/random.h>
+#include <crypto/impl/sha3/sha3.h>
+
+namespace lightning {
+
+// ============================================================================
+// Helper Functions
+// ============================================================================
+
+const char* ChannelResultToString(ChannelResult result)
+{
+    switch (result) {
+        case ChannelResult::OK: return "OK";
+        case ChannelResult::INVALID_STATE: return "Invalid state";
+        case ChannelResult::INVALID_SIGNATURE: return "Invalid signature";
+        case ChannelResult::INVALID_COMMITMENT: return "Invalid commitment";
+        case ChannelResult::INVALID_HTLC: return "Invalid HTLC";
+        case ChannelResult::INSUFFICIENT_FUNDS: return "Insufficient funds";
+        case ChannelResult::CHANNEL_FULL: return "Channel full";
+        case ChannelResult::HTLC_EXPIRED: return "HTLC expired";
+        case ChannelResult::DUPLICATE_HTLC: return "Duplicate HTLC";
+        case ChannelResult::UNKNOWN_HTLC: return "Unknown HTLC";
+        case ChannelResult::INVALID_PREIMAGE: return "Invalid preimage";
+        case ChannelResult::FEE_TOO_HIGH: return "Fee too high";
+        case ChannelResult::FEE_TOO_LOW: return "Fee too low";
+        case ChannelResult::RESERVE_VIOLATION: return "Reserve violation";
+        case ChannelResult::DUST_HTLC: return "HTLC below dust limit";
+        case ChannelResult::MAX_HTLC_VALUE_EXCEEDED: return "Max HTLC value exceeded";
+        case ChannelResult::FUNDING_NOT_CONFIRMED: return "Funding not confirmed";
+        case ChannelResult::SHUTDOWN_IN_PROGRESS: return "Shutdown in progress";
+        case ChannelResult::INTERNAL_ERROR: return "Internal error";
+        default: return "Unknown error";
+    }
+}
+
+// ============================================================================
+// ChannelId
+// ============================================================================
+
+ChannelId ChannelId::FromFundingOutpoint(const COutPoint& outpoint)
+{
+    // channel_id = funding_txid XOR (funding_output_index as 32-byte)
+    uint256 result = outpoint.hash;
+
+    // XOR the output index into the first 4 bytes
+    uint32_t n = outpoint.n;
+    result.data()[0] ^= (n >> 0) & 0xFF;
+    result.data()[1] ^= (n >> 8) & 0xFF;
+    result.data()[2] ^= (n >> 16) & 0xFF;
+    result.data()[3] ^= (n >> 24) & 0xFF;
+
+    return ChannelId(result);
+}
+
+ChannelId ChannelId::GenerateTemporary()
+{
+    uint256 temp;
+    crypto::GetStrongRandomBytes(crypto::MutableByteSpan{temp.data(), 32});
+    return ChannelId(temp);
+}
+
+// ============================================================================
+// Channel
+// ============================================================================
+
+Channel::Channel() = default;
+Channel::~Channel() = default;
+
+ChannelResult Channel::InitializeAsOpener(
+    const std::vector<uint8_t>& master_seed,
+    uint64_t channel_index,
+    const ChannelConfig& config,
+    CAmount funding_satoshis,
+    CAmount push_mint)
+{
+    if (m_state != ChannelState::NONE) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    if (!m_key_manager.Initialize(master_seed, channel_index)) {
+        return ChannelResult::INTERNAL_ERROR;
+    }
+
+    m_is_opener = true;
+    m_local_config = config;
+    m_funding_satoshis = funding_satoshis;
+    m_push_mint = push_mint;
+
+    // Initial balances
+    m_local_balance_mint = (funding_satoshis * 1000) - push_mint;
+    m_remote_balance_mint = push_mint;
+
+    // Generate temporary channel ID
+    m_temp_channel_id = ChannelId::GenerateTemporary();
+
+    // Initialize HTLC manager
+    m_htlc_manager.Initialize(
+        config.max_htlc_value_in_flight_mint,
+        config.max_accepted_htlcs,
+        config.htlc_minimum_mint);
+
+    m_state = ChannelState::INIT_SENT;
+    EmitEvent(ChannelEvent::Type::STATE_CHANGED, "Channel opening initiated");
+
+    return ChannelResult::OK;
+}
+
+ChannelResult Channel::InitializeAsAcceptor(
+    const std::vector<uint8_t>& master_seed,
+    uint64_t channel_index,
+    const ChannelConfig& config)
+{
+    if (m_state != ChannelState::NONE) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    if (!m_key_manager.Initialize(master_seed, channel_index)) {
+        return ChannelResult::INTERNAL_ERROR;
+    }
+
+    m_is_opener = false;
+    m_local_config = config;
+
+    // Initialize HTLC manager
+    m_htlc_manager.Initialize(
+        config.max_htlc_value_in_flight_mint,
+        config.max_accepted_htlcs,
+        config.htlc_minimum_mint);
+
+    return ChannelResult::OK;
+}
+
+ChannelResult Channel::ReceiveOpenChannel(
+    const ChannelConfig& remote_config,
+    const ChannelBasepoints& remote_basepoints,
+    CAmount funding_satoshis,
+    CAmount push_mint,
+    const ChannelId& temp_channel_id)
+{
+    if (m_state != ChannelState::NONE) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    m_remote_config = remote_config;
+    m_key_manager.SetRemoteBasepoints(remote_basepoints);
+    m_funding_satoshis = funding_satoshis;
+    m_push_mint = push_mint;
+    m_temp_channel_id = temp_channel_id;
+
+    // Initial balances (we receive the push)
+    m_local_balance_mint = push_mint;
+    m_remote_balance_mint = (funding_satoshis * 1000) - push_mint;
+
+    m_state = ChannelState::INIT_RECEIVED;
+    EmitEvent(ChannelEvent::Type::STATE_CHANGED, "Received open_channel");
+
+    return ChannelResult::OK;
+}
+
+ChannelResult Channel::ReceiveAcceptChannel(
+    const ChannelConfig& remote_config,
+    const ChannelBasepoints& remote_basepoints,
+    const uint256& first_per_commitment_point)
+{
+    if (m_state != ChannelState::INIT_SENT) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    m_remote_config = remote_config;
+    m_key_manager.SetRemoteBasepoints(remote_basepoints);
+    m_remote_current_per_commitment_point = first_per_commitment_point;
+
+    m_state = ChannelState::ACCEPT_RECEIVED;
+    EmitEvent(ChannelEvent::Type::STATE_CHANGED, "Received accept_channel");
+
+    return ChannelResult::OK;
+}
+
+ChannelResult Channel::SetFundingOutpoint(
+    const COutPoint& outpoint,
+    const CTransaction& funding_tx)
+{
+    if (m_state != ChannelState::ACCEPT_RECEIVED &&
+        m_state != ChannelState::ACCEPT_SENT) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    m_funding.funding_outpoint = outpoint;
+    m_funding.funding_satoshis = m_funding_satoshis;
+    m_funding.local_funding_pubkey = m_key_manager.GetBasepoints().funding;
+    m_funding.remote_funding_pubkey = m_key_manager.GetRemoteBasepoints().funding;
+    m_funding.funding_script = m_key_manager.GetFundingScript();
+
+    // Compute the actual channel ID
+    m_channel_id = ChannelId::FromFundingOutpoint(outpoint);
+
+    m_state = ChannelState::FUNDING_CREATED;
+    return ChannelResult::OK;
+}
+
+ChannelResult Channel::ReceiveFundingCreated(
+    const COutPoint& funding_outpoint,
+    const std::vector<uint8_t>& signature)
+{
+    if (m_state != ChannelState::ACCEPT_SENT) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    // Set funding info
+    m_funding.funding_outpoint = funding_outpoint;
+    m_funding.funding_satoshis = m_funding_satoshis;
+    m_funding.local_funding_pubkey = m_key_manager.GetBasepoints().funding;
+    m_funding.remote_funding_pubkey = m_key_manager.GetRemoteBasepoints().funding;
+    m_funding.funding_script = m_key_manager.GetFundingScript();
+
+    m_channel_id = ChannelId::FromFundingOutpoint(funding_outpoint);
+
+    // Build and verify our first commitment
+    m_current_local_commitment = BuildLocalCommitment();
+
+    // TODO: Verify the signature on our commitment
+
+    m_current_local_commitment.remote_sig = signature;
+    m_state = ChannelState::FUNDING_CREATED;
+
+    return ChannelResult::OK;
+}
+
+ChannelResult Channel::ReceiveFundingSigned(const std::vector<uint8_t>& signature)
+{
+    if (m_state != ChannelState::FUNDING_CREATED) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    // Build and verify our first commitment
+    m_current_local_commitment = BuildLocalCommitment();
+
+    // TODO: Verify the signature on our commitment
+
+    m_current_local_commitment.remote_sig = signature;
+    m_state = ChannelState::AWAITING_FUNDING_DEPTH;
+
+    EmitEvent(ChannelEvent::Type::STATE_CHANGED, "Awaiting funding confirmation");
+
+    return ChannelResult::OK;
+}
+
+ChannelResult Channel::OnFundingConfirmed(int confirmations)
+{
+    if (m_state != ChannelState::AWAITING_FUNDING_DEPTH) {
+        // Already confirmed or wrong state
+        return ChannelResult::OK;
+    }
+
+    if (confirmations < m_local_config.minimum_depth) {
+        return ChannelResult::FUNDING_NOT_CONFIRMED;
+    }
+
+    EmitEvent(ChannelEvent::Type::FUNDING_CONFIRMED,
+              "Funding confirmed with " + std::to_string(confirmations) + " confirmations");
+
+    return ChannelResult::OK;
+}
+
+ChannelResult Channel::ReceiveChannelReady(const uint256& second_per_commitment_point)
+{
+    if (m_state != ChannelState::AWAITING_FUNDING_DEPTH) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    m_remote_next_per_commitment_point = second_per_commitment_point;
+    m_state = ChannelState::NORMAL;
+
+    EmitEvent(ChannelEvent::Type::CHANNEL_READY, "Channel is now operational");
+
+    return ChannelResult::OK;
+}
+
+std::pair<ChannelResult, std::optional<uint64_t>> Channel::AddHtlc(
+    CAmount amount_mint,
+    const uint256& payment_hash,
+    uint32_t cltv_expiry,
+    const std::vector<uint8_t>& onion_blob)
+{
+    if (m_state != ChannelState::NORMAL) {
+        return {ChannelResult::INVALID_STATE, std::nullopt};
+    }
+
+    if (IsShuttingDown()) {
+        return {ChannelResult::SHUTDOWN_IN_PROGRESS, std::nullopt};
+    }
+
+    // Validate HTLC
+    auto validation = ValidateHtlc(amount_mint, cltv_expiry);
+    if (validation != ChannelResult::OK) {
+        return {validation, std::nullopt};
+    }
+
+    // Check if we have enough balance
+    CAmount fee_for_htlc = CommitmentTxBuilder::CalculateCommitmentFee(
+        m_feerate_per_kw, m_htlc_manager.GetPendingCount() + 1, true, true);
+
+    if (m_local_balance_mint < amount_mint + (fee_for_htlc * 1000)) {
+        return {ChannelResult::INSUFFICIENT_FUNDS, std::nullopt};
+    }
+
+    // Add the HTLC
+    auto htlc_id = m_htlc_manager.AddOutgoingHtlc(
+        amount_mint, payment_hash, cltv_expiry, onion_blob);
+
+    if (!htlc_id) {
+        return {ChannelResult::CHANNEL_FULL, std::nullopt};
+    }
+
+    EmitHtlcEvent(ChannelEvent::Type::HTLC_ADDED, *htlc_id, payment_hash);
+
+    return {ChannelResult::OK, htlc_id};
+}
+
+ChannelResult Channel::ReceiveHtlc(
+    uint64_t htlc_id,
+    CAmount amount_mint,
+    const uint256& payment_hash,
+    uint32_t cltv_expiry,
+    const std::vector<uint8_t>& onion_blob)
+{
+    if (m_state != ChannelState::NORMAL) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    auto validation = ValidateHtlc(amount_mint, cltv_expiry);
+    if (validation != ChannelResult::OK) {
+        return validation;
+    }
+
+    if (!m_htlc_manager.AddIncomingHtlc(htlc_id, amount_mint, payment_hash, cltv_expiry, onion_blob)) {
+        return ChannelResult::CHANNEL_FULL;
+    }
+
+    EmitHtlcEvent(ChannelEvent::Type::HTLC_ADDED, htlc_id, payment_hash);
+
+    return ChannelResult::OK;
+}
+
+ChannelResult Channel::FulfillHtlc(uint64_t htlc_id, const uint256& preimage)
+{
+    const HTLC* htlc = m_htlc_manager.GetHtlc(htlc_id);
+    if (!htlc) {
+        return ChannelResult::UNKNOWN_HTLC;
+    }
+
+    if (!HtlcScriptBuilder::VerifyPreimage(preimage, htlc->payment_hash)) {
+        return ChannelResult::INVALID_PREIMAGE;
+    }
+
+    if (!m_htlc_manager.FulfillHtlc(htlc_id, preimage)) {
+        return ChannelResult::INTERNAL_ERROR;
+    }
+
+    EmitHtlcEvent(ChannelEvent::Type::HTLC_FULFILLED, htlc_id, htlc->payment_hash, preimage);
+
+    return ChannelResult::OK;
+}
+
+ChannelResult Channel::ReceiveFulfillHtlc(uint64_t htlc_id, const uint256& preimage)
+{
+    return FulfillHtlc(htlc_id, preimage);
+}
+
+ChannelResult Channel::FailHtlc(uint64_t htlc_id, const std::vector<uint8_t>& reason)
+{
+    const HTLC* htlc = m_htlc_manager.GetHtlc(htlc_id);
+    if (!htlc) {
+        return ChannelResult::UNKNOWN_HTLC;
+    }
+
+    uint256 payment_hash = htlc->payment_hash;
+
+    if (!m_htlc_manager.FailHtlc(htlc_id, reason)) {
+        return ChannelResult::INTERNAL_ERROR;
+    }
+
+    EmitHtlcEvent(ChannelEvent::Type::HTLC_FAILED, htlc_id, payment_hash);
+
+    return ChannelResult::OK;
+}
+
+ChannelResult Channel::ReceiveFailHtlc(uint64_t htlc_id, const std::vector<uint8_t>& reason)
+{
+    return FailHtlc(htlc_id, reason);
+}
+
+std::pair<ChannelResult, std::vector<uint8_t>> Channel::SignCommitment()
+{
+    if (m_state != ChannelState::NORMAL && m_state != ChannelState::SHUTDOWN_SENT &&
+        m_state != ChannelState::SHUTDOWN_RECEIVED) {
+        return {ChannelResult::INVALID_STATE, {}};
+    }
+
+    // Build the remote's commitment transaction
+    m_current_remote_commitment = BuildRemoteCommitment();
+
+    // Sign it
+    // TODO: Actual signature generation
+    std::vector<uint8_t> signature;  // Placeholder
+
+    // Update HTLC states
+    m_htlc_manager.OnCommitmentSigned(m_remote_commitment_number, false);
+
+    EmitEvent(ChannelEvent::Type::COMMITMENT_SIGNED);
+
+    return {ChannelResult::OK, signature};
+}
+
+ChannelResult Channel::ReceiveCommitmentSigned(
+    const std::vector<uint8_t>& signature,
+    const std::vector<std::vector<uint8_t>>& htlc_signatures)
+{
+    if (m_state != ChannelState::NORMAL && m_state != ChannelState::SHUTDOWN_SENT &&
+        m_state != ChannelState::SHUTDOWN_RECEIVED) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    // Build our commitment transaction
+    auto new_commitment = BuildLocalCommitment();
+
+    // TODO: Verify the signature
+
+    // Update state
+    m_current_local_commitment = std::move(new_commitment);
+    m_current_local_commitment.remote_sig = signature;
+    m_htlc_manager.OnCommitmentSigned(m_local_commitment_number, true);
+
+    // Apply pending fee update
+    ApplyPendingFeeUpdate();
+
+    return ChannelResult::OK;
+}
+
+std::tuple<ChannelResult, uint256, uint256> Channel::RevokeAndAck()
+{
+    // Get the secret for the current commitment (about to be revoked)
+    uint256 per_commitment_secret = m_key_manager.GetPerCommitmentSecret(m_local_commitment_number);
+
+    // Advance to next commitment
+    ++m_local_commitment_number;
+
+    // Get the next per-commitment point
+    uint256 next_per_commitment_point = m_key_manager.GetPerCommitmentPoint(m_local_commitment_number);
+
+    return {ChannelResult::OK, per_commitment_secret, next_per_commitment_point};
+}
+
+ChannelResult Channel::ReceiveRevokeAndAck(
+    const uint256& per_commitment_secret,
+    const uint256& next_per_commitment_point)
+{
+    // Store the revealed secret
+    if (!m_key_manager.StoreRemoteSecret(m_remote_commitment_number, per_commitment_secret)) {
+        return ChannelResult::INVALID_COMMITMENT;
+    }
+
+    // Update remote commitment number
+    ++m_remote_commitment_number;
+
+    // Store next per-commitment point
+    m_remote_current_per_commitment_point = m_remote_next_per_commitment_point;
+    m_remote_next_per_commitment_point = next_per_commitment_point;
+
+    // Update HTLC states
+    m_htlc_manager.OnRevocationReceived(m_remote_commitment_number - 1);
+
+    EmitEvent(ChannelEvent::Type::REVOCATION_RECEIVED);
+
+    return ChannelResult::OK;
+}
+
+ChannelResult Channel::UpdateFee(uint32_t feerate_per_kw)
+{
+    if (m_state != ChannelState::NORMAL) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    if (!m_is_opener) {
+        // Only the funder can update fees
+        return ChannelResult::INVALID_STATE;
+    }
+
+    m_pending_feerate_per_kw = feerate_per_kw;
+    return ChannelResult::OK;
+}
+
+ChannelResult Channel::ReceiveUpdateFee(uint32_t feerate_per_kw)
+{
+    if (m_state != ChannelState::NORMAL) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    if (m_is_opener) {
+        // We should be receiving this, not sending
+        return ChannelResult::INVALID_STATE;
+    }
+
+    m_pending_feerate_per_kw = feerate_per_kw;
+    return ChannelResult::OK;
+}
+
+ChannelResult Channel::InitiateShutdown(const CScript& script_pubkey)
+{
+    if (m_state != ChannelState::NORMAL) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    m_local_shutdown_script = script_pubkey;
+    m_state = ChannelState::SHUTDOWN_SENT;
+
+    EmitEvent(ChannelEvent::Type::STATE_CHANGED, "Shutdown initiated");
+
+    return ChannelResult::OK;
+}
+
+ChannelResult Channel::ReceiveShutdown(const CScript& script_pubkey)
+{
+    if (m_state != ChannelState::NORMAL && m_state != ChannelState::SHUTDOWN_SENT) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    m_remote_shutdown_script = script_pubkey;
+
+    if (m_state == ChannelState::NORMAL) {
+        m_state = ChannelState::SHUTDOWN_RECEIVED;
+    } else {
+        m_state = ChannelState::CLOSING_NEGOTIATION;
+    }
+
+    EmitEvent(ChannelEvent::Type::SHUTDOWN_RECEIVED);
+
+    return ChannelResult::OK;
+}
+
+std::pair<ChannelResult, std::vector<uint8_t>> Channel::SignClosing(CAmount fee_satoshis)
+{
+    if (m_state != ChannelState::CLOSING_NEGOTIATION &&
+        m_state != ChannelState::SHUTDOWN_SENT &&
+        m_state != ChannelState::SHUTDOWN_RECEIVED) {
+        return {ChannelResult::INVALID_STATE, {}};
+    }
+
+    // Build closing transaction
+    CAmount local_amount = m_local_balance_mint / 1000;
+    CAmount remote_amount = m_remote_balance_mint / 1000;
+
+    // Fee is paid by the funder
+    if (m_is_opener) {
+        local_amount -= fee_satoshis;
+    } else {
+        remote_amount -= fee_satoshis;
+    }
+
+    CTransaction closing_tx = ClosingTxBuilder::Build(
+        m_funding,
+        m_local_shutdown_script,
+        m_remote_shutdown_script,
+        local_amount,
+        remote_amount,
+        fee_satoshis);
+
+    // Sign
+    [[maybe_unused]] uint256 sighash = ClosingTxBuilder::ComputeClosingSighash(
+        closing_tx, m_funding.funding_script, m_funding.funding_satoshis);
+
+    // TODO: Actual signature generation using sighash
+    std::vector<uint8_t> signature;
+
+    m_last_closing_fee = fee_satoshis;
+    m_state = ChannelState::CLOSING_NEGOTIATION;
+
+    return {ChannelResult::OK, signature};
+}
+
+std::pair<ChannelResult, std::optional<CTransaction>> Channel::ReceiveClosingSigned(
+    CAmount fee_satoshis,
+    const std::vector<uint8_t>& signature)
+{
+    if (m_state != ChannelState::CLOSING_NEGOTIATION) {
+        return {ChannelResult::INVALID_STATE, std::nullopt};
+    }
+
+    // Check if we agree on the fee
+    if (fee_satoshis == m_last_closing_fee || m_last_closing_fee == 0) {
+        // Build final closing transaction
+        CAmount local_amount = m_local_balance_mint / 1000;
+        CAmount remote_amount = m_remote_balance_mint / 1000;
+
+        if (m_is_opener) {
+            local_amount -= fee_satoshis;
+        } else {
+            remote_amount -= fee_satoshis;
+        }
+
+        CTransaction closing_tx = ClosingTxBuilder::Build(
+            m_funding,
+            m_local_shutdown_script,
+            m_remote_shutdown_script,
+            local_amount,
+            remote_amount,
+            fee_satoshis);
+
+        m_state = ChannelState::CLOSED;
+        m_close_type = CloseType::COOPERATIVE;
+
+        EmitEvent(ChannelEvent::Type::CLOSED, "Channel closed cooperatively");
+
+        return {ChannelResult::OK, closing_tx};
+    }
+
+    // Continue negotiation
+    m_last_closing_fee = fee_satoshis;
+    return {ChannelResult::OK, std::nullopt};
+}
+
+std::pair<ChannelResult, CTransaction> Channel::ForceClose()
+{
+    if (m_state == ChannelState::CLOSED || m_state == ChannelState::FORCE_CLOSED) {
+        return {ChannelResult::INVALID_STATE, CTransaction()};
+    }
+
+    // Broadcast our latest commitment transaction
+    m_state = ChannelState::FORCE_CLOSED;
+    m_close_type = CloseType::LOCAL_FORCE;
+
+    EmitEvent(ChannelEvent::Type::CLOSED, "Channel force-closed");
+
+    return {ChannelResult::OK, m_current_local_commitment.tx};
+}
+
+std::pair<ChannelResult, std::vector<CTransaction>> Channel::HandleBreach(
+    const CTransaction& revoked_commitment,
+    uint64_t commitment_number)
+{
+    std::vector<CTransaction> penalty_txs;
+
+    // Verify we have the secret for this commitment
+    if (!m_key_manager.CanRevoke(commitment_number)) {
+        return {ChannelResult::INVALID_COMMITMENT, penalty_txs};
+    }
+
+    // Get the revocation secret
+    [[maybe_unused]] uint256 revocation_secret;
+    // TODO: Derive from stored secrets and use to build penalty txs
+
+    // Build penalty transactions
+    // For now, return empty - full implementation would create penalty txs
+    m_state = ChannelState::BREACHED;
+    m_close_type = CloseType::BREACH_REMEDY;
+
+    EmitEvent(ChannelEvent::Type::BREACH_DETECTED, "Revoked commitment detected");
+
+    return {ChannelResult::OK, penalty_txs};
+}
+
+bool Channel::IsShuttingDown() const
+{
+    return m_state == ChannelState::SHUTDOWN_SENT ||
+           m_state == ChannelState::SHUTDOWN_RECEIVED ||
+           m_state == ChannelState::CLOSING_NEGOTIATION ||
+           m_state == ChannelState::CLOSING_SIGNED;
+}
+
+bool Channel::IsClosed() const
+{
+    return m_state == ChannelState::CLOSED ||
+           m_state == ChannelState::FORCE_CLOSED ||
+           m_state == ChannelState::BREACHED ||
+           m_state == ChannelState::ABANDONED;
+}
+
+const ChannelBasepoints& Channel::GetLocalBasepoints() const
+{
+    return m_key_manager.GetBasepoints();
+}
+
+const ChannelBasepoints& Channel::GetRemoteBasepoints() const
+{
+    return m_key_manager.GetRemoteBasepoints();
+}
+
+size_t Channel::GetPendingHtlcCount() const
+{
+    return m_htlc_manager.GetPendingCount();
+}
+
+CAmount Channel::GetPendingHtlcValueMsat() const
+{
+    return m_htlc_manager.GetTotalPendingMsat();
+}
+
+uint256 Channel::GetNextPerCommitmentPoint() const
+{
+    return m_key_manager.GetPerCommitmentPoint(m_local_commitment_number);
+}
+
+void Channel::EmitEvent(ChannelEvent::Type type, const std::string& message)
+{
+    if (m_event_callback) {
+        ChannelEvent event;
+        event.type = type;
+        event.channel_id = m_channel_id;
+        event.message = message;
+        m_event_callback(event);
+    }
+}
+
+void Channel::EmitHtlcEvent(ChannelEvent::Type type, uint64_t htlc_id,
+                            const uint256& payment_hash, const uint256& preimage)
+{
+    if (m_event_callback) {
+        ChannelEvent event;
+        event.type = type;
+        event.channel_id = m_channel_id;
+        event.htlc_id = htlc_id;
+        event.payment_hash = payment_hash;
+        if (!preimage.IsNull()) {
+            event.preimage = preimage;
+        }
+        m_event_callback(event);
+    }
+}
+
+ChannelResult Channel::ValidateHtlc(CAmount amount_mint, uint32_t cltv_expiry) const
+{
+    if (amount_mint < m_remote_config.htlc_minimum_mint) {
+        return ChannelResult::DUST_HTLC;
+    }
+
+    if (m_htlc_manager.GetTotalPendingMsat() + amount_mint > m_remote_config.max_htlc_value_in_flight_mint) {
+        return ChannelResult::MAX_HTLC_VALUE_EXCEEDED;
+    }
+
+    if (m_htlc_manager.GetPendingCount() >= m_remote_config.max_accepted_htlcs) {
+        return ChannelResult::CHANNEL_FULL;
+    }
+
+    return ChannelResult::OK;
+}
+
+ChannelResult Channel::ValidateCommitment(const CommitmentTx& commitment) const
+{
+    // Basic validation
+    if (commitment.tx.vin.empty() || commitment.tx.vout.empty()) {
+        return ChannelResult::INVALID_COMMITMENT;
+    }
+
+    return ChannelResult::OK;
+}
+
+CommitmentTx Channel::BuildLocalCommitment() const
+{
+    auto htlcs = m_htlc_manager.GetHtlcsForCommitment(m_local_commitment_number, true);
+    auto keys = m_key_manager.DeriveLocalCommitmentKeys(m_local_commitment_number);
+
+    return CommitmentTxBuilder::Build(
+        m_funding,
+        m_local_config,
+        keys,
+        m_local_commitment_number,
+        m_local_balance_mint,
+        m_remote_balance_mint,
+        htlcs,
+        m_feerate_per_kw,
+        true,
+        m_key_manager.GetObscuringFactor());
+}
+
+CommitmentTx Channel::BuildRemoteCommitment() const
+{
+    auto htlcs = m_htlc_manager.GetHtlcsForCommitment(m_remote_commitment_number, false);
+    auto keys = m_key_manager.DeriveRemoteCommitmentKeys(
+        m_remote_commitment_number, m_remote_current_per_commitment_point);
+
+    return CommitmentTxBuilder::Build(
+        m_funding,
+        m_remote_config,
+        keys,
+        m_remote_commitment_number,
+        m_remote_balance_mint,  // Swapped for remote perspective
+        m_local_balance_mint,
+        htlcs,
+        m_feerate_per_kw,
+        false,
+        m_key_manager.GetObscuringFactor());
+}
+
+void Channel::UpdateBalancesForHtlc(const HTLC& htlc, bool adding)
+{
+    CAmount amount = htlc.amount_mint;
+
+    if (adding) {
+        if (htlc.direction == HtlcDirection::OFFERED) {
+            m_local_balance_mint -= amount;
+        } else {
+            m_remote_balance_mint -= amount;
+        }
+    } else {
+        if (htlc.direction == HtlcDirection::OFFERED) {
+            // Fulfilled: amount goes to remote
+            m_remote_balance_mint += amount;
+        } else {
+            // Fulfilled: amount goes to local
+            m_local_balance_mint += amount;
+        }
+    }
+}
+
+void Channel::ApplyPendingFeeUpdate()
+{
+    if (m_pending_feerate_per_kw > 0) {
+        m_feerate_per_kw = m_pending_feerate_per_kw;
+        m_pending_feerate_per_kw = 0;
+    }
+}
+
+// ============================================================================
+// ChannelManager
+// ============================================================================
+
+std::shared_ptr<Channel> ChannelManager::CreateChannel(
+    const std::vector<uint8_t>& master_seed,
+    const ChannelConfig& config,
+    CAmount funding_satoshis,
+    CAmount push_mint)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto channel = std::make_shared<Channel>();
+    auto result = channel->InitializeAsOpener(
+        master_seed, m_next_channel_index++, config, funding_satoshis, push_mint);
+
+    if (result != ChannelResult::OK) {
+        return nullptr;
+    }
+
+    m_channels[channel->GetTempChannelId()] = channel;
+    return channel;
+}
+
+std::shared_ptr<Channel> ChannelManager::AcceptChannel(
+    const std::vector<uint8_t>& master_seed,
+    const ChannelConfig& config)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto channel = std::make_shared<Channel>();
+    auto result = channel->InitializeAsAcceptor(
+        master_seed, m_next_channel_index++, config);
+
+    if (result != ChannelResult::OK) {
+        return nullptr;
+    }
+
+    return channel;
+}
+
+std::shared_ptr<Channel> ChannelManager::GetChannel(const ChannelId& channel_id)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto it = m_channels.find(channel_id);
+    if (it != m_channels.end()) {
+        return it->second;
+    }
+    return nullptr;
+}
+
+std::vector<std::shared_ptr<Channel>> ChannelManager::GetAllChannels()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    std::vector<std::shared_ptr<Channel>> result;
+    for (const auto& [id, channel] : m_channels) {
+        result.push_back(channel);
+    }
+    return result;
+}
+
+std::vector<std::shared_ptr<Channel>> ChannelManager::GetChannelsByState(ChannelState state)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    std::vector<std::shared_ptr<Channel>> result;
+    for (const auto& [id, channel] : m_channels) {
+        if (channel->GetState() == state) {
+            result.push_back(channel);
+        }
+    }
+    return result;
+}
+
+void ChannelManager::RemoveChannel(const ChannelId& channel_id)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_channels.erase(channel_id);
+}
+
+CAmount ChannelManager::GetTotalLocalBalance() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    CAmount total = 0;
+    for (const auto& [id, channel] : m_channels) {
+        if (channel->IsReady()) {
+            total += channel->GetLocalBalance();
+        }
+    }
+    return total;
+}
+
+CAmount ChannelManager::GetTotalCapacity() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    CAmount total = 0;
+    for (const auto& [id, channel] : m_channels) {
+        if (!channel->IsClosed()) {
+            total += channel->GetCapacity();
+        }
+    }
+    return total;
+}
+
+} // namespace lightning

@@ -39,6 +39,9 @@ add_subdirectory(wallet)
 # PST (Partially Signed Transactions)
 add_subdirectory(pst)
 
+# Lightning Network (pre-cursor components)
+add_subdirectory(lightning)
+
 # Block Sync (header-first synchronization)
 add_subdirectory(sync)
 

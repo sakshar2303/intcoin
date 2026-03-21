@@ -21,6 +21,7 @@
 #ifdef _WIN32
 #include <io.h>
 #else
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -259,13 +260,18 @@ bool SerializeFileDB(const std::string& prefix, const fs::path& path, const Data
 
     fs::path tmpPath = path.parent_path() / tmpfn;
 
-    // Open temp file
+    // Open temp file with restricted permissions
     FILE* file = fopen(tmpPath.string().c_str(), "wb");
     if (!file) {
         LOG_ERROR(logging::Category::NET,
             "SerializeFileDB: Failed to open " + tmpPath.string());
         return false;
     }
+
+#ifndef _WIN32
+    // Restrict file permissions to owner only (0600)
+    chmod(tmpPath.string().c_str(), 0600);
+#endif
 
     FileStream stream(file);
 
