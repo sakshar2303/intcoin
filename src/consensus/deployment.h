@@ -66,6 +66,9 @@ enum class DeploymentPos : int {
     // Deployment 3: Enhanced privacy features (future)
     DEPLOYMENT_PRIVACY,
 
+    // Deployment 4: Extended OP_RETURN for payment codes (IIP-47)
+    DEPLOYMENT_EXTENDED_OPRETURN,
+
     // Sentinel value - must be last
     MAX_VERSION_BITS_DEPLOYMENTS
 };

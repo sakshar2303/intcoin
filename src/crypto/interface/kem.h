@@ -70,6 +70,16 @@ public:
     virtual CryptoError GenerateKeyPair(SecretKeyBytes& sk, PublicKeyBytes& pk) const = 0;
 
     /**
+     * Generate a key pair deterministically from a seed.
+     *
+     * @param[in]  seed  Seed (at least 32 bytes)
+     * @param[out] sk    Secret key (will be resized to SecretKeySize())
+     * @param[out] pk    Public key (will be resized to PublicKeySize())
+     * @return CryptoError::OK on success
+     */
+    virtual CryptoError GenerateKeyPairFromSeed(ByteSpan seed, SecretKeyBytes& sk, PublicKeyBytes& pk) const = 0;
+
+    /**
      * Encapsulate: generate ciphertext and shared secret from public key.
      *
      * @param[in]  pk  Recipient's public key (must be PublicKeySize() bytes)

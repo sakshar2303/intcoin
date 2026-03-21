@@ -323,6 +323,86 @@ bool WalletModel::abandonTransaction(const QString& txid, QString& error)
 }
 
 // ============================================================================
+// Payment Codes (IIP-47)
+// ============================================================================
+
+bool WalletModel::getPaymentCode(QString& paymentCode, QString& notificationAddress, QString& error)
+{
+    if (!m_node) {
+        error = tr("No node available");
+        return false;
+    }
+
+    auto result = m_node->GetPaymentCode();
+    if (!result) {
+        error = QString::fromStdString(ErrorString(result));
+        return false;
+    }
+
+    paymentCode = QString::fromStdString(result->paymentCode);
+    notificationAddress = QString::fromStdString(result->notificationAddress);
+    return true;
+}
+
+bool WalletModel::createPaymentCode(QString& paymentCode, QString& notificationAddress, QString& error)
+{
+    if (!m_node) {
+        error = tr("No node available");
+        return false;
+    }
+
+    auto result = m_node->CreatePaymentCode();
+    if (!result) {
+        error = QString::fromStdString(ErrorString(result));
+        return false;
+    }
+
+    paymentCode = QString::fromStdString(result->paymentCode);
+    notificationAddress = QString::fromStdString(result->notificationAddress);
+    return true;
+}
+
+bool WalletModel::validatePaymentCode(const QString& paymentCode, QString& error)
+{
+    if (!m_node) {
+        error = tr("No node available");
+        return false;
+    }
+
+    auto result = m_node->DecodePaymentCode(paymentCode.toStdString());
+    if (!result) {
+        error = QString::fromStdString(ErrorString(result));
+        return false;
+    }
+
+    return result->valid;
+}
+
+bool WalletModel::getPaymentCodeNotifications(QList<PaymentCodeNotification>& notifications)
+{
+    if (!m_node) {
+        return false;
+    }
+
+    auto result = m_node->ListPaymentCodeNotifications();
+    if (!result) {
+        return false;
+    }
+
+    notifications.clear();
+    for (const auto& notif : *result) {
+        PaymentCodeNotification n;
+        n.identifier = QString::fromStdString(notif.identifier);
+        n.timestamp = QDateTime::fromSecsSinceEpoch(notif.timestamp);
+        n.lastIndex = notif.lastIndex;
+        n.nextAddress = QString::fromStdString(notif.nextAddress);
+        notifications.append(n);
+    }
+
+    return true;
+}
+
+// ============================================================================
 // Wallet Info
 // ============================================================================
 

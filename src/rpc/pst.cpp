@@ -27,42 +27,43 @@ namespace {
  */
 JSONValue PSTInputToJSON(const pst::PSTInput& input, size_t index) {
     JSONObject result;
-    result["index"] = static_cast<int64_t>(index);
+    result.emplace_back("index", JSONValue{static_cast<int64_t>(index)});
 
     if (input.witness_utxo) {
         JSONObject utxo;
-        utxo["amount"] = input.witness_utxo->nValue;
-        utxo["scriptPubKey"] = HexStr(input.witness_utxo->scriptPubKey);
-        result["witness_utxo"] = utxo;
+        utxo.emplace_back("amount", JSONValue{input.witness_utxo->nValue});
+        utxo.emplace_back("scriptPubKey", JSONValue{HexStr(input.witness_utxo->scriptPubKey)});
+        result.emplace_back("witness_utxo", JSONValue{std::move(utxo)});
     }
 
     if (input.non_witness_utxo) {
-        result["non_witness_utxo"] = input.non_witness_utxo->GetHash().GetHex();
+        result.emplace_back("non_witness_utxo", JSONValue{input.non_witness_utxo->GetHash().GetHex()});
     }
 
     if (!input.partial_sigs.empty()) {
         JSONObject sigs;
         for (const auto& [pubkey, sig] : input.partial_sigs) {
-            sigs[HexStr(std::vector<uint8_t>(pubkey.begin(), pubkey.end()))] = HexStr(sig);
+            sigs.emplace_back(HexStr(std::vector<uint8_t>(pubkey.begin(), pubkey.end())),
+                              JSONValue{HexStr(sig)});
         }
-        result["partial_signatures"] = sigs;
+        result.emplace_back("partial_signatures", JSONValue{std::move(sigs)});
     }
 
     if (input.sighash_type) {
-        result["sighash"] = static_cast<int64_t>(*input.sighash_type);
+        result.emplace_back("sighash", JSONValue{static_cast<int64_t>(*input.sighash_type)});
     }
 
     if (input.redeem_script) {
-        result["redeem_script"] = HexStr(*input.redeem_script);
+        result.emplace_back("redeem_script", JSONValue{HexStr(*input.redeem_script)});
     }
 
     if (!input.hd_keypaths.empty()) {
         JSONArray paths;
         for (const auto& [pubkey, origin] : input.hd_keypaths) {
             JSONObject pathInfo;
-            pathInfo["pubkey"] = HexStr(std::vector<uint8_t>(pubkey.begin(), pubkey.end()));
-            pathInfo["master_fingerprint"] = HexStr(std::vector<uint8_t>(
-                origin.fingerprint, origin.fingerprint + 4));
+            pathInfo.emplace_back("pubkey", JSONValue{HexStr(std::vector<uint8_t>(pubkey.begin(), pubkey.end()))});
+            pathInfo.emplace_back("master_fingerprint", JSONValue{HexStr(std::vector<uint8_t>(
+                origin.fingerprint, origin.fingerprint + 4))});
 
             std::string pathStr = "m";
             for (uint32_t idx : origin.path) {
@@ -73,18 +74,18 @@ JSONValue PSTInputToJSON(const pst::PSTInput& input, size_t index) {
                     pathStr += std::to_string(idx);
                 }
             }
-            pathInfo["path"] = pathStr;
-            paths.push_back(pathInfo);
+            pathInfo.emplace_back("path", JSONValue{pathStr});
+            paths.push_back(JSONValue{std::move(pathInfo)});
         }
-        result["bip32_derivs"] = paths;
+        result.emplace_back("bip32_derivs", JSONValue{std::move(paths)});
     }
 
     if (input.final_script_sig) {
-        result["final_scriptSig"] = HexStr(*input.final_script_sig);
+        result.emplace_back("final_scriptSig", JSONValue{HexStr(*input.final_script_sig)});
     }
 
-    result["has_utxo"] = input.HasUTXO();
-    result["is_finalized"] = input.IsFinalized();
+    result.emplace_back("has_utxo", JSONValue{input.HasUTXO()});
+    result.emplace_back("is_finalized", JSONValue{input.IsFinalized()});
 
     return result;
 }
@@ -94,19 +95,19 @@ JSONValue PSTInputToJSON(const pst::PSTInput& input, size_t index) {
  */
 JSONValue PSTOutputToJSON(const pst::PSTOutput& output, size_t index) {
     JSONObject result;
-    result["index"] = static_cast<int64_t>(index);
+    result.emplace_back("index", JSONValue{static_cast<int64_t>(index)});
 
     if (output.redeem_script) {
-        result["redeem_script"] = HexStr(*output.redeem_script);
+        result.emplace_back("redeem_script", JSONValue{HexStr(*output.redeem_script)});
     }
 
     if (!output.hd_keypaths.empty()) {
         JSONArray paths;
         for (const auto& [pubkey, origin] : output.hd_keypaths) {
             JSONObject pathInfo;
-            pathInfo["pubkey"] = HexStr(std::vector<uint8_t>(pubkey.begin(), pubkey.end()));
-            pathInfo["master_fingerprint"] = HexStr(std::vector<uint8_t>(
-                origin.fingerprint, origin.fingerprint + 4));
+            pathInfo.emplace_back("pubkey", JSONValue{HexStr(std::vector<uint8_t>(pubkey.begin(), pubkey.end()))});
+            pathInfo.emplace_back("master_fingerprint", JSONValue{HexStr(std::vector<uint8_t>(
+                origin.fingerprint, origin.fingerprint + 4))});
 
             std::string pathStr = "m";
             for (uint32_t idx : origin.path) {
@@ -117,10 +118,10 @@ JSONValue PSTOutputToJSON(const pst::PSTOutput& output, size_t index) {
                     pathStr += std::to_string(idx);
                 }
             }
-            pathInfo["path"] = pathStr;
-            paths.push_back(pathInfo);
+            pathInfo.emplace_back("path", JSONValue{pathStr});
+            paths.push_back(JSONValue{std::move(pathInfo)});
         }
-        result["bip32_derivs"] = paths;
+        result.emplace_back("bip32_derivs", JSONValue{std::move(paths)});
     }
 
     return result;
@@ -132,17 +133,17 @@ JSONValue PSTOutputToJSON(const pst::PSTOutput& output, size_t index) {
 JSONValue PSTToJSON(const pst::PartiallySignedTransaction& pst) {
     JSONObject result;
 
-    result["txid"] = pst.GetTxId().GetHex();
-    result["version"] = static_cast<int64_t>(pst.version);
-    result["is_complete"] = pst.IsComplete();
+    result.emplace_back("txid", JSONValue{pst.GetTxId().GetHex()});
+    result.emplace_back("version", JSONValue{static_cast<int64_t>(pst.version)});
+    result.emplace_back("is_complete", JSONValue{pst.IsComplete()});
 
     if (pst.tx) {
         JSONObject txInfo;
-        txInfo["version"] = static_cast<int64_t>(pst.tx->nVersion);
-        txInfo["locktime"] = static_cast<int64_t>(pst.tx->nLockTime);
-        txInfo["vin_count"] = static_cast<int64_t>(pst.tx->vin.size());
-        txInfo["vout_count"] = static_cast<int64_t>(pst.tx->vout.size());
-        result["tx"] = txInfo;
+        txInfo.emplace_back("version", JSONValue{static_cast<int64_t>(pst.tx->nVersion)});
+        txInfo.emplace_back("locktime", JSONValue{static_cast<int64_t>(pst.tx->nLockTime)});
+        txInfo.emplace_back("vin_count", JSONValue{static_cast<int64_t>(pst.tx->vin.size())});
+        txInfo.emplace_back("vout_count", JSONValue{static_cast<int64_t>(pst.tx->vout.size())});
+        result.emplace_back("tx", JSONValue{std::move(txInfo)});
     }
 
     // Inputs
@@ -150,19 +151,19 @@ JSONValue PSTToJSON(const pst::PartiallySignedTransaction& pst) {
     for (size_t i = 0; i < pst.inputs.size(); ++i) {
         inputs.push_back(PSTInputToJSON(pst.inputs[i], i));
     }
-    result["inputs"] = inputs;
+    result.emplace_back("inputs", JSONValue{std::move(inputs)});
 
     // Outputs
     JSONArray outputs;
     for (size_t i = 0; i < pst.outputs.size(); ++i) {
         outputs.push_back(PSTOutputToJSON(pst.outputs[i], i));
     }
-    result["outputs"] = outputs;
+    result.emplace_back("outputs", JSONValue{std::move(outputs)});
 
     // Fee estimate
     auto fee = pst.GetFee();
     if (fee) {
-        result["fee"] = *fee;
+        result.emplace_back("fee", JSONValue{*fee});
     }
 
     return result;
@@ -174,28 +175,36 @@ JSONValue PSTToJSON(const pst::PartiallySignedTransaction& pst) {
 
 JSONValue createpst(const JSONRPCRequest& request) {
     // createpst [{"txid":"id","vout":n},...] [{"address":amount},...] ( locktime )
-    if (request.params.size() < 2) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "createpst requires inputs and outputs");
+    if (request.paramCount() < 2) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "createpst requires inputs and outputs");
     }
 
     // Parse inputs
     std::vector<COutPoint> inputs;
-    auto inputsArray = request.params[0].getArray();
+    auto inputsArray = request.getParam(0).getArray();
     for (const auto& inp : inputsArray) {
-        auto obj = inp.getObject();
-        auto txidOpt = uint256::FromHex(obj.at("txid").getString());
-        if (!txidOpt) {
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid txid");
+        const auto& obj = inp.getObject();
+        std::string txidStr;
+        uint32_t vout = 0;
+        for (const auto& [key, value] : obj) {
+            if (key == "txid" && value.isString()) {
+                txidStr = value.getString();
+            } else if (key == "vout" && value.isInt()) {
+                vout = static_cast<uint32_t>(value.getInt());
+            }
         }
-        uint32_t vout = static_cast<uint32_t>(obj.at("vout").getInt());
+        auto txidOpt = uint256::FromHex(txidStr);
+        if (!txidOpt) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "Invalid txid");
+        }
         inputs.emplace_back(*txidOpt, vout);
     }
 
     // Parse outputs
     std::vector<CTxOut> outputs;
-    auto outputsArray = request.params[1].getArray();
+    auto outputsArray = request.getParam(1).getArray();
     for (const auto& outp : outputsArray) {
-        auto obj = outp.getObject();
+        const auto& obj = outp.getObject();
         for (const auto& [addr, amountVal] : obj) {
             CTxOut out;
             out.nValue = amountVal.getInt();
@@ -209,7 +218,7 @@ JSONValue createpst(const JSONRPCRequest& request) {
                 // Fall back to hex scriptPubKey
                 out.scriptPubKey = ParseHex(addr);
             } else {
-                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
+                throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY,
                     std::string("Invalid address or script: ") + addr);
             }
             outputs.push_back(out);
@@ -218,8 +227,8 @@ JSONValue createpst(const JSONRPCRequest& request) {
 
     // Parse optional locktime
     uint32_t locktime = 0;
-    if (request.params.size() > 2) {
-        locktime = static_cast<uint32_t>(request.params[2].getInt());
+    if (request.paramCount() > 2) {
+        locktime = static_cast<uint32_t>(request.getParam(2).getInt());
     }
 
     // Create PST
@@ -230,16 +239,16 @@ JSONValue createpst(const JSONRPCRequest& request) {
 
 JSONValue decodepst(const JSONRPCRequest& request) {
     // decodepst "pst"
-    if (request.params.empty()) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "decodepst requires a PST string");
+    if (request.paramCount() == 0) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "decodepst requires a PST string");
     }
 
-    std::string pstStr = request.params[0].getString();
+    std::string pstStr = request.getParam(0).getString();
 
     pst::PSTError error;
     auto pstOpt = pst::DecodePST(pstStr, &error);
     if (!pstOpt) {
-        throw JSONRPCError(RPC_DESERIALIZATION_ERROR,
+        throw JSONRPCError(RPCErrorCode::DESERIALIZATION_ERROR,
             std::string("Failed to decode PST: ") + pst::PSTErrorString(error));
     }
 
@@ -248,46 +257,46 @@ JSONValue decodepst(const JSONRPCRequest& request) {
 
 JSONValue analyzepst(const JSONRPCRequest& request) {
     // analyzepst "pst"
-    if (request.params.empty()) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "analyzepst requires a PST string");
+    if (request.paramCount() == 0) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "analyzepst requires a PST string");
     }
 
-    std::string pstStr = request.params[0].getString();
+    std::string pstStr = request.getParam(0).getString();
 
     pst::PSTError error;
     auto pstOpt = pst::DecodePST(pstStr, &error);
     if (!pstOpt) {
-        throw JSONRPCError(RPC_DESERIALIZATION_ERROR,
+        throw JSONRPCError(RPCErrorCode::DESERIALIZATION_ERROR,
             std::string("Failed to decode PST: ") + pst::PSTErrorString(error));
     }
 
     auto analysis = pst::AnalyzePST(*pstOpt);
 
     JSONObject result;
-    result["inputs_total"] = static_cast<int64_t>(analysis.inputs_total);
-    result["inputs_signed"] = static_cast<int64_t>(analysis.inputs_signed);
-    result["inputs_finalized"] = static_cast<int64_t>(analysis.inputs_finalized);
-    result["is_complete"] = analysis.is_complete;
-    result["is_signable"] = analysis.is_signable;
+    result.emplace_back("inputs_total", JSONValue{static_cast<int64_t>(analysis.inputs_total)});
+    result.emplace_back("inputs_signed", JSONValue{static_cast<int64_t>(analysis.inputs_signed)});
+    result.emplace_back("inputs_finalized", JSONValue{static_cast<int64_t>(analysis.inputs_finalized)});
+    result.emplace_back("is_complete", JSONValue{analysis.is_complete});
+    result.emplace_back("is_signable", JSONValue{analysis.is_signable});
 
     if (analysis.fee) {
-        result["estimated_fee"] = *analysis.fee;
+        result.emplace_back("estimated_fee", JSONValue{*analysis.fee});
     }
 
     if (!analysis.missing_utxo.empty()) {
         JSONArray missing;
         for (size_t idx : analysis.missing_utxo) {
-            missing.push_back(static_cast<int64_t>(idx));
+            missing.push_back(JSONValue{static_cast<int64_t>(idx)});
         }
-        result["missing_utxo"] = missing;
+        result.emplace_back("missing_utxo", JSONValue{std::move(missing)});
     }
 
     if (!analysis.missing_sigs.empty()) {
         JSONArray missing;
         for (size_t idx : analysis.missing_sigs) {
-            missing.push_back(static_cast<int64_t>(idx));
+            missing.push_back(JSONValue{static_cast<int64_t>(idx)});
         }
-        result["missing_sigs"] = missing;
+        result.emplace_back("missing_sigs", JSONValue{std::move(missing)});
     }
 
     // Per-input analysis
@@ -295,10 +304,10 @@ JSONValue analyzepst(const JSONRPCRequest& request) {
     for (size_t i = 0; i < pstOpt->inputs.size(); ++i) {
         const auto& input = pstOpt->inputs[i];
         JSONObject inp;
-        inp["index"] = static_cast<int64_t>(i);
-        inp["has_utxo"] = input.HasUTXO();
-        inp["is_finalized"] = input.IsFinalized();
-        inp["signatures"] = static_cast<int64_t>(input.partial_sigs.size());
+        inp.emplace_back("index", JSONValue{static_cast<int64_t>(i)});
+        inp.emplace_back("has_utxo", JSONValue{input.HasUTXO()});
+        inp.emplace_back("is_finalized", JSONValue{input.IsFinalized()});
+        inp.emplace_back("signatures", JSONValue{static_cast<int64_t>(input.partial_sigs.size())});
 
         std::string status;
         if (input.IsFinalized()) {
@@ -310,24 +319,24 @@ JSONValue analyzepst(const JSONRPCRequest& request) {
         } else {
             status = "missing_utxo";
         }
-        inp["status"] = status;
+        inp.emplace_back("status", JSONValue{status});
 
-        inputs.push_back(inp);
+        inputs.push_back(JSONValue{std::move(inp)});
     }
-    result["inputs"] = inputs;
+    result.emplace_back("inputs", JSONValue{std::move(inputs)});
 
     return result;
 }
 
 JSONValue combinepst(const JSONRPCRequest& request) {
     // combinepst ["pst1","pst2",...]
-    if (request.params.empty()) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "combinepst requires array of PST strings");
+    if (request.paramCount() == 0) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "combinepst requires array of PST strings");
     }
 
-    auto pstArray = request.params[0].getArray();
+    auto pstArray = request.getParam(0).getArray();
     if (pstArray.empty()) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "Must provide at least one PST");
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "Must provide at least one PST");
     }
 
     std::vector<pst::PartiallySignedTransaction> psts;
@@ -335,7 +344,7 @@ JSONValue combinepst(const JSONRPCRequest& request) {
         pst::PSTError error;
         auto pstOpt = pst::DecodePST(pstVal.getString(), &error);
         if (!pstOpt) {
-            throw JSONRPCError(RPC_DESERIALIZATION_ERROR,
+            throw JSONRPCError(RPCErrorCode::DESERIALIZATION_ERROR,
                 std::string("Failed to decode PST: ") + pst::PSTErrorString(error));
         }
         psts.push_back(std::move(*pstOpt));
@@ -344,7 +353,7 @@ JSONValue combinepst(const JSONRPCRequest& request) {
     pst::PSTError error;
     auto combined = pst::CombinePSTs(psts, &error);
     if (!combined) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER,
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER,
             std::string("Failed to combine PSTs: ") + pst::PSTErrorString(error));
     }
 
@@ -353,20 +362,20 @@ JSONValue combinepst(const JSONRPCRequest& request) {
 
 JSONValue finalizepst(const JSONRPCRequest& request) {
     // finalizepst "pst" ( extract )
-    if (request.params.empty()) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "finalizepst requires a PST string");
+    if (request.paramCount() == 0) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "finalizepst requires a PST string");
     }
 
-    std::string pstStr = request.params[0].getString();
+    std::string pstStr = request.getParam(0).getString();
     bool extract = true;
-    if (request.params.size() > 1) {
-        extract = request.params[1].getBool();
+    if (request.paramCount() > 1) {
+        extract = request.getParam(1).getBool();
     }
 
     pst::PSTError error;
     auto pstOpt = pst::DecodePST(pstStr, &error);
     if (!pstOpt) {
-        throw JSONRPCError(RPC_DESERIALIZATION_ERROR,
+        throw JSONRPCError(RPCErrorCode::DESERIALIZATION_ERROR,
             std::string("Failed to decode PST: ") + pst::PSTErrorString(error));
     }
 
@@ -376,8 +385,8 @@ JSONValue finalizepst(const JSONRPCRequest& request) {
     size_t finalized = pst::FinalizePST(pst);
 
     JSONObject result;
-    result["finalized_inputs"] = static_cast<int64_t>(finalized);
-    result["complete"] = pst.IsComplete();
+    result.emplace_back("finalized_inputs", JSONValue{static_cast<int64_t>(finalized)});
+    result.emplace_back("complete", JSONValue{pst.IsComplete()});
 
     if (extract && pst.IsComplete()) {
         auto txOpt = pst::ExtractTransaction(pst, &error);
@@ -386,30 +395,30 @@ JSONValue finalizepst(const JSONRPCRequest& request) {
             std::vector<uint8_t> txData;
             VectorWriter writer(txData);
             txOpt->Serialize(writer);
-            result["hex"] = HexStr(txData);
-            result["extracted"] = true;
+            result.emplace_back("hex", JSONValue{HexStr(txData)});
+            result.emplace_back("extracted", JSONValue{true});
         } else {
-            result["extracted"] = false;
+            result.emplace_back("extracted", JSONValue{false});
         }
     }
 
-    result["pst"] = pst.ToBase64();
+    result.emplace_back("pst", JSONValue{pst.ToBase64()});
 
     return result;
 }
 
 JSONValue utxoupdatepst(const JSONRPCRequest& request) {
     // utxoupdatepst "pst" ( ["",{"desc":"str"},...] )
-    if (request.params.empty()) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "utxoupdatepst requires a PST string");
+    if (request.paramCount() == 0) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "utxoupdatepst requires a PST string");
     }
 
-    std::string pstStr = request.params[0].getString();
+    std::string pstStr = request.getParam(0).getString();
 
     pst::PSTError error;
     auto pstOpt = pst::DecodePST(pstStr, &error);
     if (!pstOpt) {
-        throw JSONRPCError(RPC_DESERIALIZATION_ERROR,
+        throw JSONRPCError(RPCErrorCode::DESERIALIZATION_ERROR,
             std::string("Failed to decode PST: ") + pst::PSTErrorString(error));
     }
 
@@ -439,13 +448,13 @@ JSONValue utxoupdatepst(const JSONRPCRequest& request) {
 JSONValue joinpsts(const JSONRPCRequest& request) {
     // joinpsts ["pst",...]
     // Join multiple PSTs into a single transaction (for CoinJoin-style)
-    if (request.params.empty()) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "joinpsts requires array of PST strings");
+    if (request.paramCount() == 0) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "joinpsts requires array of PST strings");
     }
 
-    auto pstArray = request.params[0].getArray();
+    auto pstArray = request.getParam(0).getArray();
     if (pstArray.size() < 2) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "Must provide at least two PSTs");
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "Must provide at least two PSTs");
     }
 
     // Parse all PSTs
@@ -454,7 +463,7 @@ JSONValue joinpsts(const JSONRPCRequest& request) {
         pst::PSTError error;
         auto pstOpt = pst::DecodePST(pstVal.getString(), &error);
         if (!pstOpt) {
-            throw JSONRPCError(RPC_DESERIALIZATION_ERROR,
+            throw JSONRPCError(RPCErrorCode::DESERIALIZATION_ERROR,
                 std::string("Failed to decode PST: ") + pst::PSTErrorString(error));
         }
         psts.push_back(std::move(*pstOpt));
@@ -500,18 +509,18 @@ JSONValue joinpsts(const JSONRPCRequest& request) {
 JSONValue converttopst(const JSONRPCRequest& request) {
     // converttopst "hexstring" ( permitsigdata iswitness )
     // Convert a network serialized transaction to a PST
-    if (request.params.empty()) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "converttopst requires a hex transaction");
+    if (request.paramCount() == 0) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "converttopst requires a hex transaction");
     }
 
-    std::string hexTx = request.params[0].getString();
+    std::string hexTx = request.getParam(0).getString();
     bool permitSigData = false;
-    if (request.params.size() > 1) {
-        permitSigData = request.params[1].getBool();
+    if (request.paramCount() > 1) {
+        permitSigData = request.getParam(1).getBool();
     }
 
     if (!IsHex(hexTx)) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "TX must be hex-encoded");
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "TX must be hex-encoded");
     }
 
     auto txData = ParseHex(hexTx);
@@ -522,7 +531,7 @@ JSONValue converttopst(const JSONRPCRequest& request) {
         DataStream stream(txData);
         mtx.Unserialize(stream);
     } catch (const std::exception& e) {
-        throw JSONRPCError(RPC_DESERIALIZATION_ERROR,
+        throw JSONRPCError(RPCErrorCode::DESERIALIZATION_ERROR,
             std::string("TX decode failed: ") + e.what());
     }
 
@@ -530,7 +539,7 @@ JSONValue converttopst(const JSONRPCRequest& request) {
     if (!permitSigData) {
         for (const auto& input : mtx.vin) {
             if (!input.scriptSig.empty()) {
-                throw JSONRPCError(RPC_INVALID_PARAMETER,
+                throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER,
                     "Inputs must not have scriptSigs. Use permitsigdata=true to override.");
             }
         }

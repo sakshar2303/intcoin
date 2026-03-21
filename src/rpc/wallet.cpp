@@ -10,6 +10,7 @@
 #include <primitives/address.h>
 #include <wallet/hdchain.h>
 #include <wallet/labels.h>
+#include <wallet/paymentcode.h>
 #include <wallet/txbuilder.h>
 
 #include <algorithm>
@@ -1425,6 +1426,220 @@ JSONValue importlabels(const JSONRPCRequest& request)
 }
 
 // ============================================================================
+// Payment Codes (IIP-47)
+// ============================================================================
+
+JSONValue createpaymentcode(const JSONRPCRequest& request)
+{
+    auto& ctx = EnsureWalletContext();
+
+    // Check if payment code already exists
+    if (ctx.walletdb->HasPaymentCode()) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR,
+            "Payment code already exists. Use getpaymentcode to retrieve it.");
+    }
+
+    // Need HD master key to generate payment code
+    std::vector<uint8_t> masterSeed;
+    auto err = ctx.walletdb->ReadHDMasterSeed(masterSeed);
+    if (err != wallet::WalletError::OK) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR,
+            "No HD master seed found. Create an HD wallet first.");
+    }
+
+    // Create master key from seed
+    wallet::HDMasterKey master;
+    master.SetSeed(masterSeed);
+
+    // Generate payment code
+    wallet::PaymentCode paymentCode;
+    if (!paymentCode.Generate(master)) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Failed to generate payment code");
+    }
+
+    // Serialize and store
+    auto serialized = paymentCode.Serialize();
+    err = ctx.walletdb->WritePaymentCode(serialized);
+    if (err != wallet::WalletError::OK) {
+        throw JSONRPCError(RPCErrorCode::DATABASE_ERROR, "Failed to store payment code");
+    }
+
+    // Return encoded payment code
+    // TODO: Detect network (mainnet vs testnet)
+    bool mainnet = true;
+    std::string encoded = paymentCode.Encode(mainnet);
+
+    JSONObject result;
+    result.emplace_back("paymentcode", JSONValue{encoded});
+    result.emplace_back("notification_address", JSONValue{paymentCode.GetNotificationAddress(mainnet)});
+
+    auto identifier = paymentCode.GetIdentifier();
+    result.emplace_back("identifier", JSONValue{HexEncode(identifier.data(), identifier.size())});
+
+    return JSONValue{std::move(result)};
+}
+
+JSONValue getpaymentcode(const JSONRPCRequest& request)
+{
+    auto& ctx = EnsureWalletContext();
+
+    std::vector<uint8_t> data;
+    auto err = ctx.walletdb->ReadPaymentCode(data);
+    if (err != wallet::WalletError::OK) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR,
+            "No payment code found. Use createpaymentcode to generate one.");
+    }
+
+    wallet::PaymentCode paymentCode;
+    if (!paymentCode.Deserialize(data)) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Failed to deserialize payment code");
+    }
+
+    bool mainnet = true;
+    std::string encoded = paymentCode.Encode(mainnet);
+
+    JSONObject result;
+    result.emplace_back("paymentcode", JSONValue{encoded});
+    result.emplace_back("notification_address", JSONValue{paymentCode.GetNotificationAddress(mainnet)});
+    result.emplace_back("has_private", JSONValue{paymentCode.HasPrivate()});
+
+    auto identifier = paymentCode.GetIdentifier();
+    result.emplace_back("identifier", JSONValue{HexEncode(identifier.data(), identifier.size())});
+
+    return JSONValue{std::move(result)};
+}
+
+JSONValue decodepaymentcode(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Payment code string required");
+    }
+
+    std::string codeStr = request.getParam(0).getString();
+    auto paymentCode = wallet::PaymentCode::Decode(codeStr);
+
+    if (!paymentCode) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid payment code");
+    }
+
+    bool mainnet = codeStr.substr(0, 4) == "pay1";
+
+    JSONObject result;
+    result.emplace_back("valid", JSONValue{true});
+    result.emplace_back("version", JSONValue{static_cast<int64_t>(paymentCode->GetVersion())});
+    result.emplace_back("features", JSONValue{static_cast<int64_t>(paymentCode->GetFeatures())});
+    result.emplace_back("notification_address", JSONValue{paymentCode->GetNotificationAddress(mainnet)});
+
+    auto identifier = paymentCode->GetIdentifier();
+    result.emplace_back("identifier", JSONValue{HexEncode(identifier.data(), identifier.size())});
+
+    // Public key hash for reference
+    const auto& pubkey = paymentCode->GetKyberPubKey();
+    if (!pubkey.empty()) {
+        result.emplace_back("kyber_pubkey_size", JSONValue{static_cast<int64_t>(pubkey.size())});
+    }
+
+    return JSONValue{std::move(result)};
+}
+
+JSONValue listpaymentcodenotifications(const JSONRPCRequest& request)
+{
+    auto& ctx = EnsureWalletContext();
+
+    auto identifiers = ctx.walletdb->GetNotificationIdentifiers();
+
+    JSONArray notifications;
+    for (const auto& identifier : identifiers) {
+        std::vector<uint8_t> data;
+        if (ctx.walletdb->ReadNotification(identifier, data) != wallet::WalletError::OK) {
+            continue;
+        }
+
+        // Deserialize notification data
+        if (data.size() < 32 + 32 + 8 + 8) {
+            continue; // Invalid data
+        }
+
+        JSONObject notif;
+        notif.emplace_back("identifier", JSONValue{HexEncode(identifier.data(), identifier.size())});
+
+        // Extract chain code (bytes 32-63)
+        std::array<uint8_t, 32> chainCode;
+        std::memcpy(chainCode.data(), data.data() + 32, 32);
+        notif.emplace_back("chain_code", JSONValue{HexEncode(chainCode.data(), chainCode.size())});
+
+        // Extract last used index (bytes 64-71)
+        uint64_t lastIndex = 0;
+        std::memcpy(&lastIndex, data.data() + 64, 8);
+        notif.emplace_back("last_used_index", JSONValue{static_cast<int64_t>(lastIndex)});
+
+        // Extract timestamp (bytes 72-79)
+        int64_t timestamp = 0;
+        std::memcpy(&timestamp, data.data() + 72, 8);
+        notif.emplace_back("timestamp", JSONValue{timestamp});
+
+        notifications.push_back(JSONValue{std::move(notif)});
+    }
+
+    return JSONValue{std::move(notifications)};
+}
+
+JSONValue getpaymentcodeaddress(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 2) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+            "Required: identifier (hex) and index");
+    }
+
+    auto& ctx = EnsureWalletContext();
+
+    // Parse identifier
+    std::string identifierHex = request.getParam(0).getString();
+    auto identifierOpt = HexDecode(identifierHex);
+    if (!identifierOpt || identifierOpt->size() != 4) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid identifier (must be 4 bytes hex)");
+    }
+    std::array<uint8_t, 4> identifier;
+    std::memcpy(identifier.data(), identifierOpt->data(), 4);
+
+    // Parse index
+    uint64_t index = 0;
+    if (request.getParam(1).isNumber()) {
+        index = static_cast<uint64_t>(request.getParam(1).getInt());
+    } else {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Index must be a number");
+    }
+
+    // Read notification data
+    std::vector<uint8_t> data;
+    auto err = ctx.walletdb->ReadNotification(identifier, data);
+    if (err != wallet::WalletError::OK) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Notification not found for identifier");
+    }
+
+    // Extract shared secret and chain code
+    if (data.size() < 64) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Invalid notification data");
+    }
+
+    crypto::SharedSecretBytes sharedSecret;
+    std::memcpy(sharedSecret.data(), data.data(), 32);
+
+    std::array<uint8_t, 32> chainCode;
+    std::memcpy(chainCode.data(), data.data() + 32, 32);
+
+    bool mainnet = true;
+    std::string address = wallet::PaymentCode::DerivePaymentAddress(sharedSecret, chainCode, index, mainnet);
+
+    JSONObject result;
+    result.emplace_back("address", JSONValue{address});
+    result.emplace_back("identifier", JSONValue{identifierHex});
+    result.emplace_back("index", JSONValue{static_cast<int64_t>(index)});
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
 // Registration
 // ============================================================================
 
@@ -1686,6 +1901,61 @@ void RegisterWalletRPCCommands(RPCServer& server)
             {RPCResult::Type::OBJ, "import result"},
             {"importlabels \"{\\\"type\\\":\\\"addr\\\",...}\"", "importlabels \"/path/to/labels.jsonl\""},
             importlabels
+        },
+        // IIP-47: Reusable Payment Codes
+        {
+            "createpaymentcode",
+            RPCCategory::WALLET,
+            "Create a reusable payment code (IIP-47).\n"
+            "Generates a Kyber1024-based payment code for receiving payments without address reuse.",
+            {},
+            {RPCResult::Type::OBJ, "payment code info"},
+            {"createpaymentcode"},
+            createpaymentcode
+        },
+        {
+            "getpaymentcode",
+            RPCCategory::WALLET,
+            "Get the wallet's reusable payment code (IIP-47).",
+            {},
+            {RPCResult::Type::OBJ, "payment code info"},
+            {"getpaymentcode"},
+            getpaymentcode
+        },
+        {
+            "decodepaymentcode",
+            RPCCategory::WALLET,
+            "Decode a payment code string.\n"
+            "Returns information about a Bech32m-encoded payment code.",
+            {
+                {"paymentcode", RPCArg::Type::STR, RPCArg::Flags::NONE, "Payment code to decode"},
+            },
+            {RPCResult::Type::OBJ, "decoded payment code"},
+            {"decodepaymentcode \"pay1...\""},
+            decodepaymentcode
+        },
+        {
+            "listpaymentcodenotifications",
+            RPCCategory::WALLET,
+            "List all payment code notifications received.\n"
+            "Shows senders who have established payment channels with this wallet.",
+            {},
+            {RPCResult::Type::ARR, "notifications"},
+            {"listpaymentcodenotifications"},
+            listpaymentcodenotifications
+        },
+        {
+            "getpaymentcodeaddress",
+            RPCCategory::WALLET,
+            "Derive a payment address from a notification.\n"
+            "Returns the address at the given index for a sender identified by their payment code identifier.",
+            {
+                {"identifier", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "4-byte sender identifier (hex)"},
+                {"index", RPCArg::Type::NUM, RPCArg::Flags::NONE, "Address index (0, 1, 2, ...)"},
+            },
+            {RPCResult::Type::OBJ, "address info"},
+            {"getpaymentcodeaddress \"01234567\" 0"},
+            getpaymentcodeaddress
         },
     };
 

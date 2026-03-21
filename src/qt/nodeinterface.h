@@ -557,6 +557,69 @@ public:
     virtual util::Result<QString> ProcessAndSendPST(const QString& pstBase64) = 0;
 
     // =========================================================================
+    // Payment Codes (IIP-47)
+    // =========================================================================
+
+    /**
+     * Payment code result.
+     */
+    struct PaymentCodeResult {
+        std::string paymentCode;
+        std::string notificationAddress;
+        std::string identifier;
+    };
+
+    /**
+     * Decoded payment code info.
+     */
+    struct DecodedPaymentCode {
+        bool valid{false};
+        int version{0};
+        int features{0};
+        std::string notificationAddress;
+        std::string identifier;
+    };
+
+    /**
+     * Payment code notification.
+     */
+    struct PaymentCodeNotification {
+        std::string identifier;
+        int64_t timestamp{0};
+        uint64_t lastIndex{0};
+        std::string nextAddress;
+    };
+
+    /**
+     * Get the wallet's payment code.
+     *
+     * @return Payment code info or error
+     */
+    virtual util::Result<PaymentCodeResult> GetPaymentCode() = 0;
+
+    /**
+     * Create a new payment code.
+     *
+     * @return Created payment code info or error
+     */
+    virtual util::Result<PaymentCodeResult> CreatePaymentCode() = 0;
+
+    /**
+     * Decode a payment code string.
+     *
+     * @param paymentCode Payment code to decode
+     * @return Decoded info or error
+     */
+    virtual util::Result<DecodedPaymentCode> DecodePaymentCode(const std::string& paymentCode) = 0;
+
+    /**
+     * List all payment code notifications.
+     *
+     * @return List of notifications or error
+     */
+    virtual util::Result<std::vector<PaymentCodeNotification>> ListPaymentCodeNotifications() = 0;
+
+    // =========================================================================
     // Utility
     // =========================================================================
 

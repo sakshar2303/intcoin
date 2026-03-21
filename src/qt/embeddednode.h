@@ -172,6 +172,12 @@ public:
     util::Result<QString> ExtractPSTTransaction(const QString& pstBase64) override;
     util::Result<QString> ProcessAndSendPST(const QString& pstBase64) override;
 
+    // Payment Codes (IIP-47)
+    util::Result<PaymentCodeResult> GetPaymentCode() override;
+    util::Result<PaymentCodeResult> CreatePaymentCode() override;
+    util::Result<DecodedPaymentCode> DecodePaymentCode(const std::string& paymentCode) override;
+    util::Result<std::vector<PaymentCodeNotification>> ListPaymentCodeNotifications() override;
+
     // Address validation
     bool ValidateAddress(const std::string& address) override;
 

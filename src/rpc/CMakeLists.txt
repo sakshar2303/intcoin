@@ -19,6 +19,7 @@ set(RPC_HEADERS
     rawtransaction.h
     mempool.h
     mining.h
+    pst.h
 )
 
 set(RPC_SOURCES
@@ -36,6 +37,8 @@ set(RPC_SOURCES
     rawtransaction.cpp
     mempool.cpp
     mining.cpp
+    pst.cpp
+    pst_wallet.cpp
 )
 
 add_library(intcoin_rpc STATIC

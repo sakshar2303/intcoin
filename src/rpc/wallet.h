@@ -209,6 +209,55 @@ JSONValue importprivkey(const JSONRPCRequest& request);
  */
 JSONValue getwalletinfo(const JSONRPCRequest& request);
 
+// ============================================================================
+// Payment Codes (IIP-47)
+// ============================================================================
+
+/**
+ * createpaymentcode - Create a reusable payment code.
+ *
+ * Generates a Kyber1024-based payment code for receiving payments
+ * without address reuse.
+ *
+ * Returns: (object) Payment code information
+ */
+JSONValue createpaymentcode(const JSONRPCRequest& request);
+
+/**
+ * getpaymentcode - Get the wallet's reusable payment code.
+ *
+ * Returns: (object) Payment code information
+ */
+JSONValue getpaymentcode(const JSONRPCRequest& request);
+
+/**
+ * decodepaymentcode - Decode a payment code string.
+ *
+ * Arguments:
+ *   1. paymentcode  (string, required) Payment code to decode
+ *
+ * Returns: (object) Decoded payment code information
+ */
+JSONValue decodepaymentcode(const JSONRPCRequest& request);
+
+/**
+ * listpaymentcodenotifications - List payment code notifications.
+ *
+ * Returns: (array) All notifications received from senders
+ */
+JSONValue listpaymentcodenotifications(const JSONRPCRequest& request);
+
+/**
+ * getpaymentcodeaddress - Derive payment address from notification.
+ *
+ * Arguments:
+ *   1. identifier  (string, required) 4-byte sender identifier (hex)
+ *   2. index       (number, required) Address index (0, 1, 2, ...)
+ *
+ * Returns: (object) Address information
+ */
+JSONValue getpaymentcodeaddress(const JSONRPCRequest& request);
+
 /**
  * Register wallet RPC commands with the server.
  */

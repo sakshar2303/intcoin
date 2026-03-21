@@ -32,7 +32,7 @@ wallet::WalletManager* g_wallet = nullptr;
 
 wallet::WalletManager& EnsureWallet() {
     if (!g_wallet) {
-        throw JSONRPCError(RPC_WALLET_NOT_SPECIFIED, "No wallet loaded");
+        throw JSONRPCError(RPCErrorCode::WALLET_NOT_SPECIFIED, "No wallet loaded");
     }
     return *g_wallet;
 }
@@ -46,29 +46,37 @@ JSONValue walletcreatedfundedpst(const JSONRPCRequest& request) {
     // Creates and funds a PST using the wallet's UTXOs
     auto& wallet = EnsureWallet();
 
-    if (request.params.size() < 2) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER,
+    if (request.paramCount() < 2) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER,
             "walletcreatedfundedpst requires inputs and outputs arrays");
     }
 
     // Parse manually specified inputs (can be empty to auto-select)
     std::vector<COutPoint> manualInputs;
-    auto inputsArray = request.params[0].getArray();
+    auto inputsArray = request.getParam(0).getArray();
     for (const auto& inp : inputsArray) {
-        auto obj = inp.getObject();
-        auto txidOpt = uint256::FromHex(obj.at("txid").getString());
-        if (!txidOpt) {
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid txid");
+        const auto& obj = inp.getObject();
+        std::string txidStr;
+        uint32_t vout = 0;
+        for (const auto& [key, value] : obj) {
+            if (key == "txid" && value.isString()) {
+                txidStr = value.getString();
+            } else if (key == "vout" && value.isInt()) {
+                vout = static_cast<uint32_t>(value.getInt());
+            }
         }
-        uint32_t vout = static_cast<uint32_t>(obj.at("vout").getInt());
+        auto txidOpt = uint256::FromHex(txidStr);
+        if (!txidOpt) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "Invalid txid");
+        }
         manualInputs.emplace_back(*txidOpt, vout);
     }
 
     // Parse outputs
     std::vector<wallet::Recipient> recipients;
-    auto outputsArray = request.params[1].getArray();
+    auto outputsArray = request.getParam(1).getArray();
     for (const auto& outp : outputsArray) {
-        auto obj = outp.getObject();
+        const auto& obj = outp.getObject();
         for (const auto& [addr, amountVal] : obj) {
             wallet::Recipient r;
             r.amount = amountVal.getInt();
@@ -76,7 +84,7 @@ JSONValue walletcreatedfundedpst(const JSONRPCRequest& request) {
             // Parse address to destination
             auto destOpt = wallet::WalletManager::ParseAddress(addr);
             if (!destOpt) {
-                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
+                throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY,
                     std::string("Invalid address: ") + addr);
             }
             r.destination = *destOpt;
@@ -85,15 +93,16 @@ JSONValue walletcreatedfundedpst(const JSONRPCRequest& request) {
     }
 
     // Parse options
-    CAmount feeRate = wallet::DEFAULT_FEE_PER_KB;
-    bool includeWatching = false;
-    if (request.params.size() > 3) {
-        auto options = request.params[3].getObject();
-        if (options.count("feeRate")) {
-            feeRate = options.at("feeRate").getInt();
-        }
-        if (options.count("includeWatching")) {
-            includeWatching = options.at("includeWatching").getBool();
+    CAmount feeRate = DEFAULT_FEE_PER_KB;
+    [[maybe_unused]] bool includeWatching = false;
+    if (request.paramCount() > 3) {
+        const auto& options = request.getParam(3).getObject();
+        for (const auto& [key, value] : options) {
+            if (key == "feeRate" && value.isInt()) {
+                feeRate = value.getInt();
+            } else if (key == "includeWatching" && value.isBool()) {
+                includeWatching = value.getBool();
+            }
         }
     }
 
@@ -102,19 +111,19 @@ JSONValue walletcreatedfundedpst(const JSONRPCRequest& request) {
     int changePos = -1;
     auto pstOpt = pst::CreatePSTFromWallet(wallet, recipients, {}, feeRate, &error, &changePos);
     if (!pstOpt) {
-        throw JSONRPCError(RPC_WALLET_ERROR, error);
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, error);
     }
 
     // Fill with wallet data
     pst::FillPSTFromWallet(*pstOpt, wallet);
 
     JSONObject result;
-    result["pst"] = pstOpt->ToBase64();
-    result["changepos"] = static_cast<int64_t>(changePos);
+    result.emplace_back("pst", JSONValue{pstOpt->ToBase64()});
+    result.emplace_back("changepos", JSONValue{static_cast<int64_t>(changePos)});
 
     auto fee = pstOpt->GetFee();
     if (fee) {
-        result["fee"] = *fee;
+        result.emplace_back("fee", JSONValue{*fee});
     }
 
     return result;
@@ -125,19 +134,19 @@ JSONValue walletprocesspst(const JSONRPCRequest& request) {
     // Updates and optionally signs a PST using the wallet
     auto& wallet = EnsureWallet();
 
-    if (request.params.empty()) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "walletprocesspst requires a PST string");
+    if (request.paramCount() == 0) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "walletprocesspst requires a PST string");
     }
 
-    std::string pstStr = request.params[0].getString();
+    std::string pstStr = request.getParam(0).getString();
     bool sign = true;
     uint32_t sighash = 1; // SIGHASH_ALL
 
-    if (request.params.size() > 1) {
-        sign = request.params[1].getBool();
+    if (request.paramCount() > 1) {
+        sign = request.getParam(1).getBool();
     }
-    if (request.params.size() > 2) {
-        auto sighashStr = request.params[2].getString();
+    if (request.paramCount() > 2) {
+        auto sighashStr = request.getParam(2).getString();
         if (sighashStr == "ALL") sighash = 1;
         else if (sighashStr == "NONE") sighash = 2;
         else if (sighashStr == "SINGLE") sighash = 3;
@@ -150,7 +159,7 @@ JSONValue walletprocesspst(const JSONRPCRequest& request) {
     pst::PSTError error;
     auto pstOpt = pst::DecodePST(pstStr, &error);
     if (!pstOpt) {
-        throw JSONRPCError(RPC_DESERIALIZATION_ERROR,
+        throw JSONRPCError(RPCErrorCode::DESERIALIZATION_ERROR,
             std::string("Failed to decode PST: ") + pst::PSTErrorString(error));
     }
 
@@ -163,17 +172,17 @@ JSONValue walletprocesspst(const JSONRPCRequest& request) {
     size_t signed_count = 0;
     if (sign) {
         if (wallet.IsLocked()) {
-            throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED, "Wallet is locked");
+            throw JSONRPCError(RPCErrorCode::WALLET_UNLOCK_NEEDED, "Wallet is locked");
         }
         signed_count = pst::SignPSTWithWallet(pst, wallet, sighash);
     }
 
     JSONObject result;
-    result["pst"] = pst.ToBase64();
-    result["complete"] = pst.IsComplete();
+    result.emplace_back("pst", JSONValue{pst.ToBase64()});
+    result.emplace_back("complete", JSONValue{pst.IsComplete()});
 
     if (sign) {
-        result["signed_inputs"] = static_cast<int64_t>(signed_count);
+        result.emplace_back("signed_inputs", JSONValue{static_cast<int64_t>(signed_count)});
     }
 
     return result;
@@ -184,27 +193,27 @@ JSONValue signpst(const JSONRPCRequest& request) {
     // Sign a PST with the wallet's keys (alias for walletprocesspst with sign=true)
     auto& wallet = EnsureWallet();
 
-    if (request.params.empty()) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "signpst requires a PST string");
+    if (request.paramCount() == 0) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "signpst requires a PST string");
     }
 
-    std::string pstStr = request.params[0].getString();
+    std::string pstStr = request.getParam(0).getString();
     uint32_t sighash = 1; // SIGHASH_ALL
 
-    if (request.params.size() > 1) {
-        sighash = static_cast<uint32_t>(request.params[1].getInt());
+    if (request.paramCount() > 1) {
+        sighash = static_cast<uint32_t>(request.getParam(1).getInt());
     }
 
     // Check wallet is unlocked
     if (wallet.IsLocked()) {
-        throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED, "Wallet is locked");
+        throw JSONRPCError(RPCErrorCode::WALLET_UNLOCK_NEEDED, "Wallet is locked");
     }
 
     // Decode PST
     pst::PSTError error;
     auto pstOpt = pst::DecodePST(pstStr, &error);
     if (!pstOpt) {
-        throw JSONRPCError(RPC_DESERIALIZATION_ERROR,
+        throw JSONRPCError(RPCErrorCode::DESERIALIZATION_ERROR,
             std::string("Failed to decode PST: ") + pst::PSTErrorString(error));
     }
 
@@ -217,9 +226,9 @@ JSONValue signpst(const JSONRPCRequest& request) {
     size_t signed_count = pst::SignPSTWithWallet(pst, wallet, sighash);
 
     JSONObject result;
-    result["pst"] = pst.ToBase64();
-    result["complete"] = pst.IsComplete();
-    result["signed_inputs"] = static_cast<int64_t>(signed_count);
+    result.emplace_back("pst", JSONValue{pst.ToBase64()});
+    result.emplace_back("complete", JSONValue{pst.IsComplete()});
+    result.emplace_back("signed_inputs", JSONValue{static_cast<int64_t>(signed_count)});
 
     return result;
 }
@@ -227,19 +236,19 @@ JSONValue signpst(const JSONRPCRequest& request) {
 JSONValue sendpst(const JSONRPCRequest& request) {
     // sendpst "pst" ( maxfeerate )
     // Finalize, extract, and broadcast a PST
-    auto& wallet = EnsureWallet();
+    [[maybe_unused]] auto& wallet = EnsureWallet();
 
-    if (request.params.empty()) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "sendpst requires a PST string");
+    if (request.paramCount() == 0) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "sendpst requires a PST string");
     }
 
-    std::string pstStr = request.params[0].getString();
+    std::string pstStr = request.getParam(0).getString();
 
     // Decode PST
     pst::PSTError error;
     auto pstOpt = pst::DecodePST(pstStr, &error);
     if (!pstOpt) {
-        throw JSONRPCError(RPC_DESERIALIZATION_ERROR,
+        throw JSONRPCError(RPCErrorCode::DESERIALIZATION_ERROR,
             std::string("Failed to decode PST: ") + pst::PSTErrorString(error));
     }
 
@@ -249,20 +258,20 @@ JSONValue sendpst(const JSONRPCRequest& request) {
     std::string processError;
     auto txOpt = pst::ProcessPST(pst, &processError);
     if (!txOpt) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER,
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER,
             "Failed to process PST: " + processError);
     }
 
     // Broadcast transaction via mempool
     auto* mp = rpc::GetMempool();
     if (!mp) {
-        throw JSONRPCError(RPC_MISC_ERROR, "Mempool not available");
+        throw JSONRPCError(RPCErrorCode::MISC_ERROR, "Mempool not available");
     }
 
     // Check if already in mempool
     const auto& txid = txOpt->GetHash();
     if (mp->Exists(txid)) {
-        throw JSONRPCError(RPC_VERIFY_ALREADY_IN_CHAIN,
+        throw JSONRPCError(RPCErrorCode::VERIFY_ALREADY_IN_CHAIN,
             "Transaction already in mempool");
     }
 
@@ -302,12 +311,12 @@ JSONValue sendpst(const JSONRPCRequest& request) {
     );
 
     if (!mp->AddTx(txRef, fee, height)) {
-        throw JSONRPCError(RPC_VERIFY_ERROR, "Transaction rejected by mempool");
+        throw JSONRPCError(RPCErrorCode::VERIFY_ERROR, "Transaction rejected by mempool");
     }
 
     JSONObject result;
-    result["txid"] = txid.GetHex();
-    result["complete"] = true;
+    result.emplace_back("txid", JSONValue{txid.GetHex()});
+    result.emplace_back("complete", JSONValue{true});
 
     return result;
 }
@@ -316,28 +325,28 @@ JSONValue descriptorprocesspst(const JSONRPCRequest& request) {
     // descriptorprocesspst "pst" ["descriptor",...] ( sighashtype )
     // Process PST using output descriptors (for watch-only wallets)
 
-    if (request.params.size() < 2) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER,
+    if (request.paramCount() < 2) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER,
             "descriptorprocesspst requires PST and descriptors");
     }
 
-    std::string pstStr = request.params[0].getString();
-    auto descriptors = request.params[1].getArray();
+    std::string pstStr = request.getParam(0).getString();
+    auto descriptors = request.getParam(1).getArray();
 
     // Decode PST
     pst::PSTError error;
     auto pstOpt = pst::DecodePST(pstStr, &error);
     if (!pstOpt) {
-        throw JSONRPCError(RPC_DESERIALIZATION_ERROR,
+        throw JSONRPCError(RPCErrorCode::DESERIALIZATION_ERROR,
             std::string("Failed to decode PST: ") + pst::PSTErrorString(error));
     }
 
     // Parse descriptors and process PST
     // Note: Full output descriptor support (wpkh(), wsh(), etc.) requires
     // descriptor parsing implementation. For now, support raw pubkey descriptors.
-    uint32_t sighash = 1; // SIGHASH_ALL
-    if (request.params.size() > 2) {
-        auto sighashStr = request.params[2].getString();
+    [[maybe_unused]] uint32_t sighash = 1; // SIGHASH_ALL
+    if (request.paramCount() > 2) {
+        auto sighashStr = request.getParam(2).getString();
         if (sighashStr == "ALL") sighash = 1;
         else if (sighashStr == "NONE") sighash = 2;
         else if (sighashStr == "SINGLE") sighash = 3;
@@ -359,9 +368,9 @@ JSONValue descriptorprocesspst(const JSONRPCRequest& request) {
     }
 
     JSONObject result;
-    result["pst"] = pstOpt->ToBase64();
-    result["complete"] = pstOpt->IsComplete();
-    result["signed_inputs"] = static_cast<int64_t>(signed_count);
+    result.emplace_back("pst", JSONValue{pstOpt->ToBase64()});
+    result.emplace_back("complete", JSONValue{pstOpt->IsComplete()});
+    result.emplace_back("signed_inputs", JSONValue{static_cast<int64_t>(signed_count)});
 
     return result;
 }

@@ -41,6 +41,9 @@ set(TEST_SOURCES
     # Wallet tests (includes fees, coincontrol, coinselection, hdchain, descriptor, bsms, security tests)
     wallet_tests.cpp
 
+    # Payment Code (IIP-47) tests
+    paymentcode_tests.cpp
+
     # PST (Partially Signed Transaction) tests
     pst_tests.cpp
 

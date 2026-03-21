@@ -279,6 +279,57 @@ public:
     bool abandonTransaction(const QString& txid, QString& error);
 
     // =========================================================================
+    // Payment Codes (IIP-47)
+    // =========================================================================
+
+    /**
+     * Payment code notification data.
+     */
+    struct PaymentCodeNotification {
+        QString identifier;
+        QDateTime timestamp;
+        uint64_t lastIndex{0};
+        QString nextAddress;
+    };
+
+    /**
+     * Get the wallet's payment code.
+     *
+     * @param paymentCode Output: the payment code string
+     * @param notificationAddress Output: notification address
+     * @param error Output: error message if failed
+     * @return true if payment code exists
+     */
+    bool getPaymentCode(QString& paymentCode, QString& notificationAddress, QString& error);
+
+    /**
+     * Create a new payment code.
+     *
+     * @param paymentCode Output: the created payment code
+     * @param notificationAddress Output: notification address
+     * @param error Output: error message if failed
+     * @return true on success
+     */
+    bool createPaymentCode(QString& paymentCode, QString& notificationAddress, QString& error);
+
+    /**
+     * Validate a payment code string.
+     *
+     * @param paymentCode Payment code to validate
+     * @param error Output: error message if invalid
+     * @return true if valid
+     */
+    bool validatePaymentCode(const QString& paymentCode, QString& error);
+
+    /**
+     * Get list of payment code notifications received.
+     *
+     * @param notifications Output: list of notifications
+     * @return true on success
+     */
+    bool getPaymentCodeNotifications(QList<PaymentCodeNotification>& notifications);
+
+    // =========================================================================
     // Wallet Info
     // =========================================================================
 

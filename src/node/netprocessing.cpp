@@ -2282,7 +2282,8 @@ bool NetProcessing::AlreadyHaveTx(const uint256& hash) const {
 // Transaction Standardness
 // ============================================================================
 
-bool NetProcessing::IsStandardTx(const CTransaction& tx, TxStandardnessResult& reason) {
+bool NetProcessing::IsStandardTx(const CTransaction& tx, TxStandardnessResult& reason,
+                                  size_t maxOpReturnSize) {
     reason = TxStandardnessResult::STANDARD;
 
     // Check version
@@ -2344,7 +2345,7 @@ bool NetProcessing::IsStandardTx(const CTransaction& tx, TxStandardnessResult& r
                 return false;
             }
             // OP_RETURN data size limit
-            if (txout.scriptPubKey.size() > MAX_OP_RETURN_SIZE + 1) {  // +1 for OP_RETURN itself
+            if (txout.scriptPubKey.size() > maxOpReturnSize + 1) {  // +1 for OP_RETURN itself
                 reason = TxStandardnessResult::SCRIPTPUBKEY_SIZE;
                 return false;
             }

@@ -156,6 +156,7 @@ private Q_SLOTS:
     void ShowDebugWindow();
     void ShowSignMessageDialog();
     void ShowVerifyMessageDialog();
+    void ShowPaymentCodeDialog();
 
     void OnTrayIconActivated(QSystemTrayIcon::ActivationReason reason);
     void OnSettingsChanged(const AppSettings& settings);
@@ -199,6 +200,7 @@ private:
     QAction* miningAction_{nullptr};
     QAction* signMessageAction_{nullptr};
     QAction* verifyMessageAction_{nullptr};
+    QAction* paymentCodeAction_{nullptr};
 
     // Status bar elements
     QLabel* connectionCountLabel_{nullptr};

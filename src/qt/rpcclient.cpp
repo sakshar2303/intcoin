@@ -1050,4 +1050,73 @@ util::Result<QString> RpcClient::ProcessAndSendPST(const QString& pstBase64) {
     return SendRawTransaction(*extractResult);
 }
 
+// ============================================================================
+// Payment Codes (IIP-47)
+// ============================================================================
+
+util::Result<INodeInterface::PaymentCodeResult> RpcClient::GetPaymentCode() {
+    auto result = DoRpcCall("getpaymentcode", QJsonArray());
+    if (!result) return util::Error<INodeInterface::PaymentCodeResult>(ErrorString(result));
+
+    auto obj = result->toObject();
+    INodeInterface::PaymentCodeResult pcr;
+    pcr.paymentCode = obj["paymentcode"].toString().toStdString();
+    pcr.notificationAddress = obj["notification_address"].toString().toStdString();
+    pcr.identifier = obj["identifier"].toString().toStdString();
+
+    return pcr;
+}
+
+util::Result<INodeInterface::PaymentCodeResult> RpcClient::CreatePaymentCode() {
+    auto result = DoRpcCall("createpaymentcode", QJsonArray());
+    if (!result) return util::Error<INodeInterface::PaymentCodeResult>(ErrorString(result));
+
+    auto obj = result->toObject();
+    INodeInterface::PaymentCodeResult pcr;
+    pcr.paymentCode = obj["paymentcode"].toString().toStdString();
+    pcr.notificationAddress = obj["notification_address"].toString().toStdString();
+    pcr.identifier = obj["identifier"].toString().toStdString();
+
+    return pcr;
+}
+
+util::Result<INodeInterface::DecodedPaymentCode> RpcClient::DecodePaymentCode(const std::string& paymentCode) {
+    QJsonArray params;
+    params.append(QString::fromStdString(paymentCode));
+
+    auto result = DoRpcCall("decodepaymentcode", params);
+    if (!result) return util::Error<INodeInterface::DecodedPaymentCode>(ErrorString(result));
+
+    auto obj = result->toObject();
+    INodeInterface::DecodedPaymentCode dpc;
+    dpc.valid = obj["valid"].toBool();
+    dpc.version = obj["version"].toInt();
+    dpc.features = obj["features"].toInt();
+    dpc.notificationAddress = obj["notification_address"].toString().toStdString();
+    dpc.identifier = obj["identifier"].toString().toStdString();
+
+    return dpc;
+}
+
+util::Result<std::vector<INodeInterface::PaymentCodeNotification>> RpcClient::ListPaymentCodeNotifications() {
+    auto result = DoRpcCall("listpaymentcodenotifications", QJsonArray());
+    if (!result) return util::Error<std::vector<INodeInterface::PaymentCodeNotification>>(ErrorString(result));
+
+    std::vector<INodeInterface::PaymentCodeNotification> notifications;
+    auto arr = result->toArray();
+    for (const auto& item : arr) {
+        auto obj = item.toObject();
+        INodeInterface::PaymentCodeNotification notif;
+        notif.identifier = obj["identifier"].toString().toStdString();
+        notif.timestamp = static_cast<int64_t>(obj["timestamp"].toDouble());
+        notif.lastIndex = static_cast<uint64_t>(obj["last_used_index"].toDouble());
+        // TODO: Derive next address from notification data
+        notif.nextAddress = "";
+
+        notifications.push_back(notif);
+    }
+
+    return notifications;
+}
+
 } // namespace gui

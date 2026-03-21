@@ -164,6 +164,21 @@ Params MainnetParams() {
     params.nVersionBitsPeriod = 2016;        // ~2.8 days at 2-minute blocks
     params.nVersionBitsThreshold = 1815;     // 90% of period
 
+    // Configure deployments
+    // DEPLOYMENT_EXTENDED_OPRETURN (IIP-47): Extended OP_RETURN for payment codes
+    // Allows OP_RETURN outputs up to 4KB for post-quantum notification transactions
+    {
+        auto& d = params.deployments[static_cast<int>(DeploymentPos::DEPLOYMENT_EXTENDED_OPRETURN)];
+        d.bit = 4;
+        d.name = "extended_opreturn";
+        d.nStartTime = 1773014400;  // March 9, 2026 (genesis time) - immediately available
+        d.nTimeout = BIP9::NO_TIMEOUT;  // No timeout
+        d.min_activation_height = 1000;  // Minimum 1000 blocks before activation
+        d.use_height_based_activation = false;
+        d.threshold = 1815;  // 90%
+        d.period = 2016;
+    }
+
     return params;
 }
 
@@ -199,6 +214,19 @@ Params TestnetParams() {
     // Version bits (soft fork activation)
     params.nVersionBitsPeriod = 2016;
     params.nVersionBitsThreshold = 1512;     // 75% for testnet (faster activation)
+
+    // Configure deployments - same as mainnet but lower threshold
+    {
+        auto& d = params.deployments[static_cast<int>(DeploymentPos::DEPLOYMENT_EXTENDED_OPRETURN)];
+        d.bit = 4;
+        d.name = "extended_opreturn";
+        d.nStartTime = 1773572906;  // Testnet genesis time
+        d.nTimeout = BIP9::NO_TIMEOUT;
+        d.min_activation_height = 100;  // Lower for testnet
+        d.use_height_based_activation = false;
+        d.threshold = 1512;  // 75%
+        d.period = 2016;
+    }
 
     return params;
 }
@@ -236,6 +264,19 @@ Params RegtestParams() {
     params.nVersionBitsPeriod = 144;         // Very short period for testing
     params.nVersionBitsThreshold = 108;      // 75%
 
+    // Configure deployments - always active on regtest for testing
+    {
+        auto& d = params.deployments[static_cast<int>(DeploymentPos::DEPLOYMENT_EXTENDED_OPRETURN)];
+        d.bit = 4;
+        d.name = "extended_opreturn";
+        d.nStartTime = BIP9::ALWAYS_ACTIVE;  // Always active on regtest
+        d.nTimeout = BIP9::NO_TIMEOUT;
+        d.min_activation_height = 0;
+        d.use_height_based_activation = false;
+        d.threshold = 108;
+        d.period = 144;
+    }
+
     return params;
 }
 
@@ -271,6 +312,19 @@ Params SignetParams() {
     // Version bits (soft fork activation)
     params.nVersionBitsPeriod = 2016;
     params.nVersionBitsThreshold = 1815;     // 90%
+
+    // Configure deployments - same as mainnet
+    {
+        auto& d = params.deployments[static_cast<int>(DeploymentPos::DEPLOYMENT_EXTENDED_OPRETURN)];
+        d.bit = 4;
+        d.name = "extended_opreturn";
+        d.nStartTime = 1773572906;  // Signet genesis time
+        d.nTimeout = BIP9::NO_TIMEOUT;
+        d.min_activation_height = 1000;
+        d.use_height_based_activation = false;
+        d.threshold = 1815;  // 90%
+        d.period = 2016;
+    }
 
     return params;
 }

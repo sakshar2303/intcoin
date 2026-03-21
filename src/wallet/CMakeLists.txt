@@ -16,6 +16,7 @@ set(WALLET_SOURCES
     dnspayments.cpp
     fees.cpp
     labels.cpp
+    paymentcode.cpp
     signmessage.cpp
     timelock_recovery.cpp
 )
@@ -36,6 +37,7 @@ set(WALLET_HEADERS
     dnspayments.h
     fees.h
     labels.h
+    paymentcode.h
     signmessage.h
     timelock_recovery.h
 )

@@ -149,6 +149,10 @@ set(DIALOG_SOURCES
     backupwalledialog.cpp
     qrcodedialog.h
     qrcodedialog.cpp
+    pstoperationsdialog.h
+    pstoperationsdialog.cpp
+    paymentcodedialog.h
+    paymentcodedialog.cpp
 )
 
 # Node management sources

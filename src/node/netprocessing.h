@@ -479,10 +479,22 @@ public:
      *
      * @param tx Transaction to check
      * @param reason Output: rejection reason if not standard
+     * @param maxOpReturnSize Maximum allowed OP_RETURN data size (default: MAX_OP_RETURN_SIZE)
      * @return true if transaction is standard
      */
-    static bool IsStandardTx(const CTransaction& tx, TxStandardnessResult& reason);
+    static bool IsStandardTx(const CTransaction& tx, TxStandardnessResult& reason,
+                             size_t maxOpReturnSize = MAX_OP_RETURN_SIZE);
     static bool IsStandardTx(const CTransaction& tx);
+
+    /**
+     * Get the effective OP_RETURN size limit based on deployment state.
+     *
+     * @param extendedOpReturnActive Whether DEPLOYMENT_EXTENDED_OPRETURN is active
+     * @return Maximum OP_RETURN data size
+     */
+    static size_t GetMaxOpReturnSize(bool extendedOpReturnActive) {
+        return extendedOpReturnActive ? MAX_OP_RETURN_SIZE_EXTENDED : MAX_OP_RETURN_SIZE;
+    }
 
     /**
      * Process orphan transactions after receiving a new transaction.
@@ -750,6 +762,7 @@ public:
     static constexpr size_t MAX_STANDARD_SCRIPTPUBKEY_SIZE = 3000;  // For Dilithium5 pubkey
     static constexpr size_t MAX_STANDARD_TX_SIGOPS = 4000;
     static constexpr size_t MAX_OP_RETURN_SIZE = 83;  // Standard OP_RETURN data size
+    static constexpr size_t MAX_OP_RETURN_SIZE_EXTENDED = 4096;  // Extended OP_RETURN for IIP-47 payment codes
 
     // Orphan pool limits
     static constexpr size_t MAX_ORPHAN_TXS = 100;

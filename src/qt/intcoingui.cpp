@@ -11,6 +11,7 @@
 #include <qt/miningpage.h>
 #include <qt/nodeinterface.h>
 #include <qt/overviewpage.h>
+#include <qt/paymentcodedialog.h>
 #include <qt/platformstyle.h>
 #include <qt/receivepage.h>
 #include <qt/rpcconsole.h>
@@ -151,6 +152,11 @@ void INTcoinGUI::CreateMenuBar()
 
     verifyMessageAction_ = settingsMenu->addAction(tr("&Verify Message..."));
     connect(verifyMessageAction_, &QAction::triggered, this, &INTcoinGUI::ShowVerifyMessageDialog);
+
+    settingsMenu->addSeparator();
+
+    paymentCodeAction_ = settingsMenu->addAction(tr("&Payment Codes (IIP-47)..."));
+    connect(paymentCodeAction_, &QAction::triggered, this, &INTcoinGUI::ShowPaymentCodeDialog);
 
     settingsMenu->addSeparator();
 
@@ -740,6 +746,13 @@ void INTcoinGUI::ShowVerifyMessageDialog()
         }
     });
 
+    dlg.exec();
+}
+
+void INTcoinGUI::ShowPaymentCodeDialog()
+{
+    PaymentCodeDialog dlg(this);
+    dlg.setWalletModel(walletModel_);
     dlg.exec();
 }
 

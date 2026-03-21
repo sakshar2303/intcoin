@@ -20,6 +20,7 @@ set(UTIL_HEADERS
     overflow.h
     result.h
     serialize.h
+    strencodings.h
 )
 
 # Create static library

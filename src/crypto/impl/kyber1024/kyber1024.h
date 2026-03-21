@@ -56,6 +56,7 @@ public:
     size_t SharedSecretSize() const override { return KYBER1024_SHARED_SECRET_SIZE; }
 
     CryptoError GenerateKeyPair(SecretKeyBytes& sk, PublicKeyBytes& pk) const override;
+    CryptoError GenerateKeyPairFromSeed(ByteSpan seed, SecretKeyBytes& sk, PublicKeyBytes& pk) const override;
     CryptoError Encapsulate(ByteSpan pk, CiphertextBytes& ct, SharedSecretBytes& ss) const override;
     CryptoError Decapsulate(ByteSpan sk, ByteSpan ct, SharedSecretBytes& ss) const override;
     bool ValidatePublicKey(ByteSpan pk) const override;

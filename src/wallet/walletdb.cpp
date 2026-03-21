@@ -876,6 +876,127 @@ uint32_t WalletDB::GetNextDescriptorId() const {
 }
 
 // ============================================================================
+// Payment Codes (IIP-47)
+// ============================================================================
+
+WalletError WalletDB::WritePaymentCode(const std::vector<uint8_t>& data) {
+    if (!IsOpen()) return WalletError::DATABASE_ERROR;
+
+    auto dbKey = MakeKey(DBKeys::PAYCODE);
+    auto err = m_db->Put(dbKey, data);
+
+    return err == storage::DBError::OK ? WalletError::OK : WalletError::DATABASE_ERROR;
+}
+
+WalletError WalletDB::ReadPaymentCode(std::vector<uint8_t>& data) const {
+    if (!IsOpen()) return WalletError::DATABASE_ERROR;
+
+    auto dbKey = MakeKey(DBKeys::PAYCODE);
+    auto err = m_db->Get(dbKey, data);
+    if (err == storage::DBError::NOT_FOUND) {
+        return WalletError::KEY_NOT_FOUND;
+    }
+
+    return err == storage::DBError::OK ? WalletError::OK : WalletError::DATABASE_ERROR;
+}
+
+bool WalletDB::HasPaymentCode() const {
+    if (!IsOpen()) return false;
+
+    auto dbKey = MakeKey(DBKeys::PAYCODE);
+    return m_db->Exists(dbKey);
+}
+
+WalletError WalletDB::WriteNotification(const std::array<uint8_t, 4>& identifier,
+                                         const std::vector<uint8_t>& data) {
+    if (!IsOpen()) return WalletError::DATABASE_ERROR;
+
+    // Key: notif + 4-byte identifier
+    std::vector<uint8_t> key;
+    size_t prefixLen = std::strlen(DBKeys::NOTIFICATION);
+    key.reserve(prefixLen + 4);
+    key.insert(key.end(), DBKeys::NOTIFICATION, DBKeys::NOTIFICATION + prefixLen);
+    key.insert(key.end(), identifier.begin(), identifier.end());
+
+    auto err = m_db->Put(key, data);
+    return err == storage::DBError::OK ? WalletError::OK : WalletError::DATABASE_ERROR;
+}
+
+WalletError WalletDB::ReadNotification(const std::array<uint8_t, 4>& identifier,
+                                        std::vector<uint8_t>& data) const {
+    if (!IsOpen()) return WalletError::DATABASE_ERROR;
+
+    std::vector<uint8_t> key;
+    size_t prefixLen = std::strlen(DBKeys::NOTIFICATION);
+    key.reserve(prefixLen + 4);
+    key.insert(key.end(), DBKeys::NOTIFICATION, DBKeys::NOTIFICATION + prefixLen);
+    key.insert(key.end(), identifier.begin(), identifier.end());
+
+    auto err = m_db->Get(key, data);
+    if (err == storage::DBError::NOT_FOUND) {
+        return WalletError::KEY_NOT_FOUND;
+    }
+
+    return err == storage::DBError::OK ? WalletError::OK : WalletError::DATABASE_ERROR;
+}
+
+std::vector<std::array<uint8_t, 4>> WalletDB::GetNotificationIdentifiers() const {
+    std::vector<std::array<uint8_t, 4>> result;
+    if (!IsOpen()) return result;
+
+    auto iter = m_db->NewIterator();
+    size_t prefixLen = std::strlen(DBKeys::NOTIFICATION);
+    std::vector<uint8_t> prefix(DBKeys::NOTIFICATION, DBKeys::NOTIFICATION + prefixLen);
+
+    for (iter->Seek(prefix); iter->Valid(); iter->Next()) {
+        auto key = iter->Key();
+        if (key.size() < prefixLen) break;
+        if (std::memcmp(key.data(), prefix.data(), prefixLen) != 0) break;
+
+        if (key.size() == prefixLen + 4) {
+            std::array<uint8_t, 4> identifier;
+            std::memcpy(identifier.data(), key.data() + prefixLen, 4);
+            result.push_back(identifier);
+        }
+    }
+
+    return result;
+}
+
+WalletError WalletDB::WritePaymentCodeTx(const uint256& txid,
+                                          const std::array<uint8_t, 4>& identifier) {
+    if (!IsOpen()) return WalletError::DATABASE_ERROR;
+
+    auto dbKey = MakeKey(DBKeys::PAYCODE_TX, txid);
+    std::vector<uint8_t> value(identifier.begin(), identifier.end());
+    auto err = m_db->Put(dbKey, value);
+
+    return err == storage::DBError::OK ? WalletError::OK : WalletError::DATABASE_ERROR;
+}
+
+WalletError WalletDB::ReadPaymentCodeTx(const uint256& txid,
+                                         std::array<uint8_t, 4>& identifier) const {
+    if (!IsOpen()) return WalletError::DATABASE_ERROR;
+
+    auto dbKey = MakeKey(DBKeys::PAYCODE_TX, txid);
+    std::vector<uint8_t> value;
+    auto err = m_db->Get(dbKey, value);
+    if (err == storage::DBError::NOT_FOUND) {
+        return WalletError::KEY_NOT_FOUND;
+    }
+    if (err != storage::DBError::OK) {
+        return WalletError::DATABASE_ERROR;
+    }
+
+    if (value.size() >= 4) {
+        std::memcpy(identifier.data(), value.data(), 4);
+        return WalletError::OK;
+    }
+
+    return WalletError::DATABASE_ERROR;
+}
+
+// ============================================================================
 // Batch Operations
 // ============================================================================
 

@@ -14,6 +14,7 @@
 #include <pst/pst_wallet.h>
 #include <storage/blockstore.h>
 #include <sync/ibd.h>
+#include <wallet/paymentcode.h>
 #include <wallet/walletmanager.h>
 
 #include <QJsonArray>
@@ -1605,6 +1606,138 @@ util::Result<QString> EmbeddedNode::ProcessAndSendPST(const QString& pstBase64) 
     }
 
     return QString::fromStdString(txRef->GetHash().ToString());
+}
+
+// ============================================================================
+// Payment Codes (IIP-47)
+// ============================================================================
+
+util::Result<INodeInterface::PaymentCodeResult> EmbeddedNode::GetPaymentCode() {
+    if (!m_wallet) {
+        return util::Error<PaymentCodeResult>("No wallet loaded");
+    }
+
+    std::vector<uint8_t> data;
+    auto err = m_wallet->GetDatabase()->ReadPaymentCode(data);
+    if (err != wallet::WalletError::OK) {
+        return util::Error<PaymentCodeResult>("No payment code found");
+    }
+
+    wallet::PaymentCode paymentCode;
+    if (!paymentCode.Deserialize(data)) {
+        return util::Error<PaymentCodeResult>("Failed to deserialize payment code");
+    }
+
+    PaymentCodeResult result;
+    result.paymentCode = paymentCode.Encode(true);
+    result.notificationAddress = paymentCode.GetNotificationAddress(true);
+    auto id = paymentCode.GetIdentifier();
+    std::ostringstream ss;
+    for (auto b : id) ss << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(b);
+    result.identifier = ss.str();
+
+    return result;
+}
+
+util::Result<INodeInterface::PaymentCodeResult> EmbeddedNode::CreatePaymentCode() {
+    if (!m_wallet) {
+        return util::Error<PaymentCodeResult>("No wallet loaded");
+    }
+
+    // Check if already exists
+    if (m_wallet->GetDatabase()->HasPaymentCode()) {
+        return util::Error<PaymentCodeResult>("Payment code already exists");
+    }
+
+    // Get master seed
+    std::vector<uint8_t> masterSeed;
+    auto err = m_wallet->GetDatabase()->ReadHDMasterSeed(masterSeed);
+    if (err != wallet::WalletError::OK) {
+        return util::Error<PaymentCodeResult>("No HD master seed found");
+    }
+
+    // Generate payment code
+    wallet::HDMasterKey master;
+    master.SetSeed(masterSeed);
+
+    wallet::PaymentCode paymentCode;
+    if (!paymentCode.Generate(master)) {
+        return util::Error<PaymentCodeResult>("Failed to generate payment code");
+    }
+
+    // Store it
+    auto serialized = paymentCode.Serialize();
+    err = m_wallet->GetDatabase()->WritePaymentCode(serialized);
+    if (err != wallet::WalletError::OK) {
+        return util::Error<PaymentCodeResult>("Failed to store payment code");
+    }
+
+    PaymentCodeResult result;
+    result.paymentCode = paymentCode.Encode(true);
+    result.notificationAddress = paymentCode.GetNotificationAddress(true);
+    auto id = paymentCode.GetIdentifier();
+    std::ostringstream ss;
+    for (auto b : id) ss << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(b);
+    result.identifier = ss.str();
+
+    return result;
+}
+
+util::Result<INodeInterface::DecodedPaymentCode> EmbeddedNode::DecodePaymentCode(const std::string& paymentCode) {
+    auto decoded = wallet::PaymentCode::Decode(paymentCode);
+    if (!decoded) {
+        return util::Error<DecodedPaymentCode>("Invalid payment code");
+    }
+
+    bool mainnet = paymentCode.substr(0, 4) == "pay1";
+
+    DecodedPaymentCode result;
+    result.valid = true;
+    result.version = decoded->GetVersion();
+    result.features = decoded->GetFeatures();
+    result.notificationAddress = decoded->GetNotificationAddress(mainnet);
+    auto id = decoded->GetIdentifier();
+    std::ostringstream ss;
+    for (auto b : id) ss << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(b);
+    result.identifier = ss.str();
+
+    return result;
+}
+
+util::Result<std::vector<INodeInterface::PaymentCodeNotification>> EmbeddedNode::ListPaymentCodeNotifications() {
+    if (!m_wallet) {
+        return util::Error<std::vector<PaymentCodeNotification>>("No wallet loaded");
+    }
+
+    std::vector<PaymentCodeNotification> notifications;
+    auto identifiers = m_wallet->GetDatabase()->GetNotificationIdentifiers();
+
+    for (const auto& identifier : identifiers) {
+        std::vector<uint8_t> data;
+        if (m_wallet->GetDatabase()->ReadNotification(identifier, data) != wallet::WalletError::OK) {
+            continue;
+        }
+
+        if (data.size() < 80) continue;  // Min size: 32 + 32 + 8 + 8
+
+        PaymentCodeNotification notif;
+        std::ostringstream ss;
+        for (auto b : identifier) ss << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(b);
+        notif.identifier = ss.str();
+
+        // Extract timestamp (bytes 72-79)
+        std::memcpy(&notif.timestamp, data.data() + 72, 8);
+
+        // Extract last index (bytes 64-71)
+        std::memcpy(&notif.lastIndex, data.data() + 64, 8);
+
+        // TODO: Derive next address
+        notif.nextAddress = "";
+
+        notifications.push_back(notif);
+    }
+
+    return notifications;
 }
 
 } // namespace gui

@@ -55,6 +55,11 @@ namespace DBKeys {
 
     // Descriptor wallets (future)
     constexpr char DESC[] = "desc";         // Descriptors: desc<id> -> descriptor string
+
+    // Payment codes (IIP-47)
+    constexpr char PAYCODE[] = "paycode";       // Our payment code: paycode -> PaymentCodeData
+    constexpr char NOTIFICATION[] = "notif";   // Notifications: notif<identifier> -> NotificationData
+    constexpr char PAYCODE_TX[] = "pctx";      // Payment code txs: pctx<txid> -> sender identifier
 }
 
 /**
@@ -453,6 +458,63 @@ public:
      * Get next available descriptor ID.
      */
     uint32_t GetNextDescriptorId() const;
+
+    // ========================================================================
+    // Payment Codes (IIP-47)
+    // ========================================================================
+
+    /**
+     * Write our payment code data.
+     *
+     * @param data Serialized payment code (includes private key material)
+     * @return WalletError::OK on success
+     */
+    WalletError WritePaymentCode(const std::vector<uint8_t>& data);
+
+    /**
+     * Read our payment code data.
+     */
+    WalletError ReadPaymentCode(std::vector<uint8_t>& data) const;
+
+    /**
+     * Check if we have a payment code.
+     */
+    bool HasPaymentCode() const;
+
+    /**
+     * Write a notification from a sender.
+     *
+     * @param identifier 4-byte sender identifier
+     * @param data Serialized notification data (shared secret, chain code, etc.)
+     */
+    WalletError WriteNotification(const std::array<uint8_t, 4>& identifier,
+                                   const std::vector<uint8_t>& data);
+
+    /**
+     * Read a notification.
+     */
+    WalletError ReadNotification(const std::array<uint8_t, 4>& identifier,
+                                  std::vector<uint8_t>& data) const;
+
+    /**
+     * Get all notification identifiers.
+     */
+    std::vector<std::array<uint8_t, 4>> GetNotificationIdentifiers() const;
+
+    /**
+     * Write payment code transaction mapping.
+     *
+     * @param txid Transaction ID of notification or payment tx
+     * @param identifier Sender's identifier
+     */
+    WalletError WritePaymentCodeTx(const uint256& txid,
+                                    const std::array<uint8_t, 4>& identifier);
+
+    /**
+     * Read payment code transaction mapping.
+     */
+    WalletError ReadPaymentCodeTx(const uint256& txid,
+                                   std::array<uint8_t, 4>& identifier) const;
 
     // ========================================================================
     // Batch operations
