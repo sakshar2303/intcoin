@@ -415,9 +415,9 @@ WalletError WalletManager::ImportWatchOnlyAddress(const std::string& address, co
         m_db->WriteAddressLabel(*dest, label);
     }
 
-    // Write watch-only flag to database
+    // Write watch-only flag to database using settings storage
     std::string key = "watchonly:" + address;
-    m_db->Write(key, std::string("1"));
+    m_db->WriteSetting(key, "1");
 
     return WalletError::OK;
 }
@@ -440,12 +440,15 @@ std::vector<AddressInfo> WalletManager::ListWatchOnlyAddresses() const
         info.iswatchonly = true;
         info.purpose = "receive";
 
-        // Try to get label from database
+        // Try to get label from address book
         auto dest = ParseAddress(addr);
         if (dest) {
-            std::string label;
-            if (m_db->ReadAddressLabel(*dest, label)) {
-                info.label = label;
+            auto addressBook = m_db->GetAddressBook();
+            for (const auto& entry : addressBook) {
+                if (entry.dest == *dest) {
+                    info.label = entry.label;
+                    break;
+                }
             }
         }
 
@@ -465,9 +468,9 @@ WalletError WalletManager::RemoveWatchOnlyAddress(const std::string& address)
 
     m_watchOnlyAddresses.erase(it);
 
-    // Remove from database
+    // Remove from database by clearing the setting value
     std::string key = "watchonly:" + address;
-    m_db->Erase(key);
+    m_db->WriteSetting(key, "");
 
     return WalletError::OK;
 }

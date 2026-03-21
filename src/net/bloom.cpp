@@ -94,7 +94,6 @@ CBloomFilter::CBloomFilter(unsigned int nElements, double nFPRate,
 size_t CBloomFilter::ComputeFilterSize(unsigned int nElements, double nFPRate) {
     // Size in bits = -1.0 / LN2SQUARED * n * log(p)
     static constexpr double LN2SQUARED = 0.4804530139182014246671025263266649717305529515945455;
-    static constexpr double LN2 = 0.6931471805599453094172321214581765680755001343602552;
 
     // Ensure reasonable bounds
     nFPRate = std::max(nFPRate, 1e-9);  // Min 10^-9
