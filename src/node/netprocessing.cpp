@@ -694,6 +694,15 @@ bool NetProcessing::ProcessVersionMessage(uint64_t peerId, const std::vector<uin
         if (versionMsg.nNonce == m_connman->GetLocalNonce()) {
             logging::GetLogger().Info(logging::Category::NET, "netprocessing.cpp:ProcessVersionMessage",
                 "Detected self-connection to peer " + std::to_string(peerId) + " (" + peerAddr + ") via nonce match - disconnecting");
+
+            // Cache this IP as our external address to prevent future self-connection attempts
+            net::CNetAddr peerIP = peer->GetAddress();
+            if (peerIP.IsRoutable()) {
+                net::GetSelfConnectionDetector().AddExternalAddress(peerIP, net::ExternalIPSource::SELF_CONNECT);
+                logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessVersionMessage",
+                    "Added " + peerIP.ToString() + " to external addresses (detected via self-connection)");
+            }
+
             peer->RequestDisconnect(net::DisconnectReason::DUPLICATE_CONN);
             return false;
         }

@@ -38,6 +38,7 @@ enum class ExternalIPSource {
     PEER_REPORTED,      // Reported by connecting peer
     HTTP_SERVICE,       // Queried from external HTTP service
     MANUAL,             // Manually configured
+    SELF_CONNECT,       // Detected via self-connection (nonce match)
 };
 
 /**
