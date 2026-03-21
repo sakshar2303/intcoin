@@ -48,6 +48,7 @@ void PrintUsage(const char* progname) {
     std::cout << "  -signet             Use the signet network\n";
     std::cout << "  -port=<port>        Listen for connections on <port> (default: 2210)\n";
     std::cout << "  -rpcport=<port>     Listen for RPC connections on <port> (default: 2211)\n";
+    std::cout << "  -rpcbind=<addr>     Bind RPC to <addr> (default: 127.0.0.1)\n";
     std::cout << "  -rpcuser=<user>     RPC username\n";
     std::cout << "  -rpcpassword=<pass> RPC password\n";
     std::cout << "  -maxconnections=<n> Maximum total connections (default: 125)\n";
@@ -108,6 +109,7 @@ int main(int argc, char* argv[]) {
     const auto& netParams = node::GetNetworkParams(config.network);
     config.port = static_cast<uint16_t>(cfg.GetInt("port", netParams.nDefaultPort));
     config.rpcPort = static_cast<uint16_t>(cfg.GetInt("rpcport", netParams.nDefaultPort + 1));
+    config.rpcBindAddress = cfg.GetOr("rpcbind", "127.0.0.1");
     config.maxConnections = static_cast<int>(cfg.GetInt("maxconnections", 125));
 
     // RPC authentication - read from config file
