@@ -626,6 +626,20 @@ bool NetProcessing::Misbehaving(uint64_t peerId, int howmuch) {
     return false;
 }
 
+void NetProcessing::RequestBlocks(uint64_t peerId, const std::vector<uint256>& blockHashes) {
+    if (blockHashes.empty()) return;
+
+    // Convert hashes to inventory items
+    std::vector<net::CInv> inv;
+    inv.reserve(blockHashes.size());
+    for (const auto& hash : blockHashes) {
+        inv.emplace_back(net::InvType::MSG_BLOCK, hash);
+    }
+
+    // Request via getdata
+    SendGetData(peerId, inv);
+}
+
 // ============================================================================
 // Message Handlers
 // ============================================================================

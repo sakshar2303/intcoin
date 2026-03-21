@@ -559,6 +559,15 @@ public:
      */
     bool Misbehaving(uint64_t peerId, int howmuch);
 
+    /**
+     * Request blocks from a peer.
+     * Used by SyncManager to request specific blocks for download.
+     *
+     * @param peerId Peer to request from
+     * @param blockHashes Block hashes to request
+     */
+    void RequestBlocks(uint64_t peerId, const std::vector<uint256>& blockHashes);
+
 private:
     // Message handlers
     bool ProcessVersionMessage(uint64_t peerId, const std::vector<uint8_t>& payload);

@@ -302,6 +302,14 @@ bool Node::InitSync() {
     // Update NetProcessing with sync manager reference
     if (m_netProcessing) {
         m_netProcessing->SetSyncManager(m_syncManager.get());
+
+        // Wire up block request callback so SyncManager can request blocks via NetProcessing
+        m_syncManager->SetRequestBlocksCallback(
+            [this](uint64_t peerId, const std::vector<uint256>& hashes) {
+                if (m_netProcessing) {
+                    m_netProcessing->RequestBlocks(peerId, hashes);
+                }
+            });
     }
 
     return true;
