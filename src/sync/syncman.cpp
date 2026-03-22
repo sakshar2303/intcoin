@@ -184,7 +184,13 @@ void SyncManager::ProcessHeaders(uint64_t peerId, const std::vector<CBlockHeader
         return;
     }
 
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:ProcessHeaders",
+        "About to acquire m_mutex for peer " + std::to_string(peerId));
+
     std::lock_guard<std::mutex> lock(m_mutex);
+
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:ProcessHeaders",
+        "Acquired m_mutex for peer " + std::to_string(peerId));
 
     logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:ProcessHeaders",
         "Checking peers map, size=" + std::to_string(m_peers.size()));
