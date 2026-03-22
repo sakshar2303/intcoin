@@ -2226,6 +2226,8 @@ BOOST_AUTO_TEST_CASE(writer_with_readers)
                 for (uint32_t i = 0; i < 100; ++i) {
                     cache.contains(CuckooTestElement(i), false);
                 }
+                // Yield to prevent reader starvation of writer on some platforms
+                std::this_thread::yield();
             }
         });
     }
