@@ -14,6 +14,7 @@
 #include <pst/pst_wallet.h>
 #include <storage/blockstore.h>
 #include <sync/ibd.h>
+#include <wallet/labels.h>
 #include <wallet/paymentcode.h>
 #include <wallet/walletmanager.h>
 
@@ -986,6 +987,29 @@ util::Result<std::vector<INodeInterface::ExportedKeyInfo>> EmbeddedNode::DumpPri
     }
 
     return result;
+}
+
+util::Result<QString> EmbeddedNode::ExportLabels()
+{
+    if (!m_wallet || !m_wallet->IsOpen()) {
+        return util::Error<QString>("Wallet not available");
+    }
+
+    // Get all labels from wallet
+    std::vector<wallet::labels::LabelRecord> records;
+    wallet::labels::ExportStats stats;
+
+    if (!wallet::labels::ExportLabels(*m_wallet, records, stats)) {
+        return util::Error<QString>("Failed to export labels");
+    }
+
+    if (records.empty()) {
+        return QString();  // No labels to export
+    }
+
+    // Convert to JSON Lines format
+    std::string jsonLines = wallet::labels::ExportToJSONLines(records);
+    return QString::fromStdString(jsonLines);
 }
 
 // =========================================================================

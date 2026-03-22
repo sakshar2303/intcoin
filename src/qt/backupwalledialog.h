@@ -23,8 +23,9 @@ class WalletModel;
  *
  * Provides options to:
  * - Backup wallet.dat file
- * - Export recovery seed phrase (BIP39)
+ * - Export recovery seed phrase (IIP-39)
  * - Export private keys
+ * - Export wallet labels (IIP-329)
  */
 class BackupWalletDialog : public QDialog
 {
@@ -53,6 +54,7 @@ private:
     QRadioButton* m_radioBackupFile{nullptr};
     QRadioButton* m_radioExportSeed{nullptr};
     QRadioButton* m_radioExportKeys{nullptr};
+    QRadioButton* m_radioExportLabels{nullptr};
 
     QLabel* m_labelPath{nullptr};
     QLineEdit* m_editPath{nullptr};
@@ -68,6 +70,7 @@ private:
     bool backupWalletFile();
     bool exportSeedPhrase();
     bool exportPrivateKeys();
+    bool exportLabels();
 };
 
 #endif // INTCOIN_QT_BACKUPWALLEDIALOG_H

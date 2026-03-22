@@ -420,6 +420,15 @@ public:
      */
     virtual util::Result<std::vector<ExportedKeyInfo>> DumpPrivateKeys() = 0;
 
+    /**
+     * Export all wallet labels in IIP-329 format.
+     *
+     * Returns labels for addresses and transactions as JSON Lines string.
+     *
+     * @return JSON Lines formatted string of labels
+     */
+    virtual util::Result<QString> ExportLabels() = 0;
+
     // =========================================================================
     // Mining Operations
     // =========================================================================

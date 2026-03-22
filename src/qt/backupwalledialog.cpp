@@ -46,7 +46,7 @@ void BackupWalletDialog::createUI()
            "and includes all addresses, labels, and transaction history."));
     typeLayout->addWidget(m_radioBackupFile);
 
-    m_radioExportSeed = new QRadioButton(tr("Show recovery seed phrase (BIP39)"), this);
+    m_radioExportSeed = new QRadioButton(tr("Show recovery seed phrase (IIP-39)"), this);
     m_radioExportSeed->setToolTip(
         tr("Displays your 24-word recovery seed phrase. Write this down and store "
            "it in a safe place. Anyone with this phrase can recover your wallet."));
@@ -57,6 +57,12 @@ void BackupWalletDialog::createUI()
         tr("Exports all private keys to a text file. This is an advanced option "
            "for users who need to import keys into other wallets."));
     typeLayout->addWidget(m_radioExportKeys);
+
+    m_radioExportLabels = new QRadioButton(tr("Export wallet labels (IIP-329)"), this);
+    m_radioExportLabels->setToolTip(
+        tr("Exports all wallet labels (addresses, transactions) to a JSON Lines file. "
+           "This can be imported into other IIP-329/BIP-329 compatible wallets."));
+    typeLayout->addWidget(m_radioExportLabels);
 
     mainLayout->addWidget(typeGroup);
 
@@ -108,6 +114,7 @@ void BackupWalletDialog::createUI()
     connect(m_radioBackupFile, &QRadioButton::toggled, this, &BackupWalletDialog::updateUI);
     connect(m_radioExportSeed, &QRadioButton::toggled, this, &BackupWalletDialog::updateUI);
     connect(m_radioExportKeys, &QRadioButton::toggled, this, &BackupWalletDialog::updateUI);
+    connect(m_radioExportLabels, &QRadioButton::toggled, this, &BackupWalletDialog::updateUI);
     connect(m_checkShowSeed, &QCheckBox::toggled, this, &BackupWalletDialog::updateUI);
 
     updateUI();
@@ -129,6 +136,9 @@ void BackupWalletDialog::browseClicked()
     } else if (m_radioExportKeys->isChecked()) {
         filter = tr("Text Files (*.txt);;All Files (*)");
         defaultName = "wallet-keys.txt";
+    } else if (m_radioExportLabels->isChecked()) {
+        filter = tr("JSON Lines Files (*.jsonl);;All Files (*)");
+        defaultName = "wallet-labels.jsonl";
     } else {
         return;  // No file needed for seed phrase
     }
@@ -146,7 +156,7 @@ void BackupWalletDialog::browseClicked()
 
 void BackupWalletDialog::updateUI()
 {
-    bool showPath = m_radioBackupFile->isChecked() || m_radioExportKeys->isChecked();
+    bool showPath = m_radioBackupFile->isChecked() || m_radioExportKeys->isChecked() || m_radioExportLabels->isChecked();
     bool showSeedOptions = m_radioExportSeed->isChecked();
 
     m_labelPath->setVisible(showPath);
@@ -183,6 +193,10 @@ void BackupWalletDialog::updateUI()
         m_labelWarning->setText(
             tr("WARNING: The exported file will contain all your private keys in plain text. "
                "Store it securely and delete it after use."));
+    } else if (m_radioExportLabels->isChecked()) {
+        m_labelWarning->setText(
+            tr("Export your wallet labels in IIP-329 format (JSON Lines). This includes "
+               "address labels and transaction labels that can be imported into compatible wallets."));
     }
 
     // Update OK button text
@@ -205,6 +219,8 @@ void BackupWalletDialog::accept()
         return;
     } else if (m_radioExportKeys->isChecked()) {
         success = exportPrivateKeys();
+    } else if (m_radioExportLabels->isChecked()) {
+        success = exportLabels();
     }
 
     if (success) {
@@ -303,6 +319,49 @@ bool BackupWalletDialog::exportPrivateKeys()
         out << key.address << "," << key.label << "," << key.privateKeyHex << "\n";
     }
 
+    file.close();
+
+    return true;
+}
+
+bool BackupWalletDialog::exportLabels()
+{
+    QString destPath = m_editPath->text();
+    if (destPath.isEmpty()) {
+        QMessageBox::warning(this, tr("Export Failed"),
+            tr("Please select a destination file."));
+        return false;
+    }
+
+    if (!m_model || !m_model->node()) {
+        QMessageBox::warning(this, tr("Export Failed"),
+            tr("No wallet available."));
+        return false;
+    }
+
+    // Get labels from wallet via RPC-style call
+    auto result = m_model->node()->ExportLabels();
+    if (!result) {
+        QMessageBox::critical(this, tr("Export Failed"),
+            tr("Failed to export labels: %1").arg(QString::fromStdString(ErrorString(result))));
+        return false;
+    }
+
+    const QString& jsonLines = *result;
+    if (jsonLines.isEmpty()) {
+        QMessageBox::information(this, tr("Export"),
+            tr("No labels found in wallet to export."));
+        return true;  // Not an error, just nothing to export
+    }
+
+    QFile file(destPath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        QMessageBox::critical(this, tr("Export Failed"),
+            tr("Cannot open file for writing."));
+        return false;
+    }
+
+    file.write(jsonLines.toUtf8());
     file.close();
 
     return true;

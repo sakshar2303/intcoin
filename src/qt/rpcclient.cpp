@@ -546,6 +546,17 @@ util::Result<std::vector<gui::INodeInterface::ExportedKeyInfo>> RpcClient::DumpP
     return result;
 }
 
+util::Result<QString> RpcClient::ExportLabels()
+{
+    auto result = ExecuteRpc("exportlabels");
+    if (!result) {
+        // If RPC command not available, return empty
+        return QString();
+    }
+
+    return result->toString();
+}
+
 util::Result<MiningInfo> RpcClient::GetMiningInfo()
 {
     auto result = ExecuteRpc("getmininginfo");

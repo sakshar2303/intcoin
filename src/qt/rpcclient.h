@@ -113,6 +113,7 @@ public:
                                       const QString& message) override;
     util::Result<bool> AbandonTransaction(const QString& txid) override;
     util::Result<std::vector<ExportedKeyInfo>> DumpPrivateKeys() override;
+    util::Result<QString> ExportLabels() override;
 
     // Mining
     util::Result<MiningInfo> GetMiningInfo() override;
