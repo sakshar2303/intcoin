@@ -6,6 +6,7 @@
 #include <consensus/validation.h>
 #include <pow/difficulty.h>
 #include <pow/pow.h>
+#include <util/logging.h>
 
 #include <algorithm>
 #include <chrono>
@@ -376,6 +377,14 @@ bool HeaderChain::CheckDifficultyTransition(const CBlockHeader& header,
 
     // Compare with header's nBits
     if (header.nBits != expectedBits) {
+        // Log the mismatch for debugging
+        logging::GetLogger().Warning(logging::Category::NET, "headerchain.cpp:CheckDifficultyTransition",
+            "Difficulty mismatch at height " + std::to_string(newHeight) +
+            ": header.nBits=0x" + std::to_string(header.nBits) +
+            " expected=0x" + std::to_string(expectedBits) +
+            " prev.nBits=0x" + std::to_string(prevHeader.nBits) +
+            " prev.nHeight=" + std::to_string(prev->nHeight));
+
         // Allow for testnet/regtest special cases
         if (m_params.fPowAllowMinDifficultyBlocks) {
             // On testnet, allow min difficulty if enough time has passed
