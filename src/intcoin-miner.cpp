@@ -303,7 +303,7 @@ void MiningThread(int threadId, MinerConfig& config, MiningStats& stats) {
     // Create P2PKH-style coinbase script
     std::vector<uint8_t> hashVec(addrHash.begin(), addrHash.end());
     coinbaseScript << OP_DUP << OP_HASH160;
-    coinbaseScript << hashVec << OP_EQUALVERIFY << OP_CHECKSIG;
+    coinbaseScript << hashVec << OP_EQUALVERIFY << OP_CHECKSIG_DILITHIUM;
 
     while (!g_shutdown) {
         // Get block template
@@ -432,7 +432,7 @@ void P2PMiningThread(int threadId, MinerConfig& config, MiningStats& stats,
     // Create P2PKH-style coinbase script
     std::vector<uint8_t> hashVec(addrHash.begin(), addrHash.end());
     coinbaseScript << OP_DUP << OP_HASH160;
-    coinbaseScript << hashVec << OP_EQUALVERIFY << OP_CHECKSIG;
+    coinbaseScript << hashVec << OP_EQUALVERIFY << OP_CHECKSIG_DILITHIUM;
 
     std::cout << "Thread " << threadId << ": Mining to address " << config.minerAddress << std::endl;
 
