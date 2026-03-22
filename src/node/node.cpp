@@ -145,6 +145,17 @@ bool Node::Initialize(const NodeConfig& config) {
         return false;
     }
 
+    if (m_config.enableExplorer && !InitExplorer()) {
+        ShutdownRPC();
+        m_syncManager.reset();
+        m_connman.reset();
+        m_mempool.reset();
+        m_chainState.reset();
+        crypto::Shutdown();
+        m_state.store(NodeState::SHUTDOWN);
+        return false;
+    }
+
     return true;
 }
 
@@ -459,6 +470,43 @@ void Node::ShutdownRPC() {
     rpc::SetNode(nullptr);
 }
 
+bool Node::InitExplorer() {
+    if (!m_config.enableExplorer) {
+        return true;  // Explorer disabled, nothing to do
+    }
+
+    m_explorer = std::make_unique<explorer::Explorer>();
+
+    explorer::ExplorerConfig config;
+    config.http_port = m_config.explorerPort;
+    config.bind_address = m_config.explorerBindAddress;
+    config.enable_websocket = false;  // WebSocket on separate port if needed
+
+    if (!m_explorer->Initialize(config, m_chainState, nullptr, m_mempool)) {
+        LogPrintf("[EXPLORER] Failed to initialize explorer\n");
+        m_explorer.reset();
+        return false;
+    }
+
+    if (!m_explorer->Start()) {
+        LogPrintf("[EXPLORER] Failed to start explorer server\n");
+        m_explorer.reset();
+        return false;
+    }
+
+    LogPrintf("[EXPLORER] Block explorer started on %s:%d\n",
+              m_config.explorerBindAddress, m_config.explorerPort);
+    return true;
+}
+
+void Node::ShutdownExplorer() {
+    if (m_explorer) {
+        m_explorer->Stop();
+        m_explorer.reset();
+        LogPrintf("[EXPLORER] Block explorer stopped\n");
+    }
+}
+
 bool Node::WriteCookieFile() {
     // Security: m_config.datadir is validated and canonicalized in Initialize()
     // (lines 61-75) - requires absolute path, canonicalizes, and fails if invalid
@@ -563,7 +611,10 @@ void Node::Stop() {
 void Node::Shutdown() {
     Stop();
 
-    // Shutdown RPC first (before clearing context pointers)
+    // Shutdown explorer first
+    ShutdownExplorer();
+
+    // Shutdown RPC (before clearing context pointers)
     ShutdownRPC();
 
     // Shutdown sync manager

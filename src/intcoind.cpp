@@ -116,6 +116,11 @@ int main(int argc, char* argv[]) {
     config.rpcUser = cfg.GetOr("rpcuser", "");
     config.rpcPassword = cfg.GetOr("rpcpassword", "");
 
+    // Block explorer settings
+    config.enableExplorer = cfg.GetBool("explorer", false);
+    config.explorerPort = static_cast<uint16_t>(cfg.GetInt("explorerport", netParams.nDefaultPort + 70));  // 2280 for mainnet
+    config.explorerBindAddress = cfg.GetOr("explorerbind", "127.0.0.1");
+
     // External IPs
     auto externalIPs = cfg.GetMulti("externalip");
     for (const auto& ip : externalIPs) {

@@ -7,6 +7,7 @@
 
 #include <consensus/fork.h>
 #include <consensus/params.h>
+#include <explorer/explorer.h>
 #include <mempool/mempool.h>
 #include <net/connman.h>
 #include <net/params.h>
@@ -80,6 +81,11 @@ struct NodeConfig {
     // Debug
     bool debug{false};
     std::string debugCategories;
+
+    // Block Explorer
+    bool enableExplorer{false};
+    std::string explorerBindAddress{"127.0.0.1"};
+    uint16_t explorerPort{2280};
 };
 
 /**
@@ -357,6 +363,8 @@ private:
     bool InitForkProtection();
     bool InitRPC();
     void ShutdownRPC();
+    bool InitExplorer();
+    void ShutdownExplorer();
     bool WriteCookieFile();
     void DeleteCookieFile();
 
@@ -390,6 +398,7 @@ private:
     std::unique_ptr<NetProcessing> m_netProcessing;
     std::unique_ptr<blocksync::SyncManager> m_syncManager;
     consensus::ForkProtection m_forkProtection;
+    std::unique_ptr<explorer::Explorer> m_explorer;
 
     // Mining RPC context
     rpc::MiningContext m_miningCtx;
