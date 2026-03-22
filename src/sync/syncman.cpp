@@ -609,8 +609,8 @@ void SyncManager::SetHeadersTimeout(std::chrono::seconds timeout) {
 }
 
 std::chrono::milliseconds SyncManager::GetEffectiveTimeout(uint64_t peerId) const {
-    // Can be called with or without lock - uses atomic reads where possible
-    std::lock_guard<std::mutex> lock(m_mutex);
+    // NOTE: Caller must hold m_mutex - this function does not acquire the lock
+    // Currently only called from CheckStalls() which already holds the lock
 
     auto it = m_peers.find(peerId);
     if (it == m_peers.end() || it->second.latencySamples == 0) {
