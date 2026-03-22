@@ -756,6 +756,12 @@ bool NetProcessing::ProcessVersionMessage(uint64_t peerId, const std::vector<uin
                                             versionMsg.nServices, isOutbound);
         }
 
+        // Update IBD state with peer's reported height
+        // This is critical for IBD state to know what target height to aim for
+        if (versionMsg.nStartingHeight > 0) {
+            blocksync::GetIBDState().UpdateBestPeerHeight(versionMsg.nStartingHeight);
+        }
+
         // Mark VERSION as received in handshake state
         peer->MarkVersionReceived();
 

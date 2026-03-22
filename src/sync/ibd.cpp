@@ -410,8 +410,14 @@ void IBDState::Recalculate()
 
     bool tipRecent = TipIsRecent();
     bool meetsWork = MeetsMinimumWork();
+
+    // SECURITY: For caughtUp, require actual peer data (m_best_peer_height > 0)
+    // to prevent premature IBD exit when we haven't heard from any peers yet.
+    // Previously, m_best_peer_height <= 0 was treated as "caught up" which caused
+    // IBD to exit immediately on fresh chains before receiving any peer heights.
     bool caughtUp = m_headers_synced &&
-                    (m_best_peer_height <= 0 || m_tip_height >= m_best_peer_height);
+                    m_best_peer_height > 0 &&
+                    m_tip_height >= m_best_peer_height;
 
     // Special case for fresh chains: if we're at genesis (height 0) or very
     // early in the chain AND we're caught up with peers, we should exit IBD.
@@ -419,12 +425,11 @@ void IBDState::Recalculate()
     // should be, since genesis is created before launch), but we're actually
     // at the tip of a newly launched chain.
     //
-    // IMPORTANT: freshChain requires BOTH:
+    // IMPORTANT: freshChain now requires:
     // 1. Low tip height (genesis or near-genesis)
-    // 2. We're caught up (same condition as caughtUp, requiring headers synced
-    //    AND either no peer heights OR matching/exceeding peer heights)
-    // This prevents premature IBD exit when we have no peer connectivity or
-    // when peers report much higher heights.
+    // 2. We've heard from at least one peer (m_best_peer_height > 0)
+    // 3. We're caught up (tip >= peer height AND headers synced)
+    // This prevents premature IBD exit when we have no peer connectivity.
     bool freshChain = (m_tip_height <= 10) && caughtUp;
 
     // Exit IBD when conditions are met, OR when it's a fresh chain launch

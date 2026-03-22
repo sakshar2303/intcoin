@@ -102,8 +102,11 @@ bool Node::Initialize(const NodeConfig& config) {
         blocksync::GetIBDState().UpdateTip(tip->nHeight,
                                            tip->GetBlockTime(),
                                            uint256());
-        // If we have a chain tip, mark headers as synced (we already have them)
-        blocksync::GetIBDState().SetHeadersSynced(true);
+        // Only mark headers as synced if we have more than genesis
+        // Otherwise, freshChain logic triggers premature IBD exit
+        if (tip->nHeight > 0) {
+            blocksync::GetIBDState().SetHeadersSynced(true);
+        }
     }
 
     if (!InitMempool()) {
