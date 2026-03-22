@@ -343,7 +343,11 @@ SyncProgress SyncManager::GetProgress() const {
 }
 
 bool SyncManager::NeedsSync() const {
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:NeedsSync",
+        "About to acquire m_mutex");
     std::lock_guard<std::mutex> lock(m_mutex);
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:NeedsSync",
+        "Acquired m_mutex");
 
     int ourHeight = m_headerChain.GetHeight();
 
@@ -357,9 +361,15 @@ bool SyncManager::NeedsSync() const {
 }
 
 void SyncManager::StartSync() {
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:StartSync",
+        "About to acquire m_mutex");
     std::lock_guard<std::mutex> lock(m_mutex);
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:StartSync",
+        "Acquired m_mutex, state=" + std::string(SyncStateToString(m_state)));
 
     if (m_state != SyncState::IDLE && m_state != SyncState::COMPLETE) {
+        logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:StartSync",
+            "Already syncing, returning");
         return;  // Already syncing
     }
 
@@ -452,7 +462,11 @@ std::vector<uint256> SyncManager::GetBlocksToRequestUnlocked(uint64_t peerId, si
 }
 
 void SyncManager::CheckStalls() {
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:CheckStalls",
+        "About to acquire m_mutex");
     std::lock_guard<std::mutex> lock(m_mutex);
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:CheckStalls",
+        "Acquired m_mutex");
 
     auto now = std::chrono::steady_clock::now();
 
