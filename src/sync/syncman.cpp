@@ -229,7 +229,7 @@ void SyncManager::ProcessHeaders(uint64_t peerId, const std::vector<CBlockHeader
         if (accepted == MAX_HEADERS_RESULTS) {
             if (m_parallelHeaderSync) {
                 // In parallel mode, request from multiple peers
-                RequestHeadersFromMultiplePeers(3);
+                RequestHeadersFromMultiplePeersUnlocked(3);
             } else {
                 RequestHeaders();
             }
@@ -594,6 +594,11 @@ void SyncManager::SetParallelHeaderSync(bool enabled) {
 
 void SyncManager::RequestHeadersFromMultiplePeers(int count) {
     std::lock_guard<std::mutex> lock(m_mutex);
+    RequestHeadersFromMultiplePeersUnlocked(count);
+}
+
+void SyncManager::RequestHeadersFromMultiplePeersUnlocked(int count) {
+    // NOTE: Caller must hold m_mutex
 
     if (count <= 0) return;
 

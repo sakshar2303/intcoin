@@ -690,6 +690,11 @@ private:
     std::vector<uint256> GetBlocksToRequestUnlocked(uint64_t peerId, size_t maxBlocks);
 
     /**
+     * Internal multi-peer header request (must be called with m_mutex held).
+     */
+    void RequestHeadersFromMultiplePeersUnlocked(int count);
+
+    /**
      * Update sync metrics.
      */
     void UpdateMetrics();
