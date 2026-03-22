@@ -342,7 +342,13 @@ void SyncManager::ProcessBlock(uint64_t peerId, const CBlock& block) {
 }
 
 SyncProgress SyncManager::GetProgress() const {
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:GetProgress",
+        "About to acquire m_mutex");
+
     std::lock_guard<std::mutex> lock(m_mutex);
+
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:GetProgress",
+        "Acquired m_mutex");
 
     SyncProgress progress;
     progress.state = m_state.load();
