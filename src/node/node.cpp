@@ -482,20 +482,27 @@ bool Node::InitExplorer() {
     config.bind_address = m_config.explorerBindAddress;
     config.enable_websocket = false;  // WebSocket on separate port if needed
 
-    if (!m_explorer->Initialize(config, m_chainState, nullptr, m_mempool)) {
-        LogPrintf("[EXPLORER] Failed to initialize explorer\n");
+    // Create aliased shared_ptrs that reference Node-owned objects
+    // Using no-op deleters since Node owns these objects
+    auto chainstatePtr = std::shared_ptr<storage::ChainStateManager>(
+        m_chainState.get(), [](storage::ChainStateManager*) {});
+    auto mempoolPtr = std::shared_ptr<mempool::Mempool>(
+        m_mempool.get(), [](mempool::Mempool*) {});
+
+    if (!m_explorer->Initialize(config, chainstatePtr, nullptr, mempoolPtr)) {
+        LOG_WARNING(logging::Category::NODE, "Failed to initialize block explorer");
         m_explorer.reset();
         return false;
     }
 
     if (!m_explorer->Start()) {
-        LogPrintf("[EXPLORER] Failed to start explorer server\n");
+        LOG_WARNING(logging::Category::NODE, "Failed to start block explorer server");
         m_explorer.reset();
         return false;
     }
 
-    LogPrintf("[EXPLORER] Block explorer started on %s:%d\n",
-              m_config.explorerBindAddress, m_config.explorerPort);
+    LOG_INFO(logging::Category::NODE, "Block explorer started on " +
+             m_config.explorerBindAddress + ":" + std::to_string(m_config.explorerPort));
     return true;
 }
 
@@ -503,7 +510,7 @@ void Node::ShutdownExplorer() {
     if (m_explorer) {
         m_explorer->Stop();
         m_explorer.reset();
-        LogPrintf("[EXPLORER] Block explorer stopped\n");
+        LOG_INFO(logging::Category::NODE, "Block explorer stopped");
     }
 }
 
