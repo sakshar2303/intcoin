@@ -164,13 +164,14 @@ uint256 GetTargetFromBits(uint32_t nBits) {
         // Mantissa is right-shifted to fit in nSize bytes
         // Example: nSize=2, nWord=0x00ABCD -> target = 0x00AB (shift right by 8)
         nWord >>= 8 * (3 - nSize);
-        for (int i = 0; i < nSize && i < 32; i++) {
+        for (int i = 0; i < nSize; i++) {  // nSize <= 3, so i < 32 is always true
             data[i] = static_cast<uint8_t>(nWord & 0xFF);
             nWord >>= 8;
         }
     } else {
         // Mantissa is left-shifted by (nSize - 3) bytes
         // Place 3 mantissa bytes starting at position (nSize - 3)
+        // Since nSize is in range [4, 34] (nSize > 3 and derived from uint8), pos is in [1, 31]
         int pos = nSize - 3;
         if (pos + 2 < 32) {
             // All 3 bytes fit within uint256
@@ -178,14 +179,14 @@ uint256 GetTargetFromBits(uint32_t nBits) {
             data[pos + 1] = static_cast<uint8_t>((nWord >> 8) & 0xFF);
             data[pos + 2] = static_cast<uint8_t>((nWord >> 16) & 0xFF);
         } else if (pos + 1 < 32) {
-            // Only 2 bytes fit
+            // Only 2 bytes fit (pos == 30)
             data[pos] = static_cast<uint8_t>(nWord & 0xFF);
             data[pos + 1] = static_cast<uint8_t>((nWord >> 8) & 0xFF);
-        } else if (pos < 32) {
-            // Only 1 byte fits
+        } else {
+            // Only 1 byte fits (pos == 31)
             data[pos] = static_cast<uint8_t>(nWord & 0xFF);
         }
-        // If pos >= 32, all bytes overflow - result is all zeros (already initialized)
+        // Note: pos is always < 32 since nSize comes from uint8 (max 255) minus 3
     }
 
     return uint256(std::span<const uint8_t>(data));

@@ -126,7 +126,8 @@ uint256 CalculateDigishieldTarget(
     // To prevent overflow: check if nMantissa * adjustedTimespan would exceed INT64_MAX
     //
     // Use division to check: if nMantissa > INT64_MAX / adjustedTimespan, overflow would occur
-    if (nMantissa > 0 && adjustedTimespan > 0 && nMantissa > INT64_MAX / adjustedTimespan) {
+    // Note: adjustedTimespan is guaranteed > 0 by earlier clamp (line 104-106)
+    if (nMantissa > 0 && nMantissa > INT64_MAX / adjustedTimespan) {
         // Would overflow - cap the multiplication
         // This is a defensive measure; in practice adjustedTimespan is bounded much lower
         nMantissa = INT64_MAX / adjustedTimespan;
@@ -379,41 +380,29 @@ int64_t GetBlockProof(uint32_t nBits) {
     // Target top bits position: starts at bit (nShift * 8)
     // We approximate: work = 2^64 / (mantissa << shift_adjustment)
 
-    int bitsFromTop = 256 - (nShift * 8);  // How far mantissa is from top
-
-    if (bitsFromTop <= 0) {
-        return 1;  // Target at or above max
-    }
-
     // Work is inversely proportional to target
     // Approximate: work = 2^(256 - (nShift*8 - 24)) / mantissa
     //            = 2^(280 - nShift*8) / mantissa
 
     // To fit in int64_t, we scale down
     // workBits = 280 - nShift*8
+    // Since nShift < 32 (checked above), workBits >= 280 - 31*8 = 32
     int workBits = 280 - nShift * 8;
 
     if (workBits > 63) {
         // Very high difficulty - cap to prevent overflow
         // Return max work scaled by remaining bits
         uint64_t scaledWork = (UINT64_MAX / nMantissa);
-        // Further scale down if needed
+        // Further scale down if needed (excess is always > 0 here)
         int excess = workBits - 63;
-        if (excess > 0 && excess < 64) {
+        if (excess < 64) {
             scaledWork >>= excess;
         }
         return static_cast<int64_t>(scaledWork > INT64_MAX ? INT64_MAX : scaledWork);
     }
 
-    if (workBits < 0) {
-        // Very low difficulty
-        return 1;
-    }
-
     // Normal case: compute 2^workBits / mantissa
-    if (workBits >= 64) {
-        return INT64_MAX;  // Overflow protection
-    }
+    // workBits is in range [32, 63] here
 
     uint64_t numerator = 1ULL << workBits;
     uint64_t work = numerator / nMantissa;
@@ -536,8 +525,8 @@ uint256 CalculateDigishieldTargetV5(
         nMantissa = 0;
     }
 
-    // Overflow check
-    if (nMantissa > 0 && adjustedTimespan > 0 && nMantissa > INT64_MAX / adjustedTimespan) {
+    // Overflow check (adjustedTimespan guaranteed > 0 by earlier clamp)
+    if (nMantissa > 0 && nMantissa > INT64_MAX / adjustedTimespan) {
         nMantissa = INT64_MAX / adjustedTimespan;
     }
 
@@ -613,7 +602,8 @@ int64_t CalculateWeightedTimespan(
 
         // Overflow check: interval * weightScaled / SCALE
         // To prevent overflow, check before multiplication
-        if (interval > 0 && weightScaled > 0) {
+        // Note: weightScaled is always > 0 (initialized to SCALE, decays but breaks at 0)
+        if (interval > 0) {
             if (interval > INT64_MAX / weightScaled) {
                 // Would overflow - cap the contribution
                 weightedSum += INT64_MAX / SCALE;

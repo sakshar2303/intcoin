@@ -317,7 +317,7 @@ void NetProcessing::SendMessages() {
     // SECURITY: Re-add rate-limited transactions outside of m_peersMutex
     // to maintain consistent lock ordering and prevent deadlock
     if (!txsToRelay.empty()) {
-        std::lock_guard<std::mutex> lock(m_relayMutex);
+        std::lock_guard<std::mutex> relayLock(m_relayMutex);
         m_txsToRelay.insert(txsToRelay.begin(), txsToRelay.end());
     }
 }

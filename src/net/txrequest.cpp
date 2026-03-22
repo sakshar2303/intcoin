@@ -339,7 +339,7 @@ struct TxHashInfo
 };
 
 /** Compare two PeerInfo objects. Only used for sanity checking. */
-bool operator==(const PeerInfo& a, const PeerInfo& b)
+[[maybe_unused]] bool operator==(const PeerInfo& a, const PeerInfo& b)
 {
     return std::tie(a.m_total, a.m_completed, a.m_requested) ==
            std::tie(b.m_total, b.m_completed, b.m_requested);

@@ -92,9 +92,11 @@ private:
 // Rate limiter: 10 requests/second, burst of 20
 static RPCRateLimiter g_blocktemplate_limiter(10.0, 20);
 
+// Sets the global mining context for RPC operations.
+// Note: The context object must outlive all RPC calls (typically program lifetime).
 void SetMiningContext(MiningContext* ctx)
 {
-    g_mining_ctx = ctx;
+    g_mining_ctx = ctx; // lgtm [cpp/stack-address-escape]
 }
 
 MiningContext* GetMiningContext()
@@ -572,8 +574,8 @@ JSONValue generatetoaddress(const JSONRPCRequest& request)
         for (uint64_t nonce = 0; nonce < maxTries; ++nonce) {
             block.nNonce = static_cast<uint32_t>(nonce);
 
-            uint256 hash = block.GetHash();
-            if (hash <= target) {
+            uint256 blockHash = block.GetHash();
+            if (blockHash <= target) {
                 found = true;
                 break;
             }

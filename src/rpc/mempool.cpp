@@ -400,9 +400,10 @@ JSONValue gettxspendingprevout(const JSONRPCRequest& request)
             }
         }
 
-        if (txidStr.empty() || vout < 0) {
+        // Validate required fields (vout initialized to -1, set only if found and valid)
+        if (txidStr.empty() || vout < 0) {  // NOLINT: vout < 0 validates field was present
             throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
-                "Each output must have txid (string) and vout (number)");
+                "Each output must have txid (string) and vout (number >= 0)");
         }
 
         uint256 txid;

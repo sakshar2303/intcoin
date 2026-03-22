@@ -599,9 +599,7 @@ bool ChannelKeyManager::InitializeFromSecrets(const ChannelSecrets& secrets,
         return false;
     }
 
-    // ChannelSecrets is not copyable (contains CKey), so this needs special handling
-    // For now, this function signature needs adjustment
-    // m_secrets = secrets;  // Can't copy
+    // ChannelSecrets is not copyable (contains CKey), so we extract basepoints instead
     m_basepoints = secrets.GetBasepoints();
     m_secret_gen = secret_gen;
 

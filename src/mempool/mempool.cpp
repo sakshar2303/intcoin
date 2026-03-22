@@ -92,9 +92,15 @@ bool CompareFeeRate::operator()(const MempoolEntry* a, const MempoolEntry* b) co
     // Higher fee rate first, tie-break by txid
     double rate_a = a->GetFeeRate();
     double rate_b = b->GetFeeRate();
-    if (rate_a != rate_b) {
-        return rate_a > rate_b;  // Higher first
+    // Use relative epsilon comparison for floating point equality
+    constexpr double epsilon = 1e-9;
+    double diff = rate_a - rate_b;
+    if (diff > epsilon) {
+        return true;   // rate_a > rate_b
+    } else if (diff < -epsilon) {
+        return false;  // rate_a < rate_b
     }
+    // Rates are approximately equal, tie-break by txid
     return a->GetTxId() < b->GetTxId();
 }
 
@@ -106,9 +112,15 @@ bool CompareAncestorFeeRate::operator()(const MempoolEntry* a, const MempoolEntr
     double rate_b = b->GetAncestorSize() > 0 ?
         static_cast<double>(b->GetAncestorFee()) / static_cast<double>(b->GetAncestorSize()) : 0;
 
-    if (rate_a != rate_b) {
-        return rate_a > rate_b;  // Higher first
+    // Use relative epsilon comparison for floating point equality
+    constexpr double epsilon = 1e-9;
+    double diff = rate_a - rate_b;
+    if (diff > epsilon) {
+        return true;   // rate_a > rate_b
+    } else if (diff < -epsilon) {
+        return false;  // rate_a < rate_b
     }
+    // Rates are approximately equal, tie-break by txid
     return a->GetTxId() < b->GetTxId();
 }
 
@@ -1257,6 +1269,14 @@ static constexpr uint32_t MEMPOOL_VERSION = 1;
 
 bool Mempool::SaveToDisk(const std::filesystem::path& path) const
 {
+    // Security: Path must be provided by the caller after validation.
+    // In Node::InitMempool(), path is derived from m_config.datadir which is
+    // validated and canonicalized in Node::Initialize() (requires absolute path,
+    // canonicalized, fails on error). GetDefaultPath() only appends "mempool.dat".
+    if (path.empty() || path.string().find("..") != std::string::npos) {
+        return false;
+    }
+
     std::lock_guard lock(m_mutex);
 
     // Write to temp file first, then rename (atomic)
@@ -1316,6 +1336,12 @@ bool Mempool::SaveToDisk(const std::filesystem::path& path) const
 
 size_t Mempool::LoadFromDisk(const std::filesystem::path& path, uint32_t current_height)
 {
+    // Security: Path must be provided by the caller after validation.
+    // See SaveToDisk() comment for validation details.
+    if (path.empty() || path.string().find("..") != std::string::npos) {
+        return 0;
+    }
+
     std::ifstream file(path, std::ios::binary);
     if (!file) {
         return 0;

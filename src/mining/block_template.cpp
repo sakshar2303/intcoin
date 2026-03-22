@@ -308,9 +308,6 @@ void BlockAssembler::AddToBlock(const TxEntry& entry)
     m_nBlockSigOpsCost += entry.GetSigOpCost();
     m_nFees += entry.nFee;
 
-    if (m_options.print_modified_fee) {
-        // Log fee rate for debugging
-    }
 }
 
 bool BlockAssembler::TestChunkBlockLimits(const FeePerWeight& chunk_feerate, int64_t chunk_sigops_cost) const

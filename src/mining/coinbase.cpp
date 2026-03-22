@@ -295,19 +295,17 @@ int32_t ExtractHeight(const CScript& scriptSig)
     }
 
     // Direct push (1-75 bytes)
-    if (opcode >= 1 && opcode <= 75) {
-        size_t len = opcode;
+    // Note: opcode != 0 (checked above) and opcode < OP_1 (0x51), so opcode is in [1, 0x50]
+    if (opcode <= 75) {
+        size_t len = opcode;  // len is in [1, 75]
         if (scriptSig.size() < 1 + len) {
             return -1;
         }
 
         // Decode as little-endian integer
         int32_t height = 0;
-        bool negative = false;
-
-        if (len > 0) {
-            negative = (scriptSig[len] & 0x80) != 0;
-        }
+        // len is always > 0 here (opcode >= 1 after OP_0 check)
+        bool negative = (scriptSig[len] & 0x80) != 0;
 
         for (size_t i = 0; i < len && i < 4; ++i) {
             uint8_t byte = scriptSig[1 + i];

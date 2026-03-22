@@ -168,6 +168,7 @@ ForkResult ForkProtection::ValidateReorg(const uint256& current_tip, int32_t cur
                     fork_height, current_height);
         return ForkResult::INVALID_CHAIN;
     }
+    // NOLINT: Defensive check - current_height could be negative if caller passes invalid data
     if (current_height < 0) {
         LogForkError("ForkProtection: Invalid current_height %d (negative)\n", current_height);
         return ForkResult::INVALID_CHAIN;
@@ -646,7 +647,8 @@ ReorgDetails ForkProtection::GetReorgDetails(const uint256& from_tip, int32_t fr
     details.fork_point = uint256();
 
     // Determine result without modifying state
-    if (fork_height < 0 || fork_height > from_height || from_height < 0 || to_height < 0) {
+    // NOLINT: Defensive validation of all height parameters from external callers
+    if (fork_height < 0 || fork_height > from_height || from_height < 0 || to_height < 0) {  // NOLINT(readability-simplify-boolean-expr)
         details.result = ForkResult::INVALID_CHAIN;
     } else if (m_chain_locked.load()) {
         details.result = ForkResult::DEEP_REORG_REJECTED;

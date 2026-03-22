@@ -490,10 +490,8 @@ JSONValue sendtoaddress(const JSONRPCRequest& request)
         WalletSigningProvider(WalletContext& ctx) : m_ctx(ctx) {}
 
         std::optional<wallet::CKey> GetKey(const wallet::CKeyID& keyId) const override {
-            if (m_ctx.keys && m_ctx.keys->count(keyId)) {
-                // Note: CKey is non-copyable, so we need to regenerate or use a workaround
-                // For now, we'll read from DB
-            }
+            // Note: CKey is non-copyable, so we always read from DB
+            // even if the key is in the in-memory cache
             if (m_ctx.walletdb) {
                 std::vector<uint8_t> keyData;
                 if (m_ctx.walletdb->ReadKey(keyId, keyData) == wallet::WalletError::OK) {
@@ -1199,14 +1197,13 @@ static JSONValue bumpfee(const JSONRPCRequest& request) {
     // For simplicity in this implementation, we assume the original tx signals RBF
 
     // Calculate new fee
-    CAmount original_fee = 0;  // Would need to calculate from inputs - outputs
+    // TODO: Calculate original_fee from inputs - outputs when full implementation is complete
+    CAmount original_fee = 0;
     CAmount min_new_fee = original_fee + MIN_RELAY_FEE_PER_KB;
 
-    if (total_fee > 0) {
-        if (total_fee < min_new_fee) {
-            throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER,
-                "New fee must be higher than the original fee plus relay fee");
-        }
+    if (total_fee > 0 && total_fee < min_new_fee) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER,
+            "New fee must be higher than the original fee plus relay fee");
     }
 
     // In a full implementation, we would:
@@ -1218,7 +1215,7 @@ static JSONValue bumpfee(const JSONRPCRequest& request) {
     JSONObject result;
     result.emplace_back("txid", JSONValue{txid.GetHex()});  // Would be new txid
     result.emplace_back("origfee", JSONValue{original_fee});
-    result.emplace_back("fee", JSONValue{total_fee > 0 ? total_fee : min_new_fee});
+    result.emplace_back("fee", JSONValue{(total_fee > 0) ? total_fee : min_new_fee});
     result.emplace_back("errors", JSONValue{JSONArray{}});
 
     // Add warnings if any

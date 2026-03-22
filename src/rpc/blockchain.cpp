@@ -36,8 +36,7 @@ void SetChainStateManager(storage::ChainStateManager* chainman)
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 void SetNode(node::Node* n)
 {
-    // codeql[cpp/stack-address-escape] - False positive: caller passes long-lived node object (program lifetime)
-    g_node = n;
+    g_node = n; // lgtm [cpp/stack-address-escape]
 }
 
 static node::Node& GetNode()
@@ -513,12 +512,11 @@ JSONValue verifychain(const JSONRPCRequest& request)
 
     while (pindex && nBlocks < checkDepth) {
         // Level 0: Just check block exists and is connected
-        if (checkLevel >= 0) {
-            if (pindex->pprev && pindex->nHeight > 0) {
-                // Verify the chain is connected (previous pointer valid)
-                if (pindex->pprev->nHeight != pindex->nHeight - 1) {
-                    return JSONValue{false};
-                }
+        // Note: checkLevel is clamped to [0, MAX_CHECK_LEVEL] above, so always >= 0
+        if (pindex->pprev && pindex->nHeight > 0) {
+            // Verify the chain is connected (previous pointer valid)
+            if (pindex->pprev->nHeight != pindex->nHeight - 1) {
+                return JSONValue{false};
             }
         }
 

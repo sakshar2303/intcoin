@@ -653,11 +653,12 @@ SyncMetrics SyncManager::GetSyncMetrics() const {
         totalContributions += peer.headersContributed + peer.blocksContributed;
     }
 
-    if (totalContributions > 0) {
-        for (const auto& [id, peer] : m_peers) {
-            double contribution = static_cast<double>(peer.headersContributed + peer.blocksContributed);
-            metrics.peerContributionPercent[id] = (contribution / totalContributions) * 100.0;
-        }
+    // Calculate contribution percentages (guard against division by zero)
+    for (const auto& [id, peer] : m_peers) {
+        double contribution = static_cast<double>(peer.headersContributed + peer.blocksContributed);
+        metrics.peerContributionPercent[id] = (totalContributions > 0)
+            ? (contribution / totalContributions) * 100.0
+            : 0.0;
     }
 
     return metrics;
@@ -1332,9 +1333,11 @@ void SyncManager::HandleSyncPeerStallUnlocked(NodeId stalledPeer) {
         }
     }
 
-    // Disconnect the stalled peer if we have alternatives
-    if (outboundCount > 0 && m_disconnectPeer) {
-        m_disconnectPeer(stalledPeer, "sync peer stalled");
+    // Disconnect the stalled peer if we have alternatives and callback is set
+    if (outboundCount > 0) {
+        if (m_disconnectPeer) {
+            m_disconnectPeer(stalledPeer, "sync peer stalled");
+        }
     }
 
     // Mark peer as recently failed

@@ -159,19 +159,6 @@ bool GetOp(CScript::const_iterator& pc, CScript::const_iterator pend,
     return true;
 }
 
-// Cast bool to stack element
-static std::vector<uint8_t> CastToBool(const std::vector<uint8_t>& vch) {
-    for (size_t i = 0; i < vch.size(); i++) {
-        if (vch[i] != 0) {
-            // Negative zero
-            if (i == vch.size() - 1 && vch[i] == 0x80)
-                return {};
-            return {1};
-        }
-    }
-    return {};
-}
-
 // Optimized: check truth value without allocating a temporary vector
 static bool IsTrue(const std::vector<uint8_t>& vch) {
     for (size_t i = 0; i < vch.size(); i++) {

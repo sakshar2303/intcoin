@@ -126,10 +126,20 @@ static std::optional<std::string> ExtractJSONString(const std::string& json, con
     if (endQuote >= json.size()) return std::nullopt;
 
     // Bounds check to prevent integer underflow (endQuote initialized to startQuote+1, only increases)
-    if (endQuote <= startQuote) return std::nullopt;
+    // Need endQuote > startQuote + 1 to have at least 0 characters between quotes
+    if (endQuote <= startQuote + 1) {
+        // Empty string case: quotes are adjacent
+        if (endQuote == startQuote + 1) {
+            return UnescapeJSON("");
+        }
+        return std::nullopt;
+    }
 
-    // codeql[cpp/IntegerOverflow] - Safe: endQuote > startQuote guaranteed by check above
-    return UnescapeJSON(json.substr(startQuote + 1, endQuote - startQuote - 1));
+    // Safe: endQuote > startQuote + 1 guaranteed, so (endQuote - 1) > startQuote
+    // and endQuote - startQuote - 1 >= 1
+    size_t contentStart = startQuote + 1;
+    size_t contentLen = endQuote - contentStart;  // Safe: endQuote > startQuote + 1 = contentStart
+    return UnescapeJSON(json.substr(contentStart, contentLen));
 }
 
 // Extract JSON boolean value for a key

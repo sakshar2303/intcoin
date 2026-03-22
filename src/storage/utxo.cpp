@@ -1224,19 +1224,6 @@ std::string SnapshotResultToString(SnapshotResult result)
     }
 }
 
-/**
- * Helper to serialize an outpoint+coin pair for hashing.
- */
-static void SerializeOutpointCoin(
-    std::vector<uint8_t>& out,
-    const COutPoint& outpoint,
-    const Coin& coin)
-{
-    VectorWriter writer(out, out.size());
-    ::Serialize(writer, outpoint);
-    ::Serialize(writer, coin);
-}
-
 uint256 CalculateUTXOSetHash(const IUTXOSet& utxoSet)
 {
     // For a deterministic hash, we need to iterate in sorted order.

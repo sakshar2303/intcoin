@@ -27,38 +27,6 @@ void AddUint256(uint256& result, const uint256& a, const uint256& b) {
     }
 }
 
-// Decode compact (nBits) representation to full target
-bool DecodeCompact(uint32_t nBits, uint256& target) {
-    // Format: 0x[exp][mantissa]
-    // exp is number of bytes, mantissa is the value
-    int nSize = nBits >> 24;
-    uint32_t nWord = nBits & 0x007fffff;
-
-    // Negative flag
-    if (nWord != 0 && (nBits & 0x00800000) != 0) {
-        return false;  // Negative targets not allowed
-    }
-
-    if (nSize <= 3) {
-        nWord >>= 8 * (3 - nSize);
-        target = uint256(nWord);
-    } else {
-        target = uint256(nWord);
-        // Shift left by (nSize - 3) bytes
-        for (int i = 0; i < nSize - 3; i++) {
-            // Multiply by 256
-            uint64_t carry = 0;
-            for (int j = 0; j < 32; j++) {
-                uint64_t val = static_cast<uint64_t>(target.begin()[j]) * 256 + carry;
-                target.begin()[j] = static_cast<uint8_t>(val & 0xff);
-                carry = val >> 8;
-            }
-        }
-    }
-
-    return true;
-}
-
 } // anonymous namespace
 
 namespace blocksync {

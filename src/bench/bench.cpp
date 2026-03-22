@@ -18,11 +18,29 @@ using namespace std::chrono_literals;
 
 namespace {
 
+// Security: Validate output path to prevent path traversal attacks
+bool IsValidOutputPath(const std::filesystem::path& file) {
+    if (file.empty()) {
+        return false;
+    }
+    // Reject paths with traversal sequences
+    std::string pathStr = file.string();
+    if (pathStr.find("..") != std::string::npos) {
+        return false;
+    }
+    return true;
+}
+
 void GenerateTemplateResults(const std::vector<ankerl::nanobench::Result>& benchmarkResults,
                               const std::filesystem::path& file, const char* tpl)
 {
     if (benchmarkResults.empty() || file.empty()) {
         // nothing to write, bail out
+        return;
+    }
+    // Security: Validate output path before use
+    if (!IsValidOutputPath(file)) {
+        std::cout << "Invalid output path: " << file << std::endl;
         return;
     }
     std::ofstream fout{file};

@@ -812,20 +812,46 @@ bool TorController::ReadCookieFile(const std::string& path, std::vector<uint8_t>
     return cookie.size() == 32;  // Cookie is always 32 bytes
 }
 
+// Security: Validate cookie file path to prevent path traversal attacks
+static bool IsValidCookiePath(const std::string& path) {
+    // Reject paths with traversal sequences
+    if (path.find("..") != std::string::npos) {
+        return false;
+    }
+    // Require absolute paths (after tilde expansion)
+    if (path.empty() || (path[0] != '/' && path[0] != '~')) {
+#ifdef _WIN32
+        // Allow Windows absolute paths (e.g., C:\...)
+        if (path.size() < 3 || path[1] != ':' || path[2] != '\\') {
+            return false;
+        }
+#else
+        return false;
+#endif
+    }
+    return true;
+}
+
 std::string TorController::FindCookieFile() {
-    // Check configured path first
+    // Check configured path first (user-controlled, requires validation)
     if (!m_config.cookieFile.empty()) {
-        std::ifstream f(m_config.cookieFile);
-        if (f.good()) return m_config.cookieFile;
+        // Security: Validate user-provided path
+        if (IsValidCookiePath(m_config.cookieFile)) {
+            std::ifstream f(m_config.cookieFile);
+            if (f.good()) return m_config.cookieFile;
+        }
     }
 
-    // Check PROTOCOLINFO path
+    // Check PROTOCOLINFO path (from Tor daemon, requires validation)
     if (!m_protocolInfo.cookieFile.empty()) {
-        std::ifstream f(m_protocolInfo.cookieFile);
-        if (f.good()) return m_protocolInfo.cookieFile;
+        // Security: Validate Tor-provided path
+        if (IsValidCookiePath(m_protocolInfo.cookieFile)) {
+            std::ifstream f(m_protocolInfo.cookieFile);
+            if (f.good()) return m_protocolInfo.cookieFile;
+        }
     }
 
-    // Try common paths
+    // Try common paths (hardcoded, safe after tilde expansion)
     for (size_t i = 0; i < TOR_COOKIE_PATHS_COUNT; ++i) {
         std::string path = TOR_COOKIE_PATHS[i];
 
@@ -837,6 +863,7 @@ std::string TorController::FindCookieFile() {
             }
         }
 
+        // Security: Hardcoded paths are trusted after tilde expansion
         std::ifstream f(path);
         if (f.good()) return path;
     }

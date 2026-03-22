@@ -187,6 +187,8 @@ bool Node::InitMempool() {
                 height = m_chainState->ActiveTip()->nHeight;
             }
 
+            // Security: mempoolPath is derived from m_config.datadir which is
+            // validated and canonicalized in Initialize() (lines 61-75)
             m_mempool->LoadFromDisk(mempoolPath, height);
         }
     }
@@ -458,7 +460,8 @@ void Node::ShutdownRPC() {
 }
 
 bool Node::WriteCookieFile() {
-    // m_config.datadir is validated and canonicalized in Initialize()
+    // Security: m_config.datadir is validated and canonicalized in Initialize()
+    // (lines 61-75) - requires absolute path, canonicalizes, and fails if invalid
     m_cookiePath = m_config.datadir / ".cookie";
 
     std::ofstream cookieFile(m_cookiePath);

@@ -179,7 +179,8 @@ bool Config::ParseFileInternal(const std::filesystem::path& path,
             }
 
             // Recursively parse included file
-            // codeql[cpp/PT] - False positive: path validated above (no "..", canonicalized, within config dir)
+            // Security: Path is validated above - checked for ".." traversal (line 146),
+            // canonicalized (line 159), and verified to be within config directory (line 175)
             if (!ParseFileInternal(canonicalPath, network, errors, depth + 1)) {
                 errors.push_back(path.string() + ":" + std::to_string(lineNum) +
                                  ": Failed to include: " + value);
@@ -570,9 +571,36 @@ bool InitConfig(int argc, char* argv[],
     // Parse config file
     std::filesystem::path configPath = Config::GetDefaultConfigPath(dataDir);
     if (auto customPath = config.Get("conf")) {
-        configPath = *customPath;
+        std::filesystem::path customConfigPath = *customPath;
+
+        // Security: Validate custom config path to prevent path injection
+        // Reject paths with traversal sequences
+        if (customPath->find("..") != std::string::npos) {
+            errors.push_back("Path traversal not allowed in -conf path");
+            return false;
+        }
+
+        // Resolve relative paths from data directory
+        if (customConfigPath.is_relative()) {
+            customConfigPath = dataDir / customConfigPath;
+        }
+
+        // Canonicalize and verify the path is accessible
+        std::error_code ec;
+        if (std::filesystem::exists(customConfigPath)) {
+            customConfigPath = std::filesystem::canonical(customConfigPath, ec);
+        } else {
+            customConfigPath = std::filesystem::weakly_canonical(customConfigPath, ec);
+        }
+        if (ec) {
+            errors.push_back("Invalid config file path: " + *customPath);
+            return false;
+        }
+
+        configPath = customConfigPath;
     }
 
+    // Path has been validated above (canonicalized, no traversal)
     config.ParseFile(configPath, network, errors);
 
     // Re-parse command line (to override config file)

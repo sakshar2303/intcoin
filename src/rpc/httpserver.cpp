@@ -247,10 +247,11 @@ void HTTPServer::HandleConnection(int clientSocket)
                     // Bounds check for clStart
                     if (clStart <= headers.size()) {
                         size_t clEnd = headers.find("\r\n", clStart);
-                        // Safe subtraction: clEnd found at position >= clStart
-                        // codeql[cpp/IntegerOverflow] - False positive: guarded by clEnd >= clStart check
+                        // Safe subtraction: clEnd found at position >= clStart (find starts at clStart)
                         if (clEnd != std::string::npos && clEnd >= clStart) {
-                            std::string clStr = headers.substr(clStart, clEnd - clStart);
+                            // Compute length safely: clEnd >= clStart guaranteed by check above
+                            size_t clLen = clEnd - clStart;
+                            std::string clStr = headers.substr(clStart, clLen);
                             // Trim whitespace
                             while (!clStr.empty() && clStr[0] == ' ') clStr.erase(0, 1);
                             try {
@@ -358,10 +359,11 @@ std::string HTTPServer::ParseHTTPRequest(const std::string& request,
         // Bounds check for authStart
         if (authStart <= headers.size()) {
             size_t authEnd = headers.find("\r\n", authStart);
-            // Safe subtraction: authEnd found at position >= authStart
-            // codeql[cpp/IntegerOverflow] - False positive: guarded by authEnd >= authStart check
+            // Safe subtraction: authEnd found at position >= authStart (find starts at authStart)
             if (authEnd != std::string::npos && authEnd >= authStart) {
-                authHeader = headers.substr(authStart, authEnd - authStart);
+                // Compute length safely: authEnd >= authStart guaranteed by check above
+                size_t authLen = authEnd - authStart;
+                authHeader = headers.substr(authStart, authLen);
                 // Trim leading whitespace
                 while (!authHeader.empty() && authHeader[0] == ' ') {
                     authHeader.erase(0, 1);

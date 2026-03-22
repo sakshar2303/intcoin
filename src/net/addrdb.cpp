@@ -21,6 +21,7 @@
 #ifdef _WIN32
 #include <io.h>
 #else
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -260,17 +261,29 @@ bool SerializeFileDB(const std::string& prefix, const fs::path& path, const Data
 
     fs::path tmpPath = path.parent_path() / tmpfn;
 
-    // Open temp file with restricted permissions
+    // Open temp file with restricted permissions (0600 = owner read/write only)
+#ifndef _WIN32
+    // Use open() with explicit mode to avoid world-readable file creation
+    int fd = open(tmpPath.string().c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) {
+        LOG_ERROR(logging::Category::NET,
+            "SerializeFileDB: Failed to open " + tmpPath.string());
+        return false;
+    }
+    FILE* file = fdopen(fd, "wb");
+    if (!file) {
+        close(fd);
+        LOG_ERROR(logging::Category::NET,
+            "SerializeFileDB: Failed to fdopen " + tmpPath.string());
+        return false;
+    }
+#else
     FILE* file = fopen(tmpPath.string().c_str(), "wb");
     if (!file) {
         LOG_ERROR(logging::Category::NET,
             "SerializeFileDB: Failed to open " + tmpPath.string());
         return false;
     }
-
-#ifndef _WIN32
-    // Restrict file permissions to owner only (0600)
-    chmod(tmpPath.string().c_str(), 0600);
 #endif
 
     FileStream stream(file);
@@ -486,7 +499,14 @@ bool CBanDB::Read(banmap_t& banSet) {
             return false;
         }
 
-        std::string arrContent = json.substr(arrStart + 1, arrEnd - arrStart - 1);
+        // Safe subtraction: arrEnd >= arrStart guaranteed since find starts at arrStart
+        // Need arrEnd > arrStart to have content (empty array is valid)
+        std::string arrContent;
+        if (arrEnd > arrStart + 1) {
+            size_t contentStart = arrStart + 1;
+            size_t contentLen = arrEnd - contentStart;  // Safe: arrEnd > arrStart + 1 = contentStart
+            arrContent = json.substr(contentStart, contentLen);
+        }
 
         // Parse each entry
         size_t pos = 0;

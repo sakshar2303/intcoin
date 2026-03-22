@@ -19,8 +19,6 @@ namespace pst {
 
 namespace {
 
-constexpr char hexmap[] = "0123456789abcdef";
-
 constexpr int HexDigit(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -44,16 +42,6 @@ std::vector<uint8_t> ParseHex(const std::string& str) {
         int lo = HexDigit(str[i + 1]);
         if (hi < 0 || lo < 0) break;
         result.push_back(static_cast<uint8_t>((hi << 4) | lo));
-    }
-    return result;
-}
-
-std::string HexStr(const std::vector<uint8_t>& data) {
-    std::string result;
-    result.reserve(data.size() * 2);
-    for (uint8_t b : data) {
-        result += hexmap[(b >> 4) & 0xF];
-        result += hexmap[b & 0xF];
     }
     return result;
 }

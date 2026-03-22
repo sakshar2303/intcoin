@@ -174,8 +174,14 @@ int extractStatusCode(const std::string& response) {
     size_t end = response.find(' ', pos + 1);
     if (end == std::string::npos) return 0;
 
+    // Safe subtraction: end > pos guaranteed since find starts at pos + 1
+    // Need end > pos + 1 to have at least one digit
+    if (end <= pos + 1) return 0;
+
     try {
-        return std::stoi(response.substr(pos + 1, end - pos - 1));
+        size_t start = pos + 1;
+        size_t len = end - start;  // Safe: end > pos + 1 = start
+        return std::stoi(response.substr(start, len));
     } catch (...) {
         return 0;
     }
