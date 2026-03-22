@@ -472,7 +472,8 @@ uint32_t GetNextWorkRequiredV5(
             " startHeight=" + std::to_string(startHeight) +
             " blockTimes.size=" + std::to_string(blockTimes.size()) +
             " first5times: " + timesStr +
-            " anyZeroTime=" + std::to_string(anyZeroTime));
+            " anyZeroTime=" + std::to_string(anyZeroTime) +
+            " prevBits=0x" + std::to_string(pindexLast->nBits));
     }
 
     if (blockTimes.size() < 2) {
@@ -490,7 +491,15 @@ uint32_t GetNextWorkRequiredV5(
         newTarget = params.powLimit;
     }
 
-    return GetBitsFromTarget(newTarget);
+    uint32_t result = GetBitsFromTarget(newTarget);
+
+    // Log result for block 86
+    if (nHeight == 86) {
+        logging::GetLogger().Debug(logging::Category::NET, "difficulty.cpp:GetNextWorkRequiredV5",
+            "Block 86 result: computed nBits=0x" + std::to_string(result));
+    }
+
+    return result;
 }
 
 uint256 CalculateDigishieldTargetV5(
