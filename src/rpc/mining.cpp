@@ -287,11 +287,24 @@ JSONValue getnetworkhashps(const JSONRPCRequest& request)
 
 JSONValue getblocktemplate(const JSONRPCRequest& request)
 {
+    auto& ctx = EnsureMiningContext();
+    const auto* tip = ctx.chainman->ActiveTip();
+
+    // Allow mining at low heights during IBD - we need mining to create blocks
+    // For a fresh chain, there are few blocks to sync anyway. Use a generous
+    // threshold (10000 blocks = ~14 days at 2 min blocks) for fresh chain launch.
+    bool freshChain = tip && tip->nHeight <= 10000;
+
     // Block template generation is not meaningful during IBD since we don't have
     // the current chain tip. Per BIP 22/23, miners should wait for sync completion.
-    if (blocksync::IsInitialBlockDownload()) {
+    // Exception: Allow mining at low heights for fresh chain launch.
+    if (blocksync::IsInitialBlockDownload() && !freshChain) {
         throw JSONRPCError(RPCErrorCode::CLIENT_IN_INITIAL_DOWNLOAD,
             "INTcoin is in initial sync and waiting for blocks...");
+    }
+
+    if (!tip) {
+        throw JSONRPCError(RPCErrorCode::MISC_ERROR, "Chain not initialized");
     }
 
     // Rate limiting to prevent DoS via expensive template generation
@@ -299,13 +312,6 @@ JSONValue getblocktemplate(const JSONRPCRequest& request)
         int64_t waitMs = g_blocktemplate_limiter.GetWaitTimeMs();
         throw JSONRPCError(RPCErrorCode::MISC_ERROR,
             "Rate limited. Try again in " + std::to_string(waitMs) + " ms");
-    }
-
-    auto& ctx = EnsureMiningContext();
-    const auto* tip = ctx.chainman->ActiveTip();
-
-    if (!tip) {
-        throw JSONRPCError(RPCErrorCode::MISC_ERROR, "Chain not initialized");
     }
 
     JSONObject result;
