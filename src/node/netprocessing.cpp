@@ -648,6 +648,11 @@ void NetProcessing::RequestBlocks(uint64_t peerId, const std::vector<uint256>& b
     SendGetData(peerId, inv);
 }
 
+void NetProcessing::RequestHeaders(uint64_t peerId, const std::vector<uint256>& locator,
+                                    const uint256& stop) {
+    SendGetHeaders(peerId, locator, stop);
+}
+
 // ============================================================================
 // Message Handlers
 // ============================================================================

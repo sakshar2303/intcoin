@@ -335,6 +335,14 @@ bool Node::InitSync() {
                     m_netProcessing->RequestBlocks(peerId, hashes);
                 }
             });
+
+        // Wire up header request callback so SyncManager can request headers via NetProcessing
+        m_syncManager->SetRequestHeadersCallback(
+            [this](uint64_t peerId, const std::vector<uint256>& locator, const uint256& stop) {
+                if (m_netProcessing) {
+                    m_netProcessing->RequestHeaders(peerId, locator, stop);
+                }
+            });
     }
 
     return true;

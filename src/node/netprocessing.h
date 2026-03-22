@@ -582,6 +582,16 @@ public:
      */
     void RequestBlocks(uint64_t peerId, const std::vector<uint256>& blockHashes);
 
+    /**
+     * Request headers from a peer.
+     * Used by SyncManager to request headers for syncing.
+     *
+     * @param peerId Peer to request from
+     * @param locator Block locator hashes
+     * @param stop Stop at this hash (empty = no limit)
+     */
+    void RequestHeaders(uint64_t peerId, const std::vector<uint256>& locator, const uint256& stop);
+
 private:
     // Message handlers
     bool ProcessVersionMessage(uint64_t peerId, const std::vector<uint8_t>& payload);

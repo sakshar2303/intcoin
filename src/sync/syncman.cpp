@@ -153,6 +153,16 @@ void SyncManager::UpdatePeerHeight(uint64_t peerId, int height, const uint256& b
         if (height > m_headerChain.GetHeight()) {
             m_state = SyncState::HEADERS_DOWNLOAD;
             m_syncStartTime = std::chrono::steady_clock::now();
+
+            // Request headers from this peer
+            if (m_requestHeaders) {
+                peer.headersSync = true;
+                peer.sentGetHeaders = true;
+                peer.lastHeaderTime = std::chrono::steady_clock::now();
+
+                std::vector<uint256> locator = m_headerChain.GetLocator();
+                m_requestHeaders(peerId, locator, uint256());
+            }
         }
     }
 }
