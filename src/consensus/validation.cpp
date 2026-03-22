@@ -5,10 +5,10 @@
 #include <consensus/validation.h>
 #include <consensus/dos_protection.h>
 #include <consensus/versionbits.h>
+#include <pow/difficulty.h>
 #include <util/serialize.h>
 
 #include <algorithm>
-#include <cmath>
 #include <ctime>
 #include <limits>
 #include <set>
@@ -985,147 +985,22 @@ uint32_t GetNextWorkRequired(const storage::CBlockIndex* pindexPrev,
         return pindexPrev->nBits;
     }
 
-    // =========================================================================
-    // Digishield V5 Algorithm
-    // =========================================================================
-    // V5 improvements over V3:
-    // - Weighted averaging: Recent blocks have more influence (decay factor 0.85)
-    // - Asymmetric limits: Difficulty up 16% max, down 8% max per adjustment
-    // - Better stability through improved damping
-    // =========================================================================
+    // Delegate to the deterministic integer-based implementation in pow/difficulty.h
+    // This ensures consensus matches across all platforms (no floating-point divergence)
+    int newHeight = pindexPrev->nHeight + 1;
 
-    // Get timestamps for averaging window (newest to oldest)
-    const storage::CBlockIndex* pindex = pindexPrev;
-    std::vector<int64_t> timestamps;
-    timestamps.reserve(params.nDigishieldAveragingWindow + 1);
+    // Build callback to retrieve headers by height from the storage::CBlockIndex chain
+    auto getBlockHeader = [pindexPrev](int height) -> CBlockHeader {
+        const storage::CBlockIndex* pindex = pindexPrev;
+        while (pindex && pindex->nHeight > height) {
+            pindex = pindex->pprev;
+        }
+        if (pindex && pindex->nHeight == height) {
+            return pindex->GetBlockHeader();
+        }
+        return CBlockHeader{};
+    };
 
-    for (int i = 0; i <= params.nDigishieldAveragingWindow && pindex != nullptr; i++) {
-        timestamps.push_back(pindex->GetBlockTime());
-        pindex = pindex->pprev;
-    }
-
-    if (timestamps.size() < 2) {
-        // Not enough blocks, use min difficulty
-        return GetBitsFromTarget(params.powLimit);
-    }
-
-    // V5: Calculate weighted average timespan
-    // Uses exponential decay: Weight(i) = 0.85^i where i=0 is most recent
-    // This gives recent blocks ~3x more influence than oldest blocks
-    constexpr double DECAY_FACTOR = 0.85;
-    double totalWeight = 0.0;
-    double weightedSum = 0.0;
-
-    for (size_t i = 0; i + 1 < timestamps.size(); i++) {
-        double weight = std::pow(DECAY_FACTOR, static_cast<double>(i));
-        int64_t interval = timestamps[i] - timestamps[i + 1];
-        weightedSum += weight * static_cast<double>(interval);
-        totalWeight += weight;
-    }
-
-    int64_t nActualTimespan = (totalWeight > 0.0)
-        ? static_cast<int64_t>(weightedSum / totalWeight * static_cast<double>(timestamps.size() - 1))
-        : params.TargetTimespan();
-
-    // Safety: clamp unreasonable values
-    constexpr int64_t MAX_REASONABLE_TIMESPAN = 365 * 24 * 60 * 60;
-    if (nActualTimespan <= 0) {
-        nActualTimespan = params.TargetTimespan();
-    }
-    if (nActualTimespan > MAX_REASONABLE_TIMESPAN) {
-        nActualTimespan = MAX_REASONABLE_TIMESPAN;
-    }
-
-    int64_t nTargetTimespan = params.TargetTimespan();
-
-    // V5: Apply asymmetric damping
-    // Difficulty increases faster than decreases - protects against hashrate dumps
-    // Max increase: 16%, Max decrease: 8% per adjustment
-    int64_t maxUpPercent = params.nDigishieldMaxAdjustUp;      // typically 16
-    int64_t maxDownPercent = params.nDigishieldMaxAdjustDown / 4;  // typically 8
-
-    // Asymmetric bounds
-    int64_t nMinTimespan = nTargetTimespan * (100 - maxUpPercent) / 100;
-    int64_t nMaxTimespan = nTargetTimespan * (100 + maxDownPercent) / 100;
-
-    if (nActualTimespan < nMinTimespan) {
-        nActualTimespan = nMinTimespan;
-    } else if (nActualTimespan > nMaxTimespan) {
-        nActualTimespan = nMaxTimespan;
-    }
-
-    // Calculate new target using INTEGER-ONLY arithmetic via compact bits
-    // This avoids floating-point rounding differences across platforms
-    //
-    // newTarget = prevTarget * nActualTimespan / nTargetTimespan
-    //
-    // We scale the mantissa of compact bits representation directly
-
-    uint32_t prevBits = pindexPrev->nBits;
-
-    // Extract exponent and mantissa from compact bits
-    int nShift = (prevBits >> 24) & 0xFF;
-    int64_t nMantissa = prevBits & 0x007FFFFF;
-
-    // Handle sign bit (shouldn't be set for valid targets)
-    if (nMantissa & 0x00800000) {
-        nMantissa = 0;
-    }
-
-    // Safety: prevent overflow in mantissa scaling
-    // nMantissa max is 0x007FFFFF = 8,388,607
-    // nActualTimespan is bounded by maxTimespan (~2700 for default params)
-    if (nMantissa > 0 && nActualTimespan > 0 && nMantissa > INT64_MAX / nActualTimespan) {
-        // Would overflow - cap the multiplication
-        nMantissa = INT64_MAX / nActualTimespan;
-    }
-
-    // MEDIUM PRIORITY: Guard against division by zero
-    // nTargetTimespan is derived from consensus params (nTargetSpacing * averaging window)
-    // and should always be positive, but we guard against misconfiguration
-    if (nTargetTimespan <= 0) {
-        // Fallback to previous difficulty if params are misconfigured
-        return pindexPrev->nBits;
-    }
-
-    // Scale the mantissa: newMantissa = oldMantissa * actualTimespan / targetTimespan
-    nMantissa = nMantissa * nActualTimespan / nTargetTimespan;
-
-    // Normalize: mantissa should be 3 bytes without leading zeros
-    while (nMantissa > 0x007FFFFF && nShift < 32) {
-        nMantissa >>= 8;
-        nShift++;
-    }
-
-    while (nMantissa > 0 && (nMantissa & 0x00FF0000) == 0 && nShift > 3) {
-        nMantissa <<= 8;
-        nShift--;
-    }
-
-    // Handle sign bit (clear if set)
-    if (nMantissa & 0x00800000) {
-        nMantissa >>= 8;
-        nShift++;
-    }
-
-    // Clamp shift to valid range
-    if (nShift > 32) nShift = 32;
-    if (nShift < 3) nShift = 3;
-
-    uint32_t newBits = (static_cast<uint32_t>(nShift) << 24) | static_cast<uint32_t>(nMantissa & 0x007FFFFF);
-
-    // Convert to target and check against powLimit
-    uint256 bnTarget = GetTargetFromBits(newBits);
-
-    // Ensure we don't exceed powLimit
-    if (bnTarget > params.powLimit) {
-        return GetBitsFromTarget(params.powLimit);
-    }
-
-    // Ensure target is not zero
-    if (bnTarget.IsNull()) {
-        return pindexPrev->nBits;
-    }
-
-    return newBits;
+    CBlockHeader prevHeader = pindexPrev->GetBlockHeader();
+    return mining::GetNextWorkRequiredV5(&prevHeader, newHeight, params, getBlockHeader);
 }

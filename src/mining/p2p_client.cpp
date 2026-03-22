@@ -268,7 +268,7 @@ uint32_t P2PClient::GetNextWorkRequired() const
         return m_headers[index];
     };
 
-    return mining::GetNextWorkRequired(&tipHeader, nextHeight, params, getHeader);
+    return mining::GetNextWorkRequiredV5(&tipHeader, nextHeight, params, getHeader);
 }
 
 bool P2PClient::SubmitBlock(const CBlock& block)
