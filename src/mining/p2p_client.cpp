@@ -9,6 +9,7 @@
 #include <crypto/interface/random.h>
 #include <mining/coinbase.h>
 #include <net/params.h>
+#include <pow/difficulty.h>
 #include <util/serialize.h>
 
 #include <chrono>
@@ -210,6 +211,64 @@ uint32_t P2PClient::GetCurrentBits() const
         return 0;
     }
     return m_headers.back().nBits;
+}
+
+std::optional<CBlockHeader> P2PClient::GetHeaderByHeight(int32_t height) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_headers.empty() || height < 0 || height > m_bestHeight) {
+        return std::nullopt;
+    }
+
+    // Calculate the first stored height: m_headers[0] is at this height
+    // m_headers stores sequential headers, and m_bestHeight is the tip height
+    int32_t firstStoredHeight = m_bestHeight - static_cast<int32_t>(m_headers.size()) + 1;
+
+    if (height < firstStoredHeight) {
+        // Header was evicted
+        return std::nullopt;
+    }
+
+    size_t index = static_cast<size_t>(height - firstStoredHeight);
+    if (index >= m_headers.size()) {
+        return std::nullopt;
+    }
+
+    return m_headers[index];
+}
+
+uint32_t P2PClient::GetNextWorkRequired() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_headers.empty()) {
+        return 0;
+    }
+
+    // Get consensus params based on network
+    const Consensus::Params params = m_config.testnet
+        ? Consensus::TestnetParams()
+        : Consensus::MainnetParams();
+
+    const CBlockHeader& tipHeader = m_headers.back();
+    int32_t nextHeight = m_bestHeight + 1;
+
+    // Calculate first stored height for the callback
+    int32_t firstStoredHeight = m_bestHeight - static_cast<int32_t>(m_headers.size()) + 1;
+
+    // Create a callback to retrieve headers by height
+    auto getHeader = [this, firstStoredHeight](int h) -> CBlockHeader {
+        if (h < firstStoredHeight || h > m_bestHeight) {
+            // Return empty header if not available
+            return CBlockHeader();
+        }
+        size_t index = static_cast<size_t>(h - firstStoredHeight);
+        if (index >= m_headers.size()) {
+            return CBlockHeader();
+        }
+        return m_headers[index];
+    };
+
+    return mining::GetNextWorkRequired(&tipHeader, nextHeight, params, getHeader);
 }
 
 bool P2PClient::SubmitBlock(const CBlock& block)
@@ -702,7 +761,9 @@ std::optional<P2PBlockTemplate> CreateP2PBlockTemplate(
 
     P2PBlockTemplate tmpl;
     tmpl.height = client.GetBestHeight() + 1;
-    tmpl.nBits = client.GetCurrentBits();
+    // Use GetNextWorkRequired() to compute proper difficulty for the NEXT block
+    // (not the tip's nBits which would cause difficulty to never adjust)
+    tmpl.nBits = client.GetNextWorkRequired();
 
     // Build header
     tmpl.header.nVersion = bestHeader->nVersion;

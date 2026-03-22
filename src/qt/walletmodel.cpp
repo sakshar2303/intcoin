@@ -4,6 +4,7 @@
 
 #include <qt/walletmodel.h>
 #include <qt/addresstablemodel.h>
+#include <qt/recentrequeststablemodel.h>
 #include <qt/transactiontablemodel.h>
 
 #include <QJsonObject>
@@ -43,6 +44,7 @@ WalletModel::WalletModel(gui::INodeInterface* node, OptionsModel* optionsModel, 
     // Initialize sub-models
     m_addressTableModel = new gui::AddressTableModel(this);
     m_transactionTableModel = new gui::TransactionTableModel(this);
+    m_recentRequestsTableModel = new gui::RecentRequestsTableModel(this);
 
     // Subscribe to core signals
     subscribeToCoreSignals();

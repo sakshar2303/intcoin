@@ -15,8 +15,10 @@
 #include <rpc/mempool.h>
 #include <rpc/mining.h>
 #include <rpc/net.h>
+#include <rpc/pst.h>
 #include <rpc/rawtransaction.h>
 #include <rpc/server.h>
+#include <rpc/wallet.h>
 #include <rpc/wallet_bsms.h>
 #include <storage/blockstore.h>
 #include <sync/ibd.h>
@@ -100,6 +102,8 @@ bool Node::Initialize(const NodeConfig& config) {
         blocksync::GetIBDState().UpdateTip(tip->nHeight,
                                            tip->GetBlockTime(),
                                            uint256());
+        // If we have a chain tip, mark headers as synced (we already have them)
+        blocksync::GetIBDState().SetHeadersSynced(true);
     }
 
     if (!InitMempool()) {
@@ -257,6 +261,13 @@ bool Node::InitNetwork() {
 
     m_connman = std::make_unique<net::ConnectionManager>(options);
 
+    // Create address manager for peer address storage
+    net::AddrManConfig addrmanConfig;
+    addrmanConfig.dataDir = m_config.datadir.string();
+    m_addrman = std::make_unique<net::AddrMan>(addrmanConfig);
+    // Try to load saved addresses from peers.dat
+    m_addrman->Load();
+
     // Create NetProcessing with dependencies
     // Note: Some dependencies will be set later after all components initialize
     NetProcessing::Dependencies deps;
@@ -383,6 +394,8 @@ bool Node::InitRPC() {
     rpc::SetChainStateManager(m_chainState.get());
     rpc::SetMempool(m_mempool.get());
     rpc::SetConnectionManager(m_connman.get());
+    rpc::SetBanManager(m_connman ? m_connman->GetBanMan() : nullptr);
+    rpc::SetAddrManager(m_addrman.get());
     rpc::SetNode(this);
 
     // Set up mining context
@@ -390,6 +403,11 @@ bool Node::InitRPC() {
     m_miningCtx.mempool = m_mempool.get();
     m_miningCtx.consensusParams = m_params;
     rpc::SetMiningContext(&m_miningCtx);
+
+    // Set up shutdown callback so RPC 'stop' command works
+    rpc::SetShutdownCallback([this]() {
+        this->Shutdown();
+    });
 
     // Initialize RPC server options
     rpc::RPCServerOptions rpcOptions;
@@ -431,6 +449,9 @@ bool Node::InitRPC() {
     rpc::RegisterMempoolRPCCommands(rpc::GetRPCServer());
     rpc::RegisterRawTransactionRPCCommands(rpc::GetRPCServer());
     rpc::RegisterMiningRPCCommands(rpc::GetRPCServer());
+    rpc::RegisterWalletRPCCommands(rpc::GetRPCServer());
+    rpc::RegisterPSTRPCCommands(rpc::GetRPCServer());
+    rpc::RegisterWalletPSTRPCCommands(rpc::GetRPCServer());
     rpc::RegisterBSMSRPCCommands(rpc::GetRPCServer());
     rpc::RegisterTimelockRecoveryRPCCommands(rpc::GetRPCServer());
     rpc::RegisterDescriptorRPCCommands(rpc::GetRPCServer());
@@ -464,9 +485,11 @@ void Node::ShutdownRPC() {
     DeleteCookieFile();
 
     // Clear RPC context
+    rpc::SetShutdownCallback(nullptr);
     rpc::SetMiningContext(nullptr);
     rpc::SetChainStateManager(nullptr);
     rpc::SetMempool(nullptr);
+    rpc::SetBanManager(nullptr);
     rpc::SetConnectionManager(nullptr);
     rpc::SetNode(nullptr);
 }
@@ -865,6 +888,21 @@ bool Node::SubmitBlock(const std::shared_ptr<const CBlock>& block, std::string& 
     return true;
 }
 
+bool Node::GetBlockByHeight(int height, CBlock& block) const {
+    if (!m_chainState) {
+        return false;
+    }
+
+    // Get the block index at the specified height
+    auto* pindex = m_chainState->ActiveChain()[height];
+    if (!pindex) {
+        return false;
+    }
+
+    // Read the block from disk
+    return m_chainState->GetBlockStore().ReadBlock(pindex->location, block);
+}
+
 // ============================================================================
 // Reorg Handling Implementation
 // ============================================================================
@@ -1066,6 +1104,8 @@ bool Node::ReconnectBlock(const CBlock& block, storage::CBlockIndex* pindex, std
     blocksync::GetIBDState().UpdateTip(pindex->nHeight,
                                        pindex->GetBlockTime(),
                                        uint256());
+    // Mark headers synced since we have the block
+    blocksync::GetIBDState().SetHeadersSynced(true);
 
     // Notify callbacks
     OnBlockConnected(block, pindex->nHeight);

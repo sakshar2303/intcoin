@@ -15,6 +15,11 @@ namespace rpc {
 void RegisterPSTRPCCommands(RPCServer& server);
 
 /**
+ * Register wallet-integrated PST RPC commands.
+ */
+void RegisterWalletPSTRPCCommands(RPCServer& server);
+
+/**
  * Get all PST RPC commands.
  */
 std::vector<RPCCommand> GetPSTRPCCommands();

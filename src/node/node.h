@@ -9,6 +9,7 @@
 #include <consensus/params.h>
 #include <explorer/explorer.h>
 #include <mempool/mempool.h>
+#include <net/addrman.h>
 #include <net/connman.h>
 #include <net/params.h>
 #include <node/netprocessing.h>
@@ -208,6 +209,15 @@ public:
     const Consensus::Params& GetConsensusParams() const { return m_params; }
 
     /**
+     * Get a block by height.
+     *
+     * @param height Block height
+     * @param block Output: the block data
+     * @return true if block was found and loaded
+     */
+    bool GetBlockByHeight(int height, CBlock& block) const;
+
+    /**
      * Get network parameters.
      */
     const net::ChainParams& GetNetworkParams() const { return m_netParams; }
@@ -395,6 +405,7 @@ private:
     std::unique_ptr<storage::ChainStateManager> m_chainState;
     std::unique_ptr<mempool::Mempool> m_mempool;
     std::unique_ptr<net::ConnectionManager> m_connman;
+    std::unique_ptr<net::AddrMan> m_addrman;
     std::unique_ptr<NetProcessing> m_netProcessing;
     std::unique_ptr<blocksync::SyncManager> m_syncManager;
     consensus::ForkProtection m_forkProtection;

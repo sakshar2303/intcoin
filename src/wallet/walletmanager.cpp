@@ -1395,18 +1395,150 @@ bool WalletManager::HaveKey(const CTxDestination& dest) const
 // Chain State Updates
 // ============================================================================
 
-void WalletManager::BlockConnected(int height, const uint256& hash)
+void WalletManager::BlockConnected(const CBlock& block, int height)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
 
+    uint256 blockHash = block.GetHash();
     m_bestBlockHeight = height;
-    m_bestBlockHash = hash;
+    m_bestBlockHash = blockHash;
+
+    // Scan all transactions in the block for wallet activity
+    int txIndex = 0;
+    for (const auto& tx : block.vtx) {
+        bool isRelevant = false;
+
+        // Check if any output belongs to us
+        for (const auto& out : tx->vout) {
+            if (IsMineOutput(out)) {
+                isRelevant = true;
+                break;
+            }
+        }
+
+        // Check if any input spends our coins
+        if (!isRelevant && !tx->IsCoinBase()) {
+            for (const auto& in : tx->vin) {
+                auto coinOpt = m_utxos.GetCoin(in.prevout);
+                if (coinOpt && IsMineOutput(coinOpt->txout)) {
+                    isRelevant = true;
+                    break;
+                }
+            }
+        }
+
+        // If this transaction is relevant, add it to the wallet
+        if (isRelevant) {
+            uint256 txid = tx->GetHash();
+
+            // Skip if already processed
+            if (m_transactions.find(txid) == m_transactions.end()) {
+                WalletTx wtx;
+                wtx.tx = tx;
+                wtx.blockHash = blockHash;
+                wtx.blockHeight = height;
+                wtx.blockIndex = txIndex;
+                wtx.timeReceived = std::chrono::duration_cast<std::chrono::seconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count();
+
+                // Calculate credit (outputs to us)
+                for (const auto& out : tx->vout) {
+                    if (IsMineOutput(out)) {
+                        wtx.credit += out.nValue;
+                    }
+                }
+
+                // Calculate debit (inputs from our UTXOs)
+                for (const auto& in : tx->vin) {
+                    auto coinOpt = m_utxos.GetCoin(in.prevout);
+                    if (coinOpt && IsMineOutput(coinOpt->txout)) {
+                        wtx.debit += coinOpt->GetValue();
+                        wtx.fromMe = true;
+                    }
+                }
+
+                // Calculate fee if we sent
+                if (wtx.fromMe && !tx->IsCoinBase()) {
+                    CAmount totalOut = 0;
+                    for (const auto& out : tx->vout) {
+                        totalOut += out.nValue;
+                    }
+                    wtx.fee = wtx.debit - totalOut;
+                }
+
+                m_transactions[txid] = wtx;
+                if (m_db) {
+                    m_db->WriteTx(wtx);
+                }
+
+                // Update UTXOs - add new coins from outputs
+                for (uint32_t i = 0; i < tx->vout.size(); ++i) {
+                    if (IsMineOutput(tx->vout[i])) {
+                        COutPoint outpoint(txid, i);
+                        m_utxos.AddCoin(Coin(outpoint, tx->vout[i], height, tx->IsCoinBase()));
+                    }
+                }
+
+                // Mark spent coins
+                for (const auto& in : tx->vin) {
+                    auto coinOpt = m_utxos.GetCoin(in.prevout);
+                    if (coinOpt && IsMineOutput(coinOpt->txout)) {
+                        m_utxos.SpendCoin(in.prevout);
+                    }
+                }
+            }
+        }
+
+        txIndex++;
+    }
 
     if (m_db && m_db->IsOpen()) {
-        m_db->WriteBestBlock(hash, height);
+        m_db->WriteBestBlock(blockHash, height);
     }
 
     NotifyBalanceChanged();
+}
+
+size_t WalletManager::RescanBlockchain(GetBlockCallback getBlock, int startHeight, int endHeight)
+{
+    if (!getBlock) {
+        return 0;
+    }
+
+    size_t txCount = 0;
+    int height = startHeight;
+
+    while (endHeight < 0 || height <= endHeight) {
+        CBlock block;
+        if (!getBlock(height, block)) {
+            // No more blocks or invalid height
+            break;
+        }
+
+        // Use BlockConnected to process each block
+        BlockConnected(block, height);
+
+        // Count new transactions found
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            for (const auto& tx : block.vtx) {
+                if (m_transactions.find(tx->GetHash()) != m_transactions.end()) {
+                    // This is an approximation - count all wallet txs
+                }
+            }
+            // Simpler: just track total tx count at the end
+        }
+
+        height++;
+    }
+
+    // Count total transactions after rescan
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        txCount = m_transactions.size();
+    }
+
+    return txCount;
 }
 
 void WalletManager::BlockDisconnected(int height, const uint256& hash)

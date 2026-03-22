@@ -1018,33 +1018,67 @@ JSONValue getblockstats(const JSONRPCRequest& request)
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "Block not found");
     }
 
-    // Return stats from block index (block data not read from disk)
-    // Full statistics require reading the block which isn't supported yet
+    // Read block from disk for full statistics
+    CBlock block;
+    auto location = pindex->location;
+    if (!chainman.GetBlockStore().ReadBlock(location, block)) {
+        throw JSONRPCError(RPCErrorCode::INTERNAL_ERROR, "Block not found on disk");
+    }
+
+    // Calculate block statistics
+    int64_t totalSize = 0;
+    int64_t totalIns = 0;
+    int64_t totalOuts = 0;
+    CAmount totalOutValue = 0;
+    CAmount subsidy = 0;
+
+    for (size_t i = 0; i < block.vtx.size(); ++i) {
+        const auto& tx = block.vtx[i];
+
+        // Serialize to calculate size
+        DataStream ss;
+        ss << *tx;
+        int64_t txSize = ss.size();
+        totalSize += txSize;
+
+        // Count inputs/outputs
+        if (i > 0) {  // Skip coinbase
+            totalIns += tx->vin.size();
+        }
+        totalOuts += tx->vout.size();
+
+        // Sum output values
+        for (const auto& out : tx->vout) {
+            totalOutValue += out.nValue;
+        }
+
+        // For coinbase, calculate subsidy
+        if (i == 0 && !tx->vout.empty()) {
+            subsidy = tx->vout[0].nValue;
+        }
+
+        // Fee calculation requires UTXO lookup which we don't have here
+        // For non-coinbase transactions, fee = inputs - outputs
+        // We can't calculate this without UTXO data, so skip for now
+    }
+
     JSONObject result;
     result.emplace_back("blockhash", JSONValue{pindex->GetBlockHash().ToString()});
     result.emplace_back("height", JSONValue{pindex->nHeight});
     result.emplace_back("time", JSONValue{pindex->GetBlockTime()});
     result.emplace_back("mediantime", JSONValue{pindex->GetMedianTimePast()});
-
-    // Transaction count: difference between this block's cumulative and parent's
-    int64_t nTx = pindex->nChainTx;
-    if (pindex->pprev) {
-        nTx = pindex->nChainTx - pindex->pprev->nChainTx;
-    }
-    result.emplace_back("txs", JSONValue{nTx});
-
-    // Cumulative stats
+    result.emplace_back("txs", JSONValue{static_cast<int64_t>(block.vtx.size())});
     result.emplace_back("total_txs_cumulative", JSONValue{static_cast<int64_t>(pindex->nChainTx)});
+    result.emplace_back("total_size", JSONValue{totalSize});
+    result.emplace_back("ins", JSONValue{totalIns});
+    result.emplace_back("outs", JSONValue{totalOuts});
+    result.emplace_back("totalout", JSONValue{totalOutValue});
+    result.emplace_back("subsidy", JSONValue{subsidy});
 
-    // Note: Full block stats require reading block from disk
-    // These are placeholders
-    result.emplace_back("total_size", JSONValue{0});
-    result.emplace_back("avgfeerate", JSONValue{0.0});
-    result.emplace_back("ins", JSONValue{0});
-    result.emplace_back("outs", JSONValue{0});
-    result.emplace_back("totalout", JSONValue{0});
-    result.emplace_back("subsidy", JSONValue{0});
+    // Fee stats require UTXO data to calculate input values
+    // These remain as placeholders until UTXO lookup is added
     result.emplace_back("total_fee", JSONValue{0});
+    result.emplace_back("avgfeerate", JSONValue{0.0});
     result.emplace_back("feerate_percentiles", JSONValue{JSONArray{}});
 
     return JSONValue{std::move(result)};

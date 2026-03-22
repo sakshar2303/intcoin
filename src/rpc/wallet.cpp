@@ -6,8 +6,10 @@
 
 #include <consensus/amount.h>
 #include <crypto/crypto.h>
+#include <net/params.h>
 #include <policy/rbf.h>
 #include <primitives/address.h>
+#include <script/interpreter.h>
 #include <wallet/hdchain.h>
 #include <wallet/labels.h>
 #include <wallet/paymentcode.h>
@@ -1141,30 +1143,25 @@ static JSONValue bumpfee(const JSONRPCRequest& request) {
     }
     uint256 txid = *txid_opt;
 
-    // Parse options (will be used in full implementation)
-    CAmount new_fee_rate = 0;  // 0 means auto-calculate
+    // Parse options
+    CAmount target_fee_rate = 0;  // sat/vB, 0 means use default increment
     bool replaceable = true;
     CAmount total_fee = 0;
-    int conf_target = 6;
 
     if (request.paramCount() > 1 && request.getParam(1).isObject()) {
         auto options = request.getParam(1).getObject();
         for (const auto& [key, val] : options) {
-            if (key == "fee_rate" && val.isDouble()) {
-                new_fee_rate = static_cast<CAmount>(val.getDouble() * 1000);  // Convert to sat/kvB
+            if (key == "fee_rate" && (val.isDouble() || val.isInt())) {
+                target_fee_rate = val.isDouble()
+                    ? static_cast<CAmount>(val.getDouble() * COIN / 1000)  // sat/vB to base units/vB
+                    : static_cast<CAmount>(val.getInt());
             } else if (key == "replaceable" && val.isBool()) {
                 replaceable = val.getBool();
             } else if (key == "totalFee" && val.isInt()) {
                 total_fee = val.getInt();
-            } else if (key == "conf_target" && val.isInt()) {
-                conf_target = static_cast<int>(val.getInt());
             }
         }
     }
-
-    // Suppress unused variable warnings - will be used in full implementation
-    (void)new_fee_rate;
-    (void)conf_target;
 
     // Find the original transaction in wallet
     if (!ctx.walletdb) {
@@ -1186,42 +1183,229 @@ static JSONValue bumpfee(const JSONRPCRequest& request) {
             "Transaction is already confirmed and cannot be bumped");
     }
 
-    bool found = true;
-
-    if (!found) {
-        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
-            "Transaction not found in wallet");
+    // Check if transaction signals RBF (any input with nSequence < MAX-1)
+    bool signals_rbf = false;
+    for (const auto& txin : wtx.tx->vin) {
+        if (txin.nSequence < 0xfffffffe) {
+            signals_rbf = true;
+            break;
+        }
+    }
+    if (!signals_rbf) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER,
+            "Transaction does not signal RBF (BIP125). Cannot be fee-bumped.");
     }
 
-    // Check if transaction signals RBF
-    // For simplicity in this implementation, we assume the original tx signals RBF
+    // Calculate original transaction size and fee
+    DataStream ss;
+    ss << *wtx.tx;
+    size_t tx_size = ss.size();
 
-    // Calculate new fee
-    // TODO: Calculate original_fee from inputs - outputs when full implementation is complete
-    CAmount original_fee = 0;
+    // Get input values from UTXO set to calculate original fee
+    CAmount input_total = 0;
+    for (const auto& txin : wtx.tx->vin) {
+        if (ctx.utxoset) {
+            auto coin = ctx.utxoset->GetCoin(txin.prevout);
+            if (coin) {
+                input_total += coin->txout.nValue;
+            }
+        }
+    }
+
+    CAmount output_total = 0;
+    for (const auto& txout : wtx.tx->vout) {
+        output_total += txout.nValue;
+    }
+
+    CAmount original_fee = input_total - output_total;
+    if (original_fee < 0) {
+        // Can't determine original fee without UTXO data
+        original_fee = 0;
+    }
+
+    // Calculate minimum new fee (original + incremental relay fee)
     CAmount min_new_fee = original_fee + MIN_RELAY_FEE_PER_KB;
 
-    if (total_fee > 0 && total_fee < min_new_fee) {
-        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER,
-            "New fee must be higher than the original fee plus relay fee");
+    // Calculate target fee based on options
+    CAmount new_fee = min_new_fee;
+    if (total_fee > 0) {
+        new_fee = total_fee;
+    } else if (target_fee_rate > 0) {
+        new_fee = (target_fee_rate * tx_size) / 1000;
     }
 
-    // In a full implementation, we would:
-    // 1. Reconstruct the transaction with higher fee
-    // 2. Re-sign it
-    // 3. Broadcast it
+    if (new_fee < min_new_fee) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER,
+            "Insufficient fee: new fee must be at least " + std::to_string(min_new_fee) +
+            " (original fee " + std::to_string(original_fee) + " + relay fee)");
+    }
 
-    // For now, return information about what would be done
+    // Find the change output to reduce
+    // The change output is typically the one going back to our wallet
+    int change_index = -1;
+    CAmount change_amount = 0;
+    for (size_t i = 0; i < wtx.tx->vout.size(); ++i) {
+        const auto& txout = wtx.tx->vout[i];
+        // Check if this output is to our wallet (change)
+        wallet::CTxDestination dest;
+        CScript script(txout.scriptPubKey.begin(), txout.scriptPubKey.end());
+        if (ExtractDestination(script, dest)) {
+            if (ctx.walletdb && ctx.walletdb->HaveKey(std::get<wallet::CKeyID>(dest))) {
+                change_index = static_cast<int>(i);
+                change_amount = txout.nValue;
+                break;
+            }
+        }
+    }
+
+    CAmount fee_increase = new_fee - original_fee;
+    if (change_index < 0 || change_amount < fee_increase) {
+        throw JSONRPCError(RPCErrorCode::WALLET_INSUFFICIENT_FUNDS,
+            "Cannot bump fee: no change output or change insufficient to cover fee increase");
+    }
+
+    // Create replacement transaction
+    CMutableTransaction new_tx(*wtx.tx);
+    new_tx.vout[change_index].nValue -= fee_increase;
+
+    // Ensure new tx signals RBF if requested
+    if (replaceable) {
+        for (auto& txin : new_tx.vin) {
+            if (txin.nSequence >= 0xfffffffe) {
+                txin.nSequence = 0xfffffffd;  // Signal RBF
+            }
+        }
+    }
+
+    // Sign the new transaction - use local class for signing provider
+    class BumpFeeSigningProvider : public wallet::SigningProvider {
+    public:
+        explicit BumpFeeSigningProvider(WalletContext& ctx) : m_ctx(ctx) {}
+
+        std::optional<wallet::CKey> GetKey(const wallet::CKeyID& keyId) const override {
+            // Note: CKey is non-copyable, so we always read from DB
+            if (m_ctx.walletdb) {
+                std::vector<uint8_t> keyData;
+                if (m_ctx.walletdb->ReadKey(keyId, keyData) == wallet::WalletError::OK) {
+                    wallet::CPubKey pubkey;
+                    if (m_ctx.walletdb->ReadPubKey(keyId, pubkey) == wallet::WalletError::OK) {
+                        wallet::CKey key;
+                        if (key.Set(keyData.data(), keyData.size(), pubkey.data(), pubkey.size())) {
+                            return key;
+                        }
+                    }
+                }
+            }
+            return std::nullopt;
+        }
+
+        std::optional<wallet::CPubKey> GetPubKey(const wallet::CKeyID& keyId) const override {
+            if (m_ctx.pubkeys && m_ctx.pubkeys->count(keyId)) {
+                return m_ctx.pubkeys->at(keyId);
+            }
+            if (m_ctx.walletdb) {
+                wallet::CPubKey pubkey;
+                if (m_ctx.walletdb->ReadPubKey(keyId, pubkey) == wallet::WalletError::OK) {
+                    return pubkey;
+                }
+            }
+            return std::nullopt;
+        }
+
+        bool HaveKey(const wallet::CTxDestination& dest) const override {
+            if (std::holds_alternative<wallet::CKeyID>(dest)) {
+                const auto& keyId = std::get<wallet::CKeyID>(dest);
+                if (m_ctx.keys && m_ctx.keys->count(keyId)) return true;
+                if (m_ctx.walletdb) return m_ctx.walletdb->HaveKey(keyId);
+            }
+            return false;
+        }
+
+    private:
+        WalletContext& m_ctx;
+    };
+
+    BumpFeeSigningProvider provider(ctx);
+
+    // Sign each input
+    for (size_t i = 0; i < new_tx.vin.size(); ++i) {
+        const auto& txin = new_tx.vin[i];
+
+        // Get the scriptPubKey from the UTXO
+        CScript scriptPubKey;
+        CAmount amount = 0;
+        if (ctx.utxoset) {
+            auto coin = ctx.utxoset->GetCoin(txin.prevout);
+            if (coin) {
+                scriptPubKey = CScript(coin->txout.scriptPubKey.begin(), coin->txout.scriptPubKey.end());
+                amount = coin->txout.nValue;
+            }
+        }
+
+        if (scriptPubKey.empty()) {
+            throw JSONRPCError(RPCErrorCode::WALLET_ERROR,
+                "Cannot find UTXO for input " + std::to_string(i));
+        }
+
+        // Extract key ID and sign
+        wallet::CTxDestination dest;
+        if (!ExtractDestination(scriptPubKey, dest)) {
+            throw JSONRPCError(RPCErrorCode::WALLET_ERROR,
+                "Cannot extract destination from input " + std::to_string(i));
+        }
+
+        auto keyId = std::get<wallet::CKeyID>(dest);
+        auto keyOpt = provider.GetKey(keyId);
+        if (!keyOpt) {
+            throw JSONRPCError(RPCErrorCode::WALLET_ERROR,
+                "Cannot find key for input " + std::to_string(i));
+        }
+
+        // Compute signature hash (convert mutable tx to const for hashing)
+        CTransactionRef temp_tx_ref = MakeTransactionRef(new_tx);
+        uint256 sighash = SignatureHash(scriptPubKey, *temp_tx_ref, i, SIGHASH_ALL, amount);
+
+        // Sign with Dilithium5
+        std::vector<uint8_t> sig;
+        if (!keyOpt->Sign(sighash, sig)) {
+            throw JSONRPCError(RPCErrorCode::WALLET_ERROR,
+                "Failed to sign input " + std::to_string(i));
+        }
+        sig.push_back(static_cast<uint8_t>(SIGHASH_ALL));
+
+        // Build scriptSig
+        CScript scriptSig;
+        scriptSig << sig << std::vector<uint8_t>(keyOpt->GetPubKey().begin(), keyOpt->GetPubKey().end());
+        new_tx.vin[i].scriptSig = scriptSig;
+    }
+
+    // Create the new transaction reference
+    CTransactionRef new_tx_ref = MakeTransactionRef(new_tx);
+    uint256 new_txid = new_tx_ref->GetHash();
+
+    // Store the new transaction in wallet
+    wallet::WalletTx new_wtx;
+    new_wtx.tx = new_tx_ref;
+    new_wtx.blockHash.SetNull();
+    new_wtx.blockHeight = -1;
+    new_wtx.blockIndex = -1;
+    new_wtx.timeReceived = static_cast<int64_t>(std::time(nullptr));
+    new_wtx.fromMe = true;
+    ctx.walletdb->WriteTx(new_wtx);
+
+    // Mark original as abandoned (it will be replaced by the new tx)
+    wtx.abandoned = true;
+    ctx.walletdb->WriteTx(wtx);
+
     JSONObject result;
-    result.emplace_back("txid", JSONValue{txid.GetHex()});  // Would be new txid
+    result.emplace_back("txid", JSONValue{new_txid.GetHex()});
     result.emplace_back("origfee", JSONValue{original_fee});
-    result.emplace_back("fee", JSONValue{(total_fee > 0) ? total_fee : min_new_fee});
+    result.emplace_back("fee", JSONValue{new_fee});
     result.emplace_back("errors", JSONValue{JSONArray{}});
 
-    // Add warnings if any
     JSONArray warnings;
     if (!replaceable) {
-        warnings.push_back(JSONValue{"New transaction will not be replaceable"});
+        warnings.push_back(JSONValue{"New transaction is not replaceable"});
     }
     result.emplace_back("warnings", JSONValue{std::move(warnings)});
 
@@ -1462,8 +1646,7 @@ JSONValue createpaymentcode(const JSONRPCRequest& request)
     }
 
     // Return encoded payment code
-    // TODO: Detect network (mainnet vs testnet)
-    bool mainnet = true;
+    bool mainnet = net::GetSelectedChain() == net::ChainType::MAINNET;
     std::string encoded = paymentCode.Encode(mainnet);
 
     JSONObject result;
@@ -1492,7 +1675,7 @@ JSONValue getpaymentcode(const JSONRPCRequest& request)
         throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Failed to deserialize payment code");
     }
 
-    bool mainnet = true;
+    bool mainnet = net::GetSelectedChain() == net::ChainType::MAINNET;
     std::string encoded = paymentCode.Encode(mainnet);
 
     JSONObject result;
@@ -1625,7 +1808,7 @@ JSONValue getpaymentcodeaddress(const JSONRPCRequest& request)
     std::array<uint8_t, 32> chainCode;
     std::memcpy(chainCode.data(), data.data() + 32, 32);
 
-    bool mainnet = true;
+    bool mainnet = net::GetSelectedChain() == net::ChainType::MAINNET;
     std::string address = wallet::PaymentCode::DerivePaymentAddress(sharedSecret, chainCode, index, mainnet);
 
     JSONObject result;

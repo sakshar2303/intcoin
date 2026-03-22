@@ -338,14 +338,31 @@ JSONValue setban(const JSONRPCRequest& request)
             "4. absolute  (bool, optional) if true, bantime is absolute time");
     }
 
-    if (!request.getParam(0).isString() || !request.getParam(1).isString()) {
-        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid parameters");
+    // Get parameters - handle both string and other types gracefully
+    std::string subnetStr;
+    std::string command;
+
+    const auto& param0 = request.getParam(0);
+    const auto& param1 = request.getParam(1);
+
+    if (param0.isString()) {
+        subnetStr = param0.getString();
+    } else if (param0.isInt()) {
+        // Handle case where CLI parses as number
+        subnetStr = std::to_string(param0.getInt());
+    } else {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+            "Invalid subnet parameter - expected string");
+    }
+
+    if (param1.isString()) {
+        command = param1.getString();
+    } else {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+            "Invalid command parameter - expected string");
     }
 
     auto& banman = GetBanman();
-
-    std::string subnetStr = request.getParam(0).getString();
-    std::string command = request.getParam(1).getString();
 
     // Parse subnet or address
     net::CSubNet subnet;

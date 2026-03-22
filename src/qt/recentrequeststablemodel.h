@@ -13,6 +13,8 @@
 
 class WalletModel;
 
+namespace gui {
+
 /**
  * Payment request entry for recent requests table.
  */
@@ -137,5 +139,7 @@ private:
 
     void updateDisplayUnit();
 };
+
+} // namespace gui
 
 #endif // INTCOIN_QT_RECENTREQUESTSTABLEMODEL_H

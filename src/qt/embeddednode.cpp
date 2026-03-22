@@ -12,6 +12,7 @@
 #include <pow/pow.h>
 #include <pst/pst.h>
 #include <pst/pst_wallet.h>
+#include <rpc/wallet.h>
 #include <storage/blockstore.h>
 #include <sync/ibd.h>
 #include <wallet/labels.h>
@@ -138,6 +139,12 @@ void EmbeddedNode::Shutdown()
         m_updateTimer->disconnect();
     }
 
+    // Clear wallet context to avoid dangling pointer
+    if (m_walletContext) {
+        rpc::SetWalletContext(nullptr);
+        m_walletContext.reset();
+    }
+
     // Close wallet first
     if (m_wallet) {
         m_wallet->Close();
@@ -234,9 +241,9 @@ bool EmbeddedNode::InitializeNode()
         QString hash = QString::fromStdString(block.GetHash().ToString());
         Q_EMIT blockConnected(height, hash);
 
-        // Notify wallet of new block
+        // Notify wallet of new block - pass full block for transaction scanning
         if (m_wallet) {
-            m_wallet->BlockConnected(height, block.GetHash());
+            m_wallet->BlockConnected(block, height);
         }
     });
 
@@ -292,6 +299,31 @@ bool EmbeddedNode::InitializeNode()
                 tx.category = QString::fromStdString(info.category);
                 Q_EMIT transactionReceived(tx);
             });
+
+            // Rescan blockchain for wallet transactions
+            // This catches transactions in blocks mined before wallet was opened
+            int chainHeight = m_node->GetChainState().ActiveHeight();
+            if (chainHeight > 0) {
+                Q_EMIT logMessage(0, tr("Scanning blockchain for wallet transactions..."));
+                size_t txCount = m_wallet->RescanBlockchain(
+                    [this](int height, CBlock& block) {
+                        return m_node->GetBlockByHeight(height, block);
+                    },
+                    0,  // Start from genesis
+                    chainHeight
+                );
+                if (txCount > 0) {
+                    Q_EMIT logMessage(0, tr("Found %1 wallet transactions").arg(txCount));
+                }
+            }
+
+            // Set up WalletContext for RPC commands
+            m_walletContext = std::make_unique<rpc::WalletContext>();
+            m_walletContext->manager = m_wallet.get();
+            m_walletContext->getChainHeight = [this]() {
+                return m_node ? m_node->GetChainState().ActiveHeight() : 0;
+            };
+            rpc::SetWalletContext(m_walletContext.get());
         }
     }
 

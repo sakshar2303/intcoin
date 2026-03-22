@@ -488,6 +488,11 @@ public:
     ConnmanStats GetStats() const;
 
     /**
+     * Get the ban manager.
+     */
+    BanMan* GetBanMan() { return m_banman; }
+
+    /**
      * Send a message to a peer.
      *
      * @param id  Peer ID

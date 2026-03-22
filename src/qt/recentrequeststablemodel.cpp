@@ -13,6 +13,8 @@
 
 #include <algorithm>
 
+namespace gui {
+
 RecentRequestsTableModel::RecentRequestsTableModel(WalletModel* parent)
     : QAbstractTableModel(parent)
     , m_walletModel(parent)
@@ -272,3 +274,5 @@ void RecentRequestsTableModel::updateDisplayUnit()
         {Qt::DisplayRole}
     );
 }
+
+} // namespace gui

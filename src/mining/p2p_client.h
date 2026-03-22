@@ -135,9 +135,23 @@ public:
     uint256 GetBestBlockHash() const;
 
     /**
-     * Get the current difficulty target (nBits).
+     * Get the current tip's difficulty bits.
+     * Note: This returns the tip's nBits, not the next block's required difficulty.
+     * Use GetNextWorkRequired() for mining.
      */
     uint32_t GetCurrentBits() const;
+
+    /**
+     * Get the required difficulty for the next block.
+     * Uses Digishield difficulty adjustment algorithm.
+     */
+    uint32_t GetNextWorkRequired() const;
+
+    /**
+     * Get header at a specific height.
+     * Returns nullopt if the header is not available (evicted or out of range).
+     */
+    std::optional<CBlockHeader> GetHeaderByHeight(int32_t height) const;
 
     /**
      * Submit a mined block.

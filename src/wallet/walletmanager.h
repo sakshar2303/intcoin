@@ -11,6 +11,7 @@
 #include <wallet/txbuilder.h>
 #include <wallet/fees.h>
 #include <consensus/amount.h>
+#include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <primitives/uint256.h>
 
@@ -477,13 +478,29 @@ public:
 
     /**
      * Notify wallet of new block.
+     * Scans the block for transactions relevant to this wallet.
      */
-    void BlockConnected(int height, const uint256& hash);
+    void BlockConnected(const CBlock& block, int height);
 
     /**
      * Notify wallet of block disconnection (reorg).
      */
     void BlockDisconnected(int height, const uint256& hash);
+
+    /**
+     * Rescan blockchain for wallet transactions.
+     *
+     * Scans historical blocks to find transactions relevant to this wallet.
+     * Use this after restoring a wallet or when transactions may have been
+     * missed during initial sync.
+     *
+     * @param getBlock Callback to retrieve block by height, returns false if height invalid
+     * @param startHeight First block to scan (0 for genesis)
+     * @param endHeight Last block to scan (-1 for chain tip)
+     * @return Number of transactions found
+     */
+    using GetBlockCallback = std::function<bool(int height, CBlock& block)>;
+    size_t RescanBlockchain(GetBlockCallback getBlock, int startHeight = 0, int endHeight = -1);
 
     /**
      * Notify wallet of transaction in mempool.

@@ -358,13 +358,16 @@ JSONValue getblocktemplate(const JSONRPCRequest& request)
     CAmount subsidy = GetBlockSubsidy(tip->nHeight + 1, ctx.consensusParams);
     result.emplace_back("coinbasevalue", JSONValue{subsidy + totalFees});
 
+    // Compute the NEXT block's required difficulty (not current tip's)
+    uint32_t nextBits = GetNextWorkRequired(tip, ctx.consensusParams);
+
     // Target
-    uint256 target = CompactToTarget(tip->nBits);
+    uint256 target = CompactToTarget(nextBits);
     result.emplace_back("target", JSONValue{target.ToString()});
 
     // Bits (compact target)
     std::ostringstream bitsHex;
-    bitsHex << std::hex << std::setw(8) << std::setfill('0') << tip->nBits;
+    bitsHex << std::hex << std::setw(8) << std::setfill('0') << nextBits;
     result.emplace_back("bits", JSONValue{bitsHex.str()});
 
     // Height

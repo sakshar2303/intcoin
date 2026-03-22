@@ -28,6 +28,10 @@ namespace wallet {
 class WalletManager;
 }
 
+namespace rpc {
+struct WalletContext;
+}
+
 namespace gui {
 
 /**
@@ -224,6 +228,7 @@ private:
     EmbeddedNodeConfig m_config;
     std::unique_ptr<node::Node> m_node;
     std::unique_ptr<wallet::WalletManager> m_wallet;
+    std::unique_ptr<rpc::WalletContext> m_walletContext;
 
     std::thread m_nodeThread;
     std::atomic<bool> m_initialized{false};

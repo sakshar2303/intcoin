@@ -98,7 +98,10 @@ namespace msg {
     // Handshake
     inline constexpr std::string_view VERSION = "version";
     inline constexpr std::string_view VERACK = "verack";
-    inline constexpr std::string_view PQHANDSHAKE = "pqhandshake";  // Post-quantum key exchange
+    // PQHANDSHAKE is reserved but not used - V2 transport (Kyber1024 + ChaCha20-Poly1305)
+    // handles post-quantum key exchange at the transport layer, not the message layer.
+    // This message exists for protocol extensibility but is not implemented.
+    inline constexpr std::string_view PQHANDSHAKE = "pqhandshake";
 
     // Address discovery
     inline constexpr std::string_view ADDR = "addr";
