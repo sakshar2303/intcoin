@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iomanip>
+#include <iostream>
 #include <sstream>
 
 #ifndef _WIN32
@@ -490,19 +491,19 @@ bool Node::InitExplorer() {
         m_mempool.get(), [](mempool::Mempool*) {});
 
     if (!m_explorer->Initialize(config, chainstatePtr, nullptr, mempoolPtr)) {
-        LOG_WARNING(logging::Category::NODE, "Failed to initialize block explorer");
+        std::cerr << "[EXPLORER] Failed to initialize block explorer" << std::endl;
         m_explorer.reset();
         return false;
     }
 
     if (!m_explorer->Start()) {
-        LOG_WARNING(logging::Category::NODE, "Failed to start block explorer server");
+        std::cerr << "[EXPLORER] Failed to start block explorer server" << std::endl;
         m_explorer.reset();
         return false;
     }
 
-    LOG_INFO(logging::Category::NODE, "Block explorer started on " +
-             m_config.explorerBindAddress + ":" + std::to_string(m_config.explorerPort));
+    std::cout << "[EXPLORER] Block explorer started on " << m_config.explorerBindAddress
+              << ":" << m_config.explorerPort << std::endl;
     return true;
 }
 
@@ -510,7 +511,7 @@ void Node::ShutdownExplorer() {
     if (m_explorer) {
         m_explorer->Stop();
         m_explorer.reset();
-        LOG_INFO(logging::Category::NODE, "Block explorer stopped");
+        std::cout << "[EXPLORER] Block explorer stopped" << std::endl;
     }
 }
 
