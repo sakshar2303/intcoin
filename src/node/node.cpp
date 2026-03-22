@@ -1498,10 +1498,16 @@ void Node::RemoveTransactionsFromMempool(const CBlock& block) {
 }
 
 void Node::MessageProcessingLoop() {
+    logging::GetLogger().Info(logging::Category::NET, "node.cpp:MessageProcessingLoop",
+        "MessageProcessingLoop thread started");
+
     while (!m_stopRequested) {
         ProcessMessages();
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
+
+    logging::GetLogger().Info(logging::Category::NET, "node.cpp:MessageProcessingLoop",
+        "MessageProcessingLoop thread exiting");
 }
 
 void Node::MessageWorkerLoop() {
@@ -1526,8 +1532,8 @@ void Node::MessageWorkerLoop() {
 void Node::ProcessMessages() {
     static int iteration = 0;
     iteration++;
-    if (iteration % 100 == 0) {  // Log every 100 iterations (every 1 second)
-        logging::GetLogger().Debug(logging::Category::NET, "node.cpp:ProcessMessages",
+    if (iteration <= 5 || iteration % 100 == 0) {  // Log first 5 iterations and every 100 after
+        logging::GetLogger().Info(logging::Category::NET, "node.cpp:ProcessMessages",
             "Loop iteration " + std::to_string(iteration));
     }
 
