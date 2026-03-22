@@ -65,4 +65,5 @@ target_link_libraries(intcoin_rpc
         intcoin_pow
         intcoin_util
         intcoin_sync
+        intcoin_pst
 )
