@@ -1524,6 +1524,13 @@ void Node::MessageWorkerLoop() {
 }
 
 void Node::ProcessMessages() {
+    static int iteration = 0;
+    iteration++;
+    if (iteration % 100 == 0) {  // Log every 100 iterations (every 1 second)
+        logging::GetLogger().Debug(logging::Category::NET, "node.cpp:ProcessMessages",
+            "Loop iteration " + std::to_string(iteration));
+    }
+
     // Check sync state
     if (m_syncManager && m_syncManager->NeedsSync()) {
         m_syncManager->StartSync();
