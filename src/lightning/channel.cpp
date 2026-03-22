@@ -710,7 +710,7 @@ std::pair<ChannelResult, std::vector<CTransaction>> Channel::HandleBreach(
         const wallet::CPubKey& payment_pubkey = m_key_manager.GetBasepoints().payment;
         destination = CScript() << OP_DUP << OP_HASH160
                                 << std::vector<uint8_t>(payment_pubkey.begin(), payment_pubkey.end())
-                                << OP_EQUALVERIFY << OP_CHECKSIG;
+                                << OP_EQUALVERIFY << OP_CHECKSIG_DILITHIUM;
     }
 
     // Parse the revoked commitment to identify outputs

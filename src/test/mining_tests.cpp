@@ -168,7 +168,7 @@ BOOST_AUTO_TEST_CASE(coinbase_serialized_size)
     CScript outputScript;
     outputScript << OP_DUP << OP_HASH160;
     std::vector<uint8_t> dummyHash(20, 0x42);
-    outputScript << dummyHash << OP_EQUALVERIFY << OP_CHECKSIG;
+    outputScript << dummyHash << OP_EQUALVERIFY << OP_CHECKSIG_DILITHIUM;
 
     mining::CoinbaseBuilder builder;
     builder.SetHeight(1000)

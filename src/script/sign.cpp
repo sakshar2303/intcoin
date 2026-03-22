@@ -117,7 +117,7 @@ bool SignP2PK(const SigningProvider& provider,
               SignatureData& sigdata) {
     std::vector<uint8_t> sig;
     CScript scriptCode;
-    scriptCode << pubkey << OP_CHECKSIG;
+    scriptCode << pubkey << OP_CHECKSIG_DILITHIUM;
 
     if (!creator.CreateSig(provider, sig, pubkey, scriptCode)) {
         return false;
@@ -141,7 +141,7 @@ bool SignP2PKH(const SigningProvider& provider,
 
     std::vector<uint8_t> sig;
     CScript scriptCode;
-    scriptCode << OP_DUP << OP_HASH160 << pubkeyhash << OP_EQUALVERIFY << OP_CHECKSIG;
+    scriptCode << OP_DUP << OP_HASH160 << pubkeyhash << OP_EQUALVERIFY << OP_CHECKSIG_DILITHIUM;
 
     if (!creator.CreateSig(provider, sig, pubkey, scriptCode)) {
         return false;
@@ -245,13 +245,13 @@ bool SignTransaction(const SigningProvider& provider,
 // Standard script creators
 CScript GetP2PKScript(const std::vector<uint8_t>& pubkey) {
     CScript script;
-    script << pubkey << OP_CHECKSIG;
+    script << pubkey << OP_CHECKSIG_DILITHIUM;
     return script;
 }
 
 CScript GetP2PKHScript(const std::vector<uint8_t>& pubkeyhash) {
     CScript script;
-    script << OP_DUP << OP_HASH160 << pubkeyhash << OP_EQUALVERIFY << OP_CHECKSIG;
+    script << OP_DUP << OP_HASH160 << pubkeyhash << OP_EQUALVERIFY << OP_CHECKSIG_DILITHIUM;
     return script;
 }
 
