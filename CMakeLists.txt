@@ -236,7 +236,6 @@ include_directories(${CMAKE_SOURCE_DIR}/src)
 
 # Add subdirectories
 add_subdirectory(src)
-add_subdirectory(tools)
 
 # Tests and fuzz targets
 if(BUILD_TESTS OR ENABLE_FUZZING)
