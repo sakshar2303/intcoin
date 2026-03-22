@@ -4,6 +4,7 @@
 
 #include <sync/syncman.h>
 #include <sync/ibd.h>
+#include <util/logging.h>
 
 #include <algorithm>
 #include <cmath>
@@ -194,6 +195,12 @@ void SyncManager::ProcessHeaders(uint64_t peerId, const std::vector<CBlockHeader
     std::string error;
     size_t accepted = m_headerChain.AddHeaders(headers, error);
 
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:ProcessHeaders",
+        "HeaderChain.AddHeaders: received=" + std::to_string(headers.size()) +
+        " accepted=" + std::to_string(accepted) +
+        " headerChainHeight=" + std::to_string(m_headerChain.GetHeight()) +
+        " error=" + (error.empty() ? "none" : error));
+
     if (accepted > 0) {
         // Update metrics
         m_totalHeadersReceived += accepted;
@@ -359,6 +366,11 @@ std::vector<uint256> SyncManager::GetPendingBlocks() const {
 
 std::vector<uint256> SyncManager::GetBlocksToRequest(uint64_t peerId, size_t maxBlocks) {
     std::lock_guard<std::mutex> lock(m_mutex);
+    return GetBlocksToRequestUnlocked(peerId, maxBlocks);
+}
+
+std::vector<uint256> SyncManager::GetBlocksToRequestUnlocked(uint64_t peerId, size_t maxBlocks) {
+    // NOTE: Caller must hold m_mutex
 
     std::vector<uint256> toRequest;
 
@@ -956,24 +968,38 @@ void SyncManager::RequestHeaders() {
 }
 
 void SyncManager::RequestBlocks() {
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:RequestBlocks",
+        "Called: blocksInFlight=" + std::to_string(m_blocksInFlight.size()) +
+        " maxBlocksInFlight=" + std::to_string(m_maxBlocksInFlight) +
+        " multiPeerSyncEnabled=" + std::to_string(m_multiPeerSyncEnabled) +
+        " isIBD=" + std::to_string(blocksync::IsInitialBlockDownload()));
+
     // Check backpressure
     if (ShouldPauseRequests()) {
+        logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:RequestBlocks",
+            "Paused due to backpressure");
         return;
     }
 
     // Don't request more if we have enough in flight
     if (m_blocksInFlight.size() >= m_maxBlocksInFlight) {
+        logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:RequestBlocks",
+            "Skipping: enough blocks in flight");
         return;
     }
 
     // Use multi-peer mode if we've transitioned, or if IBD is complete
     // This follows BIP-130 principles for efficient synchronization
     if (m_multiPeerSyncEnabled || !blocksync::IsInitialBlockDownload()) {
+        logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:RequestBlocks",
+            "Using multi-peer mode");
         RequestBlocksMultiPeer();
         return;
     }
 
     // Still in single-peer IBD mode
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:RequestBlocks",
+        "Using single-peer mode");
     RequestBlocksSinglePeer();
 }
 
@@ -1030,9 +1056,19 @@ void SyncManager::UpdateState() {
         }
     }
 
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:UpdateState",
+        "state=" + std::string(SyncStateToString(m_state.load())) +
+        " headerHeight=" + std::to_string(headerHeight) +
+        " targetHeight=" + std::to_string(targetHeight) +
+        " lastBlockHeight=" + std::to_string(m_lastBlockHeight) +
+        " peers=" + std::to_string(m_peers.size()));
+
     if (m_state == SyncState::HEADERS_DOWNLOAD) {
         // Check if headers are caught up
         if (headerHeight >= targetHeight) {
+            logging::GetLogger().Info(logging::Category::NET, "syncman.cpp:UpdateState",
+                "Transitioning to BLOCKS_DOWNLOAD: headerHeight=" + std::to_string(headerHeight) +
+                " >= targetHeight=" + std::to_string(targetHeight));
             m_state = SyncState::BLOCKS_DOWNLOAD;
             RequestBlocks();
         }
@@ -1212,10 +1248,15 @@ void SyncManager::RequestBlocksSinglePeer() {
     // Must be called with lock held
     // Download blocks from designated sync peer only (IBD mode)
 
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:RequestBlocksSinglePeer",
+        "Called: syncPeer=" + (m_syncPeer.has_value() ? std::to_string(*m_syncPeer) : "none"));
+
     // Get or select sync peer
     if (!m_syncPeer.has_value() || m_peers.count(*m_syncPeer) == 0) {
         uint64_t selected = SelectSyncPeer();
         if (selected == 0) {
+            logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:RequestBlocksSinglePeer",
+                "No eligible sync peer found");
             return;  // No eligible sync peer
         }
     }
@@ -1224,14 +1265,23 @@ void SyncManager::RequestBlocksSinglePeer() {
 
     // Verify peer still exists
     if (m_peers.find(syncPeer) == m_peers.end()) {
+        logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:RequestBlocksSinglePeer",
+            "Sync peer " + std::to_string(syncPeer) + " disconnected");
         m_syncPeer.reset();
         return;
     }
 
     // Request blocks from sync peer only
-    std::vector<uint256> toRequest = GetBlocksToRequest(syncPeer, m_maxBlocksInFlight);
+    std::vector<uint256> toRequest = GetBlocksToRequestUnlocked(syncPeer, m_maxBlocksInFlight);
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:RequestBlocksSinglePeer",
+        "GetBlocksToRequest returned " + std::to_string(toRequest.size()) + " blocks from peer " + std::to_string(syncPeer));
     if (!toRequest.empty() && m_requestBlocks) {
+        logging::GetLogger().Info(logging::Category::NET, "syncman.cpp:RequestBlocksSinglePeer",
+            "Requesting " + std::to_string(toRequest.size()) + " blocks from peer " + std::to_string(syncPeer));
         m_requestBlocks(syncPeer, toRequest);
+    } else if (toRequest.empty()) {
+        logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:RequestBlocksSinglePeer",
+            "No blocks to request (m_requestBlocks callback set: " + std::to_string(m_requestBlocks != nullptr) + ")");
     }
 }
 
@@ -1249,7 +1299,7 @@ void SyncManager::RequestBlocksMultiPeer() {
         if (perPeer == 0) break;
         if (m_peers.find(id) == m_peers.end()) continue;
 
-        std::vector<uint256> toRequest = GetBlocksToRequest(id, perPeer);
+        std::vector<uint256> toRequest = GetBlocksToRequestUnlocked(id, perPeer);
 
         if (!toRequest.empty() && m_requestBlocks) {
             m_requestBlocks(id, toRequest);

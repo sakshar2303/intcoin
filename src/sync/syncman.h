@@ -685,6 +685,11 @@ private:
     bool ShouldPauseRequests() const;
 
     /**
+     * Internal block request helper (must be called with m_mutex held).
+     */
+    std::vector<uint256> GetBlocksToRequestUnlocked(uint64_t peerId, size_t maxBlocks);
+
+    /**
      * Update sync metrics.
      */
     void UpdateMetrics();
