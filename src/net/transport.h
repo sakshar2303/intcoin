@@ -84,18 +84,37 @@ struct V2HandshakeState {
     crypto::PublicKeyBytes peerPublicKey;
 
     // Shared secrets from both directions
-    crypto::SharedSecretBytes initiatorSecret;  // From initiator encapsulating to responder
-    crypto::SharedSecretBytes responderSecret;  // From responder encapsulating to initiator
+    crypto::SharedSecretBytes initiatorSecret{};  // From initiator encapsulating to responder
+    crypto::SharedSecretBytes responderSecret{};  // From responder encapsulating to initiator
 
     // Whether we initiated the connection
     bool isInitiator{false};
 
     // Session keys derived from shared secrets
-    std::array<uint8_t, 32> sendKey;
-    std::array<uint8_t, 32> recvKey;
+    std::array<uint8_t, 32> sendKey{};
+    std::array<uint8_t, 32> recvKey{};
 
     // Session ID (hash of both public keys, for verification)
-    std::array<uint8_t, 32> sessionId;
+    std::array<uint8_t, 32> sessionId{};
+
+    // Default constructor
+    V2HandshakeState() = default;
+
+    // Non-copyable to prevent accidental copies
+    V2HandshakeState(const V2HandshakeState&) = delete;
+    V2HandshakeState& operator=(const V2HandshakeState&) = delete;
+
+    // Movable
+    V2HandshakeState(V2HandshakeState&&) = default;
+    V2HandshakeState& operator=(V2HandshakeState&&) = default;
+
+    // Destructor - clear sensitive data
+    ~V2HandshakeState() {
+        // Clear vector data before destruction to help with debugging
+        ourSecretKey.clear();
+        ourPublicKey.clear();
+        peerPublicKey.clear();
+    }
 };
 
 /**
@@ -194,6 +213,19 @@ public:
      * @param initiator  true if we're initiating the connection
      */
     V2Transport(const std::array<uint8_t, 4>& magic, bool initiator);
+
+    /**
+     * Destructor - ensures proper cleanup of handshake state.
+     */
+    ~V2Transport() override;
+
+    // Non-copyable
+    V2Transport(const V2Transport&) = delete;
+    V2Transport& operator=(const V2Transport&) = delete;
+
+    // Non-movable (transport is tied to a specific connection)
+    V2Transport(V2Transport&&) = delete;
+    V2Transport& operator=(V2Transport&&) = delete;
 
     TransportVersion Version() const override { return TransportVersion::V2; }
     TransportState State() const override { return m_state; }

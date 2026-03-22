@@ -24,12 +24,36 @@ namespace net {
 V2Transport::V2Transport(const std::array<uint8_t, 4>& magic, bool initiator)
     : m_magic{magic}
     , m_state{TransportState::AWAITING_KEY}
+    , m_handshake{}
 {
     m_handshake.isInitiator = initiator;
 
     // Create AEAD ciphers
     m_sendCipher = crypto::CreateFSChaCha20Poly1305();
     m_recvCipher = crypto::CreateFSChaCha20Poly1305();
+}
+
+V2Transport::~V2Transport()
+{
+    // Securely clear sensitive handshake data before destruction
+    // This helps prevent use-after-free issues
+    if (!m_handshake.ourSecretKey.empty()) {
+        memory_safety::SecureZero(m_handshake.ourSecretKey.data(), m_handshake.ourSecretKey.size());
+    }
+    if (!m_handshake.ourPublicKey.empty()) {
+        memory_safety::SecureZero(m_handshake.ourPublicKey.data(), m_handshake.ourPublicKey.size());
+    }
+    if (!m_handshake.peerPublicKey.empty()) {
+        memory_safety::SecureZero(m_handshake.peerPublicKey.data(), m_handshake.peerPublicKey.size());
+    }
+    memory_safety::SecureZero(m_handshake.initiatorSecret.data(), m_handshake.initiatorSecret.size());
+    memory_safety::SecureZero(m_handshake.responderSecret.data(), m_handshake.responderSecret.size());
+    memory_safety::SecureZero(m_handshake.sendKey.data(), m_handshake.sendKey.size());
+    memory_safety::SecureZero(m_handshake.recvKey.data(), m_handshake.recvKey.size());
+    memory_safety::SecureZero(m_handshake.sessionId.data(), m_handshake.sessionId.size());
+
+    // Reset state
+    m_state = TransportState::FAILED;
 }
 
 std::array<uint8_t, 32> V2Transport::GetSessionId() const
