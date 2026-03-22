@@ -383,10 +383,10 @@ SyncProgress SyncManager::GetProgress() const {
 
 bool SyncManager::NeedsSync() const {
     logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:NeedsSync",
-        "About to acquire m_mutex");
+        "NEEDSSYNC: About to acquire m_mutex");
     std::lock_guard<std::mutex> lock(m_mutex);
     logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:NeedsSync",
-        "Acquired m_mutex");
+        "NEEDSSYNC: Acquired m_mutex");
 
     int ourHeight = m_headerChain.GetHeight();
 
@@ -502,10 +502,10 @@ std::vector<uint256> SyncManager::GetBlocksToRequestUnlocked(uint64_t peerId, si
 
 void SyncManager::CheckStalls() {
     logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:CheckStalls",
-        "About to acquire m_mutex");
+        "CHECKSTALLS: About to acquire m_mutex");
     std::lock_guard<std::mutex> lock(m_mutex);
     logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:CheckStalls",
-        "Acquired m_mutex");
+        "CHECKSTALLS: Acquired m_mutex, state=" + std::string(SyncStateToString(m_state)));
 
     auto now = std::chrono::steady_clock::now();
 
@@ -584,6 +584,9 @@ void SyncManager::CheckStalls() {
         now - m_stallStats.lastStallTime > std::chrono::minutes(5)) {
         m_stallStats.currentStalls = 0;
     }
+
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:CheckStalls",
+        "CHECKSTALLS: Returning, releasing mutex");
 }
 
 StallStats SyncManager::GetStallStats() const {
