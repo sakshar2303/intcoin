@@ -1004,8 +1004,10 @@ void SyncManager::RequestHeaders() {
 
     // During IBD with no sync peer selected, only request from one peer
     // This prevents wasted bandwidth on header chains that may fork
+    // NOTE: Must call Unlocked variant since RequestHeaders() is always called
+    // with m_mutex already held (from ProcessHeaders, StartSync, or CheckStalls)
     if (m_syncStartedCount == 0) {
-        uint64_t syncPeer = SelectSyncPeer();
+        uint64_t syncPeer = SelectSyncPeerUnlocked();
         if (syncPeer != 0) {
             m_syncStartedCount++;
 
