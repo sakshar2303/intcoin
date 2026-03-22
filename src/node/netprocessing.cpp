@@ -1464,8 +1464,16 @@ bool NetProcessing::ProcessHeadersMessage(uint64_t peerId, const std::vector<uin
             }
         }
 
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessHeadersMessage",
+            "Calling SyncManager::ProcessHeaders: syncManager=" +
+            std::string(m_syncManager ? "set" : "NULL") + " peerId=" + std::to_string(peerId));
         if (m_syncManager) {
             m_syncManager->ProcessHeaders(peerId, headers);
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessHeadersMessage",
+                "SyncManager::ProcessHeaders returned for peer " + std::to_string(peerId));
+        } else {
+            logging::GetLogger().Warning(logging::Category::NET, "netprocessing.cpp:ProcessHeadersMessage",
+                "SyncManager is NULL - cannot process headers!");
         }
 
         // BIP-130: Update pindexBestKnownBlock for this peer and check if we should
