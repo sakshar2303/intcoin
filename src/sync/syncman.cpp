@@ -55,12 +55,17 @@ void SyncManager::Shutdown() {
 
 void SyncManager::RegisterPeer(uint64_t peerId, int height, const uint256& bestHash,
                                uint64_t nServices, bool isOutbound) {
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:RegisterPeer",
+        "Registering peer " + std::to_string(peerId) + " height=" + std::to_string(height));
+
     std::lock_guard<std::mutex> lock(m_mutex);
 
     // SECURITY: Validate peer height to prevent integer overflow and unreasonable claims
     // Negative heights are invalid, and heights exceeding MAX_REASONABLE_HEIGHT are suspicious
     if (height < 0 || height > MAX_REASONABLE_HEIGHT) {
         // Reject peer with invalid height - don't add to peers map
+        logging::GetLogger().Warning(logging::Category::NET, "syncman.cpp:RegisterPeer",
+            "Rejecting peer " + std::to_string(peerId) + " - invalid height " + std::to_string(height));
         return;
     }
 
@@ -73,6 +78,9 @@ void SyncManager::RegisterPeer(uint64_t peerId, int height, const uint256& bestH
     state.isOutbound = isOutbound;
 
     m_peers[peerId] = state;
+
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:RegisterPeer",
+        "Peer " + std::to_string(peerId) + " registered, total peers=" + std::to_string(m_peers.size()));
 
     // Register with peer scorer
     m_peerScorer.RegisterPeer(peerId);
@@ -169,14 +177,22 @@ void SyncManager::UpdatePeerHeight(uint64_t peerId, int height, const uint256& b
 }
 
 void SyncManager::ProcessHeaders(uint64_t peerId, const std::vector<CBlockHeader>& headers) {
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:ProcessHeaders",
+        "Called for peer " + std::to_string(peerId) + " with " + std::to_string(headers.size()) + " headers");
+
     if (headers.empty()) {
         return;
     }
 
     std::lock_guard<std::mutex> lock(m_mutex);
 
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:ProcessHeaders",
+        "Checking peers map, size=" + std::to_string(m_peers.size()));
+
     auto it = m_peers.find(peerId);
     if (it == m_peers.end()) {
+        logging::GetLogger().Warning(logging::Category::NET, "syncman.cpp:ProcessHeaders",
+            "Peer " + std::to_string(peerId) + " not found in peers map!");
         return;  // Unknown peer
     }
 
