@@ -452,13 +452,9 @@ ConnmanStats ConnectionManager::GetStats() const
     // Network diversity
     stats.nNetworkGroups = GetNetworkGroupCount();
 
-    // Count peers by network type
-    auto peerIds = m_peerManager.GetPeerIds();
-    for (PeerId id : peerIds) {
-        auto peer = m_peerManager.GetPeer(id);
-        if (!peer) continue;
-
-        const auto& addr = peer->GetAddress();
+    // Count peers by network type - use ForEachPeer for thread safety
+    m_peerManager.ForEachPeer([&stats](const Peer& peer) {
+        const auto& addr = peer.GetAddress();
         switch (addr.GetNetwork()) {
             case Network::IPV4: ++stats.nIPv4Peers; break;
             case Network::IPV6: ++stats.nIPv6Peers; break;
@@ -466,7 +462,8 @@ ConnmanStats ConnectionManager::GetStats() const
             case Network::I2P: ++stats.nI2PPeers; break;
             default: break;
         }
-    }
+        return true;  // Continue iteration
+    });
 
     // Memory usage
     {
@@ -2494,21 +2491,26 @@ size_t ConnectionManager::GetNodeCount(PeerDirection direction) const
 void ConnectionManager::GetNodeStats(std::vector<CNodeStats>& vstats) const
 {
     vstats.clear();
-    auto peerIds = m_peerManager.GetPeerIds();
 
-    std::lock_guard<std::mutex> lock(m_connTypeMutex);
-    for (PeerId id : peerIds) {
-        auto peer = m_peerManager.GetPeer(id);
-        if (!peer) continue;
+    // Copy connection types while holding its mutex to avoid holding two mutexes
+    std::map<PeerId, ConnectionType> connTypes;
+    {
+        std::lock_guard<std::mutex> lock(m_connTypeMutex);
+        connTypes = m_connectionTypes;
+    }
 
-        const PeerStats& peerStats = peer->GetStats();
+    // Use ForEachPeer to safely iterate - it holds the peer mutex for the duration
+    // This prevents peers from being destroyed while we're accessing them
+    m_peerManager.ForEachPeer([&vstats, &connTypes](const Peer& peer) {
+        const PeerStats& peerStats = peer.GetStats();
+        PeerId id = peer.GetId();
 
         CNodeStats stats;
         stats.nodeid = id;
-        stats.addr = peer->GetAddress();
-        stats.network = peer->GetAddress().GetNetwork();
-        stats.nTimeConnected = peer->GetConnectTime();
-        stats.addrName = peer->GetAddress().ToString();
+        stats.addr = peer.GetAddress();
+        stats.network = peer.GetAddress().GetNetwork();
+        stats.nTimeConnected = peer.GetConnectTime();
+        stats.addrName = peer.GetAddress().ToString();
         stats.nVersion = peerStats.nVersion;
         stats.strSubVer = peerStats.strSubVer;
         stats.nSendBytes = peerStats.nBytesSent;
@@ -2520,14 +2522,15 @@ void ConnectionManager::GetNodeStats(std::vector<CNodeStats>& vstats) const
         stats.dPingTime = static_cast<double>(peerStats.nPingTime) / 1e6;
         stats.dMinPing = static_cast<double>(peerStats.nMinPingTime) / 1e6;
 
-        auto it = m_connectionTypes.find(id);
-        if (it != m_connectionTypes.end()) {
+        auto it = connTypes.find(id);
+        if (it != connTypes.end()) {
             stats.connType = it->second;
             stats.fInbound = (it->second == ConnectionType::INBOUND);
         }
 
         vstats.push_back(stats);
-    }
+        return true;  // Continue iteration
+    });
 }
 
 // ============================================================================
@@ -2539,13 +2542,19 @@ bool ConnectionManager::DisconnectNode(const std::string& node)
     CService service(node, m_chainParams.nDefaultPort);
     if (!service.IsValid()) return false;
 
-    auto peerIds = m_peerManager.GetPeerIds();
-    for (PeerId id : peerIds) {
-        auto peer = m_peerManager.GetPeer(id);
-        if (peer && peer->GetAddress() == service) {
-            Disconnect(id, DisconnectReason::REQUESTED);
-            return true;
+    // Find the peer ID while holding the mutex, then disconnect outside the mutex
+    PeerId targetId = -1;
+    m_peerManager.ForEachPeer([&targetId, &service](const Peer& peer) {
+        if (peer.GetAddress() == service) {
+            targetId = peer.GetId();
+            return false;  // Stop iteration
         }
+        return true;  // Continue iteration
+    });
+
+    if (targetId != -1) {
+        Disconnect(targetId, DisconnectReason::REQUESTED);
+        return true;
     }
     return false;
 }
