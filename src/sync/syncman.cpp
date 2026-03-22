@@ -33,7 +33,13 @@ SyncManager::SyncManager() = default;
 SyncManager::~SyncManager() = default;
 
 bool SyncManager::Initialize(const Consensus::Params& params, const CBlockHeader& genesis) {
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:Initialize",
+        "About to acquire m_mutex");
+
     std::lock_guard<std::mutex> lock(m_mutex);
+
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:Initialize",
+        "Acquired m_mutex");
 
     if (!m_headerChain.Initialize(genesis, params)) {
         return false;
@@ -46,7 +52,13 @@ bool SyncManager::Initialize(const Consensus::Params& params, const CBlockHeader
 }
 
 void SyncManager::Shutdown() {
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:Shutdown",
+        "About to acquire m_mutex");
+
     std::lock_guard<std::mutex> lock(m_mutex);
+
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:Shutdown",
+        "Acquired m_mutex");
 
     m_state = SyncState::IDLE;
     m_peers.clear();
@@ -56,9 +68,12 @@ void SyncManager::Shutdown() {
 void SyncManager::RegisterPeer(uint64_t peerId, int height, const uint256& bestHash,
                                uint64_t nServices, bool isOutbound) {
     logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:RegisterPeer",
-        "Registering peer " + std::to_string(peerId) + " height=" + std::to_string(height));
+        "About to acquire m_mutex for peer " + std::to_string(peerId));
 
     std::lock_guard<std::mutex> lock(m_mutex);
+
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:RegisterPeer",
+        "Acquired m_mutex, registering peer " + std::to_string(peerId) + " height=" + std::to_string(height));
 
     // SECURITY: Validate peer height to prevent integer overflow and unreasonable claims
     // Negative heights are invalid, and heights exceeding MAX_REASONABLE_HEIGHT are suspicious
@@ -95,7 +110,13 @@ void SyncManager::RegisterPeer(uint64_t peerId, int height, const uint256& bestH
 }
 
 void SyncManager::UnregisterPeer(uint64_t peerId) {
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:UnregisterPeer",
+        "About to acquire m_mutex for peer " + std::to_string(peerId));
+
     std::lock_guard<std::mutex> lock(m_mutex);
+
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:UnregisterPeer",
+        "Acquired m_mutex, unregistering peer " + std::to_string(peerId));
 
     // If this was our sync peer, we need to select a replacement
     bool wasSyncPeer = m_syncPeer.has_value() && *m_syncPeer == peerId;
@@ -142,7 +163,13 @@ void SyncManager::UnregisterPeer(uint64_t peerId) {
 
 void SyncManager::UpdatePeerHeight(uint64_t peerId, int height, const uint256& bestHash,
                                     uint64_t nServices, bool isOutbound) {
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:UpdatePeerHeight",
+        "About to acquire m_mutex for peer " + std::to_string(peerId) + " height=" + std::to_string(height));
+
     std::lock_guard<std::mutex> lock(m_mutex);
+
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:UpdatePeerHeight",
+        "Acquired m_mutex for peer " + std::to_string(peerId));
 
     auto it = m_peers.find(peerId);
     if (it == m_peers.end()) {
@@ -254,7 +281,13 @@ void SyncManager::ProcessHeaders(uint64_t peerId, const std::vector<CBlockHeader
 void SyncManager::ProcessBlock(uint64_t peerId, const CBlock& block) {
     uint256 hash = block.GetHash();
 
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:ProcessBlock",
+        "About to acquire m_mutex for peer " + std::to_string(peerId) + " block=" + hash.ToString().substr(0, 16));
+
     std::lock_guard<std::mutex> lock(m_mutex);
+
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:ProcessBlock",
+        "Acquired m_mutex for peer " + std::to_string(peerId));
 
     auto now = std::chrono::steady_clock::now();
 
