@@ -261,6 +261,18 @@ public:
     void UnregisterPeer(uint64_t peerId);
 
     /**
+     * Update peer's height after VERSION message received.
+     *
+     * @param peerId    Peer identifier
+     * @param height    Peer's reported starting height
+     * @param bestHash  Peer's best block hash
+     * @param nServices Service flags (NODE_NETWORK, etc.)
+     * @param isOutbound True if this is an outbound connection
+     */
+    void UpdatePeerHeight(uint64_t peerId, int height, const uint256& bestHash,
+                          uint64_t nServices = 0, bool isOutbound = false);
+
+    /**
      * Process received headers.
      */
     void ProcessHeaders(uint64_t peerId, const std::vector<CBlockHeader>& headers);

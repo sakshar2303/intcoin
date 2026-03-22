@@ -131,6 +131,32 @@ void SyncManager::UnregisterPeer(uint64_t peerId) {
     }
 }
 
+void SyncManager::UpdatePeerHeight(uint64_t peerId, int height, const uint256& bestHash,
+                                    uint64_t nServices, bool isOutbound) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto it = m_peers.find(peerId);
+    if (it == m_peers.end()) {
+        return;  // Peer not registered
+    }
+
+    PeerSyncState& peer = it->second;
+
+    // Update peer's height and services from VERSION message
+    peer.bestHeight = height;
+    peer.bestHash = bestHash;
+    peer.nServices = nServices;
+    peer.isOutbound = isOutbound;
+
+    // If this peer has a better chain than us, trigger sync
+    if (m_state == SyncState::IDLE || m_state == SyncState::COMPLETE) {
+        if (height > m_headerChain.GetHeight()) {
+            m_state = SyncState::HEADERS_DOWNLOAD;
+            m_syncStartTime = std::chrono::steady_clock::now();
+        }
+    }
+}
+
 void SyncManager::ProcessHeaders(uint64_t peerId, const std::vector<CBlockHeader>& headers) {
     if (headers.empty()) {
         return;

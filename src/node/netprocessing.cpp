@@ -735,7 +735,20 @@ bool NetProcessing::ProcessVersionMessage(uint64_t peerId, const std::vector<uin
             auto it = m_peers.find(peerId);
             if (it != m_peers.end()) {
                 it->second.fSupportsPostQuantum = (versionMsg.nServices & net::NODE_PQ) != 0;
+                it->second.startingHeight = versionMsg.nStartingHeight;
             }
+        }
+
+        // Update SyncManager with peer's actual height from VERSION message
+        // This is critical for sync to work - the initial registration used our height,
+        // but now we have the peer's actual chain height
+        if (m_syncManager) {
+            bool isOutbound = !peer->IsInbound();
+            // Note: VERSION doesn't include best block hash, so we pass empty hash.
+            // The actual best hash will be learned when we receive headers.
+            m_syncManager->UpdatePeerHeight(peerId, versionMsg.nStartingHeight,
+                                            uint256(),
+                                            versionMsg.nServices, isOutbound);
         }
 
         // Mark VERSION as received in handshake state
