@@ -4,6 +4,7 @@
 
 #include <pow/difficulty.h>
 #include <consensus/validation.h>
+#include <util/logging.h>
 
 #include <algorithm>
 #include <cassert>
@@ -449,9 +450,29 @@ uint32_t GetNextWorkRequiredV5(
     blockTimes.reserve(windowSize + 1);
 
     // Get timestamps from newest to oldest
+    bool anyZeroTime = false;
     for (int h = nHeight - 1; h >= startHeight - 1 && h >= 0; --h) {
         CBlockHeader header = getBlockHeader(h);
         blockTimes.push_back(header.nTime);
+        if (header.nTime == 0) {
+            anyZeroTime = true;
+            logging::GetLogger().Warning(logging::Category::NET, "difficulty.cpp:GetNextWorkRequiredV5",
+                "WARNING: getBlockHeader(" + std::to_string(h) + ") returned nTime=0!");
+        }
+    }
+
+    // Log block times for debugging
+    if (nHeight == 86) {
+        std::string timesStr;
+        for (size_t i = 0; i < blockTimes.size() && i < 5; ++i) {
+            timesStr += std::to_string(blockTimes[i]) + " ";
+        }
+        logging::GetLogger().Debug(logging::Category::NET, "difficulty.cpp:GetNextWorkRequiredV5",
+            "Block 86: window=" + std::to_string(windowSize) +
+            " startHeight=" + std::to_string(startHeight) +
+            " blockTimes.size=" + std::to_string(blockTimes.size()) +
+            " first5times: " + timesStr +
+            " anyZeroTime=" + std::to_string(anyZeroTime));
     }
 
     if (blockTimes.size() < 2) {
