@@ -75,7 +75,7 @@ cmake --build build -j$(nproc)
 ./bin/intcoin-miner -address=<your_address> -threads=4
 
 # P2P mode (standalone, no intcoind required)
-./bin/intcoin-miner -p2p -connect=seed.international-coin.org:2210 -address=<your_address> -threads=4
+./bin/intcoin-miner -p2p -connect=seed1.international-coin.org:2210 -address=<your_address> -threads=4
 
 # Benchmark
 ./bin/intcoin-miner -benchmark

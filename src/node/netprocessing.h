@@ -356,6 +356,7 @@ struct OrphanTxEntry {
 enum class TxStandardnessResult {
     STANDARD,
     VERSION_INVALID,
+    TX_SIZE_TOO_SMALL,    // IIP-53: <= 64 bytes (merkle-tx confusion)
     TX_SIZE_TOO_LARGE,
     SCRIPTSIG_SIZE,
     SCRIPTSIG_NOT_PUSHONLY,
@@ -471,6 +472,7 @@ public:
      *
      * Standard transactions:
      * - Version 1 or 2
+     * - Size >= 65 bytes (IIP-53: merkle-tx confusion prevention)
      * - Size <= MAX_STANDARD_TX_SIZE (400KB for Dilithium5)
      * - scriptSig is push-only
      * - scriptPubKey is recognized type or OP_RETURN

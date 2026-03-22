@@ -4,6 +4,7 @@
 
 #include <node/netprocessing.h>
 #include <consensus/amount.h>
+#include <consensus/dos_protection.h>
 #include <consensus/validation.h>
 #include <crypto/interface/random.h>
 #include <net/netmessage.h>
@@ -87,16 +88,23 @@ bool NetProcessing::Initialize() {
     }
 
     // Initialize headers presync with minimum work threshold
-    // Use a reasonable default based on pow limit (require ~1000 blocks of minimum work)
-    uint256 minPresyncWork;
-    minPresyncWork.SetHex("0000000000000000000000000000000000000000000000000000000000001000");
+    // For mature chains, use nMinimumChainWork as the presync threshold
+    // For new chains (nMinimumChainWork == 0), skip presync entirely since
+    // there's no established chain work to validate against
+    const auto& chainParams = net::GetActiveChainParams();
+    uint256 minPresyncWork = chainParams.nMinimumChainWork;
 
-    uint256 genesisHash = m_params->hashGenesisBlock;
-    m_headersPresync.Initialize(minPresyncWork, genesisHash);
-
-    // If chain already has significant work, skip presync
-    if (m_chainState->ActiveHeight() > 1000) {
+    if (minPresyncWork.IsNull()) {
+        // New chain - skip presync (no minimum work requirement)
         m_presyncComplete = true;
+    } else {
+        uint256 genesisHash = m_params->hashGenesisBlock;
+        m_headersPresync.Initialize(minPresyncWork, genesisHash);
+
+        // If chain already has significant work, skip presync
+        if (m_chainState->ActiveHeight() > 1000) {
+            m_presyncComplete = true;
+        }
     }
 
     m_initialized = true;
@@ -2302,6 +2310,12 @@ bool NetProcessing::IsStandardTx(const CTransaction& tx, TxStandardnessResult& r
     DataStream ss;
     ::Serialize(ss, tx);
     size_t txSize = ss.size();
+
+    // IIP-53: Check minimum transaction size (merkle-tx confusion attack prevention)
+    if (txSize < consensus::ResourceLimits::MIN_TX_SIZE) {
+        reason = TxStandardnessResult::TX_SIZE_TOO_SMALL;
+        return false;
+    }
 
     // Check transaction size (400KB for Dilithium5 with large signatures)
     if (txSize > MAX_STANDARD_TX_SIZE) {

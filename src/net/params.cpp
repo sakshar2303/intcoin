@@ -25,7 +25,7 @@ ChainParams MainnetNetParams() {
 
     // DNS seeds
     params.vSeeds = {
-        "seed.international-coin.org",
+        "seed1.international-coin.org",
         "seed2.international-coin.org",
         "seed3.international-coin.org",
     };
@@ -68,9 +68,9 @@ ChainParams TestnetNetParams() {
 
     // DNS seeds
     params.vSeeds = {
-        "testnet-seed.international-coin.org",
-        "testnet-seed2.international-coin.org",
-        "testnet-seed3.international-coin.org",
+        "test1.international-coin.org",
+        "test2.international-coin.org",
+        "test3.international-coin.org",
     };
 
     // Hardcoded seed nodes
@@ -104,7 +104,7 @@ ChainParams SignetNetParams() {
 
     // DNS seeds
     params.vSeeds = {
-        "signet-seed.international-coin.org",
+        "signet-seed1.international-coin.org",
     };
 
     params.vFixedSeeds = {};

@@ -6,6 +6,7 @@
 
 #include <consensus/amount.h>
 #include <consensus/deployment.h>
+#include <consensus/dos_protection.h>
 #include <consensus/fork.h>
 #include <consensus/params.h>
 #include <consensus/sequence.h>
@@ -19,6 +20,7 @@
 #include <script/script.h>
 #include <script/interpreter.h>
 #include <storage/chainstate.h>
+#include <util/serialize.h>
 
 #include <cmath>
 #include <ctime>
@@ -36,6 +38,14 @@ inline CTransaction ToTx(const CMutableTransaction& mtx) {
         mtx.nVersion,
         mtx.nLockTime
     );
+}
+
+// IIP-53: Minimum tx size is 65 bytes to prevent merkle-tx confusion.
+// Merkle inner nodes are 64 bytes (2 × SHA3-256 = 2 × 32 bytes).
+// A minimal tx is ~60 bytes, so we need at least 5 bytes of padding.
+inline std::vector<uint8_t> MakePaddedScriptSig() {
+    // OP_PUSHDATA1 (1) + length (1) + data (10) = 12 bytes of scriptSig
+    return std::vector<uint8_t>(10, 0x00);
 }
 
 // ============================================================================
@@ -244,9 +254,9 @@ BOOST_AUTO_TEST_SUITE_END()
 BOOST_AUTO_TEST_SUITE(tx_validation_tests)
 
 BOOST_AUTO_TEST_CASE(valid_transaction) {
-    // Create a valid transaction
+    // Create a valid transaction (>= 65 bytes for BIP 53)
     CMutableTransaction mtx;
-    mtx.vin.emplace_back(COutPoint(uint256(uint8_t{1}), 0), CScript());
+    mtx.vin.emplace_back(COutPoint(uint256(uint8_t{1}), 0), CScript() << MakePaddedScriptSig());
     mtx.vout.emplace_back(50 * COIN, CScript());
 
     CTransaction tx = ToTx(mtx);
@@ -254,6 +264,25 @@ BOOST_AUTO_TEST_CASE(valid_transaction) {
 
     BOOST_CHECK(CheckTransaction(tx, state));
     BOOST_CHECK(state.IsValid());
+}
+
+BOOST_AUTO_TEST_CASE(iip53_undersized_transaction) {
+    // IIP-53: Transactions <= 64 bytes are rejected to prevent merkle-tx confusion
+    CMutableTransaction mtx;
+    mtx.vin.emplace_back(COutPoint(uint256(uint8_t{1}), 0), CScript());  // No padding = ~60 bytes
+    mtx.vout.emplace_back(50 * COIN, CScript());
+
+    CTransaction tx = ToTx(mtx);
+    TxValidationState state;
+
+    // Verify transaction is under 65 bytes
+    DataStream ss;
+    ::Serialize(ss, tx);
+    BOOST_CHECK_LT(ss.size(), consensus::ResourceLimits::MIN_TX_SIZE);
+
+    // Should be rejected
+    BOOST_CHECK(!CheckTransaction(tx, state));
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-undersize");
 }
 
 BOOST_AUTO_TEST_CASE(empty_inputs) {
@@ -280,7 +309,7 @@ BOOST_AUTO_TEST_CASE(empty_outputs) {
 
 BOOST_AUTO_TEST_CASE(negative_output_value) {
     CMutableTransaction mtx;
-    mtx.vin.emplace_back(COutPoint(uint256(uint8_t{1}), 0), CScript());
+    mtx.vin.emplace_back(COutPoint(uint256(uint8_t{1}), 0), CScript() << MakePaddedScriptSig());
     mtx.vout.emplace_back(-1, CScript());
 
     CTransaction tx = ToTx(mtx);
@@ -292,7 +321,7 @@ BOOST_AUTO_TEST_CASE(negative_output_value) {
 
 BOOST_AUTO_TEST_CASE(output_too_large) {
     CMutableTransaction mtx;
-    mtx.vin.emplace_back(COutPoint(uint256(uint8_t{1}), 0), CScript());
+    mtx.vin.emplace_back(COutPoint(uint256(uint8_t{1}), 0), CScript() << MakePaddedScriptSig());
     mtx.vout.emplace_back(MAX_MONEY + 1, CScript());
 
     CTransaction tx = ToTx(mtx);
@@ -304,7 +333,7 @@ BOOST_AUTO_TEST_CASE(output_too_large) {
 
 BOOST_AUTO_TEST_CASE(total_output_overflow) {
     CMutableTransaction mtx;
-    mtx.vin.emplace_back(COutPoint(uint256(uint8_t{1}), 0), CScript());
+    mtx.vin.emplace_back(COutPoint(uint256(uint8_t{1}), 0), CScript() << MakePaddedScriptSig());
     mtx.vout.emplace_back(MAX_MONEY, CScript());
     mtx.vout.emplace_back(1, CScript());
 
@@ -318,7 +347,7 @@ BOOST_AUTO_TEST_CASE(total_output_overflow) {
 BOOST_AUTO_TEST_CASE(duplicate_inputs) {
     CMutableTransaction mtx;
     COutPoint outpoint(uint256(uint8_t{1}), 0);
-    mtx.vin.emplace_back(outpoint, CScript());
+    mtx.vin.emplace_back(outpoint, CScript() << MakePaddedScriptSig());
     mtx.vin.emplace_back(outpoint, CScript());  // Duplicate
     mtx.vout.emplace_back(50 * COIN, CScript());
 
@@ -331,8 +360,8 @@ BOOST_AUTO_TEST_CASE(duplicate_inputs) {
 
 BOOST_AUTO_TEST_CASE(coinbase_transaction) {
     CMutableTransaction mtx;
-    // Coinbase input has null prevout
-    mtx.vin.emplace_back(COutPoint(), CScript() << std::vector<uint8_t>(4, 0));
+    // Coinbase input has null prevout (padded to >= 65 bytes)
+    mtx.vin.emplace_back(COutPoint(), CScript() << MakePaddedScriptSig());
     mtx.vout.emplace_back(50 * COIN, CScript());
 
     CTransaction tx = ToTx(mtx);
@@ -345,11 +374,13 @@ BOOST_AUTO_TEST_CASE(coinbase_transaction) {
 BOOST_AUTO_TEST_CASE(coinbase_script_too_small) {
     CMutableTransaction mtx;
     // Create a coinbase input with a 1-byte raw scriptSig (too small, min is 2)
+    // Add padding to output scriptPubKey to make tx >= 65 bytes
     CTxIn coinbaseIn;
     coinbaseIn.prevout = COutPoint();  // Null outpoint for coinbase
     coinbaseIn.scriptSig = std::vector<uint8_t>{0x00};  // Just 1 byte
     mtx.vin.push_back(coinbaseIn);
-    mtx.vout.emplace_back(50 * COIN, CScript());
+    // Add 10-byte scriptPubKey to ensure tx >= 65 bytes (base tx ~61 bytes)
+    mtx.vout.emplace_back(50 * COIN, CScript() << std::vector<uint8_t>(10, 0x00));
 
     CTransaction tx = ToTx(mtx);
     TxValidationState state;
@@ -376,7 +407,7 @@ BOOST_AUTO_TEST_CASE(coinbase_script_too_large) {
 
 BOOST_AUTO_TEST_CASE(null_prevout_non_coinbase) {
     CMutableTransaction mtx;
-    mtx.vin.emplace_back(COutPoint(uint256(uint8_t{1}), 0), CScript());
+    mtx.vin.emplace_back(COutPoint(uint256(uint8_t{1}), 0), CScript() << MakePaddedScriptSig());
     mtx.vin.emplace_back(COutPoint(), CScript());  // Null prevout in non-coinbase
     mtx.vout.emplace_back(50 * COIN, CScript());
 
@@ -389,7 +420,7 @@ BOOST_AUTO_TEST_CASE(null_prevout_non_coinbase) {
 
 BOOST_AUTO_TEST_CASE(transaction_output_value) {
     CMutableTransaction mtx;
-    mtx.vin.emplace_back(COutPoint(uint256(uint8_t{1}), 0), CScript());
+    mtx.vin.emplace_back(COutPoint(uint256(uint8_t{1}), 0), CScript() << MakePaddedScriptSig());
     mtx.vout.emplace_back(30 * COIN, CScript());
     mtx.vout.emplace_back(20 * COIN, CScript());
 

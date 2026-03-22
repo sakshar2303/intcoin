@@ -42,6 +42,11 @@ struct ResourceLimits {
     // Block/Transaction size limits
     static constexpr size_t MAX_BLOCK_SIZE = 32 * 1024 * 1024;         // 32MB
     static constexpr size_t MAX_TRANSACTION_SIZE = 4 * 1024 * 1024;    // 4MB
+    // IIP-53: Minimum transaction size to prevent merkle-tx confusion attacks
+    // (adapted from BIP 53 for INTcoin)
+    // Merkle inner nodes are 64 bytes (2 × SHA3-256 hashes = 2 × 32 bytes)
+    // Transactions <= 64 bytes could be confused with merkle nodes
+    static constexpr size_t MIN_TX_SIZE = 65;
     static constexpr size_t MAX_SCRIPT_SIZE = 10000;
     static constexpr size_t MAX_SCRIPT_ELEMENT_SIZE = 5120;            // 5KB
 

@@ -59,17 +59,17 @@ static CBlock CreateGenesisBlockWithMessage(const char* pszTimestamp, uint32_t n
  * - Timestamp: March 9, 2026 00:00:00 UTC (1773014400)
  * - Message: "BCC 09/Mar/2026 Global turmoil to hit growth and push up inflation"
  * - Initial reward: 105,113,636 INT (provably unspendable via OP_RETURN)
- * - nBits: 0x1f007fff
- * - nNonce: 48090
+ * - nBits: 0x1f040000
+ * - nNonce: 37746
  *
- * Block Hash: 00001931f73bf17aeb4ec53d35a10b3473f21d955eb8d8b01a14d5f665a2891b
+ * Block Hash: 0001c971e15558a084d0cd7e1b6c1f63331e45c5b0d2ccb1ae341d797ac5ce88
  * Merkle Root: e29823550de87f1b1ebf0f4a4042e4136b4db872d9d1e3bf5b5ae41cbf36b228
  */
 static CBlock CreateMainnetGenesisBlock()
 {
     return CreateGenesisBlockWithMessage(
         "BCC 09/Mar/2026 Global turmoil to hit growth and push up inflation",
-        1773014400, 48090, 0x1f007fff, 1, 105113636LL * COIN);
+        1773014400, 37746, 0x1f040000, 1, 105113636LL * COIN);
 }
 
 /**
@@ -77,18 +77,18 @@ static CBlock CreateMainnetGenesisBlock()
  *
  * Different message prevents cross-chain mining with mainnet.
  * - Timestamp: March 15, 2026 (1773572906)
- * - Message: "testnet:00001931f73bf17aeb4ec53d35a10b3473f21d955eb8d8b01a14d5f665a2891b"
- * - nBits: 0x1f007fff
- * - nNonce: 169452
+ * - Message: "testnet:0001c971e15558a084d0cd7e1b6c1f63331e45c5b0d2ccb1ae341d797ac5ce88"
+ * - nBits: 0x1f040000
+ * - nNonce: 26880
  *
- * Block Hash: 000035e0a7891537d9a0ebcc67459b3264b118f7fd90aac0aac7962d25a43f1b
- * Merkle Root: ab07b31d3bee0e8ba0472ed7a6eed592637b2cc8e9ae8edd13e10f230ad903f0
+ * Block Hash: 0003e16fa92030188fac9a6bc43e2b5f676f52225cbf34ca393a2dd368e988cf
+ * Merkle Root: 9d612edf4c8adc674621222e0a8423dc4a9e7d2b6ff765fd97a3bff9911e52e1
  */
 static CBlock CreateTestnetGenesisBlock()
 {
     return CreateGenesisBlockWithMessage(
-        "testnet:00001931f73bf17aeb4ec53d35a10b3473f21d955eb8d8b01a14d5f665a2891b",
-        1773572906, 169452, 0x1f007fff, 1, 105113636LL * COIN);
+        "testnet:0001c971e15558a084d0cd7e1b6c1f63331e45c5b0d2ccb1ae341d797ac5ce88",
+        1773572906, 26880, 0x1f040000, 1, 105113636LL * COIN);
 }
 
 /**
@@ -96,18 +96,18 @@ static CBlock CreateTestnetGenesisBlock()
  *
  * Different message prevents cross-chain mining with mainnet/testnet.
  * - Timestamp: March 15, 2026 (1773572906)
- * - Message: "signet:00001931f73bf17aeb4ec53d35a10b3473f21d955eb8d8b01a14d5f665a2891b"
- * - nBits: 0x1f007fff
- * - nNonce: 140075
+ * - Message: "signet:0001c971e15558a084d0cd7e1b6c1f63331e45c5b0d2ccb1ae341d797ac5ce88"
+ * - nBits: 0x1f040000
+ * - nNonce: 15615
  *
- * Block Hash: 00002d1e0948ad0556351432f650d9ae6d4faae7ed257f4ee48c09e788670101
- * Merkle Root: 5eaab9695364977af3f3b4d0e448a41c01fa14e87b2095f131980a585a64ff7b
+ * Block Hash: 0003dc034da1b9c1968d636db16c1c83270e6bced32c82517d61ee0d8f6c985e
+ * Merkle Root: 811dab8c62f826d3e0482a80a03593344ef948cbda891f5aa9e8d616f29f7cc8
  */
 static CBlock CreateSignetGenesisBlock()
 {
     return CreateGenesisBlockWithMessage(
-        "signet:00001931f73bf17aeb4ec53d35a10b3473f21d955eb8d8b01a14d5f665a2891b",
-        1773572906, 140075, 0x1f007fff, 1, 105113636LL * COIN);
+        "signet:0001c971e15558a084d0cd7e1b6c1f63331e45c5b0d2ccb1ae341d797ac5ce88",
+        1773572906, 15615, 0x1f040000, 1, 105113636LL * COIN);
 }
 
 /**

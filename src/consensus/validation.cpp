@@ -3,6 +3,7 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <consensus/validation.h>
+#include <consensus/dos_protection.h>
 #include <consensus/versionbits.h>
 #include <util/serialize.h>
 
@@ -29,6 +30,17 @@ bool CheckTransaction(const CTransaction& tx, TxValidationState& state) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS,
                              "bad-txns-vout-empty",
                              "Transaction has no outputs");
+    }
+
+    // IIP-53: Reject transactions <= 64 bytes (merkle-tx confusion attack prevention)
+    // Merkle inner nodes are 64 bytes (2 × SHA3-256 = 2 × 32 bytes)
+    // A 64-byte transaction could be confused with a merkle node
+    DataStream ss;
+    ::Serialize(ss, tx);
+    if (ss.size() < consensus::ResourceLimits::MIN_TX_SIZE) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS,
+                             "bad-txns-undersize",
+                             "Transaction too small");
     }
 
     // Check output values
