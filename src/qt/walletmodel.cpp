@@ -82,12 +82,13 @@ bool WalletModel::setWalletEncrypted(const QString& passphrase)
         return false;
     }
 
-    // Encrypt the wallet
-    // Note: This is a one-way operation - cannot unencrypt
-    // The actual implementation would call:
-    // bool success = m_node->EncryptWallet(passphrase.toStdString());
+    // Encrypt the wallet (one-way operation - cannot unencrypt)
+    bool success = m_node->EncryptWallet(passphrase.toStdString());
+    if (!success) {
+        return false;
+    }
 
-    // For now, update cached status
+    // Update cached status - wallet is now encrypted and locked
     m_cachedEncryptionStatus = Locked;
     Q_EMIT encryptionStatusChanged();
 
@@ -107,15 +108,18 @@ bool WalletModel::setWalletLocked(bool locked, const QString& passphrase)
 
     if (locked) {
         // Lock the wallet
-        // m_node->LockWallet();
+        if (!m_node->LockWallet()) {
+            return false;
+        }
         m_cachedEncryptionStatus = Locked;
     } else {
         // Unlock the wallet with passphrase
         if (passphrase.isEmpty()) {
             return false;
         }
-        // bool success = m_node->UnlockWallet(passphrase.toStdString());
-        // if (!success) return false;
+        if (!m_node->UnlockWallet(passphrase.toStdString())) {
+            return false;
+        }
         m_cachedEncryptionStatus = Unlocked;
     }
 
@@ -138,10 +142,7 @@ bool WalletModel::changePassphrase(const QString& oldPass, const QString& newPas
         return false;
     }
 
-    // Actual implementation would call:
-    // return m_node->ChangePassphrase(oldPass.toStdString(), newPass.toStdString());
-
-    return true;
+    return m_node->ChangePassphrase(oldPass.toStdString(), newPass.toStdString());
 }
 
 WalletModelUnlockContext WalletModel::requestUnlock()

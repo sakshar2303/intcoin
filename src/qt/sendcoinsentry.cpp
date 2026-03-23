@@ -3,11 +3,13 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <qt/sendcoinsentry.h>
+#include <qt/addressbookpage.h>
 #include <qt/addresstablemodel.h>
 #include <qt/guiconstants.h>
 #include <qt/guiutil.h>
 #include <qt/intcoinamount.h>
 #include <qt/platformstyle.h>
+#include <qt/walletmodel.h>
 
 #include <QApplication>
 #include <QClipboard>
@@ -108,6 +110,11 @@ void SendCoinsEntry::SetupUI()
 void SendCoinsEntry::SetAddressTableModel(AddressTableModel* model)
 {
     addressModel_ = model;
+}
+
+void SendCoinsEntry::SetWalletModel(::WalletModel* model)
+{
+    walletModel_ = model;
 }
 
 void SendCoinsEntry::SetDisplayUnit(UnitDisplayType unit)
@@ -214,8 +221,24 @@ void SendCoinsEntry::OnRemoveClicked()
 
 void SendCoinsEntry::OnAddressBookClicked()
 {
-    // In a real implementation, this would open an address book dialog
-    // For now, just show a message
+    if (!walletModel_) {
+        return;
+    }
+
+    // Open address book dialog for selecting a sending address
+    AddressBookPage dlg(
+        PlatformStyle::Instance(),
+        AddressBookPage::ForSelection,
+        AddressBookPage::SendingTab,
+        this);
+    dlg.setModel(walletModel_);
+
+    if (dlg.exec() == QDialog::Accepted) {
+        QString selectedAddress = dlg.getReturnValue();
+        if (!selectedAddress.isEmpty()) {
+            addressEdit_->setText(selectedAddress);
+        }
+    }
 }
 
 void SendCoinsEntry::OnPasteClicked()

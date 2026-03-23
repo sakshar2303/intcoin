@@ -5,6 +5,7 @@
 #include <qt/sendcoinspage.h>
 #include <qt/addresstablemodel.h>
 #include <qt/guiconstants.h>
+#include <qt/walletmodel.h>
 #include <qt/guiutil.h>
 #include <qt/intcoinamount.h>
 #include <qt/platformstyle.h>
@@ -186,6 +187,14 @@ void SendCoinsPage::SetAddressTableModel(AddressTableModel* model)
     }
 }
 
+void SendCoinsPage::SetWalletModel(::WalletModel* model)
+{
+    walletModel_ = model;
+    for (auto* entry : entries_) {
+        entry->SetWalletModel(model);
+    }
+}
+
 void SendCoinsPage::SetDisplayUnit(UnitDisplayType unit)
 {
     displayUnit_ = unit;
@@ -234,6 +243,7 @@ SendCoinsEntry* SendCoinsPage::AddEntry()
 {
     SendCoinsEntry* entry = new SendCoinsEntry(entriesWidget_);
     entry->SetAddressTableModel(addressModel_);
+    entry->SetWalletModel(walletModel_);
     entry->SetDisplayUnit(displayUnit_);
 
     connect(entry, &SendCoinsEntry::removeEntry, this, &SendCoinsPage::OnEntryRemoved);

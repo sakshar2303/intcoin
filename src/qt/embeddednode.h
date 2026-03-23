@@ -194,6 +194,15 @@ public:
     bool unloadWallet(const std::string& name, std::string& error) override;
     bool backupWallet(const std::string& destination) override;
 
+    // Wallet encryption
+    bool EncryptWallet(const std::string& passphrase) override;
+    bool LockWallet() override;
+    bool UnlockWallet(const std::string& passphrase, int timeout = 0) override;
+    bool ChangePassphrase(const std::string& oldPassphrase,
+                           const std::string& newPassphrase) override;
+    bool IsWalletEncrypted() const override;
+    bool IsWalletLocked() const override;
+
     // Utility
     util::Result<QJsonValue> ExecuteRpc(const QString& method,
                                          const QJsonArray& params = QJsonArray()) override;

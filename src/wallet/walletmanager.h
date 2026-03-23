@@ -196,6 +196,16 @@ public:
      */
     bool IsLocked() const;
 
+    /**
+     * Change the wallet encryption passphrase.
+     *
+     * @param oldPassphrase Current passphrase
+     * @param newPassphrase New passphrase
+     * @return WalletError::OK on success
+     */
+    WalletError ChangePassphrase(const std::string& oldPassphrase,
+                                  const std::string& newPassphrase);
+
     // =========================================================================
     // Address Management
     // =========================================================================

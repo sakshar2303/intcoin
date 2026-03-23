@@ -468,6 +468,110 @@ bool WalletManager::IsLocked() const
     return m_state == WalletState::LOCKED;
 }
 
+WalletError WalletManager::ChangePassphrase(const std::string& oldPassphrase,
+                                             const std::string& newPassphrase)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (!m_open) {
+        return WalletError::DATABASE_ERROR;
+    }
+
+    // Wallet must be encrypted
+    if (!m_db->IsEncrypted()) {
+        return WalletError::ENCRYPTION_ERROR;
+    }
+
+    if (oldPassphrase.empty() || newPassphrase.empty()) {
+        return WalletError::INVALID_KEY;
+    }
+
+    // Read existing crypto params
+    CryptoParams oldParams;
+    auto err = m_db->ReadCryptoParams(oldParams);
+    if (err != WalletError::OK) {
+        return WalletError::ENCRYPTION_ERROR;
+    }
+
+    // Read encrypted seed
+    std::vector<uint8_t> encryptedSeed;
+    err = m_db->ReadHDMasterSeed(encryptedSeed);
+    if (err != WalletError::OK) {
+        return err;
+    }
+
+    // Derive old decryption key
+    std::array<uint8_t, 32> oldKey;
+    DeriveEncryptionKey(oldPassphrase, oldParams.salt, oldKey);
+
+    // Decrypt seed using old passphrase
+    crypto::ChaCha20Poly1305 aead;
+    if (encryptedSeed.size() <= aead.TagSize()) {
+        std::fill(oldKey.begin(), oldKey.end(), 0);
+        return WalletError::ENCRYPTION_ERROR;
+    }
+
+    std::vector<uint8_t> plainSeed(encryptedSeed.size() - aead.TagSize());
+
+    auto cryptoErr = aead.Decrypt(
+        crypto::ByteSpan{oldKey.data(), oldKey.size()},
+        crypto::ByteSpan{oldParams.nonce.data(), oldParams.nonce.size()},
+        crypto::ByteSpan{},  // No AAD
+        crypto::ByteSpan{encryptedSeed.data(), encryptedSeed.size()},
+        crypto::MutableByteSpan{plainSeed.data(), plainSeed.size()});
+
+    // Clear old key
+    std::fill(oldKey.begin(), oldKey.end(), 0);
+
+    if (cryptoErr != crypto::CryptoError::OK) {
+        std::fill(plainSeed.begin(), plainSeed.end(), 0);
+        return WalletError::INVALID_KEY;
+    }
+
+    // Generate new salt and nonce
+    CryptoParams newParams;
+    crypto::GetStrongRandomBytes(
+        crypto::MutableByteSpan{newParams.salt.data(), newParams.salt.size()});
+    crypto::GetStrongRandomBytes(
+        crypto::MutableByteSpan{newParams.nonce.data(), newParams.nonce.size()});
+
+    // Derive new encryption key
+    std::array<uint8_t, 32> newKey;
+    DeriveEncryptionKey(newPassphrase, newParams.salt, newKey);
+
+    // Re-encrypt with new passphrase
+    std::vector<uint8_t> newCiphertext(plainSeed.size() + aead.TagSize());
+
+    cryptoErr = aead.Encrypt(
+        crypto::ByteSpan{newKey.data(), newKey.size()},
+        crypto::ByteSpan{newParams.nonce.data(), newParams.nonce.size()},
+        crypto::ByteSpan{},  // No AAD
+        crypto::ByteSpan{plainSeed.data(), plainSeed.size()},
+        crypto::MutableByteSpan{newCiphertext.data(), newCiphertext.size()});
+
+    // Clear sensitive data
+    std::fill(newKey.begin(), newKey.end(), 0);
+    std::fill(plainSeed.begin(), plainSeed.end(), 0);
+
+    if (cryptoErr != crypto::CryptoError::OK) {
+        return WalletError::ENCRYPTION_ERROR;
+    }
+
+    // Store new crypto params
+    err = m_db->WriteCryptoParams(newParams);
+    if (err != WalletError::OK) {
+        return err;
+    }
+
+    // Store newly encrypted seed
+    err = m_db->WriteHDMasterSeed(newCiphertext);
+    if (err != WalletError::OK) {
+        return err;
+    }
+
+    return WalletError::OK;
+}
+
 // ============================================================================
 // Address Management
 // ============================================================================

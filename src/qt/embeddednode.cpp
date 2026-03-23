@@ -22,7 +22,9 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QThread>
+#include <QTimer>
 
+#include <filesystem>
 #include <sstream>
 
 namespace {
@@ -1843,10 +1845,108 @@ bool EmbeddedNode::backupWallet(const std::string& destination)
         return false;
     }
 
-    // Get the wallet file path and copy it
-    // TODO: This is a simplified implementation
-    Q_UNUSED(destination);
-    return false;
+    // Lock wallet to ensure consistent state during backup
+    m_wallet->Lock();
+
+    // Get source wallet path
+    std::filesystem::path srcPath = m_config.dataDir.toStdString();
+    srcPath /= "wallet.dat";
+
+    // Validate destination path (prevent path traversal)
+    std::filesystem::path destPath(destination);
+    try {
+        destPath = std::filesystem::weakly_canonical(destPath);
+    } catch (const std::exception&) {
+        return false;
+    }
+
+    // Don't allow overwriting the source
+    if (std::filesystem::equivalent(srcPath, destPath)) {
+        return false;
+    }
+
+    // Copy wallet file
+    try {
+        std::filesystem::copy_file(srcPath, destPath,
+            std::filesystem::copy_options::overwrite_existing);
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+bool EmbeddedNode::EncryptWallet(const std::string& passphrase)
+{
+    if (!m_wallet) {
+        return false;
+    }
+
+    auto err = m_wallet->Encrypt(passphrase);
+    return err == wallet::WalletError::OK;
+}
+
+bool EmbeddedNode::LockWallet()
+{
+    if (!m_wallet) {
+        return false;
+    }
+
+    m_wallet->Lock();
+    return true;
+}
+
+bool EmbeddedNode::UnlockWallet(const std::string& passphrase, int timeout)
+{
+    if (!m_wallet) {
+        return false;
+    }
+
+    auto err = m_wallet->Unlock(passphrase);
+    if (err != wallet::WalletError::OK) {
+        return false;
+    }
+
+    // If timeout specified, schedule re-lock
+    if (timeout > 0) {
+        QTimer::singleShot(timeout * 1000, this, [this]() {
+            if (m_wallet) {
+                m_wallet->Lock();
+            }
+        });
+    }
+
+    return true;
+}
+
+bool EmbeddedNode::ChangePassphrase(const std::string& oldPassphrase,
+                                     const std::string& newPassphrase)
+{
+    if (!m_wallet) {
+        return false;
+    }
+
+    auto err = m_wallet->ChangePassphrase(oldPassphrase, newPassphrase);
+    return err == wallet::WalletError::OK;
+}
+
+bool EmbeddedNode::IsWalletEncrypted() const
+{
+    if (!m_wallet) {
+        return false;
+    }
+
+    auto state = m_wallet->GetState();
+    return state == wallet::WalletState::LOCKED ||
+           state == wallet::WalletState::UNLOCKED;
+}
+
+bool EmbeddedNode::IsWalletLocked() const
+{
+    if (!m_wallet) {
+        return false;
+    }
+
+    return m_wallet->IsLocked();
 }
 
 } // namespace gui

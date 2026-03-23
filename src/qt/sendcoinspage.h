@@ -19,6 +19,7 @@ class QScrollArea;
 class QVBoxLayout;
 class QSlider;
 class QCheckBox;
+class WalletModel;
 
 namespace gui {
 
@@ -40,6 +41,11 @@ public:
      * Set the address book model.
      */
     void SetAddressTableModel(AddressTableModel* model);
+
+    /**
+     * Set the wallet model for address book dialog.
+     */
+    void SetWalletModel(::WalletModel* model);
 
     /**
      * Set the display unit.
@@ -140,6 +146,7 @@ private:
     // Data
     QList<SendCoinsEntry*> entries_;
     AddressTableModel* addressModel_{nullptr};
+    ::WalletModel* walletModel_{nullptr};
     UnitDisplayType displayUnit_{UnitDisplayType::INT};
     CAmount balance_{0};
     int feeLevel_{5};  // 1-10 scale

@@ -1210,4 +1210,67 @@ bool RpcClient::backupWallet(const std::string& destination)
     return result.has_value();
 }
 
+bool RpcClient::EncryptWallet(const std::string& passphrase)
+{
+    QJsonArray params;
+    params.append(QString::fromStdString(passphrase));
+
+    auto result = ExecuteRpc("encryptwallet", params);
+    return result.has_value();
+}
+
+bool RpcClient::LockWallet()
+{
+    auto result = ExecuteRpc("walletlock");
+    return result.has_value();
+}
+
+bool RpcClient::UnlockWallet(const std::string& passphrase, int timeout)
+{
+    QJsonArray params;
+    params.append(QString::fromStdString(passphrase));
+    params.append(timeout);
+
+    auto result = ExecuteRpc("walletpassphrase", params);
+    return result.has_value();
+}
+
+bool RpcClient::ChangePassphrase(const std::string& oldPassphrase,
+                                  const std::string& newPassphrase)
+{
+    QJsonArray params;
+    params.append(QString::fromStdString(oldPassphrase));
+    params.append(QString::fromStdString(newPassphrase));
+
+    auto result = ExecuteRpc("walletpassphrasechange", params);
+    return result.has_value();
+}
+
+bool RpcClient::IsWalletEncrypted() const
+{
+    auto result = const_cast<RpcClient*>(this)->ExecuteRpc("getwalletinfo");
+    if (!result) {
+        return false;
+    }
+
+    auto obj = result->toObject();
+    // unlocked_until is only present for encrypted wallets
+    return obj.contains("unlocked_until");
+}
+
+bool RpcClient::IsWalletLocked() const
+{
+    auto result = const_cast<RpcClient*>(this)->ExecuteRpc("getwalletinfo");
+    if (!result) {
+        return false;
+    }
+
+    auto obj = result->toObject();
+    // unlocked_until == 0 means locked
+    if (obj.contains("unlocked_until")) {
+        return obj["unlocked_until"].toInt() == 0;
+    }
+    return false;  // Not encrypted
+}
+
 } // namespace gui

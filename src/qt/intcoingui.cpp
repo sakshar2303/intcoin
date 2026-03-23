@@ -329,6 +329,7 @@ void INTcoinGUI::SetWalletModel(WalletModel* model)
 {
     walletModel_ = model;
     receivePage_->SetWalletModel(model);
+    sendPage_->SetWalletModel(model);
 }
 
 void INTcoinGUI::SetModels(AddressTableModel* addressModel, TransactionTableModel* txModel)

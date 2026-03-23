@@ -377,6 +377,44 @@ public:
     virtual bool backupWallet(const std::string& destination) = 0;
 
     // =========================================================================
+    // Wallet Encryption
+    // =========================================================================
+
+    /**
+     * Encrypt the wallet with a passphrase.
+     * This is a one-way operation - wallet cannot be unencrypted.
+     */
+    virtual bool EncryptWallet(const std::string& passphrase) = 0;
+
+    /**
+     * Lock an encrypted wallet.
+     */
+    virtual bool LockWallet() = 0;
+
+    /**
+     * Unlock an encrypted wallet for the specified duration.
+     * @param passphrase The wallet passphrase
+     * @param timeout Seconds to remain unlocked (0 = until locked manually)
+     */
+    virtual bool UnlockWallet(const std::string& passphrase, int timeout = 0) = 0;
+
+    /**
+     * Change the wallet passphrase.
+     */
+    virtual bool ChangePassphrase(const std::string& oldPassphrase,
+                                   const std::string& newPassphrase) = 0;
+
+    /**
+     * Check if wallet is encrypted.
+     */
+    virtual bool IsWalletEncrypted() const = 0;
+
+    /**
+     * Check if wallet is locked.
+     */
+    virtual bool IsWalletLocked() const = 0;
+
+    // =========================================================================
     // Wallet Operations
     // =========================================================================
 

@@ -16,6 +16,7 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 class QDoubleSpinBox;
+class WalletModel;
 
 namespace gui {
 
@@ -52,6 +53,11 @@ public:
      * Set the address book model for address autocomplete.
      */
     void SetAddressTableModel(AddressTableModel* model);
+
+    /**
+     * Set the wallet model for address book dialog.
+     */
+    void SetWalletModel(::WalletModel* model);
 
     /**
      * Set the display unit for amounts.
@@ -129,6 +135,7 @@ private:
 
     // Data
     AddressTableModel* addressModel_{nullptr};
+    ::WalletModel* walletModel_{nullptr};
     UnitDisplayType displayUnit_{UnitDisplayType::INT};
 };
 
