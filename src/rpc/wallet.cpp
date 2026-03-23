@@ -1730,6 +1730,9 @@ JSONValue listpaymentcodenotifications(const JSONRPCRequest& request)
 
     auto identifiers = ctx.walletdb->GetNotificationIdentifiers();
 
+    // Determine network for address prefix
+    bool mainnet = net::GetSelectedChain() == net::ChainType::MAINNET;
+
     JSONArray notifications;
     for (const auto& identifier : identifiers) {
         std::vector<uint8_t> data;
@@ -1738,12 +1741,17 @@ JSONValue listpaymentcodenotifications(const JSONRPCRequest& request)
         }
 
         // Deserialize notification data
-        if (data.size() < 32 + 32 + 8 + 8) {
+        // Layout: sharedSecret(32) + chainCode(32) + lastIndex(8) + timestamp(8) = 80 bytes
+        if (data.size() < 80) {
             continue; // Invalid data
         }
 
         JSONObject notif;
         notif.emplace_back("identifier", JSONValue{HexEncode(identifier.data(), identifier.size())});
+
+        // Extract shared secret (bytes 0-31)
+        crypto::SharedSecretBytes sharedSecret;
+        std::memcpy(sharedSecret.data(), data.data(), 32);
 
         // Extract chain code (bytes 32-63)
         std::array<uint8_t, 32> chainCode;
@@ -1759,6 +1767,11 @@ JSONValue listpaymentcodenotifications(const JSONRPCRequest& request)
         int64_t timestamp = 0;
         std::memcpy(&timestamp, data.data() + 72, 8);
         notif.emplace_back("timestamp", JSONValue{timestamp});
+
+        // Derive next address using lastIndex + 1
+        std::string nextAddress = wallet::PaymentCode::DerivePaymentAddress(
+            sharedSecret, chainCode, lastIndex + 1, mainnet);
+        notif.emplace_back("next_address", JSONValue{nextAddress});
 
         notifications.push_back(JSONValue{std::move(notif)});
     }

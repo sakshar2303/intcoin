@@ -1135,8 +1135,7 @@ util::Result<std::vector<INodeInterface::PaymentCodeNotification>> RpcClient::Li
         notif.identifier = obj["identifier"].toString().toStdString();
         notif.timestamp = static_cast<int64_t>(obj["timestamp"].toDouble());
         notif.lastIndex = static_cast<uint64_t>(obj["last_used_index"].toDouble());
-        // TODO: Derive next address from notification data
-        notif.nextAddress = "";
+        notif.nextAddress = obj["next_address"].toString().toStdString();
 
         notifications.push_back(notif);
     }
@@ -1187,6 +1186,38 @@ std::vector<std::string> RpcClient::listWallets()
     auto arr = wallets->toArray();
     for (const auto& item : arr) {
         result.push_back(item.toString().toStdString());
+    }
+
+    return result;
+}
+
+std::vector<std::string> RpcClient::listWalletDir()
+{
+    std::vector<std::string> result;
+
+    auto wallets = ExecuteRpc("listwalletdir");
+    if (!wallets) {
+        return result;
+    }
+
+    // Response is {"wallets": [{"name": "wallet1"}, ...]}
+    if (wallets->isObject()) {
+        auto obj = wallets->toObject();
+        auto arr = obj["wallets"].toArray();
+        for (const auto& item : arr) {
+            auto walletObj = item.toObject();
+            result.push_back(walletObj["name"].toString().toStdString());
+        }
+    } else if (wallets->isArray()) {
+        // Direct array format
+        auto arr = wallets->toArray();
+        for (const auto& item : arr) {
+            if (item.isString()) {
+                result.push_back(item.toString().toStdString());
+            } else if (item.isObject()) {
+                result.push_back(item.toObject()["name"].toString().toStdString());
+            }
+        }
     }
 
     return result;

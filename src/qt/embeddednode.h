@@ -11,6 +11,7 @@
 #include <QTimer>
 
 #include <atomic>
+#include <map>
 #include <memory>
 #include <thread>
 
@@ -191,6 +192,7 @@ public:
 
     // Wallet management
     std::vector<std::string> listWallets() override;
+    std::vector<std::string> listWalletDir() override;
     bool createWallet(const std::string& name, const std::string& passphrase,
                       const CreateWalletOptions& options, std::string& error) override;
     bool loadWallet(const std::string& name, std::string& error) override;
@@ -247,7 +249,11 @@ private:
 
     EmbeddedNodeConfig m_config;
     std::unique_ptr<node::Node> m_node;
-    std::unique_ptr<wallet::WalletManager> m_wallet;
+
+    // Multi-wallet support
+    std::map<std::string, std::unique_ptr<wallet::WalletManager>> m_wallets;
+    wallet::WalletManager* m_wallet{nullptr};  // Active wallet (points into m_wallets)
+    std::string m_activeWalletName;
     std::unique_ptr<rpc::WalletContext> m_walletContext;
 
     std::thread m_nodeThread;

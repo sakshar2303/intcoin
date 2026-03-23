@@ -288,6 +288,108 @@ public:
     bool abandonTransaction(const QString& txid, QString& error);
 
     // =========================================================================
+    // Fee Bumping (RBF)
+    // =========================================================================
+
+    /**
+     * Fee bump result structure.
+     */
+    struct BumpFeeResult {
+        bool success{false};
+        QString newTxid;
+        int64_t originalFee{0};
+        int64_t newFee{0};
+        QString error;
+    };
+
+    /**
+     * Check if a transaction can be fee-bumped.
+     *
+     * @param txid Transaction ID to check
+     * @return true if transaction can be bumped
+     */
+    bool canBumpFee(const QString& txid) const;
+
+    /**
+     * Get estimated new fee for bumping a transaction.
+     *
+     * @param txid Transaction ID
+     * @param newFeeRate New fee rate in sat/vB
+     * @param estimatedFee Output: estimated new fee
+     * @return true on success
+     */
+    bool estimateBumpFee(const QString& txid, double newFeeRate, int64_t& estimatedFee);
+
+    /**
+     * Bump the fee of an unconfirmed transaction.
+     *
+     * Creates a new transaction with higher fee, replacing the original.
+     *
+     * @param txid Original transaction ID
+     * @param newFeeRate New fee rate in sat/vB (0 = auto)
+     * @return BumpFeeResult with new txid on success
+     */
+    BumpFeeResult bumpFee(const QString& txid, double newFeeRate = 0.0);
+
+    // =========================================================================
+    // External Signer Support
+    // =========================================================================
+
+    /**
+     * External signer device information.
+     */
+    struct ExternalSignerInfo {
+        QString name;
+        QString model;
+        QString fingerprint;
+        bool initialized{false};
+    };
+
+    /**
+     * Check if external signer is configured.
+     *
+     * @return true if external signer path is set
+     */
+    bool hasExternalSigner() const;
+
+    /**
+     * Get external signer path.
+     *
+     * @return path to external signer executable (e.g., hwi)
+     */
+    QString getExternalSignerPath() const;
+
+    /**
+     * List connected external signers.
+     *
+     * @param devices Output: list of detected devices
+     * @param error Output: error message if failed
+     * @return true if enumeration succeeded (even if no devices found)
+     */
+    bool listExternalSigners(QList<ExternalSignerInfo>& devices, QString& error);
+
+    /**
+     * Sign a PST with external signer.
+     *
+     * @param pstBase64 Base64-encoded PST to sign
+     * @param fingerprint Device fingerprint (empty = first device)
+     * @param signedPst Output: signed PST
+     * @param error Output: error message if failed
+     * @return true on success
+     */
+    bool signWithExternalSigner(const QString& pstBase64, const QString& fingerprint,
+                                 QString& signedPst, QString& error);
+
+    /**
+     * Display address on external signer for verification.
+     *
+     * @param address Address to display
+     * @param error Output: error message if failed
+     * @return true if displayed successfully
+     */
+    bool displayAddressOnExternalSigner(const QString& address, QString& error);
+
+    // =========================================================================
     // Payment Codes (IIP-47)
     // =========================================================================
 

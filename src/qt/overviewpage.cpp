@@ -160,6 +160,14 @@ void OverviewPage::SetDisplayUnit(UnitDisplayType unit)
     UpdateBalanceDisplay();
 }
 
+void OverviewPage::SetPrivacyMode(bool enabled)
+{
+    if (privacyMode_ != enabled) {
+        privacyMode_ = enabled;
+        UpdateBalanceDisplay();
+    }
+}
+
 void OverviewPage::SetBalance(CAmount balance, CAmount unconfirmedBalance,
                               CAmount immatureBalance, CAmount watchOnlyBalance)
 {
@@ -223,12 +231,20 @@ void OverviewPage::Refresh()
 
 void OverviewPage::UpdateBalanceDisplay()
 {
-    balanceLabel_->setText(FormatBalance(balance_));
-    unconfirmedLabel_->setText(FormatBalance(unconfirmedBalance_));
-    immatureLabel_->setText(FormatBalance(immatureBalance_));
+    if (privacyMode_) {
+        // Mask all balance values in privacy mode
+        balanceLabel_->setText(MASKED_BALANCE);
+        unconfirmedLabel_->setText(MASKED_BALANCE);
+        immatureLabel_->setText(MASKED_BALANCE);
+        totalLabel_->setText(MASKED_BALANCE);
+    } else {
+        balanceLabel_->setText(FormatBalance(balance_));
+        unconfirmedLabel_->setText(FormatBalance(unconfirmedBalance_));
+        immatureLabel_->setText(FormatBalance(immatureBalance_));
 
-    CAmount total = balance_ + unconfirmedBalance_ + immatureBalance_;
-    totalLabel_->setText(FormatBalance(total));
+        CAmount total = balance_ + unconfirmedBalance_ + immatureBalance_;
+        totalLabel_->setText(FormatBalance(total));
+    }
 }
 
 QString OverviewPage::FormatBalance(CAmount amount) const

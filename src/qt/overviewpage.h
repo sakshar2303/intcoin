@@ -41,6 +41,18 @@ public:
      */
     void SetDisplayUnit(UnitDisplayType unit);
 
+    /**
+     * Set privacy mode (mask sensitive values).
+     *
+     * @param enabled True to mask balances and amounts
+     */
+    void SetPrivacyMode(bool enabled);
+
+    /**
+     * Check if privacy mode is enabled.
+     */
+    bool isPrivacyModeEnabled() const { return privacyMode_; }
+
 public Q_SLOTS:
     /**
      * Update the balance display.
@@ -132,6 +144,10 @@ private:
     CAmount unconfirmedBalance_{0};
     CAmount immatureBalance_{0};
     CAmount watchOnlyBalance_{0};
+
+    // Privacy mode
+    bool privacyMode_{false};
+    static constexpr const char* MASKED_BALANCE = "########";
 };
 
 } // namespace gui

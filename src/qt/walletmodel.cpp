@@ -4,10 +4,14 @@
 
 #include <qt/walletmodel.h>
 #include <qt/addresstablemodel.h>
+#include <qt/optionsmodel.h>
 #include <qt/recentrequeststablemodel.h>
 #include <qt/transactiontablemodel.h>
 
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
+#include <QProcess>
 #include <QTimer>
 
 // ============================================================================
@@ -326,6 +330,292 @@ bool WalletModel::abandonTransaction(const QString& txid, QString& error)
 
     // Notify that transaction list has changed
     Q_EMIT notifyTransactionChanged(txid, 0);
+
+    return true;
+}
+
+// ============================================================================
+// Fee Bumping (RBF)
+// ============================================================================
+
+bool WalletModel::canBumpFee(const QString& txid) const
+{
+    if (!m_node || !m_node->HasWallet()) {
+        return false;
+    }
+
+    // Check if transaction is unconfirmed and bumpable
+    // Use RPC to get transaction info
+    QJsonArray params;
+    params.append(txid);
+
+    auto result = m_node->ExecuteRpc("gettransaction", params);
+    if (!result) {
+        return false;
+    }
+
+    QJsonObject tx = result->toObject();
+    int confirmations = tx["confirmations"].toInt();
+
+    // Can only bump unconfirmed transactions
+    if (confirmations > 0) {
+        return false;
+    }
+
+    // Check if it's a sent transaction (we can only bump our own sends)
+    QString category = tx["category"].toString();
+    if (category != "send") {
+        return false;
+    }
+
+    // Check if wallet is locked (need to sign replacement)
+    if (isLocked()) {
+        return false;
+    }
+
+    return true;
+}
+
+bool WalletModel::estimateBumpFee(const QString& txid, double newFeeRate, int64_t& estimatedFee)
+{
+    if (!m_node) {
+        return false;
+    }
+
+    // Call bumpfee with estimate_only option
+    QJsonArray params;
+    params.append(txid);
+    QJsonObject options;
+    options["fee_rate"] = newFeeRate;
+    options["estimate_only"] = true;
+    params.append(options);
+
+    auto result = m_node->ExecuteRpc("bumpfee", params);
+    if (!result) {
+        return false;
+    }
+
+    QJsonObject obj = result->toObject();
+    estimatedFee = static_cast<int64_t>(obj["fee"].toDouble() * 10000);  // Convert to base units
+    return true;
+}
+
+WalletModel::BumpFeeResult WalletModel::bumpFee(const QString& txid, double newFeeRate)
+{
+    BumpFeeResult result;
+
+    if (!m_node) {
+        result.error = tr("No node available");
+        return result;
+    }
+
+    if (!m_node->HasWallet()) {
+        result.error = tr("Wallet not available");
+        return result;
+    }
+
+    if (isLocked()) {
+        result.error = tr("Wallet is locked");
+        return result;
+    }
+
+    // Build RPC call
+    QJsonArray params;
+    params.append(txid);
+
+    QJsonObject options;
+    if (newFeeRate > 0) {
+        options["fee_rate"] = newFeeRate;
+    }
+    // Use default fee estimation if newFeeRate is 0
+
+    if (!options.isEmpty()) {
+        params.append(options);
+    }
+
+    auto rpcResult = m_node->ExecuteRpc("bumpfee", params);
+    if (!rpcResult) {
+        result.error = QString::fromStdString(ErrorString(rpcResult));
+        return result;
+    }
+
+    QJsonObject obj = rpcResult->toObject();
+
+    result.success = true;
+    result.newTxid = obj["txid"].toString();
+    result.originalFee = static_cast<int64_t>(obj["origfee"].toDouble() * 10000);
+    result.newFee = static_cast<int64_t>(obj["fee"].toDouble() * 10000);
+
+    // Notify about transaction changes
+    Q_EMIT notifyTransactionChanged(txid, 0);  // Old tx updated
+    Q_EMIT notifyTransactionChanged(result.newTxid, 1);  // New tx added
+
+    // Update balance
+    updateBalance();
+
+    return result;
+}
+
+// ============================================================================
+// External Signer Support
+// ============================================================================
+
+bool WalletModel::hasExternalSigner() const
+{
+    if (!m_optionsModel) {
+        return false;
+    }
+    QString path = m_optionsModel->data(
+        m_optionsModel->index(OptionsModel::ExternalSignerPath),
+        Qt::EditRole
+    ).toString();
+    return !path.isEmpty();
+}
+
+QString WalletModel::getExternalSignerPath() const
+{
+    if (!m_optionsModel) {
+        return QString();
+    }
+    return m_optionsModel->data(
+        m_optionsModel->index(OptionsModel::ExternalSignerPath),
+        Qt::EditRole
+    ).toString();
+}
+
+bool WalletModel::listExternalSigners(QList<ExternalSignerInfo>& devices, QString& error)
+{
+    devices.clear();
+
+    QString signerPath = getExternalSignerPath();
+    if (signerPath.isEmpty()) {
+        error = tr("External signer path not configured");
+        return false;
+    }
+
+    // Note: Dilithium5 hardware wallets don't exist yet.
+    // This is a framework for future hardware wallet support.
+    // When they become available, this will call the external signer
+    // executable (similar to HWI for Bitcoin).
+
+    // For now, attempt to enumerate devices via the signer
+    // Expected format: JSON array of device objects
+    QProcess process;
+    process.setProgram(signerPath);
+    process.setArguments({"enumerate"});
+    process.start();
+
+    if (!process.waitForFinished(5000)) {
+        error = tr("External signer timed out");
+        return false;
+    }
+
+    if (process.exitCode() != 0) {
+        error = tr("External signer failed: %1").arg(
+            QString::fromUtf8(process.readAllStandardError()));
+        return false;
+    }
+
+    QByteArray output = process.readAllStandardOutput();
+    QJsonDocument doc = QJsonDocument::fromJson(output);
+
+    if (!doc.isArray()) {
+        error = tr("Invalid response from external signer");
+        return false;
+    }
+
+    QJsonArray arr = doc.array();
+    for (const auto& item : arr) {
+        QJsonObject obj = item.toObject();
+        ExternalSignerInfo info;
+        info.name = obj["name"].toString();
+        info.model = obj["model"].toString();
+        info.fingerprint = obj["fingerprint"].toString();
+        info.initialized = obj["initialized"].toBool();
+        devices.append(info);
+    }
+
+    return true;
+}
+
+bool WalletModel::signWithExternalSigner(const QString& pstBase64, const QString& fingerprint,
+                                          QString& signedPst, QString& error)
+{
+    QString signerPath = getExternalSignerPath();
+    if (signerPath.isEmpty()) {
+        error = tr("External signer path not configured");
+        return false;
+    }
+
+    // Note: This is a framework for future Dilithium5 hardware wallet support.
+    // The actual command format will depend on the hardware wallet implementation.
+
+    QStringList args;
+    args << "--fingerprint" << fingerprint;
+    args << "signtx" << pstBase64;
+
+    QProcess process;
+    process.setProgram(signerPath);
+    process.setArguments(args);
+    process.start();
+
+    if (!process.waitForFinished(60000)) {  // 60 second timeout for signing
+        error = tr("External signer timed out during signing");
+        return false;
+    }
+
+    if (process.exitCode() != 0) {
+        error = tr("External signer signing failed: %1").arg(
+            QString::fromUtf8(process.readAllStandardError()));
+        return false;
+    }
+
+    QByteArray output = process.readAllStandardOutput();
+    QJsonDocument doc = QJsonDocument::fromJson(output);
+
+    if (!doc.isObject()) {
+        error = tr("Invalid signing response from external signer");
+        return false;
+    }
+
+    QJsonObject obj = doc.object();
+    signedPst = obj["pst"].toString();
+
+    if (signedPst.isEmpty()) {
+        error = tr("External signer returned empty PST");
+        return false;
+    }
+
+    return true;
+}
+
+bool WalletModel::displayAddressOnExternalSigner(const QString& address, QString& error)
+{
+    QString signerPath = getExternalSignerPath();
+    if (signerPath.isEmpty()) {
+        error = tr("External signer path not configured");
+        return false;
+    }
+
+    // Display address on device for verification
+    QStringList args;
+    args << "displayaddress" << address;
+
+    QProcess process;
+    process.setProgram(signerPath);
+    process.setArguments(args);
+    process.start();
+
+    if (!process.waitForFinished(30000)) {
+        error = tr("External signer timed out");
+        return false;
+    }
+
+    if (process.exitCode() != 0) {
+        error = tr("Failed to display address: %1").arg(
+            QString::fromUtf8(process.readAllStandardError()));
+        return false;
+    }
 
     return true;
 }

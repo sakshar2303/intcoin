@@ -351,9 +351,14 @@ public:
     // =========================================================================
 
     /**
-     * List available wallets on disk.
+     * List currently loaded wallets.
      */
     virtual std::vector<std::string> listWallets() = 0;
+
+    /**
+     * List wallets available on disk (not necessarily loaded).
+     */
+    virtual std::vector<std::string> listWalletDir() = 0;
 
     /**
      * Create a new wallet.

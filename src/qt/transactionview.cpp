@@ -255,7 +255,11 @@ void TransactionView::OnContextMenu(const QPoint& point)
     bool isSent = (txType == TransactionRecord::Type::SendToAddress ||
                    txType == TransactionRecord::Type::SendToOther);
     m_abandonAction->setEnabled(confirmations == 0 && isSent);
-    m_bumpFeeAction->setEnabled(confirmations == 0 && isSent);
+
+    // Use WalletModel's canBumpFee for accurate fee bump eligibility
+    QString txid = index.data(TransactionTableModel::TxHashRole).toString();
+    bool canBump = m_walletModel && m_walletModel->canBumpFee(txid);
+    m_bumpFeeAction->setEnabled(canBump);
 
     m_contextMenu->exec(m_transactionView->viewport()->mapToGlobal(point));
 }
@@ -375,18 +379,21 @@ void TransactionView::OnBumpFee()
     QModelIndexList selection = m_transactionView->selectionModel()->selectedRows();
     if (selection.isEmpty()) return;
 
-    if (!m_walletModel || !m_walletModel->node()) {
+    if (!m_walletModel) {
         Q_EMIT messageRequested(tr("Error"), tr("Wallet not available."), 0);
         return;
     }
 
     QString txid = selection.at(0).data(TransactionTableModel::TxHashRole).toString();
-    int confirmations = selection.at(0).data(TransactionTableModel::ConfirmationsRole).toInt();
 
-    // Can only bump unconfirmed transactions
-    if (confirmations > 0) {
+    // Check if transaction can be bumped using WalletModel
+    if (!m_walletModel->canBumpFee(txid)) {
         Q_EMIT messageRequested(tr("Bump Fee"),
-            tr("Cannot bump fee of a confirmed transaction."), 0);
+            tr("Cannot bump fee of this transaction.\n\n"
+               "The transaction must be:\n"
+               "- Unconfirmed\n"
+               "- A sent transaction (not received)\n"
+               "- Wallet must be unlocked"), 0);
         return;
     }
 
@@ -395,9 +402,10 @@ void TransactionView::OnBumpFee()
     double newFeeRate = QInputDialog::getDouble(this, tr("Bump Fee"),
         tr("Enter new fee rate (sat/vB):\n\n"
            "A higher fee rate will make the transaction confirm faster.\n"
-           "The default minimum fee rate is 1.0 sat/vB."),
+           "The default minimum fee rate is 1.0 sat/vB.\n"
+           "Enter 0 to use automatic fee estimation."),
         2.0,  // default
-        1.0,  // minimum
+        0.0,  // minimum (0 = auto)
         1000.0,  // maximum
         1,  // decimals
         &ok);
@@ -406,39 +414,25 @@ void TransactionView::OnBumpFee()
         return;  // User cancelled
     }
 
-    // Call bumpfee RPC
-    QJsonArray params;
-    params.append(txid);
-    QJsonObject options;
-    options["fee_rate"] = newFeeRate;
-    params.append(options);
+    // Use WalletModel's bumpFee method
+    auto result = m_walletModel->bumpFee(txid, newFeeRate);
 
-    auto result = m_walletModel->node()->ExecuteRpc("bumpfee", params);
-
-    if (!result) {
-        Q_EMIT messageRequested(tr("Bump Fee Failed"),
-            QString::fromStdString(ErrorString(result)), 0);
+    if (!result.success) {
+        Q_EMIT messageRequested(tr("Bump Fee Failed"), result.error, 0);
         return;
     }
 
-    QJsonValue value = *result;
-    if (value.isObject()) {
-        QJsonObject obj = value.toObject();
-        QString newTxid = obj["txid"].toString();
-        double origFee = obj["origfee"].toDouble();
-        double newFee = obj["fee"].toDouble();
+    // Format fee amounts (convert from base units to INT)
+    double origFeeINT = static_cast<double>(result.originalFee) / 10000.0;
+    double newFeeINT = static_cast<double>(result.newFee) / 10000.0;
 
-        Q_EMIT messageRequested(tr("Fee Bumped Successfully"),
-            tr("Original fee: %1 INT\n"
-               "New fee: %2 INT\n\n"
-               "New transaction ID:\n%3")
-                .arg(origFee / 10000.0, 0, 'f', 4)
-                .arg(newFee / 10000.0, 0, 'f', 4)
-                .arg(newTxid), 0);
-    } else {
-        Q_EMIT messageRequested(tr("Fee Bumped"),
-            tr("Transaction fee has been increased."), 0);
-    }
+    Q_EMIT messageRequested(tr("Fee Bumped Successfully"),
+        tr("Original fee: %1 INT\n"
+           "New fee: %2 INT\n\n"
+           "New transaction ID:\n%3")
+            .arg(origFeeINT, 0, 'f', 4)
+            .arg(newFeeINT, 0, 'f', 4)
+            .arg(result.newTxid), 0);
 }
 
 void TransactionView::OnEditLabel()

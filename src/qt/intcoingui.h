@@ -98,6 +98,16 @@ public:
     void setWalletController(WalletController* controller);
 
     /**
+     * Check if privacy mode is enabled.
+     */
+    bool isPrivacyModeActivated() const { return privacyMode_; }
+
+    /**
+     * Set privacy mode (mask sensitive values).
+     */
+    void setPrivacyMode(bool enabled);
+
+    /**
      * Get the wallet controller.
      */
     WalletController* getWalletController() const { return walletController_; }
@@ -179,6 +189,11 @@ Q_SIGNALS:
      */
     void miningRequested(bool enable, const QString& address, int threads);
 
+    /**
+     * Emitted when privacy mode changes.
+     */
+    void setPrivacy(bool privacy);
+
 protected:
     void closeEvent(QCloseEvent* event) override;
     void changeEvent(QEvent* event) override;
@@ -203,6 +218,7 @@ private Q_SLOTS:
     void OnSettingsChanged(const AppSettings& settings);
     void OnDisplayUnitChanged(UnitDisplayType unit);
     void OnWalletSelectorChanged(int index);
+    void OnPrivacyModeToggled(bool enabled);
 
     void ToggleMining();
     void ToggleHideWindow();
@@ -248,6 +264,7 @@ private:
     QAction* openURIAction_{nullptr};
     QAction* usedSendingAddressesAction_{nullptr};
     QAction* usedReceivingAddressesAction_{nullptr};
+    QAction* privacyModeAction_{nullptr};
 
     // Status bar elements
     QLabel* connectionCountLabel_{nullptr};
@@ -280,6 +297,7 @@ private:
     UnitDisplayType displayUnit_{UnitDisplayType::INT};
     bool isMining_{false};
     CAmount currentBalance_{0};
+    bool privacyMode_{false};
 };
 
 } // namespace gui

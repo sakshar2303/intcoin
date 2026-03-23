@@ -199,6 +199,15 @@ void INTcoinGUI::CreateMenuBar()
 
     settingsMenu->addSeparator();
 
+    // Privacy mode toggle
+    privacyModeAction_ = settingsMenu->addAction(tr("&Mask Values"));
+    privacyModeAction_->setCheckable(true);
+    privacyModeAction_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_M));
+    privacyModeAction_->setToolTip(tr("Hide sensitive information like balances"));
+    connect(privacyModeAction_, &QAction::toggled, this, &INTcoinGUI::OnPrivacyModeToggled);
+
+    settingsMenu->addSeparator();
+
     settingsAction_ = settingsMenu->addAction(tr("&Options..."));
     settingsAction_->setShortcut(QKeySequence::Preferences);
     connect(settingsAction_, &QAction::triggered, this, &INTcoinGUI::ShowSettingsDialog);
@@ -830,6 +839,31 @@ void INTcoinGUI::OnSettingsChanged(const AppSettings& settings)
 void INTcoinGUI::OnDisplayUnitChanged(UnitDisplayType unit)
 {
     SetDisplayUnit(unit);
+}
+
+void INTcoinGUI::OnPrivacyModeToggled(bool enabled)
+{
+    setPrivacyMode(enabled);
+}
+
+void INTcoinGUI::setPrivacyMode(bool enabled)
+{
+    if (privacyMode_ != enabled) {
+        privacyMode_ = enabled;
+
+        // Update overview page
+        if (overviewPage_) {
+            overviewPage_->SetPrivacyMode(enabled);
+        }
+
+        // Update action state (in case called programmatically)
+        if (privacyModeAction_ && privacyModeAction_->isChecked() != enabled) {
+            privacyModeAction_->setChecked(enabled);
+        }
+
+        // Notify other components that may need to mask values
+        Q_EMIT setPrivacy(enabled);
+    }
 }
 
 void INTcoinGUI::ToggleMining()

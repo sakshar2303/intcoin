@@ -5,6 +5,7 @@
 #include <qt/embeddednode.h>
 
 #include <consensus/validation.h>
+#include <net/banman.h>
 #include <net/connman.h>
 #include <script/address.h>
 #include <net/netbase.h>
@@ -148,11 +149,15 @@ void EmbeddedNode::Shutdown()
         m_walletContext.reset();
     }
 
-    // Close wallet first
-    if (m_wallet) {
-        m_wallet->Close();
-        m_wallet.reset();
+    // Close all wallets
+    m_wallet = nullptr;
+    m_activeWalletName.clear();
+    for (auto& [name, wallet] : m_wallets) {
+        if (wallet) {
+            wallet->Close();
+        }
     }
+    m_wallets.clear();
 
     if (m_node) {
         m_node->Stop();
@@ -255,28 +260,41 @@ bool EmbeddedNode::InitializeNode()
         m_initProgress = 0.85;
         Q_EMIT initProgress(0.85, tr("Loading wallet..."));
 
-        m_wallet = std::make_unique<wallet::WalletManager>();
+        auto walletPtr = std::make_unique<wallet::WalletManager>();
 
-        // Determine wallet path
-        std::filesystem::path walletPath = nodeConfig.datadir / "wallet";
+        // Determine wallet path and name
+        std::filesystem::path walletPath = nodeConfig.datadir / "wallets" / "default";
+        std::string walletName = "default";
+
         if (!m_config.walletFile.isEmpty()) {
             walletPath = std::filesystem::path(m_config.walletFile.toStdString());
+            walletName = walletPath.filename().string();
         }
 
+        // Ensure wallets directory exists
+        std::filesystem::create_directories(walletPath.parent_path());
+
         // Try to open existing wallet, or create new one
-        auto err = m_wallet->Open(walletPath.string());
+        auto err = walletPtr->Open(walletPath.string());
         if (err != wallet::WalletError::OK) {
             // Create new wallet
             std::string mnemonic;
-            err = m_wallet->Create(walletPath.string(), mnemonic);
+            err = walletPtr->Create(walletPath.string(), mnemonic);
             if (err == wallet::WalletError::OK) {
                 Q_EMIT logMessage(0, tr("New wallet created successfully."));
                 Q_EMIT walletCreated(QString::fromStdString(mnemonic));
             } else {
                 Q_EMIT logMessage(1, tr("Failed to create wallet: %1")
                     .arg(QString::fromStdString(wallet::WalletErrorString(err))));
-                m_wallet.reset();
+                walletPtr.reset();
             }
+        }
+
+        // Add to wallet map and set as active
+        if (walletPtr) {
+            m_wallet = walletPtr.get();
+            m_activeWalletName = walletName;
+            m_wallets[walletName] = std::move(walletPtr);
         }
 
         // Set up wallet callbacks
@@ -322,7 +340,7 @@ bool EmbeddedNode::InitializeNode()
 
             // Set up WalletContext for RPC commands
             m_walletContext = std::make_unique<rpc::WalletContext>();
-            m_walletContext->manager = m_wallet.get();
+            m_walletContext->manager = m_wallet;
             m_walletContext->getChainHeight = [this]() {
                 return m_node ? m_node->GetChainState().ActiveHeight() : 0;
             };
@@ -732,18 +750,72 @@ util::Result<void> EmbeddedNode::DisconnectNode(const QString& address)
 
 util::Result<void> EmbeddedNode::SetBan(const QString& subnet, bool add, int banTime)
 {
-    // Ban management requires BanMan which is not exposed through the node interface
-    // This would need to be added to the Node class to support ban operations
-    Q_UNUSED(subnet);
-    Q_UNUSED(add);
-    Q_UNUSED(banTime);
-    return util::Error<void>("Ban management not available in embedded node mode");
+    if (!m_node || !m_node->IsRunning()) {
+        return util::Error<void>("Node not running");
+    }
+
+    auto* banman = m_node->GetConnMan().GetBanMan();
+    if (!banman) {
+        return util::Error<void>("Ban manager not available");
+    }
+
+    // Parse subnet/address
+    net::CSubNet parsedSubnet;
+    if (!parsedSubnet.SetFromString(subnet.toStdString())) {
+        // Try parsing as single address
+        net::CNetAddr addr;
+        if (!addr.SetFromString(subnet.toStdString())) {
+            return util::Error<void>("Invalid address or subnet format");
+        }
+        // Convert single address to /32 or /128 subnet
+        parsedSubnet = net::CSubNet(addr, addr.IsIPv4() ? 32 : 128);
+    }
+
+    if (add) {
+        // Add ban
+        int64_t duration = banTime > 0 ? banTime : net::DEFAULT_MANUAL_BANTIME;
+        banman->Ban(parsedSubnet, net::BanReason::MANUAL, duration);
+
+        // Disconnect any connected peers from this subnet
+        auto& connman = m_node->GetConnMan();
+        connman.DisconnectNode(parsedSubnet);
+    } else {
+        // Remove ban
+        if (!banman->Unban(parsedSubnet)) {
+            return util::Error<void>("Address/subnet not found in ban list");
+        }
+    }
+
+    return util::Ok();
 }
 
 std::vector<BanInfo> EmbeddedNode::GetBanList()
 {
-    // Ban management requires BanMan which is not exposed through the node interface
-    return {};
+    std::vector<BanInfo> result;
+
+    if (!m_node || !m_node->IsRunning()) {
+        return result;
+    }
+
+    auto* banman = m_node->GetConnMan().GetBanMan();
+    if (!banman) {
+        return result;
+    }
+
+    // Sweep expired bans first
+    banman->SweepBanned();
+
+    // Get all banned subnets
+    auto banned = banman->GetBanned();
+    for (const auto& [subnet, entry] : banned) {
+        BanInfo info;
+        info.address = subnet.ToString();
+        info.banTime = entry.nCreateTime;
+        info.banUntil = entry.nBanUntil;
+        result.push_back(info);
+    }
+
+    return result;
 }
 
 bool EmbeddedNode::ValidateAddress(const std::string& address)
@@ -1776,6 +1848,15 @@ util::Result<std::vector<INodeInterface::PaymentCodeNotification>> EmbeddedNode:
     std::vector<PaymentCodeNotification> notifications;
     auto identifiers = m_wallet->GetDatabase()->GetNotificationIdentifiers();
 
+    // Stored data layout (identifier is the key, not in value):
+    // 0-31: sharedSecret (32 bytes)
+    // 32-63: chainCode (32 bytes)
+    // 64-71: lastUsedIndex (8 bytes)
+    // 72-79: timestamp (8 bytes)
+    // Total: 80 bytes
+
+    bool mainnet = (m_config.network == NetworkType::MAINNET);
+
     for (const auto& identifier : identifiers) {
         std::vector<uint8_t> data;
         if (m_wallet->GetDatabase()->ReadNotification(identifier, data) != wallet::WalletError::OK) {
@@ -1789,14 +1870,23 @@ util::Result<std::vector<INodeInterface::PaymentCodeNotification>> EmbeddedNode:
         for (auto b : identifier) ss << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(b);
         notif.identifier = ss.str();
 
+        // Extract sharedSecret (bytes 0-31)
+        crypto::SharedSecretBytes sharedSecret;
+        std::memcpy(sharedSecret.data(), data.data(), 32);
+
+        // Extract chainCode (bytes 32-63)
+        std::array<uint8_t, 32> chainCode;
+        std::memcpy(chainCode.data(), data.data() + 32, 32);
+
+        // Extract lastUsedIndex (bytes 64-71)
+        std::memcpy(&notif.lastIndex, data.data() + 64, 8);
+
         // Extract timestamp (bytes 72-79)
         std::memcpy(&notif.timestamp, data.data() + 72, 8);
 
-        // Extract last index (bytes 64-71)
-        std::memcpy(&notif.lastIndex, data.data() + 64, 8);
-
-        // TODO: Derive next address
-        notif.nextAddress = "";
+        // Derive next address using lastUsedIndex + 1
+        notif.nextAddress = wallet::PaymentCode::DerivePaymentAddress(
+            sharedSecret, chainCode, notif.lastIndex + 1, mainnet);
 
         notifications.push_back(notif);
     }
@@ -1823,31 +1913,109 @@ util::Result<QString> EmbeddedNode::SendPaymentCodeNotification(const QString& r
         return util::Error<QString>("Invalid payment code");
     }
 
-    // Get our payment code to verify we have one
+    // Get our payment code
     auto ourCodeResult = GetPaymentCode();
     if (!ourCodeResult) {
         return util::Error<QString>("You must generate a payment code first");
     }
 
-    // Verify we have funds
+    // Decode our payment code for the transaction
+    auto senderOpt = wallet::PaymentCode::Decode(ourCodeResult->paymentCode);
+    if (!senderOpt) {
+        return util::Error<QString>("Failed to decode our payment code");
+    }
+
+    // Get current chain height
     int currentHeight = m_node->GetStats().chainHeight;
+
+    // Find a suitable UTXO (need enough for fee, ~1000 satoshis minimum)
     auto utxos = m_wallet->ListUnspent(currentHeight, 1, 9999999);
 
-    bool hasFunds = false;
+    wallet::UTXOInfo selectedUtxo;
+    bool found = false;
     for (const auto& utxo : utxos) {
-        if (utxo.amount >= 1000 && utxo.spendable) {
-            hasFunds = true;
+        // Need at least 2000 satoshis (fee + dust threshold)
+        if (utxo.amount >= 2000 && utxo.spendable) {
+            selectedUtxo = utxo;
+            found = true;
             break;
         }
     }
 
-    if (!hasFunds) {
-        return util::Error<QString>("Insufficient funds for notification transaction (need at least 0.1 INT)");
+    if (!found) {
+        return util::Error<QString>("Insufficient funds for notification transaction (need at least 0.2 INT)");
     }
 
-    // Full notification transaction sending requires wallet transaction builder
-    // This will be implemented when the wallet's transaction signing is exposed
-    return util::Error<QString>("Payment code notification sending requires wallet upgrade - use RPC mode");
+    // Parse the UTXO address to get scriptPubKey
+    auto destOpt = wallet::WalletManager::ParseAddress(selectedUtxo.address);
+    if (!destOpt) {
+        return util::Error<QString>("Failed to parse UTXO address");
+    }
+
+    // Build CTxOut for the funding UTXO
+    CScript fundingScript = wallet::GetScriptForDestination(*destOpt);
+    CTxOut fundingTxOut;
+    fundingTxOut.nValue = selectedUtxo.amount;
+    fundingTxOut.scriptPubKey = std::vector<uint8_t>(fundingScript.begin(), fundingScript.end());
+
+    // Get key for signing
+    wallet::CKeyID keyId;
+    if (std::holds_alternative<wallet::CKeyID>(*destOpt)) {
+        keyId = std::get<wallet::CKeyID>(*destOpt);
+    } else {
+        return util::Error<QString>("Unsupported address type for payment code notification");
+    }
+
+    auto keyOpt = m_wallet->GetKey(keyId);
+    if (!keyOpt) {
+        return util::Error<QString>("Private key not found for UTXO");
+    }
+
+    // Get change address
+    auto changeAddr = m_wallet->GetNewChangeAddress();
+    if (changeAddr.empty()) {
+        return util::Error<QString>("Failed to generate change address");
+    }
+
+    // Create the notification transaction
+    crypto::SharedSecretBytes sharedSecret;
+    auto txOpt = wallet::CreateNotificationTransaction(
+        *recipientOpt,
+        *senderOpt,
+        selectedUtxo.outpoint,
+        fundingTxOut,
+        *keyOpt,
+        changeAddr,
+        sharedSecret
+    );
+
+    if (!txOpt) {
+        return util::Error<QString>("Failed to create notification transaction");
+    }
+
+    // Convert to mutable transaction for signing
+    CMutableTransaction mtx(*txOpt);
+
+    // Sign the transaction
+    std::string signError;
+    if (!m_wallet->SignTransaction(mtx, signError)) {
+        return util::Error<QString>("Failed to sign: " + signError);
+    }
+
+    // Create final transaction
+    CTransactionRef signedTx = MakeTransactionRef(std::move(mtx));
+    QString txid = QString::fromStdString(signedTx->GetHash().ToString());
+
+    // Broadcast the transaction
+    std::string broadcastError;
+    if (!m_node->AcceptAndRelayTransaction(signedTx, broadcastError)) {
+        return util::Error<QString>("Failed to broadcast: " + broadcastError);
+    }
+
+    // Add transaction to wallet
+    m_wallet->AddTransaction(signedTx, uint256(), -1, currentHeight);
+
+    return txid;
 }
 
 // ============================================================================
@@ -1857,38 +2025,254 @@ util::Result<QString> EmbeddedNode::SendPaymentCodeNotification(const QString& r
 std::vector<std::string> EmbeddedNode::listWallets()
 {
     std::vector<std::string> result;
-    // TODO: Implement when multi-wallet is fully supported
-    if (HasWallet()) {
-        result.push_back("default");
+
+    // Return currently loaded wallets
+    for (const auto& [name, wallet] : m_wallets) {
+        if (wallet && wallet->IsOpen()) {
+            result.push_back(name);
+        }
     }
+
+    return result;
+}
+
+std::vector<std::string> EmbeddedNode::listWalletDir()
+{
+    std::vector<std::string> result;
+
+    if (!m_node) return result;
+
+    // Get wallets directory
+    std::filesystem::path walletsDir = m_config.dataDir.toStdString();
+    walletsDir /= "wallets";
+
+    if (!std::filesystem::exists(walletsDir)) {
+        return result;
+    }
+
+    // Scan for wallet directories
+    try {
+        for (const auto& entry : std::filesystem::directory_iterator(walletsDir)) {
+            if (entry.is_directory()) {
+                // Check if this looks like a wallet (has LevelDB files)
+                std::filesystem::path walletPath = entry.path();
+                if (std::filesystem::exists(walletPath / "CURRENT") ||
+                    std::filesystem::exists(walletPath / "MANIFEST-000001")) {
+                    result.push_back(entry.path().filename().string());
+                }
+            }
+        }
+    } catch (const std::exception&) {
+        // Directory iteration failed
+    }
+
     return result;
 }
 
 bool EmbeddedNode::createWallet(const std::string& name, const std::string& passphrase,
                                  const CreateWalletOptions& options, std::string& error)
 {
-    Q_UNUSED(name);
-    Q_UNUSED(passphrase);
-    Q_UNUSED(options);
-    // TODO: Implement when multi-wallet is fully supported
-    error = "Multi-wallet creation not yet supported in embedded node";
-    return false;
+    if (!m_node) {
+        error = "Node not running";
+        return false;
+    }
+
+    // Validate wallet name
+    if (name.empty()) {
+        error = "Wallet name cannot be empty";
+        return false;
+    }
+
+    // Check for invalid characters in name
+    for (char c : name) {
+        if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' ||
+            c == '"' || c == '<' || c == '>' || c == '|') {
+            error = "Wallet name contains invalid characters";
+            return false;
+        }
+    }
+
+    // Check if wallet already loaded
+    if (m_wallets.find(name) != m_wallets.end()) {
+        error = "Wallet already loaded";
+        return false;
+    }
+
+    // Determine wallet path
+    std::filesystem::path walletPath = m_config.dataDir.toStdString();
+    walletPath /= "wallets";
+    walletPath /= name;
+
+    // Check if wallet already exists on disk
+    if (std::filesystem::exists(walletPath)) {
+        error = "Wallet already exists";
+        return false;
+    }
+
+    // Create wallets directory if needed
+    std::filesystem::create_directories(walletPath.parent_path());
+
+    // Create new wallet
+    auto walletPtr = std::make_unique<wallet::WalletManager>();
+
+    std::string mnemonic;
+    auto err = walletPtr->Create(walletPath.string(), mnemonic);
+    if (err != wallet::WalletError::OK) {
+        error = wallet::WalletErrorString(err);
+        return false;
+    }
+
+    // Encrypt if passphrase provided
+    if (!passphrase.empty()) {
+        err = walletPtr->Encrypt(passphrase);
+        if (err != wallet::WalletError::OK) {
+            error = std::string("Failed to encrypt wallet: ") + wallet::WalletErrorString(err);
+            walletPtr->Close();
+            // Clean up partial wallet
+            std::filesystem::remove_all(walletPath);
+            return false;
+        }
+    }
+
+    // Add to loaded wallets
+    m_wallets[name] = std::move(walletPtr);
+
+    // Make newly created wallet active if no wallet is currently active
+    if (!m_wallet) {
+        m_wallet = m_wallets[name].get();
+        m_activeWalletName = name;
+
+        // Update wallet context
+        if (m_walletContext) {
+            m_walletContext->manager = m_wallet;
+        }
+    }
+
+    Q_EMIT logMessage(0, tr("Wallet '%1' created successfully.")
+        .arg(QString::fromStdString(name)));
+    Q_EMIT walletCreated(QString::fromStdString(mnemonic));
+
+    return true;
 }
 
 bool EmbeddedNode::loadWallet(const std::string& name, std::string& error)
 {
-    Q_UNUSED(name);
-    // TODO: Implement when multi-wallet is fully supported
-    error = "Multi-wallet loading not yet supported in embedded node";
-    return false;
+    if (!m_node) {
+        error = "Node not running";
+        return false;
+    }
+
+    // Check if already loaded
+    if (m_wallets.find(name) != m_wallets.end()) {
+        error = "Wallet already loaded";
+        return false;
+    }
+
+    // Determine wallet path
+    std::filesystem::path walletPath = m_config.dataDir.toStdString();
+    walletPath /= "wallets";
+    walletPath /= name;
+
+    // Check if wallet exists
+    if (!std::filesystem::exists(walletPath)) {
+        error = "Wallet not found";
+        return false;
+    }
+
+    // Open wallet
+    auto walletPtr = std::make_unique<wallet::WalletManager>();
+    auto err = walletPtr->Open(walletPath.string());
+    if (err != wallet::WalletError::OK) {
+        error = wallet::WalletErrorString(err);
+        return false;
+    }
+
+    // Set up wallet callbacks
+    walletPtr->SetBalanceChangedCallback([this](const wallet::Balance& balance) {
+        WalletBalance wb;
+        wb.confirmed = balance.confirmed;
+        wb.unconfirmed = balance.unconfirmed;
+        wb.immature = balance.immature;
+        wb.total = balance.total;
+        Q_EMIT balanceChanged(wb);
+    });
+
+    walletPtr->SetTransactionCallback([this](const wallet::TransactionInfo& info) {
+        WalletTransaction tx;
+        tx.txid = QString::fromStdString(info.txid.ToString());
+        tx.time = info.time;
+        tx.amount = info.amount;
+        tx.fee = info.fee;
+        tx.confirmations = info.confirmations;
+        tx.address = QString::fromStdString(info.address);
+        tx.label = QString::fromStdString(info.label);
+        tx.category = QString::fromStdString(info.category);
+        Q_EMIT transactionReceived(tx);
+    });
+
+    // Add to loaded wallets
+    m_wallets[name] = std::move(walletPtr);
+
+    // If no active wallet, make this one active
+    if (!m_wallet) {
+        m_wallet = m_wallets[name].get();
+        m_activeWalletName = name;
+
+        if (m_walletContext) {
+            m_walletContext->manager = m_wallet;
+        }
+    }
+
+    Q_EMIT logMessage(0, tr("Wallet '%1' loaded successfully.")
+        .arg(QString::fromStdString(name)));
+
+    return true;
 }
 
 bool EmbeddedNode::unloadWallet(const std::string& name, std::string& error)
 {
-    Q_UNUSED(name);
-    // TODO: Implement when multi-wallet is fully supported
-    error = "Multi-wallet unloading not yet supported in embedded node";
-    return false;
+    if (!m_node) {
+        error = "Node not running";
+        return false;
+    }
+
+    // Find wallet
+    auto it = m_wallets.find(name);
+    if (it == m_wallets.end()) {
+        error = "Wallet not loaded";
+        return false;
+    }
+
+    // Close wallet
+    if (it->second) {
+        it->second->Close();
+    }
+
+    // Remove from map
+    m_wallets.erase(it);
+
+    // If this was the active wallet, switch to another or clear
+    if (m_activeWalletName == name) {
+        m_wallet = nullptr;
+        m_activeWalletName.clear();
+
+        // Try to activate another wallet
+        if (!m_wallets.empty()) {
+            auto& [newName, newWallet] = *m_wallets.begin();
+            m_wallet = newWallet.get();
+            m_activeWalletName = newName;
+        }
+
+        // Update wallet context
+        if (m_walletContext) {
+            m_walletContext->manager = m_wallet;
+        }
+    }
+
+    Q_EMIT logMessage(0, tr("Wallet '%1' unloaded.")
+        .arg(QString::fromStdString(name)));
+
+    return true;
 }
 
 bool EmbeddedNode::backupWallet(const std::string& destination)

@@ -152,6 +152,7 @@ public:
 
     // Wallet management
     std::vector<std::string> listWallets() override;
+    std::vector<std::string> listWalletDir() override;
     bool createWallet(const std::string& name, const std::string& passphrase,
                       const CreateWalletOptions& options, std::string& error) override;
     bool loadWallet(const std::string& name, std::string& error) override;
