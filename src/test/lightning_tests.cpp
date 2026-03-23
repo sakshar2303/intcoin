@@ -6,12 +6,16 @@
 
 #include <lightning/channel.h>
 #include <lightning/channeldb.h>
+#include <lightning/chainmonitor.h>
 #include <lightning/commitment.h>
+#include <lightning/dnsbootstrap.h>
+#include <lightning/gossipsync.h>
 #include <lightning/htlc.h>
 #include <lightning/invoice.h>
 #include <lightning/keys.h>
 #include <lightning/messages.h>
 #include <lightning/node.h>
+#include <lightning/offers.h>
 #include <lightning/onion.h>
 #include <lightning/router.h>
 #include <lightning/watchtower.h>
@@ -651,6 +655,408 @@ BOOST_AUTO_TEST_CASE(route_score_params)
     BOOST_CHECK(params.cltv_weight >= 0);
     BOOST_CHECK(params.capacity_weight >= 0);
     BOOST_CHECK(params.max_total_cltv > 0);
+}
+
+// ============================================================================
+// BOLT #5 - Chain Monitor Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(chain_deadline_urgency)
+{
+    lightning::ChainDeadline deadline;
+    deadline.deadline_height = 1000;
+
+    // Test urgency levels at different heights
+    BOOST_CHECK(deadline.GetUrgency(994) == lightning::DeadlineUrgency::HIGH);      // 6 blocks
+    BOOST_CHECK(deadline.GetUrgency(997) == lightning::DeadlineUrgency::CRITICAL);  // 3 blocks
+    BOOST_CHECK(deadline.GetUrgency(900) == lightning::DeadlineUrgency::MEDIUM);    // 100 blocks
+    BOOST_CHECK(deadline.GetUrgency(800) == lightning::DeadlineUrgency::LOW);       // 200 blocks
+}
+
+BOOST_AUTO_TEST_CASE(chain_deadline_blocks_remaining)
+{
+    lightning::ChainDeadline deadline;
+    deadline.deadline_height = 1000;
+
+    BOOST_CHECK_EQUAL(deadline.GetBlocksRemaining(990), 10);
+    BOOST_CHECK_EQUAL(deadline.GetBlocksRemaining(1000), 0);
+    BOOST_CHECK_EQUAL(deadline.GetBlocksRemaining(1001), 0);  // Past deadline
+}
+
+BOOST_AUTO_TEST_CASE(anchor_cpfp_fee_calculation)
+{
+    // Test child fee calculation for CPFP
+    size_t parent_size = 500;
+    CAmount parent_fee = 500;   // 1 sat/vB
+    size_t child_size = 150;
+    CAmount target_feerate = 10;  // 10 sat/vB
+
+    CAmount child_fee = lightning::AnchorCpfpBuilder::CalculateChildFee(
+        parent_size, parent_fee, child_size, target_feerate);
+
+    // Package fee should be (500 + 150) * 10 = 6500
+    // Child fee = 6500 - 500 = 6000
+    BOOST_CHECK_EQUAL(child_fee, 6000);
+}
+
+BOOST_AUTO_TEST_CASE(chain_monitor_deadline_tracking)
+{
+    lightning::ChainMonitor monitor;
+
+    lightning::ChainDeadline deadline1;
+    deadline1.type = lightning::DeadlineType::HTLC_TIMEOUT;
+    deadline1.channel_id = lightning::ChannelId(RandomHash());
+    deadline1.txid = RandomHash();
+    deadline1.vout = 0;
+    deadline1.deadline_height = 1000;
+    deadline1.amount = 50000;
+
+    monitor.AddDeadline(deadline1);
+
+    auto pending = monitor.GetPendingDeadlines();
+    BOOST_CHECK_EQUAL(pending.size(), 1U);
+    BOOST_CHECK(pending[0].txid == deadline1.txid);
+
+    // Remove the deadline
+    monitor.RemoveDeadline(deadline1.channel_id, deadline1.txid, deadline1.vout);
+    pending = monitor.GetPendingDeadlines();
+    BOOST_CHECK(pending.empty());
+}
+
+BOOST_AUTO_TEST_CASE(dust_limit_calculation)
+{
+    CScript simple_script;
+    simple_script << OP_DUP << OP_HASH160;
+
+    CAmount dust = lightning::GetDustLimit(simple_script);
+    BOOST_CHECK(dust > 0);
+    BOOST_CHECK(dust >= 5000);  // INTcoin has higher dust with Dilithium5
+}
+
+BOOST_AUTO_TEST_CASE(htlc_vsize_estimates)
+{
+    size_t timeout_vsize = lightning::EstimateHtlcTimeoutVsize();
+    size_t success_vsize = lightning::EstimateHtlcSuccessVsize();
+
+    // Both should be reasonable sizes
+    BOOST_CHECK(timeout_vsize > 100);
+    BOOST_CHECK(timeout_vsize < 5000);
+    BOOST_CHECK(success_vsize > 100);
+    BOOST_CHECK(success_vsize >= timeout_vsize);  // Success has preimage
+}
+
+// ============================================================================
+// BOLT #10 - DNS Bootstrap Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(dns_bootstrap_network_prefix)
+{
+    BOOST_CHECK_EQUAL(lightning::GetNetworkPrefix(lightning::LightningNetwork::MAINNET), "ln");
+    BOOST_CHECK_EQUAL(lightning::GetNetworkPrefix(lightning::LightningNetwork::TESTNET), "lntest");
+    BOOST_CHECK_EQUAL(lightning::GetNetworkPrefix(lightning::LightningNetwork::SIGNET), "lnsig");
+}
+
+BOOST_AUTO_TEST_CASE(dns_bootstrap_parse_network)
+{
+    auto mainnet = lightning::ParseNetworkPrefix("ln");
+    BOOST_CHECK(mainnet.has_value());
+    BOOST_CHECK(*mainnet == lightning::LightningNetwork::MAINNET);
+
+    auto testnet = lightning::ParseNetworkPrefix("lntest");
+    BOOST_CHECK(testnet.has_value());
+    BOOST_CHECK(*testnet == lightning::LightningNetwork::TESTNET);
+
+    auto invalid = lightning::ParseNetworkPrefix("invalid");
+    BOOST_CHECK(!invalid.has_value());
+}
+
+BOOST_AUTO_TEST_CASE(tor_v3_address_validation)
+{
+    // Valid Tor v3 address (56 chars base32 + .onion)
+    std::string valid = "x6sdsy7vfr2fllvsv44izjamzdnl6vxqx4l3gopye6rgirny6kb3hrqd.onion";
+    BOOST_CHECK(lightning::IsValidTorV3Address(valid));
+
+    // Invalid addresses
+    BOOST_CHECK(!lightning::IsValidTorV3Address("short.onion"));
+    BOOST_CHECK(!lightning::IsValidTorV3Address("notanonion"));
+}
+
+BOOST_AUTO_TEST_CASE(dns_default_seeds)
+{
+    auto mainnet_seeds = lightning::GetDefaultLNDNSSeeds(
+        lightning::LightningNetwork::MAINNET);
+    BOOST_CHECK(!mainnet_seeds.empty());
+
+    auto testnet_seeds = lightning::GetDefaultLNDNSSeeds(
+        lightning::LightningNetwork::TESTNET);
+    BOOST_CHECK(!testnet_seeds.empty());
+
+    // Regtest has no seeds
+    auto regtest_seeds = lightning::GetDefaultLNDNSSeeds(
+        lightning::LightningNetwork::REGTEST);
+    BOOST_CHECK(regtest_seeds.empty());
+}
+
+BOOST_AUTO_TEST_CASE(node_address_codec_ipv4)
+{
+    lightning::LNNodeAddress addr;
+    addr.type = lightning::LNAddressType::IPV4;
+    addr.address = "192.168.1.1";
+    addr.port = 9735;
+
+    auto encoded = lightning::NodeAddressCodec::Encode(addr);
+    BOOST_CHECK_EQUAL(encoded[0], 1);  // Type byte for IPv4
+    BOOST_CHECK_EQUAL(encoded.size(), 7U);  // type + 4 bytes IP + 2 bytes port
+
+    size_t offset = 0;
+    auto decoded = lightning::NodeAddressCodec::Decode(encoded, offset);
+    BOOST_CHECK(decoded.has_value());
+    BOOST_CHECK(decoded->type == lightning::LNAddressType::IPV4);
+    BOOST_CHECK_EQUAL(decoded->port, 9735U);
+}
+
+// ============================================================================
+// BOLT #12 - Offers Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(offer_creation)
+{
+    wallet::CKey key;
+    key.MakeNewKey();
+
+    auto offer = lightning::Offer::CreateSendInvoice(
+        key,
+        "Test payment for coffee",
+        10000000,  // 1 INT
+        "INT");
+
+    BOOST_CHECK(!offer.GetOfferId().IsNull());
+    BOOST_CHECK_EQUAL(offer.GetDescription(), "Test payment for coffee");
+    BOOST_CHECK(offer.GetAmountMint().has_value());
+    BOOST_CHECK_EQUAL(*offer.GetAmountMint(), 10000000);
+    BOOST_CHECK_EQUAL(offer.GetCurrency(), "INT");
+}
+
+BOOST_AUTO_TEST_CASE(offer_encoding_roundtrip)
+{
+    wallet::CKey key;
+    key.MakeNewKey();
+
+    auto original = lightning::Offer::CreateSendInvoice(
+        key, "Test offer", 50000, "INT");
+
+    std::string encoded = original.Encode();
+    BOOST_CHECK(!encoded.empty());
+    BOOST_CHECK(encoded.substr(0, 4) == "lno1");  // Offer prefix
+
+    auto decoded = lightning::Offer::Decode(encoded);
+    BOOST_CHECK(decoded.has_value());
+    BOOST_CHECK_EQUAL(decoded->GetDescription(), "Test offer");
+}
+
+BOOST_AUTO_TEST_CASE(offer_expiry)
+{
+    wallet::CKey key;
+    key.MakeNewKey();
+
+    auto offer = lightning::Offer::CreateSendInvoice(key, "Expiring offer");
+    offer.SetAbsoluteExpiry(1);  // Expired in 1970
+
+    BOOST_CHECK(offer.IsExpired());
+
+    auto offer2 = lightning::Offer::CreateSendInvoice(key, "Future offer");
+    offer2.SetAbsoluteExpiry(9999999999);  // Far future
+
+    BOOST_CHECK(!offer2.IsExpired());
+}
+
+BOOST_AUTO_TEST_CASE(recurrence_config)
+{
+    lightning::Recurrence rec;
+    rec.interval = lightning::RecurrenceInterval::MONTHS;
+    rec.period = 1;
+    rec.start = 1700000000;
+    rec.limit = 12;
+
+    // Should get next payment times
+    auto time0 = rec.GetNextPaymentTime(0);
+    BOOST_CHECK(time0.has_value());
+    BOOST_CHECK_EQUAL(*time0, 1700000000U);
+
+    auto time1 = rec.GetNextPaymentTime(1);
+    BOOST_CHECK(time1.has_value());
+    BOOST_CHECK(*time1 > *time0);
+
+    // After limit, should return nullopt
+    auto time12 = rec.GetNextPaymentTime(12);
+    BOOST_CHECK(!time12.has_value());
+}
+
+BOOST_AUTO_TEST_CASE(invoice_request_creation)
+{
+    wallet::CKey payee_key;
+    payee_key.MakeNewKey();
+
+    wallet::CKey payer_key;
+    payer_key.MakeNewKey();
+
+    auto offer = lightning::Offer::CreateSendInvoice(
+        payee_key, "Test offer", 100000);
+
+    auto request = lightning::InvoiceRequest::Create(
+        offer, payer_key, 100000);
+
+    BOOST_CHECK(request.GetOfferId() == offer.GetOfferId());
+    BOOST_CHECK(!request.GetPayerId().IsNull());
+    BOOST_CHECK(request.GetAmountMint().has_value());
+}
+
+BOOST_AUTO_TEST_CASE(bolt12_invoice_creation)
+{
+    wallet::CKey key;
+    key.MakeNewKey();
+
+    wallet::CKey payer_key;
+    payer_key.MakeNewKey();
+
+    auto offer = lightning::Offer::CreateSendInvoice(key, "Test", 100000);
+    auto request = lightning::InvoiceRequest::Create(offer, payer_key, 100000);
+
+    uint256 payment_hash = RandomHash();
+    uint64_t created_at = 1700000000;
+
+    auto invoice = lightning::Bolt12Invoice::Create(
+        request, key, payment_hash, created_at);
+
+    BOOST_CHECK(invoice.GetPaymentHash() == payment_hash);
+    BOOST_CHECK_EQUAL(invoice.GetAmountMint(), 100000);
+    BOOST_CHECK_EQUAL(invoice.GetCreatedAt(), created_at);
+    BOOST_CHECK(!invoice.GetPaymentSecret().IsNull());
+}
+
+BOOST_AUTO_TEST_CASE(blinded_path_creation)
+{
+    wallet::CKey node1_key, node2_key;
+    node1_key.MakeNewKey();
+    node2_key.MakeNewKey();
+
+    std::vector<wallet::CPubKey> path = {
+        node1_key.GetPubKey(),
+        node2_key.GetPubKey()
+    };
+
+    std::vector<uint8_t> session_key(32);
+    GetRandomBytes(session_key.data(), session_key.size());
+
+    auto blinded = lightning::BlindedPath::Create(path, session_key);
+
+    BOOST_CHECK(blinded.IsValid());
+    BOOST_CHECK_EQUAL(blinded.GetHopCount(), 2U);
+    BOOST_CHECK(blinded.introduction_node_id == node1_key.GetPubKey());
+}
+
+// ============================================================================
+// BOLT #7 - Gossip Sync Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(gossip_timestamp_filter_serialization)
+{
+    lightning::GossipTimestampFilterMessage msg;
+    std::fill(msg.chain_hash.begin(), msg.chain_hash.end(), 0xAB);
+    msg.first_timestamp = 1700000000;
+    msg.timestamp_range = 86400;
+
+    auto serialized = msg.Serialize();
+    BOOST_CHECK_EQUAL(serialized.size(), 40U);  // 32 + 4 + 4
+
+    lightning::GossipTimestampFilterMessage decoded;
+    BOOST_CHECK(decoded.Deserialize(serialized));
+    BOOST_CHECK(decoded.chain_hash == msg.chain_hash);
+    BOOST_CHECK_EQUAL(decoded.first_timestamp, 1700000000U);
+    BOOST_CHECK_EQUAL(decoded.timestamp_range, 86400U);
+}
+
+BOOST_AUTO_TEST_CASE(query_channel_range_serialization)
+{
+    lightning::QueryChannelRangeMessage msg;
+    std::fill(msg.chain_hash.begin(), msg.chain_hash.end(), 0xCD);
+    msg.first_blocknum = 500000;
+    msg.number_of_blocks = 1000;
+    msg.query_option_flags = lightning::QueryFlags::WANT_TIMESTAMPS;
+
+    auto serialized = msg.Serialize();
+    BOOST_CHECK(serialized.size() >= 40U);
+
+    lightning::QueryChannelRangeMessage decoded;
+    BOOST_CHECK(decoded.Deserialize(serialized));
+    BOOST_CHECK_EQUAL(decoded.first_blocknum, 500000U);
+    BOOST_CHECK_EQUAL(decoded.number_of_blocks, 1000U);
+}
+
+BOOST_AUTO_TEST_CASE(scid_encoding_compression)
+{
+    std::vector<lightning::ShortChannelId> scids;
+    for (int i = 0; i < 100; ++i) {
+        scids.emplace_back(500000 + i, i, 0);
+    }
+
+    auto encoded = lightning::EncodeShortChannelIds(scids, true);
+    BOOST_CHECK(!encoded.empty());
+
+    // Compressed should be smaller than raw (800 bytes for 100 SCIDs)
+    BOOST_CHECK(encoded.size() < 800U);
+
+    auto decoded = lightning::DecodeShortChannelIds(encoded);
+    BOOST_CHECK_EQUAL(decoded.size(), 100U);
+    BOOST_CHECK(decoded[0] == scids[0]);
+    BOOST_CHECK(decoded[99] == scids[99]);
+}
+
+BOOST_AUTO_TEST_CASE(gossip_sync_manager_peer_registration)
+{
+    lightning::NetworkGraph graph;
+    uint256 chain_hash;
+    std::fill(chain_hash.begin(), chain_hash.end(), 0x01);
+
+    lightning::GossipSyncManager manager(graph, chain_hash);
+
+    manager.RegisterPeer(1);
+    manager.RegisterPeer(2);
+
+    auto peers = manager.GetPeers();
+    BOOST_CHECK_EQUAL(peers.size(), 2U);
+
+    auto state = manager.GetPeerState(1);
+    BOOST_CHECK(state.has_value());
+    BOOST_CHECK_EQUAL(state->peer_id, 1U);
+    BOOST_CHECK(!state->initial_sync_complete);
+
+    manager.UnregisterPeer(1);
+    peers = manager.GetPeers();
+    BOOST_CHECK_EQUAL(peers.size(), 1U);
+}
+
+BOOST_AUTO_TEST_CASE(gossip_checksum_calculation)
+{
+    lightning::ChannelPolicy policy;
+    policy.short_channel_id = lightning::ShortChannelId(500000, 1, 0);
+    policy.timestamp = 1700000000;
+    policy.cltv_expiry_delta = 40;
+    policy.htlc_minimum_mint = 1000;
+    policy.base_fee_mint = 1000;
+    policy.fee_rate_ppm = 1;
+
+    uint32_t checksum = lightning::CalculateGossipChecksum(policy);
+    BOOST_CHECK(checksum != 0);
+
+    // Same policy should give same checksum
+    uint32_t checksum2 = lightning::CalculateGossipChecksum(policy);
+    BOOST_CHECK_EQUAL(checksum, checksum2);
+
+    // Different timestamp should give different checksum
+    policy.timestamp = 1700000001;
+    uint32_t checksum3 = lightning::CalculateGossipChecksum(policy);
+    BOOST_CHECK(checksum3 != checksum);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
