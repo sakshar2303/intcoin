@@ -969,6 +969,7 @@ void INTcoinGUI::ShowCreateWalletDialog()
         bool makeBlank = dlg.isMakeBlankWalletChecked();
         QString passphrase = dlg.getPassphrase();
 
+        // Activity is parented to walletController_ and calls deleteLater() in finish()
         CreateWalletActivity* activity = new CreateWalletActivity(walletController_, this);
 
         connect(activity, &CreateWalletActivity::created, this, [this](WalletModel* model) {

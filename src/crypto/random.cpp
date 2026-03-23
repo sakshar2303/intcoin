@@ -107,7 +107,7 @@ void MixState(RNGState& state) {
     state.counter++;
 }
 
-void SeedRNG() {
+[[maybe_unused]] void SeedRNG() {
     std::lock_guard<std::mutex> lock(g_rng_mutex);
 
     uint8_t entropy[32];

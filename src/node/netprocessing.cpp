@@ -34,7 +34,7 @@ inline uint64_t GetRandNonce() {
 }
 
 // Convert DisconnectReason to user-friendly string for logging
-const char* DisconnectReasonString(net::DisconnectReason reason) {
+[[maybe_unused]] const char* DisconnectReasonString(net::DisconnectReason reason) {
     switch (reason) {
         case net::DisconnectReason::NONE: return "none";
         case net::DisconnectReason::REQUESTED: return "requested by us";

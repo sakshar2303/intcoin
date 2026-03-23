@@ -96,7 +96,7 @@ void PeerScoring::RecordSuccess(PeerId peer, ScoreCategory category) {
     std::lock_guard<std::mutex> lock(m_mutex);
 
     // Use try_emplace to get iterator in single lookup (inserts if not present)
-    auto [it, inserted] = m_scores.try_emplace(peer);
+    auto it = m_scores.try_emplace(peer).first;
 
     CategoryScore cs = GetCategoryScore(category);
     if (cs.delta > 0) {
@@ -109,7 +109,7 @@ void PeerScoring::RecordFailure(PeerId peer, ScoreCategory category, int penalty
     std::lock_guard<std::mutex> lock(m_mutex);
 
     // Use try_emplace to get iterator in single lookup (inserts if not present)
-    auto [it, inserted] = m_scores.try_emplace(peer);
+    auto it = m_scores.try_emplace(peer).first;
 
     CategoryScore cs = GetCategoryScore(category);
 

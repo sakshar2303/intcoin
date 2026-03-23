@@ -127,7 +127,6 @@ using Priority = uint64_t;
 class CSipHasher {
     uint64_t v0, v1, v2, v3;
     uint64_t m_count{0};
-    uint64_t m_tmp{0};
 
 public:
     CSipHasher(uint64_t k0, uint64_t k1)
@@ -346,7 +345,7 @@ struct TxHashInfo
 }
 
 /** (Re)compute the PeerInfo map from the index. Only used for sanity checking. */
-std::unordered_map<NodeId, PeerInfo> RecomputePeerInfo(const Index& index)
+[[maybe_unused]] std::unordered_map<NodeId, PeerInfo> RecomputePeerInfo(const Index& index)
 {
     std::unordered_map<NodeId, PeerInfo> ret;
     for (const Announcement& ann : index) {

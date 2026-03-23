@@ -60,7 +60,7 @@ static const int8_t I2P_BASE64_DECODE[256] = {
     -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
 };
 
-std::string EncodeBase64I2P(const std::vector<uint8_t>& data) {
+[[maybe_unused]] std::string EncodeBase64I2P(const std::vector<uint8_t>& data) {
     std::string result;
     result.reserve((data.size() + 2) / 3 * 4);
 

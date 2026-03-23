@@ -1518,17 +1518,6 @@ size_t WalletManager::RescanBlockchain(GetBlockCallback getBlock, int startHeigh
         // Use BlockConnected to process each block
         BlockConnected(block, height);
 
-        // Count new transactions found
-        {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            for (const auto& tx : block.vtx) {
-                if (m_transactions.find(tx->GetHash()) != m_transactions.end()) {
-                    // This is an approximation - count all wallet txs
-                }
-            }
-            // Simpler: just track total tx count at the end
-        }
-
         height++;
     }
 

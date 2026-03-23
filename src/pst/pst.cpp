@@ -983,7 +983,8 @@ bool FinalizePSTInput(PartiallySignedTransaction& pst, size_t input_index) {
             if (input.partial_sigs.size() < 1) {
                 return false;
             }
-            const auto& [pubkey, sig] = *input.partial_sigs.begin();
+            // Extract signature (pubkey not needed for P2PK scriptSig)
+            const auto& sig = input.partial_sigs.begin()->second;
             finalScript << sig;
             break;
         }

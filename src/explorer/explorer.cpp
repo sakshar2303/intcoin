@@ -64,16 +64,6 @@ struct HttpRequest {
 };
 
 /**
- * Check if a character is safe for URL paths.
- */
-inline bool IsSafePathChar(char c) {
-    return (c >= 'a' && c <= 'z') ||
-           (c >= 'A' && c <= 'Z') ||
-           (c >= '0' && c <= '9') ||
-           c == '-' || c == '_' || c == '.' || c == '/' || c == '~';
-}
-
-/**
  * URL decode a string (handle %XX encoding).
  */
 std::string UrlDecode(const std::string& str) {
@@ -143,26 +133,6 @@ std::string SanitizePath(const std::string& path) {
     }
 
     return normalized;
-}
-
-/**
- * Escape HTML special characters to prevent XSS.
- */
-std::string HtmlEscape(const std::string& str) {
-    std::string result;
-    result.reserve(str.size() * 1.2);  // Slight overallocation
-
-    for (char c : str) {
-        switch (c) {
-            case '&':  result += "&amp;"; break;
-            case '<':  result += "&lt;"; break;
-            case '>':  result += "&gt;"; break;
-            case '"':  result += "&quot;"; break;
-            case '\'': result += "&#x27;"; break;
-            default:   result.push_back(c); break;
-        }
-    }
-    return result;
 }
 
 /**
@@ -353,12 +323,6 @@ std::string ReplaceAll(std::string str, const std::string& from, const std::stri
         pos += to.length();
     }
     return str;
-}
-
-int64_t GetCurrentTimestamp() {
-    return std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()
-    ).count();
 }
 
 void CloseSocket(int sock) {

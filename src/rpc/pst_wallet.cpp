@@ -236,7 +236,8 @@ JSONValue signpst(const JSONRPCRequest& request) {
 JSONValue sendpst(const JSONRPCRequest& request) {
     // sendpst "pst" ( maxfeerate )
     // Finalize, extract, and broadcast a PST
-    [[maybe_unused]] auto& wallet = EnsureWallet();
+    // Validate wallet is available (side effect of EnsureWallet)
+    (void)EnsureWallet();
 
     if (request.paramCount() == 0) {
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "sendpst requires a PST string");
