@@ -4,6 +4,8 @@
 
 #include <mempool/mempool.h>
 
+#include <consensus/amount.h>
+#include <policy/rbf.h>
 #include <util/serialize.h>
 
 #include <algorithm>
@@ -152,6 +154,115 @@ bool Mempool::AddTx(const CTransactionRef& tx, CAmount fee, uint32_t height, boo
     // Check if already exists
     if (m_entries.count(txid)) {
         return false;
+    }
+
+    // Check for conflicts (inputs already spent by mempool txs)
+    std::vector<uint256> conflicts;
+    for (const auto& txin : tx->vin) {
+        auto it = m_outpoint_to_tx.find(txin.prevout);
+        if (it != m_outpoint_to_tx.end()) {
+            conflicts.push_back(it->second);
+        }
+    }
+
+    // RBF replacement logic (IIP-125, based on BIP-125)
+    if (!conflicts.empty()) {
+        // Deduplicate conflicts
+        std::set<uint256> conflict_set(conflicts.begin(), conflicts.end());
+
+        // Rule 1: All conflicting transactions must signal RBF
+        for (const uint256& conflict_txid : conflict_set) {
+            auto it = m_entries.find(conflict_txid);
+            if (it == m_entries.end()) {
+                continue;  // Already removed (shouldn't happen)
+            }
+            const CTransaction& conflict_tx = *it->second->GetTx();
+
+            // Check if conflict signals RBF (directly or inherited)
+            // Use the empty mempool check for direct signal, then check ancestors
+            if (!SignalsOptInRBF(conflict_tx)) {
+                // Check inherited RBF from parents
+                bool inherited_rbf = false;
+                for (const MempoolEntry* parent : it->second->GetParents()) {
+                    if (SignalsOptInRBF(*parent->GetTx())) {
+                        inherited_rbf = true;
+                        break;
+                    }
+                }
+                if (!inherited_rbf) {
+                    // Original transaction doesn't signal RBF - cannot replace
+                    return false;
+                }
+            }
+        }
+
+        // Collect all entries to be evicted (conflicts + their descendants)
+        std::set<uint256> all_to_evict;
+        CAmount total_conflict_fees = 0;
+
+        for (const uint256& conflict_txid : conflict_set) {
+            // Add the conflict itself
+            all_to_evict.insert(conflict_txid);
+
+            auto entry_it = m_entries.find(conflict_txid);
+            if (entry_it != m_entries.end()) {
+                total_conflict_fees += entry_it->second->GetFee();
+
+                // BFS to find all descendants
+                std::vector<const MempoolEntry*> queue;
+                for (const MempoolEntry* child : entry_it->second->GetChildren()) {
+                    queue.push_back(child);
+                }
+
+                while (!queue.empty()) {
+                    const MempoolEntry* current = queue.back();
+                    queue.pop_back();
+
+                    if (all_to_evict.insert(current->GetTxId()).second) {
+                        // New descendant - add its fee and continue BFS
+                        total_conflict_fees += current->GetFee();
+                        for (const MempoolEntry* child : current->GetChildren()) {
+                            queue.push_back(child);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Rule 5: Cannot evict more than 100 transactions
+        if (all_to_evict.size() > policy::MAX_REPLACEMENT_CANDIDATES) {
+            return false;
+        }
+
+        // Rule 2: Replacement cannot spend new unconfirmed outputs
+        // (can only spend outputs from transactions being replaced)
+        for (const auto& txin : tx->vin) {
+            auto parent_it = m_entries.find(txin.prevout.hash);
+            if (parent_it != m_entries.end()) {
+                // Input is from an unconfirmed transaction
+                // It must be in the set being evicted (or it's a new unconfirmed dependency)
+                if (all_to_evict.find(txin.prevout.hash) == all_to_evict.end()) {
+                    // New unconfirmed dependency - not allowed for RBF
+                    return false;
+                }
+            }
+        }
+
+        // Rule 3 & 4: Validate fees using policy functions
+        size_t replacement_vsize = policy::GetVirtualTransactionSize(*tx);
+        auto fee_result = policy::PaysForRBF(
+            fee, replacement_vsize, total_conflict_fees, MIN_RELAY_FEE_PER_KB);
+
+        if (!fee_result.sufficient) {
+            return false;
+        }
+
+        // All checks passed - remove conflicting transactions
+        // Note: RemoveFromMaps handles descendant stats but we need to call it
+        // for each entry. Remove in reverse order (descendants first).
+        for (const uint256& evict_txid : all_to_evict) {
+            RemoveFromMaps(evict_txid, MempoolRemovalReason::REPLACED);
+        }
     }
 
     // Check ancestor limits

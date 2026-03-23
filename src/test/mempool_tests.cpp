@@ -74,6 +74,21 @@ static CTransactionRef MakeRBFTx(uint32_t prevout_n = 0)
     return MakeTransactionRef(mtx);
 }
 
+// Create tx from specific prevhash with configurable RBF signal and output amount
+static CTransactionRef MakeTxWithPrevhash(const uint256& prevhash, uint32_t prevout_n, bool signal_rbf, CAmount output_amount)
+{
+    CMutableTransaction mtx;
+    mtx.nVersion = 1;
+
+    CTxIn txin(COutPoint(prevhash, prevout_n), std::vector<uint8_t>{0x00});
+    txin.nSequence = signal_rbf ? 0xfffffffd : 0xffffffff;  // RBF signal or final
+    mtx.vin.push_back(std::move(txin));
+
+    mtx.vout.emplace_back(output_amount, std::vector<uint8_t>{0x76, 0xa9});
+
+    return MakeTransactionRef(mtx);
+}
+
 // ============================================================================
 // Basic mempool tests
 // ============================================================================
@@ -302,6 +317,100 @@ BOOST_AUTO_TEST_CASE(conflict_detection)
     auto conflicts = pool.GetConflictingTxs(*tx2);
     BOOST_CHECK_EQUAL(conflicts.size(), 1u);
     BOOST_CHECK(conflicts[0] == tx1->GetHash());
+}
+
+BOOST_AUTO_TEST_CASE(rbf_replacement_succeeds)
+{
+    // Test that RBF replacement works when all conditions are met
+    mempool::Mempool pool;
+
+    // Use a common prevhash for both transactions to ensure they conflict
+    uint256 common_prevhash;
+    common_prevhash.SetHex("aabbccdd00112233aabbccdd00112233aabbccdd00112233aabbccdd00112233");
+
+    // Add original RBF-signaling transaction with low fee
+    auto original = MakeTxWithPrevhash(common_prevhash, 0, true, 50 * COIN);  // Signals RBF
+    CAmount original_fee = 1000;
+    pool.AddTx(original, original_fee, 100);
+    BOOST_CHECK_EQUAL(pool.Size(), 1u);
+    BOOST_CHECK(pool.Exists(original->GetHash()));
+
+    // Create replacement with higher fee (same input via same prevhash)
+    // Must pay more than original + incremental relay fee
+    auto replacement = MakeTxWithPrevhash(common_prevhash, 0, true, 49 * COIN);  // Different output to get different txid
+    CAmount replacement_fee = 2000;  // Well above original + relay
+
+    bool added = pool.AddTx(replacement, replacement_fee, 100);
+    BOOST_CHECK(added);
+    BOOST_CHECK_EQUAL(pool.Size(), 1u);  // Still 1 tx (replaced)
+    BOOST_CHECK(!pool.Exists(original->GetHash()));  // Original removed
+    BOOST_CHECK(pool.Exists(replacement->GetHash()));  // Replacement present
+}
+
+BOOST_AUTO_TEST_CASE(rbf_replacement_fails_no_signal)
+{
+    // Test that replacement fails when original doesn't signal RBF
+    mempool::Mempool pool;
+
+    // Use a common prevhash
+    uint256 common_prevhash;
+    common_prevhash.SetHex("1122334455667788112233445566778811223344556677881122334455667788");
+
+    // Add original NON-RBF-signaling transaction
+    auto original = MakeTxWithPrevhash(common_prevhash, 0, false, 50 * COIN);  // Does NOT signal RBF
+    pool.AddTx(original, 1000, 100);
+    BOOST_CHECK_EQUAL(pool.Size(), 1u);
+
+    // Try to replace with higher fee transaction (same input)
+    auto replacement = MakeTxWithPrevhash(common_prevhash, 0, true, 49 * COIN);  // Different output
+    bool added = pool.AddTx(replacement, 2000, 100);
+
+    BOOST_CHECK(!added);  // Should fail - original doesn't signal RBF
+    BOOST_CHECK_EQUAL(pool.Size(), 1u);
+    BOOST_CHECK(pool.Exists(original->GetHash()));  // Original still there
+}
+
+BOOST_AUTO_TEST_CASE(rbf_replacement_fails_low_fee)
+{
+    // Test that replacement fails when fee is not high enough
+    mempool::Mempool pool;
+
+    uint256 common_prevhash;
+    common_prevhash.SetHex("9988776655443322998877665544332299887766554433229988776655443322");
+
+    // Add original RBF-signaling transaction
+    auto original = MakeTxWithPrevhash(common_prevhash, 0, true, 50 * COIN);
+    CAmount original_fee = 1000;
+    pool.AddTx(original, original_fee, 100);
+
+    // Try to replace with LOWER fee
+    auto replacement = MakeTxWithPrevhash(common_prevhash, 0, true, 49 * COIN);
+    CAmount replacement_fee = 500;  // Less than original
+
+    bool added = pool.AddTx(replacement, replacement_fee, 100);
+    BOOST_CHECK(!added);  // Should fail - insufficient fee
+    BOOST_CHECK_EQUAL(pool.Size(), 1u);
+    BOOST_CHECK(pool.Exists(original->GetHash()));  // Original still there
+}
+
+BOOST_AUTO_TEST_CASE(rbf_replacement_fails_equal_fee)
+{
+    // Test that replacement fails when fee equals original (need strictly more)
+    mempool::Mempool pool;
+
+    uint256 common_prevhash;
+    common_prevhash.SetHex("deadbeef12345678deadbeef12345678deadbeef12345678deadbeef12345678");
+
+    auto original = MakeTxWithPrevhash(common_prevhash, 0, true, 50 * COIN);
+    CAmount fee = 1000;
+    pool.AddTx(original, fee, 100);
+
+    // Try to replace with EQUAL fee (but needs to cover relay fee too)
+    auto replacement = MakeTxWithPrevhash(common_prevhash, 0, true, 49 * COIN);
+
+    bool added = pool.AddTx(replacement, fee, 100);
+    BOOST_CHECK(!added);  // Should fail - doesn't cover incremental relay fee
+    BOOST_CHECK(pool.Exists(original->GetHash()));
 }
 
 BOOST_AUTO_TEST_SUITE_END() // rbf_tests
