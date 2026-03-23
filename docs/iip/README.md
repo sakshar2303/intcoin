@@ -41,6 +41,7 @@ This directory contains IIP specifications adapted from Bitcoin BIPs for INTcoin
 | IIP | Title | Status | Bitcoin BIP |
 |-----|-------|--------|-------------|
 | [IIP-125](iip-0125.md) | Replace-by-Fee | Final | BIP 125 |
+| [IIP-326](iip-0326.md) | Anti-Fee-Sniping Protection | Final | BIP 326 |
 
 ### P2P Network
 

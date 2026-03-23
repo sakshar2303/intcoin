@@ -699,6 +699,176 @@ BOOST_AUTO_TEST_CASE(spendable_coins) {
     BOOST_CHECK_EQUAL(spendable.size(), 2);
 }
 
+BOOST_AUTO_TEST_CASE(anti_fee_sniping_locktime) {
+    // Test BIP 326 anti-fee-sniping locktime calculation
+
+    // Basic case: locktime should be near current height
+    uint32_t locktime1 = wallet::CalculateAntiFeeSnipingLockTime(500000);
+    BOOST_CHECK(locktime1 >= 499900 && locktime1 <= 500000);
+
+    // Edge case: height 0 returns 0
+    uint32_t locktime2 = wallet::CalculateAntiFeeSnipingLockTime(0);
+    BOOST_CHECK_EQUAL(locktime2, 0);
+
+    // Edge case: negative height returns 0
+    uint32_t locktime3 = wallet::CalculateAntiFeeSnipingLockTime(-1);
+    BOOST_CHECK_EQUAL(locktime3, 0);
+
+    // Low height should still work
+    uint32_t locktime4 = wallet::CalculateAntiFeeSnipingLockTime(50);
+    BOOST_CHECK(locktime4 <= 50);
+    BOOST_CHECK(locktime4 > 0);
+
+    // Multiple calls should mostly return current height
+    // (only 10% chance of using earlier height)
+    int atCurrentHeight = 0;
+    for (int i = 0; i < 100; i++) {
+        uint32_t lt = wallet::CalculateAntiFeeSnipingLockTime(600000);
+        if (lt == 600000) atCurrentHeight++;
+    }
+    // Should be around 90% at current height
+    BOOST_CHECK(atCurrentHeight >= 70);  // Allow some variance
+}
+
+BOOST_AUTO_TEST_CASE(transaction_build_with_anti_fee_sniping) {
+    // Test that transaction builder applies anti-fee-sniping
+
+    // Create test coin
+    wallet::Coin coin;
+    coin.outpoint = COutPoint(uint256::ONE, 0);
+    coin.txout.nValue = 100000;  // 10 INT
+
+    // Create P2PKH script
+    wallet::CKey key;
+    BOOST_REQUIRE(key.MakeNewKey());
+    wallet::CPubKey pubkey = key.GetPubKey();
+    CKeyID keyId = pubkey.GetID();
+    coin.txout.scriptPubKey = std::vector<uint8_t>(
+        GetScriptForDestination(CTxDestination(keyId)).begin(),
+        GetScriptForDestination(CTxDestination(keyId)).end());
+    coin.nHeight = 500000;
+    coin.fCoinBase = false;
+
+    // Create recipient
+    wallet::CKey recipientKey;
+    BOOST_REQUIRE(recipientKey.MakeNewKey());
+    wallet::CPubKey recipientPubkey = recipientKey.GetPubKey();
+    CKeyID recipientKeyId = recipientPubkey.GetID();
+
+    wallet::Recipient recipient;
+    recipient.destination = CTxDestination(recipientKeyId);
+    recipient.amount = 50000;  // 5 INT
+
+    // Simple signing provider
+    class TestProvider : public wallet::SigningProvider {
+    public:
+        wallet::CKey m_key;
+        CKeyID m_keyId;
+
+        TestProvider(const wallet::CKey& key, const CKeyID& keyId)
+            : m_key(key), m_keyId(keyId) {}
+
+        std::optional<wallet::CKey> GetKey(const CKeyID& keyId) const override {
+            if (keyId == m_keyId) return m_key;
+            return std::nullopt;
+        }
+        std::optional<wallet::CPubKey> GetPubKey(const CKeyID& keyId) const override {
+            if (keyId == m_keyId) return m_key.GetPubKey();
+            return std::nullopt;
+        }
+        bool HaveKey(const CTxDestination& dest) const override {
+            if (auto* kid = std::get_if<CKeyID>(&dest)) {
+                return *kid == m_keyId;
+            }
+            return false;
+        }
+    };
+
+    TestProvider provider(key, keyId);
+
+    // Build with anti-fee-sniping enabled
+    wallet::TransactionBuildOptions options;
+    options.useAntiFeeSnipping = true;
+    options.currentHeight = 500000;
+    options.changeAddress = CTxDestination(keyId);
+    options.sign = false;  // Skip signing for this test
+
+    auto result = wallet::TransactionBuilder::Build(
+        {recipient}, {coin}, provider, options);
+
+    BOOST_REQUIRE(result.success);
+    BOOST_REQUIRE(result.tx);
+
+    // Check that locktime is set appropriately
+    BOOST_CHECK(result.tx->nLockTime >= 499900);
+    BOOST_CHECK(result.tx->nLockTime <= 500000);
+
+    // Check that sequence enables locktime
+    BOOST_REQUIRE(!result.tx->vin.empty());
+    BOOST_CHECK_EQUAL(result.tx->vin[0].nSequence, 0xFFFFFFFE);
+}
+
+BOOST_AUTO_TEST_CASE(transaction_build_explicit_locktime) {
+    // Test that explicit locktime overrides anti-fee-sniping
+
+    wallet::Coin coin;
+    coin.outpoint = COutPoint(uint256::ONE, 0);
+    coin.txout.nValue = 100000;
+    wallet::CKey key;
+    BOOST_REQUIRE(key.MakeNewKey());
+    CKeyID keyId = key.GetPubKey().GetID();
+    coin.txout.scriptPubKey = std::vector<uint8_t>(
+        GetScriptForDestination(CTxDestination(keyId)).begin(),
+        GetScriptForDestination(CTxDestination(keyId)).end());
+    coin.nHeight = 500000;
+    coin.fCoinBase = false;
+
+    wallet::CKey recipientKey;
+    BOOST_REQUIRE(recipientKey.MakeNewKey());
+    wallet::Recipient recipient;
+    recipient.destination = CTxDestination(recipientKey.GetPubKey().GetID());
+    recipient.amount = 50000;
+
+    class TestProvider : public wallet::SigningProvider {
+    public:
+        wallet::CKey m_key;
+        CKeyID m_keyId;
+        TestProvider(const wallet::CKey& key, const CKeyID& keyId)
+            : m_key(key), m_keyId(keyId) {}
+        std::optional<wallet::CKey> GetKey(const CKeyID& keyId) const override {
+            if (keyId == m_keyId) return m_key;
+            return std::nullopt;
+        }
+        std::optional<wallet::CPubKey> GetPubKey(const CKeyID& keyId) const override {
+            if (keyId == m_keyId) return m_key.GetPubKey();
+            return std::nullopt;
+        }
+        bool HaveKey(const CTxDestination& dest) const override {
+            if (auto* kid = std::get_if<CKeyID>(&dest)) return *kid == m_keyId;
+            return false;
+        }
+    };
+
+    TestProvider provider(key, keyId);
+
+    // Build with explicit locktime
+    wallet::TransactionBuildOptions options;
+    options.useAntiFeeSnipping = true;
+    options.currentHeight = 500000;
+    options.lockTime = 499000;  // Explicit locktime
+    options.changeAddress = CTxDestination(keyId);
+    options.sign = false;
+
+    auto result = wallet::TransactionBuilder::Build(
+        {recipient}, {coin}, provider, options);
+
+    BOOST_REQUIRE(result.success);
+    BOOST_REQUIRE(result.tx);
+
+    // Explicit locktime should be used
+    BOOST_CHECK_EQUAL(result.tx->nLockTime, 499000);
+}
+
 BOOST_AUTO_TEST_SUITE_END() // txbuilder_tests
 
 // ============================================================================

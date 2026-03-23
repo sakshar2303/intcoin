@@ -142,9 +142,23 @@ struct TransactionBuildOptions {
     CAmount feeRatePerKb{DEFAULT_FEE_PER_KB};
     CTxDestination changeAddress;       // Where to send change
     bool sign{true};                    // Sign the transaction
-    uint32_t lockTime{0};               // nLockTime value
+    uint32_t lockTime{0};               // nLockTime value (0 = use anti-fee-sniping)
     int32_t version{CTransaction::CURRENT_VERSION};
+    bool useAntiFeeSnipping{true};      // BIP 326: Set locktime to current height
+    int currentHeight{-1};              // Current blockchain height (for anti-fee-sniping)
 };
+
+/**
+ * Calculate anti-fee-sniping locktime per BIP 326.
+ *
+ * Sets nLockTime to the current block height to discourage miners from
+ * reorging to steal fees from transactions in recent blocks. Occasionally
+ * uses a slightly earlier height for privacy.
+ *
+ * @param currentHeight Current blockchain height
+ * @return Locktime value to use
+ */
+uint32_t CalculateAntiFeeSnipingLockTime(int currentHeight);
 
 /**
  * Transaction builder - creates and signs transactions.
