@@ -27,6 +27,9 @@
 
 namespace lightning {
 
+// Node ID is a Dilithium5 public key
+using NodeId = wallet::CPubKey;
+
 /**
  * Lightning node configuration.
  */

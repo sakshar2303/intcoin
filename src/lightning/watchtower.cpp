@@ -4,13 +4,14 @@
 
 #include <lightning/watchtower.h>
 #include <lightning/keys.h>
-#include <crypto/sha3.h>
-#include <crypto/chacha20poly1305.h>
+#include <crypto/crypto.h>
+#include <crypto/interface/aead.h>
+#include <crypto/interface/hash.h>
 #include <script/script.h>
-#include <util/time.h>
 
 #include <algorithm>
 #include <cstring>
+#include <ctime>
 
 namespace lightning {
 
@@ -94,7 +95,7 @@ bool WatchtowerClient::RegisterRevokedState(
     complete_state.channel_id = channel_id;
     complete_state.commitment_number = commitment_number;
     complete_state.per_commitment_secret = per_commitment_secret;
-    complete_state.timestamp = GetTime();
+    complete_state.timestamp = static_cast<int64_t>(std::time(nullptr));
 
     // Store by txid hint for efficient lookup
     monitor.revoked_states[state.txid_hint] = complete_state;
@@ -163,13 +164,13 @@ std::vector<WatchtowerState> WatchtowerClient::ProcessBlock(
 
             // Build and potentially broadcast penalty tx
             auto penalty_result = BuildPenaltyTransaction(*breach, tx);
-            if (penalty_result.success) {
+            if (penalty_result.success && penalty_result.penalty_tx) {
                 if (m_breach_callback) {
-                    m_breach_callback(breach->channel_id, penalty_result.penalty_tx);
+                    m_breach_callback(breach->channel_id, *penalty_result.penalty_tx);
                 }
 
                 if (m_config.auto_broadcast && m_broadcast_callback) {
-                    m_broadcast_callback(penalty_result.penalty_tx);
+                    m_broadcast_callback(*penalty_result.penalty_tx);
                 }
             }
         }
@@ -248,7 +249,7 @@ PenaltyResult WatchtowerClient::BuildPenaltyTransaction(
     // This requires access to the channel key manager
 
     result.success = true;
-    result.penalty_tx = CTransaction(penalty_mtx);
+    result.penalty_tx = MakeTransactionRef(penalty_mtx);
     result.recovered_amount = total_value - fee;
 
     return result;
@@ -335,12 +336,13 @@ wallet::CPubKey WatchtowerClient::DeriveRevocationPubKey(
     // For Dilithium5, we use the per_commitment_secret directly combined with
     // the revocation basepoint to derive the revocation key
 
-    crypto::SHA3_256 hasher;
-    hasher.Update(basepoints.revocation.GetData(), basepoints.revocation.GetSize());
-    hasher.Update(per_commitment_secret.begin(), per_commitment_secret.size());
+    auto hasher = crypto::CreateSHA3_256();
+    hasher->Init();
+    hasher->Update(crypto::ByteSpan{basepoints.revocation.begin(), basepoints.revocation.size()});
+    hasher->Update(crypto::ByteSpan{per_commitment_secret.begin(), per_commitment_secret.size()});
 
     uint256 hash;
-    hasher.Finalize(hash.begin());
+    hasher->Finalize(crypto::MutableByteSpan{hash.begin(), hash.size()});
 
     // In practice, we need the full signing key, not just pubkey
     // This is a placeholder - actual implementation needs key derivation
@@ -420,10 +422,10 @@ EncryptedBlob EncryptedBlob::Encrypt(const WatchtowerState& state,
     std::memcpy(blob.breach_hint.data(), revoked_txid.begin(), 16);
 
     // Derive encryption key from txid
-    crypto::SHA3_256 hasher;
-    hasher.Update(revoked_txid.begin(), revoked_txid.size());
+    auto hasher = crypto::CreateSHA3_256();
     uint256 key_material;
-    hasher.Finalize(key_material.begin());
+    hasher->Hash(crypto::ByteSpan{revoked_txid.begin(), revoked_txid.size()},
+                 crypto::MutableByteSpan{key_material.begin(), key_material.size()});
 
     // Serialize state
     std::vector<uint8_t> plaintext;
@@ -436,9 +438,14 @@ EncryptedBlob EncryptedBlob::Encrypt(const WatchtowerState& state,
     std::array<uint8_t, 32> key;
     std::memcpy(key.data(), key_material.begin(), 32);
 
-    crypto::ChaCha20Poly1305 cipher(key);
+    auto cipher = crypto::CreateChaCha20Poly1305();
     blob.encrypted_data.resize(plaintext.size() + 16);  // +16 for auth tag
-    cipher.Encrypt(nonce, {}, plaintext, blob.encrypted_data);
+    cipher->Encrypt(
+        crypto::ByteSpan{key.data(), key.size()},
+        crypto::ByteSpan{nonce.data(), nonce.size()},
+        crypto::ByteSpan{},  // No AAD
+        crypto::ByteSpan{plaintext.data(), plaintext.size()},
+        crypto::MutableByteSpan{blob.encrypted_data.data(), blob.encrypted_data.size()});
 
     return blob;
 }
@@ -453,19 +460,26 @@ std::optional<WatchtowerState> EncryptedBlob::Decrypt(const CTransaction& breach
     }
 
     // Derive decryption key
-    crypto::SHA3_256 hasher;
-    hasher.Update(txid.begin(), txid.size());
+    auto hasher = crypto::CreateSHA3_256();
     uint256 key_material;
-    hasher.Finalize(key_material.begin());
+    hasher->Hash(crypto::ByteSpan{txid.begin(), txid.size()},
+                 crypto::MutableByteSpan{key_material.begin(), key_material.size()});
 
     std::array<uint8_t, 12> nonce{};
     std::array<uint8_t, 32> key;
     std::memcpy(key.data(), key_material.begin(), 32);
 
-    crypto::ChaCha20Poly1305 cipher(key);
+    auto cipher = crypto::CreateChaCha20Poly1305();
     std::vector<uint8_t> plaintext(encrypted_data.size() - 16);
 
-    if (!cipher.Decrypt(nonce, {}, encrypted_data, plaintext)) {
+    auto err = cipher->Decrypt(
+        crypto::ByteSpan{key.data(), key.size()},
+        crypto::ByteSpan{nonce.data(), nonce.size()},
+        crypto::ByteSpan{},  // No AAD
+        crypto::ByteSpan{encrypted_data.data(), encrypted_data.size()},
+        crypto::MutableByteSpan{plaintext.data(), plaintext.size()});
+
+    if (err != crypto::CryptoError::OK) {
         return std::nullopt;  // Decryption failed
     }
 

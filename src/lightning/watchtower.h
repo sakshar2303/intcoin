@@ -17,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -68,7 +69,7 @@ struct WatchtowerState {
  */
 struct PenaltyResult {
     bool success{false};
-    CTransaction penalty_tx;
+    CTransactionRef penalty_tx;
     CAmount recovered_amount{0};
     std::string error;
 };

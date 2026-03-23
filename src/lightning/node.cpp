@@ -3,10 +3,11 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <lightning/node.h>
-#include <crypto/sha3.h>
-#include <util/time.h>
+#include <crypto/crypto.h>
+#include <crypto/interface/hash.h>
 
 #include <algorithm>
+#include <ctime>
 #include <filesystem>
 #include <sstream>
 

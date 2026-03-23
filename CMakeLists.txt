@@ -195,6 +195,9 @@ endif()
 # Threading (required by LevelDB and other components)
 find_package(Threads REQUIRED)
 
+# ZLIB (for gossip protocol compression)
+find_package(ZLIB REQUIRED)
+
 # LevelDB (for persistent storage)
 find_package(leveldb QUIET)
 if(NOT leveldb_FOUND)
