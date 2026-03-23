@@ -557,6 +557,34 @@ JSONValue converttopst(const JSONRPCRequest& request) {
 // Registration
 // =============================================================================
 
+/**
+ * Returns all PST (Partially Signed Transaction) RPC commands.
+ *
+ * PST is INTcoin's format for passing unsigned or partially-signed transactions
+ * between parties, enabling hardware wallet integration, multi-party signing,
+ * and offline signing workflows. Based on the same concepts as Bitcoin's PSBT
+ * but adapted for Dilithium5 post-quantum signatures.
+ *
+ * PST Workflow Roles (each command implements one or more roles):
+ *   - Creator:   Creates unsigned PST from inputs/outputs (createpst)
+ *   - Updater:   Adds UTXO and key derivation info (utxoupdatepst)
+ *   - Signer:    Signs inputs with available keys (wallet commands)
+ *   - Combiner:  Merges PSTs from different signers (combinepst)
+ *   - Finalizer: Creates final scriptSig from signatures (finalizepst)
+ *   - Extractor: Extracts signed transaction for broadcast (finalizepst with extract)
+ *
+ * Commands registered:
+ *   - createpst:     Create unsigned PST from inputs/outputs
+ *   - decodepst:     Decode PST to JSON for inspection
+ *   - analyzepst:    Analyze PST signing status and completeness
+ *   - combinepst:    Combine multiple PSTs for same transaction
+ *   - finalizepst:   Finalize signed PST and optionally extract transaction
+ *   - utxoupdatepst: Update PST inputs with UTXO data from blockchain
+ *   - joinpsts:      Join multiple PSTs into one (for CoinJoin-style transactions)
+ *   - converttopst:  Convert raw transaction hex to PST format
+ *
+ * @return Vector of RPCCommand structures for registration with the RPC server
+ */
 std::vector<RPCCommand> GetPSTRPCCommands() {
     return {
         {

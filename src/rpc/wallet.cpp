@@ -1152,8 +1152,9 @@ static JSONValue bumpfee(const JSONRPCRequest& request) {
         auto options = request.getParam(1).getObject();
         for (const auto& [key, val] : options) {
             if (key == "fee_rate" && (val.isDouble() || val.isInt())) {
+                // fee_rate is in base units per virtual byte (like sat/vB in Bitcoin)
                 target_fee_rate = val.isDouble()
-                    ? static_cast<CAmount>(val.getDouble() * COIN / 1000)  // sat/vB to base units/vB
+                    ? static_cast<CAmount>(val.getDouble())
                     : static_cast<CAmount>(val.getInt());
             } else if (key == "replaceable" && val.isBool()) {
                 replaceable = val.getBool();
@@ -1231,7 +1232,8 @@ static JSONValue bumpfee(const JSONRPCRequest& request) {
     if (total_fee > 0) {
         new_fee = total_fee;
     } else if (target_fee_rate > 0) {
-        new_fee = (target_fee_rate * tx_size) / 1000;
+        // target_fee_rate is in base units per byte, tx_size is in bytes
+        new_fee = target_fee_rate * static_cast<CAmount>(tx_size);
     }
 
     if (new_fee < min_new_fee) {
