@@ -175,7 +175,7 @@ bool CScript::IsPushOnly() const {
 
 bool CScript::IsPayToPublicKey() const {
     // Dilithium5 pubkey is 2592 bytes
-    // P2PK: OP_PUSHDATA2 + 2 len bytes + 2592 bytes + OP_CHECKSIG
+    // P2PK: OP_PUSHDATA2 + 2 len bytes + 2592 bytes + OP_CHECKSIG[_DILITHIUM]
     // Size: 1 + 2 + 2592 + 1 = 2596 bytes
     if (size() < 2596) return false;
 
@@ -186,20 +186,23 @@ bool CScript::IsPayToPublicKey() const {
         if (len != 2592) return false;  // Dilithium5 pubkey size
         // Total size: 1 (OP_PUSHDATA2) + 2 (length) + len + 1 (OP_CHECKSIG) = 3 + len + 1
         if (size() != 3 + len + 1) return false;
-        if ((*this)[size() - 1] != OP_CHECKSIG) return false;
+        // Accept both OP_CHECKSIG and OP_CHECKSIG_DILITHIUM for INTcoin compatibility
+        uint8_t lastOp = (*this)[size() - 1];
+        if (lastOp != OP_CHECKSIG && lastOp != OP_CHECKSIG_DILITHIUM) return false;
         return true;
     }
     return false;
 }
 
 bool CScript::IsPayToPublicKeyHash() const {
-    // P2PKH: OP_DUP OP_HASH160 <20 bytes> OP_EQUALVERIFY OP_CHECKSIG
+    // P2PKH: OP_DUP OP_HASH160 <20 bytes> OP_EQUALVERIFY OP_CHECKSIG[_DILITHIUM]
+    // Accept both OP_CHECKSIG and OP_CHECKSIG_DILITHIUM for INTcoin compatibility
     return size() == 25 &&
            (*this)[0] == OP_DUP &&
            (*this)[1] == OP_HASH160 &&
            (*this)[2] == 20 &&
            (*this)[23] == OP_EQUALVERIFY &&
-           (*this)[24] == OP_CHECKSIG;
+           ((*this)[24] == OP_CHECKSIG || (*this)[24] == OP_CHECKSIG_DILITHIUM);
 }
 
 bool CScript::IsPayToScriptHash() const {

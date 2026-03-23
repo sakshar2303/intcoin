@@ -287,21 +287,24 @@ JSONValue getnetworkhashps(const JSONRPCRequest& request)
 
 JSONValue getblocktemplate(const JSONRPCRequest& request)
 {
+    // Check IBD first - this is the most common rejection reason and doesn't
+    // require mining context. Check before EnsureMiningContext() so IBD error
+    // is returned even if mining context isn't set up yet.
+    if (blocksync::IsInitialBlockDownload()) {
+        // Allow mining at low heights for fresh chain launch
+        bool freshChain = false;
+        if (g_mining_ctx && g_mining_ctx->IsValid() && g_mining_ctx->chainman) {
+            const auto* tip = g_mining_ctx->chainman->ActiveTip();
+            freshChain = tip && tip->nHeight <= 10000;
+        }
+        if (!freshChain) {
+            throw JSONRPCError(RPCErrorCode::CLIENT_IN_INITIAL_DOWNLOAD,
+                "INTcoin is in initial sync and waiting for blocks...");
+        }
+    }
+
     auto& ctx = EnsureMiningContext();
     const auto* tip = ctx.chainman->ActiveTip();
-
-    // Allow mining at low heights during IBD - we need mining to create blocks
-    // For a fresh chain, there are few blocks to sync anyway. Use a generous
-    // threshold (10000 blocks = ~14 days at 2 min blocks) for fresh chain launch.
-    bool freshChain = tip && tip->nHeight <= 10000;
-
-    // Block template generation is not meaningful during IBD since we don't have
-    // the current chain tip. Per BIP 22/23, miners should wait for sync completion.
-    // Exception: Allow mining at low heights for fresh chain launch.
-    if (blocksync::IsInitialBlockDownload() && !freshChain) {
-        throw JSONRPCError(RPCErrorCode::CLIENT_IN_INITIAL_DOWNLOAD,
-            "INTcoin is in initial sync and waiting for blocks...");
-    }
 
     if (!tip) {
         throw JSONRPCError(RPCErrorCode::MISC_ERROR, "Chain not initialized");

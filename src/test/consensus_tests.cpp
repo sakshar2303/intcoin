@@ -104,7 +104,7 @@ BOOST_AUTO_TEST_CASE(genesis_block) {
 
     // Verify genesis block hash (March 9, 2026 - BCC headline)
     BOOST_CHECK_EQUAL(params.hashGenesisBlock.ToString(),
-                      "00001931f73bf17aeb4ec53d35a10b3473f21d955eb8d8b01a14d5f665a2891b");
+                      "0001c971e15558a084d0cd7e1b6c1f63331e45c5b0d2ccb1ae341d797ac5ce88");
 
     // Verify genesis block merkle root
     BOOST_CHECK_EQUAL(params.genesisBlock.hashMerkleRoot.ToString(),
@@ -113,8 +113,8 @@ BOOST_AUTO_TEST_CASE(genesis_block) {
     // Verify genesis block header fields
     BOOST_CHECK_EQUAL(params.genesisBlock.nVersion, 1);
     BOOST_CHECK_EQUAL(params.genesisBlock.nTime, 1773014400u);  // Mar 9, 2026
-    BOOST_CHECK_EQUAL(params.genesisBlock.nBits, 0x1f007fffu);
-    BOOST_CHECK_EQUAL(params.genesisBlock.nNonce, 48090u);
+    BOOST_CHECK_EQUAL(params.genesisBlock.nBits, 0x1f040000u);
+    BOOST_CHECK_EQUAL(params.genesisBlock.nNonce, 37746u);
     BOOST_CHECK(params.genesisBlock.hashPrevBlock.IsNull());
 
     // Verify genesis has exactly one transaction (coinbase)
