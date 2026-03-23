@@ -76,6 +76,9 @@ set(TEST_SOURCES
 
     # Policy tests (CFeeRate, RBF)
     policy_tests.cpp
+
+    # Lightning Network tests
+    lightning_tests.cpp
 )
 
 # Qt tests - only when GUI is enabled
@@ -107,6 +110,7 @@ target_link_libraries(test_intcoin
         intcoin_script
         intcoin_util
         intcoin_policy
+        intcoin_lightning
         Boost::unit_test_framework
 )
 
@@ -229,6 +233,10 @@ set_tests_properties(security_tests PROPERTIES LABELS "security")
 # Policy tests
 add_test(NAME policy_tests COMMAND test_intcoin --run_test=policy_tests)
 set_tests_properties(policy_tests PROPERTIES LABELS "policy")
+
+# Lightning Network tests
+add_test(NAME lightning_tests COMMAND test_intcoin --run_test=lightning_tests)
+set_tests_properties(lightning_tests PROPERTIES LABELS "lightning")
 
 endif() # BUILD_TESTS
 

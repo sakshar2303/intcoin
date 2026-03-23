@@ -7,6 +7,7 @@
 
 #include <consensus/fork.h>
 #include <consensus/params.h>
+#include <lightning/node.h>
 #include <mempool/mempool.h>
 #include <net/connman.h>
 #include <net/params.h>
@@ -74,6 +75,12 @@ struct NodeConfig {
     // Debug
     bool debug{false};
     std::string debugCategories;
+
+    // Lightning Network
+    bool enableLightning{false};
+    std::string lightningAlias;
+    uint16_t lightningPort{9735};
+    bool lightningAutopilot{false};
 };
 
 /**
@@ -350,7 +357,9 @@ private:
     bool InitSync();
     bool InitForkProtection();
     bool InitRPC();
+    bool InitLightning();
     void ShutdownRPC();
+    void ShutdownLightning();
     bool WriteCookieFile();
     void DeleteCookieFile();
 
@@ -384,6 +393,9 @@ private:
     std::unique_ptr<NetProcessing> m_netProcessing;
     std::unique_ptr<blocksync::SyncManager> m_syncManager;
     consensus::ForkProtection m_forkProtection;
+
+    // Lightning Network (optional)
+    std::unique_ptr<lightning::LightningNode> m_lightningNode;
 
     // Invalidated blocks
     std::set<uint256> m_invalidatedBlocks;

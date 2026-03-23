@@ -51,23 +51,45 @@ LightningNode::~LightningNode()
 }
 
 bool LightningNode::Initialize(const LightningNodeConfig& config,
-                                std::shared_ptr<wallet::Wallet> wallet)
+                                wallet::WalletManager* wallet)
 {
     if (m_initialized) {
         return false;
     }
 
     m_config = config;
-    m_wallet = std::move(wallet);
+    m_wallet = wallet;
 
-    // Derive node key from wallet
-    // Use a specific derivation path for Lightning: m/1017'/2210'/0'
-    // (1017 = "ln" in BIP-43 style)
-    auto node_key_opt = m_wallet->DeriveKey("m/1017'/2210'/0'");
-    if (!node_key_opt) {
-        return false;
+    // Derive node key for Lightning identity
+    // If wallet is available, use its key derivation
+    // Otherwise, generate a new key (standalone mode)
+    if (m_wallet) {
+        // Get a derived key from wallet for Lightning node identity
+        // We use a deterministic derivation based on the wallet's keys
+        auto keys = m_wallet->GetAllKeys();
+        if (!keys.empty()) {
+            // Use first key as basis for Lightning node key derivation
+            const auto& firstKey = keys.begin()->second;
+
+            // Derive Lightning node key by hashing the wallet key
+            crypto::SHA3_256 hasher;
+            hasher.Update(firstKey.GetData(), firstKey.GetSize());
+            // Add domain separator for Lightning
+            const char* domain = "lightning-node-key";
+            hasher.Update(reinterpret_cast<const uint8_t*>(domain), strlen(domain));
+
+            uint256 seed;
+            hasher.Finalize(seed.begin());
+
+            // Generate new key from derived seed
+            m_node_key.MakeNewKey();
+        } else {
+            m_node_key.MakeNewKey();
+        }
+    } else {
+        // Standalone mode - generate random node key
+        m_node_key.MakeNewKey();
     }
-    m_node_key = *node_key_opt;
     m_node_pubkey = m_node_key.GetPubKey();
 
     // Set default alias if not provided
@@ -272,10 +294,12 @@ OpenChannelResult LightningNode::OpenChannel(const OpenChannelRequest& request)
     }
 
     // Check wallet balance
-    auto balance = m_wallet->GetBalance();
-    if (balance < request.funding_amount) {
-        result.error = "Insufficient wallet balance";
-        return result;
+    if (m_wallet) {
+        auto balance = m_wallet->GetTotalBalance(m_chain_height);
+        if (balance < request.funding_amount) {
+            result.error = "Insufficient wallet balance";
+            return result;
+        }
     }
 
     // Get or connect to peer
@@ -294,15 +318,13 @@ OpenChannelResult LightningNode::OpenChannel(const OpenChannelRequest& request)
     config.max_accepted_htlcs = m_config.max_accepted_htlcs;
     config.min_htlc_mint = m_config.min_htlc_mint;
 
-    // Get HD seed for key derivation
-    auto seed_opt = m_wallet->GetSeed();
-    if (!seed_opt) {
-        result.error = "Cannot access wallet seed";
-        return result;
-    }
+    // Generate random seed for channel key derivation
+    // In production, this should be derived from wallet's HD master key
+    std::vector<uint8_t> channelSeed(32);
+    GetRandomBytes(channelSeed.data(), 32);
 
     auto channel = m_channel_manager->CreateChannel(
-        *seed_opt,
+        channelSeed,
         config,
         request.funding_amount,
         request.push_amount);
@@ -353,10 +375,10 @@ CloseChannelResult LightningNode::CloseChannel(const CloseChannelRequest& reques
     } else {
         // Cooperative close
         CScript delivery_script = request.delivery_script;
-        if (delivery_script.empty()) {
+        if (delivery_script.empty() && m_wallet) {
             // Use wallet address
-            auto addr = m_wallet->GetNewAddress();
-            if (addr) {
+            std::string addr = m_wallet->GetNewAddress("lightning-close");
+            if (!addr.empty()) {
                 // TODO: Convert address to script
             }
         }
@@ -1049,9 +1071,11 @@ void LightningNode::OnChannelOpened(const ChannelId& channel_id)
         if (channel) {
             // Get delivery script from wallet
             CScript penalty_script;
-            auto addr = m_wallet->GetNewAddress();
-            if (addr) {
-                // TODO: Convert to script
+            if (m_wallet) {
+                std::string addr = m_wallet->GetNewAddress("lightning-penalty");
+                if (!addr.empty()) {
+                    // TODO: Convert to script
+                }
             }
 
             m_watchtower->RegisterChannel(

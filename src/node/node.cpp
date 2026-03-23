@@ -118,6 +118,18 @@ bool Node::Initialize(const NodeConfig& config) {
         return false;
     }
 
+    // Initialize Lightning Network if enabled
+    if (m_config.enableLightning && !InitLightning()) {
+        ShutdownRPC();
+        m_syncManager.reset();
+        m_connman.reset();
+        m_mempool.reset();
+        m_chainState.reset();
+        crypto::Shutdown();
+        m_state.store(NodeState::SHUTDOWN);
+        return false;
+    }
+
     return true;
 }
 
@@ -385,6 +397,56 @@ void Node::ShutdownRPC() {
     rpc::SetNode(nullptr);
 }
 
+bool Node::InitLightning() {
+    // Check if wallet is available
+    auto* walletCtx = rpc::GetWalletContext();
+
+    // Create Lightning node
+    m_lightningNode = std::make_unique<lightning::LightningNode>();
+
+    // Configure Lightning
+    lightning::LightningNodeConfig lnConfig;
+    lnConfig.data_dir = m_config.datadir.string();
+    lnConfig.listen_port = m_config.lightningPort;
+    lnConfig.alias = m_config.lightningAlias;
+    lnConfig.enable_autopilot = m_config.lightningAutopilot;
+
+    // Network-specific configuration
+    if (m_config.network == net::ChainType::TESTNET) {
+        lnConfig.listen_port = m_config.lightningPort + 10000;  // 19735 for testnet
+    }
+
+    // Get wallet manager if available (optional for Lightning)
+    wallet::WalletManager* walletManager = nullptr;
+    if (walletCtx && walletCtx->HasManager()) {
+        walletManager = walletCtx->manager;
+    }
+
+    // Initialize Lightning node (wallet is optional)
+    if (!m_lightningNode->Initialize(lnConfig, walletManager)) {
+        LogPrintf("Lightning: Failed to initialize Lightning node\n");
+        m_lightningNode.reset();
+        return false;
+    }
+
+    // Register Lightning RPC commands context
+    SetLightningNode(m_lightningNode.get());
+
+    LogPrintf("Lightning: Node initialized (port %d)%s\n",
+              lnConfig.listen_port,
+              walletManager ? "" : " (standalone mode, no wallet)");
+    return true;
+}
+
+void Node::ShutdownLightning() {
+    if (m_lightningNode) {
+        m_lightningNode->Stop();
+        m_lightningNode.reset();
+        SetLightningNode(nullptr);
+        LogPrintf("Lightning: Node shutdown\n");
+    }
+}
+
 bool Node::WriteCookieFile() {
     m_cookiePath = m_config.datadir / ".cookie";
 
@@ -442,6 +504,12 @@ bool Node::Start() {
         m_messageWorkers.emplace_back(&Node::MessageWorkerLoop, this);
     }
 
+    // Start Lightning Network node if enabled
+    if (m_lightningNode && !m_lightningNode->Start()) {
+        m_state.store(NodeState::SHUTDOWN);
+        return false;
+    }
+
     m_state.store(NodeState::RUNNING);
     return true;
 }
@@ -481,7 +549,10 @@ void Node::Stop() {
 void Node::Shutdown() {
     Stop();
 
-    // Shutdown RPC first (before clearing context pointers)
+    // Shutdown Lightning Network first
+    ShutdownLightning();
+
+    // Shutdown RPC (before clearing context pointers)
     ShutdownRPC();
 
     // Shutdown sync manager

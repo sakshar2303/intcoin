@@ -3,7 +3,9 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <rpc/lightning.h>
+#include <lightning/channeldb.h>
 #include <lightning/node.h>
+#include <lightning/onion.h>
 #include <rpc/util.h>
 #include <util/strencodings.h>
 

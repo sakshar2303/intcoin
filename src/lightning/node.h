@@ -12,7 +12,7 @@
 #include <lightning/router.h>
 #include <lightning/watchtower.h>
 #include <primitives/uint256.h>
-#include <wallet/wallet.h>
+#include <wallet/walletmanager.h>
 
 #include <atomic>
 #include <cstdint>
@@ -235,11 +235,11 @@ public:
      * Initialize the Lightning node.
      *
      * @param config Node configuration
-     * @param wallet Wallet for funding/signing
+     * @param wallet Wallet manager for funding/signing
      * @return true on success
      */
     bool Initialize(const LightningNodeConfig& config,
-                    std::shared_ptr<wallet::Wallet> wallet);
+                    wallet::WalletManager* wallet);
 
     /**
      * Start the node (begin network operations).
@@ -547,7 +547,7 @@ public:
 
 private:
     LightningNodeConfig m_config;
-    std::shared_ptr<wallet::Wallet> m_wallet;
+    wallet::WalletManager* m_wallet{nullptr};
 
     // Node identity
     wallet::CKey m_node_key;
