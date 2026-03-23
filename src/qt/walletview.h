@@ -169,7 +169,12 @@ private:
     gui::AddressBookPage* m_usedSendingAddresses{nullptr};
     gui::AddressBookPage* m_usedReceivingAddresses{nullptr};
 
+    // Out-of-sync warning overlay
+    class QLabel* m_syncWarningLabel{nullptr};
+    bool m_showingSyncWarning{false};
+
     void setupUI();
+    void createSyncWarningLabel();
 };
 
 #endif // INTCOIN_QT_WALLETVIEW_H

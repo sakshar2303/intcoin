@@ -444,6 +444,15 @@ public:
     virtual util::Result<QJsonArray> ListAddresses() = 0;
 
     /**
+     * Set label for an address.
+     *
+     * @param address The address to label
+     * @param label The label to set (empty to remove)
+     * @return true on success
+     */
+    virtual bool SetAddressLabel(const QString& address, const QString& label) = 0;
+
+    /**
      * List unspent outputs.
      */
     virtual util::Result<std::vector<UnspentOutput>> ListUnspent(int minConf = 1, int maxConf = 9999999) = 0;
@@ -705,6 +714,19 @@ public:
      * @return List of notifications or error
      */
     virtual util::Result<std::vector<PaymentCodeNotification>> ListPaymentCodeNotifications() = 0;
+
+    /**
+     * Send a payment code notification transaction.
+     *
+     * Creates and broadcasts a notification transaction to establish
+     * a payment channel with the recipient.
+     *
+     * @param recipientCode The recipient's payment code
+     * @param label Optional label for the contact
+     * @return Transaction ID on success, or error
+     */
+    virtual util::Result<QString> SendPaymentCodeNotification(const QString& recipientCode,
+                                                               const QString& label = QString()) = 0;
 
     // =========================================================================
     // Utility

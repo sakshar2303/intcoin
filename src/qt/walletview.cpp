@@ -19,8 +19,10 @@
 #include <qt/walletmodel.h>
 
 #include <QFileDialog>
+#include <QLabel>
 #include <QMessageBox>
 #include <QProgressDialog>
+#include <QVBoxLayout>
 
 WalletView::WalletView(QWidget* parent)
     : QStackedWidget(parent)
@@ -164,8 +166,52 @@ bool WalletView::handlePaymentRequest(const gui::SendCoinsRecipient& recipient)
 
 void WalletView::showOutOfSyncWarning(bool show)
 {
-    Q_UNUSED(show);
-    // TODO: Add warning overlay to overview page when out of sync
+    m_showingSyncWarning = show;
+
+    // Create the warning label if it doesn't exist
+    if (!m_syncWarningLabel) {
+        createSyncWarningLabel();
+    }
+
+    if (m_syncWarningLabel) {
+        m_syncWarningLabel->setVisible(show);
+        // Bring to front when showing
+        if (show) {
+            m_syncWarningLabel->raise();
+        }
+    }
+}
+
+void WalletView::createSyncWarningLabel()
+{
+    m_syncWarningLabel = new QLabel(this);
+    m_syncWarningLabel->setWordWrap(true);
+    m_syncWarningLabel->setText(
+        tr("<b>Warning:</b> Wallet is out of sync with the network. "
+           "Displayed balance may be outdated. Wait for synchronization to complete "
+           "before sending transactions."));
+    m_syncWarningLabel->setStyleSheet(
+        "QLabel {"
+        "  background-color: #FFF3CD;"
+        "  color: #856404;"
+        "  border: 1px solid #FFEEBA;"
+        "  border-radius: 4px;"
+        "  padding: 12px;"
+        "  margin: 10px;"
+        "  font-size: 13px;"
+        "}");
+    m_syncWarningLabel->setAlignment(Qt::AlignCenter);
+    m_syncWarningLabel->setCursor(Qt::PointingHandCursor);
+    m_syncWarningLabel->setToolTip(tr("Click for more information"));
+
+    // Position at top of the view
+    m_syncWarningLabel->setGeometry(10, 10, width() - 20, 60);
+    m_syncWarningLabel->setVisible(m_showingSyncWarning);
+
+    // Connect click to emit signal
+    connect(m_syncWarningLabel, &QLabel::linkActivated, this, [this]() {
+        Q_EMIT outOfSyncWarningClicked();
+    });
 }
 
 void WalletView::gotoOverviewPage()

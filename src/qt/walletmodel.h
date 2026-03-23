@@ -217,6 +217,15 @@ public:
     QString labelForAddress(const QString& address) const;
 
     /**
+     * Set label for an address.
+     *
+     * @param address The address to label
+     * @param label The label to set (empty to remove)
+     * @return true on success
+     */
+    bool setAddressLabel(const QString& address, const QString& label);
+
+    /**
      * Check if we own an address.
      */
     bool isMine(const QString& address) const;
@@ -320,6 +329,18 @@ public:
      * @return true if valid
      */
     bool validatePaymentCode(const QString& paymentCode, QString& error);
+
+    /**
+     * Send a payment code notification to establish a payment channel.
+     *
+     * @param recipientCode The recipient's payment code
+     * @param label Optional label for the contact
+     * @param txid Output: transaction ID if successful
+     * @param error Output: error message if failed
+     * @return true on success
+     */
+    bool sendPaymentCodeNotification(const QString& recipientCode, const QString& label,
+                                      QString& txid, QString& error);
 
     /**
      * Get list of payment code notifications received.

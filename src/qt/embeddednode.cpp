@@ -6,6 +6,7 @@
 
 #include <consensus/validation.h>
 #include <net/connman.h>
+#include <script/address.h>
 #include <net/netbase.h>
 #include <net/params.h>
 #include <node/node.h>
@@ -750,13 +751,8 @@ bool EmbeddedNode::ValidateAddress(const std::string& address)
     if (!m_node || !m_node->IsRunning()) {
         return false;
     }
-    // Basic validation - check address prefix and length
-    // Full validation would require the address validation module
-    if (address.empty() || address.length() < 10) {
-        return false;
-    }
-    // INT addresses start with "int1q" for mainnet
-    return address.substr(0, 5) == "int1q";
+    // Use full Bech32 address validation with checksum verification
+    return script::IsValidAddress(address);
 }
 
 // =========================================================================
@@ -858,6 +854,16 @@ util::Result<QJsonArray> EmbeddedNode::ListAddresses()
     }
 
     return result;
+}
+
+bool EmbeddedNode::SetAddressLabel(const QString& address, const QString& label)
+{
+    if (!m_wallet || !m_wallet->IsOpen()) {
+        return false;
+    }
+
+    auto err = m_wallet->SetAddressLabel(address.toStdString(), label.toStdString());
+    return err == wallet::WalletError::OK;
 }
 
 util::Result<std::vector<UnspentOutput>> EmbeddedNode::ListUnspent(int minConf, int maxConf)
@@ -1796,6 +1802,52 @@ util::Result<std::vector<INodeInterface::PaymentCodeNotification>> EmbeddedNode:
     }
 
     return notifications;
+}
+
+util::Result<QString> EmbeddedNode::SendPaymentCodeNotification(const QString& recipientCode,
+                                                                  const QString& label)
+{
+    Q_UNUSED(label);
+
+    if (!m_wallet) {
+        return util::Error<QString>("Wallet not available");
+    }
+
+    if (!m_node || !m_node->IsRunning()) {
+        return util::Error<QString>("Node not running");
+    }
+
+    // Decode and validate recipient's payment code
+    auto recipientOpt = wallet::PaymentCode::Decode(recipientCode.toStdString());
+    if (!recipientOpt) {
+        return util::Error<QString>("Invalid payment code");
+    }
+
+    // Get our payment code to verify we have one
+    auto ourCodeResult = GetPaymentCode();
+    if (!ourCodeResult) {
+        return util::Error<QString>("You must generate a payment code first");
+    }
+
+    // Verify we have funds
+    int currentHeight = m_node->GetStats().chainHeight;
+    auto utxos = m_wallet->ListUnspent(currentHeight, 1, 9999999);
+
+    bool hasFunds = false;
+    for (const auto& utxo : utxos) {
+        if (utxo.amount >= 1000 && utxo.spendable) {
+            hasFunds = true;
+            break;
+        }
+    }
+
+    if (!hasFunds) {
+        return util::Error<QString>("Insufficient funds for notification transaction (need at least 0.1 INT)");
+    }
+
+    // Full notification transaction sending requires wallet transaction builder
+    // This will be implemented when the wallet's transaction signing is exposed
+    return util::Error<QString>("Payment code notification sending requires wallet upgrade - use RPC mode");
 }
 
 // ============================================================================

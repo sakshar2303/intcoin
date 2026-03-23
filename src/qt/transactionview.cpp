@@ -456,11 +456,14 @@ void TransactionView::OnEditLabel()
         QLineEdit::Normal, currentLabel, &ok);
 
     if (ok && newLabel != currentLabel) {
-        // Update the label in the model
-        if (m_model) {
-            QModelIndex labelIndex = m_filterProxy->mapToSource(
-                m_filterProxy->index(index.row(), TransactionTableModel::ToAddress));
-            m_model->setData(labelIndex, newLabel, TransactionTableModel::LabelRole);
+        // Persist the label to wallet
+        if (m_walletModel && !address.isEmpty()) {
+            if (m_walletModel->setAddressLabel(address, newLabel)) {
+                // Refresh the transaction list to show updated label
+                if (m_model) {
+                    m_model->Refresh();
+                }
+            }
         }
     }
 }

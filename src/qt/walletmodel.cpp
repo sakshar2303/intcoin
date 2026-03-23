@@ -194,6 +194,12 @@ QString WalletModel::labelForAddress(const QString& address) const
     return QString();
 }
 
+bool WalletModel::setAddressLabel(const QString& address, const QString& label)
+{
+    if (!m_node || !m_node->HasWallet()) return false;
+    return m_node->SetAddressLabel(address, label);
+}
+
 bool WalletModel::isMine(const QString& address) const
 {
     if (!m_node || !m_node->HasWallet()) return false;
@@ -378,6 +384,29 @@ bool WalletModel::validatePaymentCode(const QString& paymentCode, QString& error
     }
 
     return result->valid;
+}
+
+bool WalletModel::sendPaymentCodeNotification(const QString& recipientCode, const QString& label,
+                                               QString& txid, QString& error)
+{
+    if (!m_node) {
+        error = tr("No node available");
+        return false;
+    }
+
+    if (isLocked()) {
+        error = tr("Wallet is locked");
+        return false;
+    }
+
+    auto result = m_node->SendPaymentCodeNotification(recipientCode, label);
+    if (!result) {
+        error = QString::fromStdString(ErrorString(result));
+        return false;
+    }
+
+    txid = *result;
+    return true;
 }
 
 bool WalletModel::getPaymentCodeNotifications(QList<PaymentCodeNotification>& notifications)

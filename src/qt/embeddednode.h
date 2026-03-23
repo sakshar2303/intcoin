@@ -143,6 +143,7 @@ public:
     util::Result<WalletBalance> GetBalance() override;
     util::Result<QString> GetNewAddress(const QString& label = "") override;
     util::Result<QJsonArray> ListAddresses() override;
+    bool SetAddressLabel(const QString& address, const QString& label) override;
     util::Result<std::vector<UnspentOutput>> ListUnspent(int minConf = 1, int maxConf = 9999999) override;
     util::Result<std::vector<WalletTransaction>> ListTransactions(int count = 10, int skip = 0) override;
     util::Result<QString> SendToAddress(const QString& address, int64_t amount,
@@ -182,6 +183,8 @@ public:
     util::Result<PaymentCodeResult> CreatePaymentCode() override;
     util::Result<DecodedPaymentCode> DecodePaymentCode(const std::string& paymentCode) override;
     util::Result<std::vector<PaymentCodeNotification>> ListPaymentCodeNotifications() override;
+    util::Result<QString> SendPaymentCodeNotification(const QString& recipientCode,
+                                                       const QString& label = QString()) override;
 
     // Address validation
     bool ValidateAddress(const std::string& address) override;

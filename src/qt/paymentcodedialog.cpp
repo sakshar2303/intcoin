@@ -337,10 +337,24 @@ void PaymentCodeDialog::onAddContact()
         return;
     }
 
-    // TODO: Send notification transaction
-    // For now, just show success for validation
-    m_contactStatus->setText(tr("Payment code is valid. Notification sending not yet implemented."));
-    m_contactStatus->setStyleSheet("color: orange;");
+    // Send notification transaction
+    QString txid;
+    if (!m_walletModel->sendPaymentCodeNotification(code, label, txid, error)) {
+        m_contactStatus->setText(tr("Failed to send notification: %1").arg(error));
+        m_contactStatus->setStyleSheet("color: red;");
+        return;
+    }
+
+    // Success - show the transaction ID
+    m_contactStatus->setText(tr("Notification sent! Transaction: %1").arg(txid.left(16) + "..."));
+    m_contactStatus->setStyleSheet("color: green;");
+
+    // Clear input fields
+    m_contactCodeInput->clear();
+    m_contactLabel->clear();
+
+    // Refresh notifications list
+    refreshNotifications();
 }
 
 void PaymentCodeDialog::onNotificationSelected(int row, int /*column*/)

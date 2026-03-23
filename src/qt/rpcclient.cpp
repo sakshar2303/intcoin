@@ -387,6 +387,20 @@ util::Result<QJsonArray> RpcClient::ListAddresses()
     return result->toArray();
 }
 
+bool RpcClient::SetAddressLabel(const QString& address, const QString& label)
+{
+    if (!m_hasWallet) {
+        return false;
+    }
+
+    QJsonArray params;
+    params.append(address);
+    params.append(label);
+
+    auto result = ExecuteRpc("setlabel", params);
+    return result.has_value();
+}
+
 util::Result<std::vector<UnspentOutput>> RpcClient::ListUnspent(int minConf, int maxConf)
 {
     if (!m_hasWallet) {
@@ -1128,6 +1142,33 @@ util::Result<std::vector<INodeInterface::PaymentCodeNotification>> RpcClient::Li
     }
 
     return notifications;
+}
+
+util::Result<QString> RpcClient::SendPaymentCodeNotification(const QString& recipientCode,
+                                                               const QString& label)
+{
+    QJsonArray params;
+    params.append(recipientCode);
+    if (!label.isEmpty()) {
+        params.append(label);
+    }
+
+    auto result = ExecuteRpc("sendpaymentcodenotification", params);
+    if (!result) {
+        return util::Error<QString>(ErrorString(result));
+    }
+
+    // Result should be the transaction ID
+    if (result->isString()) {
+        return result->toString();
+    } else if (result->isObject()) {
+        auto obj = result->toObject();
+        if (obj.contains("txid")) {
+            return obj["txid"].toString();
+        }
+    }
+
+    return util::Error<QString>("Unexpected response format");
 }
 
 // ============================================================================
