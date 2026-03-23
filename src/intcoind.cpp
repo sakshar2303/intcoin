@@ -12,6 +12,12 @@
 #include <memory>
 #include <string>
 
+#ifndef _WIN32
+#include <unistd.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#endif
+
 namespace {
 
 // SECURITY: Global state for signal handling.
@@ -54,6 +60,9 @@ void PrintUsage(const char* progname) {
     std::cout << "  -maxconnections=<n> Maximum total connections (default: 125)\n";
     std::cout << "  -externalip=<ip>    Specify external IP for NAT (can be used multiple times)\n";
     std::cout << "  -debug              Enable debug output\n";
+#ifndef _WIN32
+    std::cout << "  -daemon             Run in the background as a daemon\n";
+#endif
     std::cout << "  -help               Print this help message and exit\n";
     std::cout << "  -version            Print version and exit\n";
 }
@@ -129,6 +138,55 @@ int main(int argc, char* argv[]) {
 
     // Debug mode
     config.debug = cfg.GetBool("debug");
+
+#ifndef _WIN32
+    // Daemonize if requested (before logging setup)
+    if (cfg.GetBool("daemon")) {
+        // Fork to background
+        pid_t pid = fork();
+        if (pid < 0) {
+            std::cerr << "Error: Failed to fork daemon process" << std::endl;
+            return EXIT_FAILURE;
+        }
+        if (pid > 0) {
+            // Parent process - exit successfully
+            std::cout << "INTcoin Core daemon started with PID " << pid << std::endl;
+            return EXIT_SUCCESS;
+        }
+
+        // Child process - continue as daemon
+        // Create new session and process group
+        if (setsid() < 0) {
+            std::cerr << "Error: Failed to create new session" << std::endl;
+            return EXIT_FAILURE;
+        }
+
+        // Change to root directory to avoid holding directory locks
+        if (chdir("/") < 0) {
+            // Non-fatal, just log
+            std::cerr << "Warning: Failed to change to root directory" << std::endl;
+        }
+
+        // Set file mode mask
+        umask(0077);
+
+        // Close standard file descriptors (daemon should not use console)
+        close(STDIN_FILENO);
+        close(STDOUT_FILENO);
+        close(STDERR_FILENO);
+
+        // Redirect to /dev/null
+        int devNull = open("/dev/null", O_RDWR);
+        if (devNull >= 0) {
+            dup2(devNull, STDIN_FILENO);
+            dup2(devNull, STDOUT_FILENO);
+            dup2(devNull, STDERR_FILENO);
+            if (devNull > STDERR_FILENO) {
+                close(devNull);
+            }
+        }
+    }
+#endif
 
     // Set up signal handlers
     std::signal(SIGINT, SignalHandler);
