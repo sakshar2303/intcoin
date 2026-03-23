@@ -223,6 +223,13 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     )
 endif()
 
+# GCC-specific: suppress false positive warning with std::vector<uint8_t> comparisons
+# GCC 13+ reports spurious -Wstringop-overread in lexicographical_compare_three_way
+# when comparing vectors used as map keys (e.g., CScript, public keys)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL "13.0")
+    add_compile_options(-Wno-stringop-overread)
+endif()
+
 # Debug/Release flags
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_compile_definitions(DEBUG)
