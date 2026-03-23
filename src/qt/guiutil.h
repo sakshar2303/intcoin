@@ -143,4 +143,15 @@ QString CombinePaths(const QString& path1, const QString& path2);
 
 } // namespace gui
 
+// Forward declaration for SendCoinsRecipient
+struct SendCoinsRecipient;
+
+/**
+ * Parse an intcoin: URI to a SendCoinsRecipient.
+ * @param uri The URI to parse (e.g., "intcoin:int1q...?amount=1.5&label=Test")
+ * @param recipient Output: parsed recipient data
+ * @return true if parsing succeeded
+ */
+bool ParseURIToRecipient(const QString& uri, SendCoinsRecipient& recipient);
+
 #endif // INTCOIN_QT_GUIUTIL_H

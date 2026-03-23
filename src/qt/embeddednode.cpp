@@ -1796,4 +1796,57 @@ util::Result<std::vector<INodeInterface::PaymentCodeNotification>> EmbeddedNode:
     return notifications;
 }
 
+// ============================================================================
+// Wallet Management
+// ============================================================================
+
+std::vector<std::string> EmbeddedNode::listWallets()
+{
+    std::vector<std::string> result;
+    // TODO: Implement when multi-wallet is fully supported
+    if (HasWallet()) {
+        result.push_back("default");
+    }
+    return result;
+}
+
+bool EmbeddedNode::createWallet(const std::string& name, const std::string& passphrase,
+                                 const CreateWalletOptions& options, std::string& error)
+{
+    Q_UNUSED(name);
+    Q_UNUSED(passphrase);
+    Q_UNUSED(options);
+    // TODO: Implement when multi-wallet is fully supported
+    error = "Multi-wallet creation not yet supported in embedded node";
+    return false;
+}
+
+bool EmbeddedNode::loadWallet(const std::string& name, std::string& error)
+{
+    Q_UNUSED(name);
+    // TODO: Implement when multi-wallet is fully supported
+    error = "Multi-wallet loading not yet supported in embedded node";
+    return false;
+}
+
+bool EmbeddedNode::unloadWallet(const std::string& name, std::string& error)
+{
+    Q_UNUSED(name);
+    // TODO: Implement when multi-wallet is fully supported
+    error = "Multi-wallet unloading not yet supported in embedded node";
+    return false;
+}
+
+bool EmbeddedNode::backupWallet(const std::string& destination)
+{
+    if (!m_wallet) {
+        return false;
+    }
+
+    // Get the wallet file path and copy it
+    // TODO: This is a simplified implementation
+    Q_UNUSED(destination);
+    return false;
+}
+
 } // namespace gui

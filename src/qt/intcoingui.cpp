@@ -5,11 +5,13 @@
 #include <qt/intcoingui.h>
 #include <qt/aboutdialog.h>
 #include <qt/addresstablemodel.h>
+#include <qt/createwalletdialog.h>
 #include <qt/guiconstants.h>
 #include <qt/guiutil.h>
 #include <qt/intcoinamount.h>
 #include <qt/miningpage.h>
 #include <qt/nodeinterface.h>
+#include <qt/openuridialog.h>
 #include <qt/overviewpage.h>
 #include <qt/paymentcodedialog.h>
 #include <qt/platformstyle.h>
@@ -19,12 +21,16 @@
 #include <qt/settingsdialog.h>
 #include <qt/signverifymessagedialog.h>
 #include <qt/transactiontablemodel.h>
+#include <qt/walletcontroller.h>
+#include <qt/walletframe.h>
 #include <qt/walletmodel.h>
+#include <qt/walletview.h>
 
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QComboBox>
 #include <QIcon>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -130,6 +136,15 @@ void INTcoinGUI::CreateMenuBar()
     // File menu
     QMenu* fileMenu = menuBar()->addMenu(tr("&File"));
 
+    createWalletAction_ = fileMenu->addAction(tr("&Create Wallet..."));
+    connect(createWalletAction_, &QAction::triggered, this, &INTcoinGUI::ShowCreateWalletDialog);
+
+    openURIAction_ = fileMenu->addAction(tr("&Open URI..."));
+    openURIAction_->setShortcut(QKeySequence::Open);
+    connect(openURIAction_, &QAction::triggered, this, &INTcoinGUI::ShowOpenURIDialog);
+
+    fileMenu->addSeparator();
+
     backupWalletAction_ = fileMenu->addAction(tr("&Backup Wallet..."));
     connect(backupWalletAction_, &QAction::triggered, this, &INTcoinGUI::backupWallet);
 
@@ -144,6 +159,30 @@ void INTcoinGUI::CreateMenuBar()
 
     encryptWalletAction_ = settingsMenu->addAction(tr("&Encrypt Wallet..."));
     connect(encryptWalletAction_, &QAction::triggered, this, &INTcoinGUI::encryptWallet);
+
+    changePassphraseAction_ = settingsMenu->addAction(tr("&Change Passphrase..."));
+    changePassphraseAction_->setEnabled(false); // Enable when wallet is encrypted
+    connect(changePassphraseAction_, &QAction::triggered, this, [this]() {
+        if (walletFrame_) {
+            walletFrame_->changePassphrase();
+        }
+    });
+
+    settingsMenu->addSeparator();
+
+    usedSendingAddressesAction_ = settingsMenu->addAction(tr("&Sending Addresses..."));
+    connect(usedSendingAddressesAction_, &QAction::triggered, this, [this]() {
+        if (walletFrame_) {
+            walletFrame_->usedSendingAddresses();
+        }
+    });
+
+    usedReceivingAddressesAction_ = settingsMenu->addAction(tr("&Receiving Addresses..."));
+    connect(usedReceivingAddressesAction_, &QAction::triggered, this, [this]() {
+        if (walletFrame_) {
+            walletFrame_->usedReceivingAddresses();
+        }
+    });
 
     settingsMenu->addSeparator();
 
@@ -356,6 +395,23 @@ void INTcoinGUI::RefreshMiningAddresses()
 {
     if (miningPage_) {
         miningPage_->RefreshAddresses();
+    }
+}
+
+void INTcoinGUI::ShowSendPage(const ::SendCoinsRecipient& recipient)
+{
+    // Switch to send page
+    GotoSendCoinsPage();
+
+    // Convert from global SendCoinsRecipient to gui::SendCoinsRecipient
+    if (sendPage_) {
+        gui::SendCoinsRecipient guiRecipient;
+        guiRecipient.address = recipient.address;
+        guiRecipient.label = recipient.label;
+        guiRecipient.amount = recipient.amount;
+        guiRecipient.message = recipient.message;
+        guiRecipient.subtractFee = recipient.subtractFeeFromAmount;
+        sendPage_->SetRecipient(guiRecipient);
     }
 }
 
@@ -823,6 +879,137 @@ void INTcoinGUI::RestoreWindowGeometry()
     QSettings settings;
     restoreGeometry(settings.value("MainWindow/geometry").toByteArray());
     restoreState(settings.value("MainWindow/state").toByteArray());
+}
+
+void INTcoinGUI::setWalletController(WalletController* controller)
+{
+    walletController_ = controller;
+
+    if (controller) {
+        connect(controller, &WalletController::walletAdded, this, &INTcoinGUI::addWallet);
+        connect(controller, &WalletController::walletRemoved, this, &INTcoinGUI::removeWallet);
+    }
+}
+
+void INTcoinGUI::addWallet(WalletModel* walletModel)
+{
+    if (!walletModel) return;
+
+    // Add to wallet selector
+    if (walletSelector_) {
+        walletSelector_->addItem(walletModel->getDisplayName(),
+                                  QVariant::fromValue(walletModel));
+
+        // Show selector if more than one wallet
+        walletSelector_->setVisible(walletSelector_->count() > 1);
+    }
+
+    // Add to wallet frame if using multi-wallet UI
+    if (walletFrame_) {
+        WalletView* view = new WalletView(walletFrame_);
+        view->setWalletModel(walletModel);
+        walletFrame_->addView(view);
+    }
+
+    updateWalletStatus();
+}
+
+void INTcoinGUI::removeWallet(WalletModel* walletModel)
+{
+    if (!walletModel) return;
+
+    // Remove from wallet selector
+    if (walletSelector_) {
+        for (int i = 0; i < walletSelector_->count(); ++i) {
+            if (walletSelector_->itemData(i).value<WalletModel*>() == walletModel) {
+                walletSelector_->removeItem(i);
+                break;
+            }
+        }
+
+        // Hide selector if only one wallet
+        walletSelector_->setVisible(walletSelector_->count() > 1);
+    }
+
+    // Remove from wallet frame
+    if (walletFrame_) {
+        walletFrame_->removeWallet(walletModel);
+    }
+
+    updateWalletStatus();
+}
+
+void INTcoinGUI::updateWalletStatus()
+{
+    // Update encryption status in UI
+    WalletModel* currentWallet = walletModel_;
+    if (walletFrame_) {
+        currentWallet = walletFrame_->currentWalletModel();
+    }
+
+    if (currentWallet) {
+        WalletModel::EncryptionStatus status = currentWallet->getEncryptionStatus();
+
+        encryptWalletAction_->setEnabled(status == WalletModel::Unencrypted);
+        changePassphraseAction_->setEnabled(status != WalletModel::Unencrypted);
+    } else {
+        encryptWalletAction_->setEnabled(false);
+        changePassphraseAction_->setEnabled(false);
+    }
+}
+
+void INTcoinGUI::ShowCreateWalletDialog()
+{
+    CreateWalletDialog dlg(this);
+
+    if (dlg.exec() == QDialog::Accepted && walletController_) {
+        QString name = dlg.walletName();
+        bool encrypt = dlg.isEncryptWalletChecked();
+        bool disablePrivate = dlg.isDisablePrivateKeysChecked();
+        bool makeBlank = dlg.isMakeBlankWalletChecked();
+        QString passphrase = dlg.getPassphrase();
+
+        CreateWalletActivity* activity = new CreateWalletActivity(walletController_, this);
+
+        connect(activity, &CreateWalletActivity::created, this, [this](WalletModel* model) {
+            ShowNotification(tr("Wallet Created"),
+                           tr("Wallet \"%1\" created successfully.").arg(model->getDisplayName()));
+        });
+
+        connect(activity, &CreateWalletActivity::failed, this, [this](const QString& error) {
+            QMessageBox::critical(this, tr("Wallet Creation Failed"), error);
+        });
+
+        activity->create(name, encrypt, disablePrivate, makeBlank, passphrase);
+    }
+}
+
+void INTcoinGUI::ShowOpenURIDialog()
+{
+    OpenURIDialog dlg(this);
+
+    if (dlg.exec() == QDialog::Accepted) {
+        QString uri = dlg.getURI();
+
+        // Parse the URI and navigate to send page
+        ::SendCoinsRecipient recipient;
+        if (ParseURIToRecipient(uri, recipient)) {
+            ShowSendPage(recipient);
+        } else {
+            QMessageBox::warning(this, tr("Invalid URI"),
+                               tr("The URI could not be parsed."));
+        }
+    }
+}
+
+void INTcoinGUI::OnWalletSelectorChanged(int index)
+{
+    if (walletSelector_ && index >= 0) {
+        WalletModel* wallet = walletSelector_->itemData(index).value<WalletModel*>();
+        if (wallet && walletFrame_) {
+            walletFrame_->setCurrentWallet(wallet);
+        }
+    }
 }
 
 } // namespace gui

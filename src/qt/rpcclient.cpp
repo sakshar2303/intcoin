@@ -1130,4 +1130,84 @@ util::Result<std::vector<INodeInterface::PaymentCodeNotification>> RpcClient::Li
     return notifications;
 }
 
+// ============================================================================
+// Wallet Management
+// ============================================================================
+
+std::vector<std::string> RpcClient::listWallets()
+{
+    std::vector<std::string> result;
+
+    auto wallets = ExecuteRpc("listwallets");
+    if (!wallets) {
+        return result;
+    }
+
+    auto arr = wallets->toArray();
+    for (const auto& item : arr) {
+        result.push_back(item.toString().toStdString());
+    }
+
+    return result;
+}
+
+bool RpcClient::createWallet(const std::string& name, const std::string& passphrase,
+                              const CreateWalletOptions& options, std::string& error)
+{
+    QJsonArray params;
+    params.append(QString::fromStdString(name));
+    params.append(options.disablePrivateKeys);
+    params.append(options.makeBlank);
+    params.append(QString::fromStdString(passphrase));
+    params.append(false);  // avoid_reuse
+    params.append(false);  // descriptors
+    params.append(false);  // load_on_startup
+    params.append(options.externalSigner);
+
+    auto result = ExecuteRpc("createwallet", params);
+    if (!result) {
+        error = ErrorString(result);
+        return false;
+    }
+
+    return true;
+}
+
+bool RpcClient::loadWallet(const std::string& name, std::string& error)
+{
+    QJsonArray params;
+    params.append(QString::fromStdString(name));
+
+    auto result = ExecuteRpc("loadwallet", params);
+    if (!result) {
+        error = ErrorString(result);
+        return false;
+    }
+
+    return true;
+}
+
+bool RpcClient::unloadWallet(const std::string& name, std::string& error)
+{
+    QJsonArray params;
+    params.append(QString::fromStdString(name));
+
+    auto result = ExecuteRpc("unloadwallet", params);
+    if (!result) {
+        error = ErrorString(result);
+        return false;
+    }
+
+    return true;
+}
+
+bool RpcClient::backupWallet(const std::string& destination)
+{
+    QJsonArray params;
+    params.append(QString::fromStdString(destination));
+
+    auto result = ExecuteRpc("backupwallet", params);
+    return result.has_value();
+}
+
 } // namespace gui

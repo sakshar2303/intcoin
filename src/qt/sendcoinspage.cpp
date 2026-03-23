@@ -274,6 +274,16 @@ bool SendCoinsPage::PrepareTransaction()
     return true;
 }
 
+void SendCoinsPage::SetRecipient(const SendCoinsRecipient& recipient)
+{
+    // Clear existing entries and set the recipient
+    Clear();
+    SendCoinsEntry* entry = AddEntry();
+    if (entry) {
+        entry->SetRecipient(recipient);
+    }
+}
+
 void SendCoinsPage::SetAddress(const QString& address)
 {
     // Set address in first empty entry, or create new one

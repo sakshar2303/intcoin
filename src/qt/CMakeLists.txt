@@ -83,6 +83,8 @@ set(MODEL_SOURCES
     transactiontablemodel.cpp
     walletmodel.h
     walletmodel.cpp
+    walletcontroller.h
+    walletcontroller.cpp
     clientmodel.h
     clientmodel.cpp
     optionsmodel.h
@@ -119,6 +121,10 @@ set(PAGE_SOURCES
     transactionfilterproxy.cpp
     transactionview.h
     transactionview.cpp
+    walletframe.h
+    walletframe.cpp
+    walletview.h
+    walletview.cpp
 )
 
 # Dialog sources
@@ -127,8 +133,12 @@ set(DIALOG_SOURCES
     aboutdialog.cpp
     askpassphrasedialog.h
     askpassphrasedialog.cpp
+    createwalletdialog.h
+    createwalletdialog.cpp
     intro.h
     intro.cpp
+    openuridialog.h
+    openuridialog.cpp
     rpcconsole.h
     rpcconsole.cpp
     settingsdialog.h
@@ -323,6 +333,7 @@ if(BUILD_GUI)
     # macOS-specific settings
     if(APPLE)
         set(MACOSX_BUNDLE_ICON_FILE intcoin.icns)
+        set(MACOSX_BUNDLE_EXECUTABLE_NAME intcoin-qt)
         set(APP_ICON_MACOS ${CMAKE_CURRENT_SOURCE_DIR}/res/icons/intcoin.icns)
         set_source_files_properties(${APP_ICON_MACOS} PROPERTIES
             MACOSX_PACKAGE_LOCATION "Resources")
@@ -334,6 +345,7 @@ if(BUILD_GUI)
             MACOSX_BUNDLE_SHORT_VERSION_STRING "1.0.0"
             MACOSX_BUNDLE_GUI_IDENTIFIER "org.international-coin.intcoin-qt"
             MACOSX_BUNDLE_ICON_FILE "intcoin.icns"
+            MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/res/Info.plist.in"
         )
     endif()
 

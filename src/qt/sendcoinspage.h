@@ -73,6 +73,12 @@ public:
      */
     bool PrepareTransaction();
 
+    /**
+     * Set recipient data (e.g., from URI or payment request).
+     * Clears existing entries and creates one with the provided data.
+     */
+    void SetRecipient(const SendCoinsRecipient& recipient);
+
 public Q_SLOTS:
     /**
      * Set a recipient address (e.g., from address book or URI).

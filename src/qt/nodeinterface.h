@@ -198,6 +198,16 @@ struct BlockTemplate {
 };
 
 /**
+ * Options for creating a wallet.
+ */
+struct CreateWalletOptions {
+    bool encrypt{false};
+    bool disablePrivateKeys{false};
+    bool makeBlank{false};
+    bool externalSigner{false};
+};
+
+/**
  * Abstract interface for node operations.
  *
  * Provides a unified API for both RPC client mode and embedded node mode.
@@ -335,6 +345,36 @@ public:
      * Get raw mempool (transaction IDs).
      */
     virtual util::Result<QStringList> GetRawMempool() = 0;
+
+    // =========================================================================
+    // Wallet Management
+    // =========================================================================
+
+    /**
+     * List available wallets on disk.
+     */
+    virtual std::vector<std::string> listWallets() = 0;
+
+    /**
+     * Create a new wallet.
+     */
+    virtual bool createWallet(const std::string& name, const std::string& passphrase,
+                               const CreateWalletOptions& options, std::string& error) = 0;
+
+    /**
+     * Load a wallet.
+     */
+    virtual bool loadWallet(const std::string& name, std::string& error) = 0;
+
+    /**
+     * Unload a wallet.
+     */
+    virtual bool unloadWallet(const std::string& name, std::string& error) = 0;
+
+    /**
+     * Backup the wallet to a file.
+     */
+    virtual bool backupWallet(const std::string& destination) = 0;
 
     // =========================================================================
     // Wallet Operations

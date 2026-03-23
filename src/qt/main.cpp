@@ -6,13 +6,16 @@
 #include <qt/guiconstants.h>
 #include <qt/intcoingui.h>
 #include <qt/nodemanager.h>
+#include <qt/paymentserver.h>
 #include <qt/platformstyle.h>
 #include <qt/startupdialog.h>
 #include <qt/transactiontablemodel.h>
+#include <qt/walletcontroller.h>
 #include <qt/walletmodel.h>
 
 #include <QAbstractButton>
 #include <QApplication>
+#include <QFileOpenEvent>
 #include <QCommandLineParser>
 #include <QIcon>
 #include <QMessageBox>
@@ -126,6 +129,39 @@ CommandLineOptions ParseCommandLine(const QApplication& app)
 /**
  * Application class that handles startup and node management.
  */
+/**
+ * Event filter to handle macOS file open events (intcoin: URIs).
+ */
+class OpenURIEventFilter : public QObject {
+    Q_OBJECT
+
+public:
+    explicit OpenURIEventFilter(PaymentServer* server, QObject* parent = nullptr)
+        : QObject(parent)
+        , m_paymentServer(server)
+    {}
+
+protected:
+    bool eventFilter(QObject* obj, QEvent* event) override {
+        if (event->type() == QEvent::FileOpen) {
+            QFileOpenEvent* fileEvent = static_cast<QFileOpenEvent*>(event);
+            if (!fileEvent->url().isEmpty()) {
+                m_paymentServer->handleURIOrFile(fileEvent->url().toString());
+            } else if (!fileEvent->file().isEmpty()) {
+                m_paymentServer->handleURIOrFile(fileEvent->file());
+            }
+            return true;
+        }
+        return QObject::eventFilter(obj, event);
+    }
+
+private:
+    PaymentServer* m_paymentServer;
+};
+
+/**
+ * Application class that handles startup and node management.
+ */
 class INTcoinApplication : public QObject {
     Q_OBJECT
 
@@ -136,7 +172,14 @@ public:
         , m_nodeManager(new gui::NodeManager(this))
         , m_addressModel(new gui::AddressTableModel(this))
         , m_txModel(new gui::TransactionTableModel(this))
+        , m_paymentServer(new PaymentServer(this))
     {
+        // Install event filter for macOS file open events
+        qApp->installEventFilter(new OpenURIEventFilter(m_paymentServer, this));
+
+        // Connect payment server signals
+        connect(m_paymentServer, &PaymentServer::receivedPaymentRequest,
+                this, &INTcoinApplication::OnPaymentRequest);
         // Configure node manager
         m_nodeManager->SetNetwork(opts.network);
         m_nodeManager->SetStartupMode(opts.startupMode);
@@ -179,18 +222,28 @@ public:
             m_mainWindow = nullptr;
         }
 
-        // 2. Delete wallet model (disconnects from node)
+        // 2. Delete wallet controller (manages wallet models)
+        if (m_walletController) {
+            m_walletController->closeAllWallets();
+            delete m_walletController;
+            m_walletController = nullptr;
+        }
+
+        // 3. Delete wallet model (disconnects from node)
         if (m_walletModel) {
             delete m_walletModel;
             m_walletModel = nullptr;
         }
 
-        // 3. NodeManager will be deleted by Qt parent-child mechanism
+        // 4. NodeManager will be deleted by Qt parent-child mechanism
         // and will call Shutdown() in its destructor
     }
 
     void Start()
     {
+        // Start payment server IPC for single-instance detection
+        m_paymentServer->startLocalServer();
+
         // Show startup dialog or auto-detect
         if (m_opts.startupMode == gui::StartupMode::USER_CHOICE ||
             m_opts.startupMode == gui::StartupMode::AUTO_DETECT) {
@@ -230,14 +283,24 @@ private Q_SLOTS:
             m_startupDialog = nullptr;
         }
 
-        // Create wallet model
+        // Create wallet controller for multi-wallet management
+        m_walletController = new WalletController(m_nodeManager->GetNode(), nullptr, this);
+
+        // Create wallet model for the default/first wallet
         m_walletModel = new WalletModel(m_nodeManager->GetNode(), nullptr, this);
 
         // Create and show main window
         m_mainWindow = new gui::INTcoinGUI();
+
+        // Set up wallet controller (for multi-wallet support)
+        m_mainWindow->setWalletController(m_walletController);
+
         m_mainWindow->SetWalletModel(m_walletModel);
         m_mainWindow->SetModels(m_addressModel, m_txModel);
         m_mainWindow->SetNodeInterface(m_nodeManager->GetNode());
+
+        // Add the initial wallet to the controller
+        m_walletController->addWallet(m_walletModel);
 
         // Update initial state (loads addresses into model)
         UpdateFromNode();
@@ -340,6 +403,14 @@ private Q_SLOTS:
         msgBox.exec();
     }
 
+    void OnPaymentRequest(const SendCoinsRecipient& recipient)
+    {
+        // Handle payment request - open send page with recipient data
+        if (m_mainWindow) {
+            m_mainWindow->ShowSendPage(recipient);
+        }
+    }
+
 private:
     void UpdateFromNode()
     {
@@ -424,6 +495,8 @@ private:
     gui::AddressTableModel* m_addressModel{nullptr};
     gui::TransactionTableModel* m_txModel{nullptr};
     WalletModel* m_walletModel{nullptr};
+    WalletController* m_walletController{nullptr};
+    PaymentServer* m_paymentServer{nullptr};
 };
 
 /**
@@ -431,11 +504,21 @@ private:
  */
 int main(int argc, char* argv[])
 {
+    // Parse command line for intcoin: URIs before creating QApplication
+    // (must be done before QApplication to handle single-instance properly)
+    PaymentServer::ipcParseCommandLine(argc, argv);
+
     // Enable high DPI scaling
     QApplication::setHighDpiScaleFactorRoundingPolicy(
         Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
 
     QApplication app(argc, argv);
+
+    // Check if another instance is already running and send URIs to it
+    if (PaymentServer::ipcSendCommandLine()) {
+        // URIs were sent to existing instance, exit this one
+        return 0;
+    }
 
     // Initialize Qt resources
     InitResources();

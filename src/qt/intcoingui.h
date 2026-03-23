@@ -7,6 +7,7 @@
 
 #include <qt/settingsdialog.h>
 #include <qt/unitdisplaytype.h>
+#include <qt/walletmodel.h>
 
 #include <consensus/amount.h>
 #include <primitives/uint256.h>
@@ -15,13 +16,20 @@
 #include <QSystemTrayIcon>
 
 class QAction;
+class QComboBox;
 class QLabel;
 class QMenu;
 class QProgressBar;
 class QStackedWidget;
 class QTimer;
+class WalletController;
+class WalletFrame;
+class WalletModel;
+class WalletView;
 
 namespace gui {
+
+struct SendCoinsRecipient;
 
 class AddressTableModel;
 class INodeInterface;
@@ -33,8 +41,6 @@ class SendCoinsPage;
 class TransactionTableModel;
 
 } // namespace gui
-
-class WalletModel;
 
 namespace gui {
 
@@ -77,6 +83,39 @@ public:
      * Refresh the mining page address list.
      */
     void RefreshMiningAddresses();
+
+    /**
+     * Show send page with a pre-filled recipient.
+     * Used for intcoin: URI handling.
+     *
+     * @param recipient Recipient from PaymentServer (uses global SendCoinsRecipient)
+     */
+    void ShowSendPage(const ::SendCoinsRecipient& recipient);
+
+    /**
+     * Set the wallet controller for multi-wallet support.
+     */
+    void setWalletController(WalletController* controller);
+
+    /**
+     * Get the wallet controller.
+     */
+    WalletController* getWalletController() const { return walletController_; }
+
+    /**
+     * Add a wallet to the GUI.
+     */
+    void addWallet(WalletModel* walletModel);
+
+    /**
+     * Remove a wallet from the GUI.
+     */
+    void removeWallet(WalletModel* walletModel);
+
+    /**
+     * Update the wallet status indicators (encryption, etc).
+     */
+    void updateWalletStatus();
 
 public Q_SLOTS:
     /**
@@ -157,10 +196,13 @@ private Q_SLOTS:
     void ShowSignMessageDialog();
     void ShowVerifyMessageDialog();
     void ShowPaymentCodeDialog();
+    void ShowCreateWalletDialog();
+    void ShowOpenURIDialog();
 
     void OnTrayIconActivated(QSystemTrayIcon::ActivationReason reason);
     void OnSettingsChanged(const AppSettings& settings);
     void OnDisplayUnitChanged(UnitDisplayType unit);
+    void OnWalletSelectorChanged(int index);
 
     void ToggleMining();
     void ToggleHideWindow();
@@ -196,11 +238,16 @@ private:
     QAction* quitAction_{nullptr};
     QAction* encryptWalletAction_{nullptr};
     QAction* backupWalletAction_{nullptr};
+    QAction* changePassphraseAction_{nullptr};
     QAction* debugWindowAction_{nullptr};
     QAction* miningAction_{nullptr};
     QAction* signMessageAction_{nullptr};
     QAction* verifyMessageAction_{nullptr};
     QAction* paymentCodeAction_{nullptr};
+    QAction* createWalletAction_{nullptr};
+    QAction* openURIAction_{nullptr};
+    QAction* usedSendingAddressesAction_{nullptr};
+    QAction* usedReceivingAddressesAction_{nullptr};
 
     // Status bar elements
     QLabel* connectionCountLabel_{nullptr};
@@ -211,6 +258,11 @@ private:
     // System tray
     QSystemTrayIcon* trayIcon_{nullptr};
     QMenu* trayMenu_{nullptr};
+
+    // Multi-wallet support
+    WalletController* walletController_{nullptr};
+    WalletFrame* walletFrame_{nullptr};
+    QComboBox* walletSelector_{nullptr};
 
     // Models
     AddressTableModel* addressModel_{nullptr};

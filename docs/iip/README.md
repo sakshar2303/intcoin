@@ -57,6 +57,13 @@ This directory contains IIP specifications adapted from Bitcoin BIPs for INTcoin
 |-----|-------|--------|-------------|
 | [IIP-199](iip-0199.md) | Hashed Time-Locked Contracts | Final | BIP 199 |
 
+### Output Script Descriptors
+
+| IIP | Title | Status | Bitcoin BIP |
+|-----|-------|--------|-------------|
+| [IIP-380](iip-0380.md) | Output Script Descriptors General Operation | Final | BIP 380 |
+| [IIP-381](iip-0381.md) | Output Script Descriptors | Final | BIP 381 |
+
 ## Key Differences from Bitcoin BIPs
 
 ### Cryptographic Primitives

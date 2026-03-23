@@ -147,6 +147,14 @@ public:
     // Address validation
     bool ValidateAddress(const std::string& address) override;
 
+    // Wallet management
+    std::vector<std::string> listWallets() override;
+    bool createWallet(const std::string& name, const std::string& passphrase,
+                      const CreateWalletOptions& options, std::string& error) override;
+    bool loadWallet(const std::string& name, std::string& error) override;
+    bool unloadWallet(const std::string& name, std::string& error) override;
+    bool backupWallet(const std::string& destination) override;
+
     // Utility
     util::Result<QJsonValue> ExecuteRpc(const QString& method,
                                          const QJsonArray& params = QJsonArray()) override;
