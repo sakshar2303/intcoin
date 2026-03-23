@@ -316,7 +316,7 @@ jobs:
     - name: Install Nuclei
       run: |
         curl -sSL https://github.com/projectdiscovery/nuclei/releases/download/v3.3.8/nuclei_3.3.8_linux_amd64.zip -o nuclei.zip
-        unzip nuclei.zip
+        unzip -o -j nuclei.zip nuclei -d .
         chmod +x nuclei
 
     - name: Run Nuclei RPC security scan
