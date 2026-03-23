@@ -62,10 +62,11 @@ void IBDState::UpdateTip(int height, int64_t time, const uint256& work)
 void IBDState::UpdateBestPeerHeight(int height)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+    m_have_peer_heights = true;  // We've received peer height info
     if (height > m_best_peer_height) {
         m_best_peer_height = height;
-        Recalculate();
     }
+    Recalculate();
 }
 
 void IBDState::SetHeadersSynced(bool synced)
@@ -365,6 +366,7 @@ void IBDState::Reset()
     m_chain_work = uint256();
     m_best_peer_height = 0;
     m_headers_synced = false;
+    m_have_peer_heights = false;
 
     // Reset timing
     m_ibd_start_time = std::chrono::steady_clock::now();
@@ -411,12 +413,12 @@ void IBDState::Recalculate()
     bool tipRecent = TipIsRecent();
     bool meetsWork = MeetsMinimumWork();
 
-    // SECURITY: For caughtUp, require actual peer data (m_best_peer_height > 0)
+    // SECURITY: For caughtUp, require actual peer data (m_best_peer_height >= 0)
     // to prevent premature IBD exit when we haven't heard from any peers yet.
-    // Previously, m_best_peer_height <= 0 was treated as "caught up" which caused
-    // IBD to exit immediately on fresh chains before receiving any peer heights.
+    // We use m_have_peer_heights to track if we've received ANY peer height info,
+    // which handles the case where all peers are at genesis (height 0).
     bool caughtUp = m_headers_synced &&
-                    m_best_peer_height > 0 &&
+                    m_have_peer_heights &&
                     m_tip_height >= m_best_peer_height;
 
     // Special case for fresh chains: if we're at genesis (height 0) or very

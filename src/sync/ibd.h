@@ -70,6 +70,7 @@ class IBDState {
     // Peer state
     int m_best_peer_height{0};
     bool m_headers_synced{false};
+    bool m_have_peer_heights{false};  // True once we've received any peer height info
 
     // Statistics
     std::chrono::steady_clock::time_point m_ibd_start_time;
