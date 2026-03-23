@@ -186,7 +186,7 @@ public:
     explicit BoundedSet(size_t maxSize) : m_maxSize(maxSize) {}
 
     bool insert(const T& value) {
-        auto [it, inserted] = m_set.insert(value);
+        auto inserted = m_set.insert(value).second;
         if (inserted) {
             m_order.push_back(value);
             // Evict oldest entries, skipping stale ones

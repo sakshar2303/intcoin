@@ -19,12 +19,11 @@ Kyber1024KEM::Kyber1024KEM() {
     m_oqs_kem = OQS_KEM_new(OQS_KEM_alg_kyber_1024);
     assert(m_oqs_kem != nullptr && "Failed to initialize Kyber1024");
 
-    // Verify sizes match our constants
-    OQS_KEM* kem = static_cast<OQS_KEM*>(m_oqs_kem);
-    assert(kem->length_public_key == KYBER1024_PUBKEY_SIZE);
-    assert(kem->length_secret_key == KYBER1024_SECRETKEY_SIZE);
-    assert(kem->length_ciphertext == KYBER1024_CIPHERTEXT_SIZE);
-    assert(kem->length_shared_secret == KYBER1024_SHARED_SECRET_SIZE);
+    // Verify sizes match our constants (cast each time to avoid unused variable in release)
+    assert(static_cast<OQS_KEM*>(m_oqs_kem)->length_public_key == KYBER1024_PUBKEY_SIZE);
+    assert(static_cast<OQS_KEM*>(m_oqs_kem)->length_secret_key == KYBER1024_SECRETKEY_SIZE);
+    assert(static_cast<OQS_KEM*>(m_oqs_kem)->length_ciphertext == KYBER1024_CIPHERTEXT_SIZE);
+    assert(static_cast<OQS_KEM*>(m_oqs_kem)->length_shared_secret == KYBER1024_SHARED_SECRET_SIZE);
 }
 
 Kyber1024KEM::~Kyber1024KEM() {

@@ -300,11 +300,8 @@ void SyncManager::ProcessBlock(uint64_t peerId, const CBlock& block) {
         UpdatePeerLatency(peerId, latency);
 
         // Record with scorer
-        // Estimate block size (header + txs)
-        size_t blockSize = 80;  // Header
-        for (const auto& tx : block.vtx) {
-            blockSize += 100;  // Approximate tx size
-        }
+        // Estimate block size (header + txs, ~100 bytes per tx)
+        size_t blockSize = 80 + block.vtx.size() * 100;
         m_peerScorer.RecordBlockReceived(peerId, blockSize, latency, true);
 
         // Check if this was a race (multiple peers had this in flight)
