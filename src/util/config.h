@@ -88,7 +88,7 @@ public:
      * @param errors Vector to collect error messages
      * @return true if parsing succeeded
      */
-    bool ParseCommandLine(int argc, char* argv[],
+    bool ParseCommandLine(int argc, char** argv,
                           std::vector<std::string>& errors);
 
     /**

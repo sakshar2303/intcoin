@@ -222,7 +222,7 @@ bool Config::ParseFileInternal(const std::filesystem::path& path,
     return errors.empty() || depth > 0;  // Allow warnings in main file
 }
 
-bool Config::ParseCommandLine(int argc, char* argv[],
+bool Config::ParseCommandLine(int argc, char** argv,
                               std::vector<std::string>& errors) {
     for (int i = 1; i < argc; i++) {
         std::string arg = argv[i];
