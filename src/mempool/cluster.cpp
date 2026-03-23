@@ -502,14 +502,8 @@ void ClusterManager::RecalculateClusterSizes(Cluster* cluster,
     // (the original cluster and any newly created ones)
     for (auto& [id, clust] : m_clusters) {
         if (clust) {
-            // Reset total size and recalculate
-            int64_t new_total_size = 0;
-            for (const auto& txid : clust->GetTxIds()) {
-                int64_t vsize = get_vsize(txid);
-                new_total_size += vsize;
-            }
             // Update the cluster's internal size tracking
-            // We need to adjust by removing all with zero and re-adding with correct sizes
+            // We need to clear and re-add with correct sizes
             auto txids_copy = clust->GetTxIds();  // Copy since we modify
             clust->Clear();
             for (const auto& txid : txids_copy) {

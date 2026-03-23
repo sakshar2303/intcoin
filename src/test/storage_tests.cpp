@@ -1395,7 +1395,7 @@ BOOST_AUTO_TEST_CASE(coin_height_serialization_zero)
 BOOST_AUTO_TEST_CASE(coin_height_serialization_negative_handled)
 {
     // Test that negative heights don't cause issues (serialized as 0)
-    CTxOut out(1000, CScript());
+    CTxOut out(1000, CScript() << OP_TRUE);
     storage::Coin coin(out, -1, false);  // Uninitialized state
 
     std::vector<uint8_t> data;
@@ -3112,7 +3112,7 @@ BOOST_AUTO_TEST_CASE(coin_height_shift_no_overflow)
     BOOST_CHECK_EQUAL(oldShifted, 0xFFFFFFFE);  // This wraps - not what we want
 
     // Test actual serialization with high height
-    CTxOut out(1000, CScript());
+    CTxOut out(1000, CScript() << OP_TRUE);
     storage::Coin coin(out, MAX_SAFE, false);
 
     std::vector<uint8_t> data;

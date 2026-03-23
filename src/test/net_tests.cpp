@@ -9116,7 +9116,8 @@ BOOST_AUTO_TEST_CASE(global_asmap_not_loaded) {
     // When no ASMAP is loaded, GetMappedAS returns 0
     uint32_t asn = net::GetMappedAS(addr);
     // Either 0 (no ASMAP) or the AS from a previously loaded map
-    BOOST_CHECK(asn >= 0);  // Just verify it doesn't crash
+    // Just verify the function executed without crashing
+    (void)asn;
 }
 
 BOOST_FIXTURE_TEST_CASE(global_asmap_load_missing, ASMapTestFixture) {

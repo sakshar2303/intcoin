@@ -29,4 +29,5 @@ target_link_libraries(intcoin_mempool
     PUBLIC
         intcoin_primitives
         intcoin_consensus
+        intcoin_policy
 )

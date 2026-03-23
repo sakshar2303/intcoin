@@ -8,16 +8,16 @@
 #include <algorithm>
 #include <chrono>
 
-// Sync controller logging
+// Sync controller logging - use __VA_OPT__ for C++20 compliant variadic handling
 #define LogSyncInfo(fmt, ...) \
     logging::GetLogger().Info(logging::Category::NET, __FILE__, \
-        logging::FormatLogMessage(fmt, ##__VA_ARGS__))
+        logging::FormatLogMessage(fmt __VA_OPT__(,) __VA_ARGS__))
 #define LogSyncWarn(fmt, ...) \
     logging::GetLogger().Warning(logging::Category::NET, __FILE__, \
-        logging::FormatLogMessage(fmt, ##__VA_ARGS__))
+        logging::FormatLogMessage(fmt __VA_OPT__(,) __VA_ARGS__))
 #define LogSyncDebug(fmt, ...) \
     logging::GetLogger().Debug(logging::Category::NET, __FILE__, \
-        logging::FormatLogMessage(fmt, ##__VA_ARGS__))
+        logging::FormatLogMessage(fmt __VA_OPT__(,) __VA_ARGS__))
 
 namespace blocksync {
 
