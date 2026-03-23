@@ -1,0 +1,629 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://opensource.org/licenses/MIT.
+
+#ifndef INTCOIN_LIGHTNING_NODE_H
+#define INTCOIN_LIGHTNING_NODE_H
+
+#include <lightning/channel.h>
+#include <lightning/channeldb.h>
+#include <lightning/invoice.h>
+#include <lightning/peer.h>
+#include <lightning/router.h>
+#include <lightning/watchtower.h>
+#include <primitives/uint256.h>
+#include <wallet/wallet.h>
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace lightning {
+
+/**
+ * Lightning node configuration.
+ */
+struct LightningNodeConfig {
+    // Network
+    std::string listen_address{"0.0.0.0"};
+    uint16_t listen_port{9735};
+    bool enable_tor{false};
+    std::string tor_proxy;
+
+    // Node identity
+    std::string alias;  // Max 32 bytes
+    std::array<uint8_t, 3> color{{0x00, 0xd4, 0xff}};  // Cyan default
+
+    // Channels
+    CAmount min_channel_size{100000};      // 10 INT minimum
+    CAmount max_channel_size{10000000000}; // 1M INT maximum
+    uint16_t min_confirmations{3};
+    uint16_t to_self_delay{144};           // ~1 day at 10 min blocks
+    uint32_t max_htlc_value_in_flight_mint{0};  // 0 = unlimited
+    uint16_t max_accepted_htlcs{483};
+
+    // Fees (for forwarding)
+    uint32_t base_fee_mint{1000};          // 1 INT base fee
+    uint32_t fee_rate_millionths{1};       // 0.0001% proportional fee
+
+    // HTLC
+    uint32_t min_final_cltv_expiry{40};
+    CAmount min_htlc_mint{1000};           // 0.1 INT minimum HTLC
+
+    // Database
+    std::string data_dir;
+
+    // Watchtower
+    bool enable_watchtower{true};
+    std::string watchtower_address;        // External watchtower
+
+    // Auto-pilot (automatic channel opening)
+    bool enable_autopilot{false};
+    double autopilot_allocation{0.6};      // 60% of wallet for channels
+    size_t autopilot_max_channels{5};
+};
+
+/**
+ * Lightning node statistics.
+ */
+struct LightningNodeStats {
+    // Node
+    uint64_t uptime_seconds{0};
+    bool synced_to_chain{false};
+    int32_t chain_height{0};
+
+    // Peers
+    size_t num_peers{0};
+    size_t num_active_channels{0};
+    size_t num_inactive_channels{0};
+    size_t num_pending_channels{0};
+
+    // Capacity
+    CAmount total_capacity{0};
+    CAmount local_balance{0};
+    CAmount remote_balance{0};
+
+    // Payments
+    uint64_t num_payments_sent{0};
+    uint64_t num_payments_received{0};
+    uint64_t num_payments_forwarded{0};
+    CAmount total_amount_sent{0};
+    CAmount total_amount_received{0};
+    CAmount total_fees_earned{0};
+
+    // Network graph
+    size_t num_nodes{0};
+    size_t num_channels{0};
+};
+
+/**
+ * Payment status.
+ */
+enum class PaymentStatus {
+    PENDING,
+    SUCCEEDED,
+    FAILED
+};
+
+/**
+ * Payment result.
+ */
+struct PaymentResult {
+    PaymentStatus status{PaymentStatus::PENDING};
+    uint256 payment_hash;
+    uint256 preimage;
+    CAmount amount_mint{0};
+    CAmount fee_mint{0};
+    std::string failure_reason;
+    std::vector<NodeId> path;
+    int64_t creation_time{0};
+    int64_t completion_time{0};
+};
+
+/**
+ * Open channel request.
+ */
+struct OpenChannelRequest {
+    NodeId node_id;
+    CAmount funding_amount;
+    CAmount push_amount{0};
+    bool private_channel{false};
+    uint16_t min_confirmations{3};
+    uint32_t target_conf{6};  // Target confirmation for funding tx
+};
+
+/**
+ * Open channel result.
+ */
+struct OpenChannelResult {
+    bool success{false};
+    ChannelId channel_id;
+    uint256 funding_txid;
+    uint32_t funding_output_index{0};
+    std::string error;
+};
+
+/**
+ * Close channel request.
+ */
+struct CloseChannelRequest {
+    ChannelId channel_id;
+    bool force{false};
+    CScript delivery_script;  // Optional, uses wallet if empty
+    uint32_t target_conf{6};
+};
+
+/**
+ * Close channel result.
+ */
+struct CloseChannelResult {
+    bool success{false};
+    uint256 closing_txid;
+    CloseType close_type{CloseType::NONE};
+    std::string error;
+};
+
+/**
+ * Lightning node event types.
+ */
+enum class NodeEventType {
+    STARTED,
+    STOPPED,
+    PEER_CONNECTED,
+    PEER_DISCONNECTED,
+    CHANNEL_OPENED,
+    CHANNEL_CLOSED,
+    CHANNEL_ACTIVE,
+    CHANNEL_INACTIVE,
+    PAYMENT_SENT,
+    PAYMENT_RECEIVED,
+    PAYMENT_FORWARDED,
+    INVOICE_CREATED,
+    INVOICE_SETTLED,
+    CHAIN_SYNCED,
+    CHAIN_UNSYNCED
+};
+
+/**
+ * Lightning node event.
+ */
+struct NodeEvent {
+    NodeEventType type;
+    int64_t timestamp;
+
+    // Optional data
+    std::optional<NodeId> node_id;
+    std::optional<ChannelId> channel_id;
+    std::optional<uint256> payment_hash;
+    std::optional<CAmount> amount;
+    std::string message;
+};
+
+using NodeEventCallback = std::function<void(const NodeEvent&)>;
+
+/**
+ * Lightning Network node.
+ *
+ * Integrates all Lightning components into a single node that can:
+ * - Connect to peers and manage channels
+ * - Send and receive payments
+ * - Forward payments (routing)
+ * - Generate and pay invoices
+ * - Monitor the blockchain for channel events
+ */
+class LightningNode {
+public:
+    LightningNode();
+    ~LightningNode();
+
+    // Non-copyable
+    LightningNode(const LightningNode&) = delete;
+    LightningNode& operator=(const LightningNode&) = delete;
+
+    // ========================================================================
+    // Lifecycle
+    // ========================================================================
+
+    /**
+     * Initialize the Lightning node.
+     *
+     * @param config Node configuration
+     * @param wallet Wallet for funding/signing
+     * @return true on success
+     */
+    bool Initialize(const LightningNodeConfig& config,
+                    std::shared_ptr<wallet::Wallet> wallet);
+
+    /**
+     * Start the node (begin network operations).
+     *
+     * @return true on success
+     */
+    bool Start();
+
+    /**
+     * Stop the node.
+     */
+    void Stop();
+
+    /**
+     * Check if node is running.
+     */
+    bool IsRunning() const { return m_running; }
+
+    // ========================================================================
+    // Node Identity
+    // ========================================================================
+
+    /**
+     * Get our node public key.
+     */
+    const wallet::CPubKey& GetNodePubKey() const { return m_node_pubkey; }
+
+    /**
+     * Get our node ID.
+     */
+    NodeId GetNodeId() const;
+
+    /**
+     * Get node alias.
+     */
+    const std::string& GetAlias() const { return m_config.alias; }
+
+    // ========================================================================
+    // Peer Management
+    // ========================================================================
+
+    /**
+     * Connect to a peer.
+     *
+     * @param node_id Peer's node ID
+     * @param address Peer's network address
+     * @return true if connection initiated
+     */
+    bool ConnectPeer(const NodeId& node_id, const std::string& address);
+
+    /**
+     * Disconnect from a peer.
+     *
+     * @param node_id Peer's node ID
+     */
+    void DisconnectPeer(const NodeId& node_id);
+
+    /**
+     * List connected peers.
+     */
+    std::vector<PeerInfo> ListPeers() const;
+
+    /**
+     * Get peer info.
+     */
+    std::optional<PeerInfo> GetPeer(const NodeId& node_id) const;
+
+    // ========================================================================
+    // Channel Management
+    // ========================================================================
+
+    /**
+     * Open a channel with a peer.
+     *
+     * @param request Channel open parameters
+     * @return Result with channel ID or error
+     */
+    OpenChannelResult OpenChannel(const OpenChannelRequest& request);
+
+    /**
+     * Close a channel.
+     *
+     * @param request Channel close parameters
+     * @return Result with closing tx or error
+     */
+    CloseChannelResult CloseChannel(const CloseChannelRequest& request);
+
+    /**
+     * List all channels.
+     */
+    std::vector<ChannelInfo> ListChannels() const;
+
+    /**
+     * Get channel info.
+     */
+    std::optional<ChannelInfo> GetChannel(const ChannelId& channel_id) const;
+
+    /**
+     * Get pending channels (opening/closing).
+     */
+    std::vector<ChannelInfo> ListPendingChannels() const;
+
+    /**
+     * Get channel balance.
+     */
+    std::pair<CAmount, CAmount> GetChannelBalance(const ChannelId& channel_id) const;
+
+    // ========================================================================
+    // Payments
+    // ========================================================================
+
+    /**
+     * Send a payment using an invoice.
+     *
+     * @param invoice BOLT 11 invoice string
+     * @param amount_mint Override amount (for "any amount" invoices)
+     * @return Payment result
+     */
+    PaymentResult SendPayment(const std::string& invoice,
+                              std::optional<CAmount> amount_mint = std::nullopt);
+
+    /**
+     * Send a keysend payment (no invoice).
+     *
+     * @param dest Destination node ID
+     * @param amount_mint Amount to send
+     * @param payment_hash Optional payment hash (generated if not provided)
+     * @return Payment result
+     */
+    PaymentResult SendKeysend(const NodeId& dest,
+                              CAmount amount_mint,
+                              std::optional<uint256> payment_hash = std::nullopt);
+
+    /**
+     * Track an in-flight payment.
+     *
+     * @param payment_hash Payment hash to track
+     * @return Current payment status
+     */
+    std::optional<PaymentResult> TrackPayment(const uint256& payment_hash) const;
+
+    /**
+     * List all payments.
+     */
+    std::vector<PaymentResult> ListPayments() const;
+
+    // ========================================================================
+    // Invoices
+    // ========================================================================
+
+    /**
+     * Create an invoice.
+     *
+     * @param amount_mint Amount (0 for "any amount")
+     * @param description Description or description hash
+     * @param expiry_seconds Expiry time (default 3600 = 1 hour)
+     * @return Invoice string and payment hash
+     */
+    std::pair<std::string, uint256> CreateInvoice(
+        CAmount amount_mint,
+        const std::string& description,
+        uint32_t expiry_seconds = 3600);
+
+    /**
+     * Decode an invoice.
+     *
+     * @param invoice BOLT 11 invoice string
+     * @return Decoded invoice or error
+     */
+    std::optional<Invoice> DecodeInvoice(const std::string& invoice) const;
+
+    /**
+     * List invoices.
+     *
+     * @param pending_only Only show unpaid invoices
+     */
+    std::vector<InvoiceData> ListInvoices(bool pending_only = false) const;
+
+    /**
+     * Lookup invoice by payment hash.
+     */
+    std::optional<InvoiceData> LookupInvoice(const uint256& payment_hash) const;
+
+    /**
+     * Cancel an invoice.
+     *
+     * @param payment_hash Payment hash of invoice to cancel
+     * @return true if cancelled
+     */
+    bool CancelInvoice(const uint256& payment_hash);
+
+    // ========================================================================
+    // Routing
+    // ========================================================================
+
+    /**
+     * Find a route to a destination.
+     *
+     * @param dest Destination node ID
+     * @param amount_mint Amount to route
+     * @param max_hops Maximum path length
+     * @return Route or empty if not found
+     */
+    std::optional<PaymentRoute> FindRoute(const NodeId& dest,
+                                           CAmount amount_mint,
+                                           size_t max_hops = 20) const;
+
+    /**
+     * Get network graph info.
+     */
+    NetworkGraph GetNetworkGraph() const;
+
+    /**
+     * Describe network graph (for debugging).
+     */
+    std::string DescribeGraph() const;
+
+    // ========================================================================
+    // Chain Sync
+    // ========================================================================
+
+    /**
+     * Notify of new block.
+     *
+     * @param block_hash Block hash
+     * @param height Block height
+     * @param transactions Transactions in the block
+     */
+    void OnNewBlock(const uint256& block_hash,
+                    int32_t height,
+                    const std::vector<CTransaction>& transactions);
+
+    /**
+     * Notify of block disconnection (reorg).
+     *
+     * @param block_hash Block hash being disconnected
+     * @param height Block height
+     */
+    void OnBlockDisconnected(const uint256& block_hash, int32_t height);
+
+    /**
+     * Check if synced to chain tip.
+     */
+    bool IsSyncedToChain() const { return m_synced_to_chain; }
+
+    // ========================================================================
+    // Statistics
+    // ========================================================================
+
+    /**
+     * Get node statistics.
+     */
+    LightningNodeStats GetStats() const;
+
+    /**
+     * Get fee report.
+     */
+    struct FeeReport {
+        CAmount total_fees_earned{0};
+        CAmount total_fees_paid{0};
+        size_t num_forwards{0};
+        size_t num_payments{0};
+    };
+    FeeReport GetFeeReport() const;
+
+    // ========================================================================
+    // Events
+    // ========================================================================
+
+    /**
+     * Subscribe to node events.
+     */
+    void SubscribeEvents(NodeEventCallback callback);
+
+    /**
+     * Unsubscribe from events.
+     */
+    void UnsubscribeEvents();
+
+    // ========================================================================
+    // Backup & Recovery
+    // ========================================================================
+
+    /**
+     * Export channel backup (SCB - Static Channel Backup).
+     *
+     * @return Encrypted backup data
+     */
+    std::vector<uint8_t> ExportChannelBackup() const;
+
+    /**
+     * Restore from channel backup.
+     *
+     * This triggers force-close of all backed up channels.
+     *
+     * @param backup Backup data from ExportChannelBackup
+     * @return true if restoration initiated
+     */
+    bool RestoreFromBackup(const std::vector<uint8_t>& backup);
+
+    /**
+     * Verify channel backup is valid.
+     */
+    bool VerifyBackup(const std::vector<uint8_t>& backup) const;
+
+private:
+    LightningNodeConfig m_config;
+    std::shared_ptr<wallet::Wallet> m_wallet;
+
+    // Node identity
+    wallet::CKey m_node_key;
+    wallet::CPubKey m_node_pubkey;
+
+    // Core components
+    std::unique_ptr<PeerManager> m_peer_manager;
+    std::unique_ptr<ChannelManager> m_channel_manager;
+    std::unique_ptr<PaymentRouter> m_router;
+    std::unique_ptr<ChannelDB> m_channel_db;
+    std::unique_ptr<WatchtowerClient> m_watchtower;
+
+    // Invoice tracking (using InvoiceData from channeldb.h)
+    std::map<uint256, InvoiceData> m_invoices;
+    mutable std::mutex m_invoice_mutex;
+
+    // Payment tracking
+    std::map<uint256, PaymentResult> m_payments;
+    mutable std::mutex m_payment_mutex;
+
+    // Chain state
+    std::atomic<int32_t> m_chain_height{0};
+    std::atomic<bool> m_synced_to_chain{false};
+
+    // Statistics
+    LightningNodeStats m_stats;
+    int64_t m_start_time{0};
+    mutable std::mutex m_stats_mutex;
+
+    // Events
+    NodeEventCallback m_event_callback;
+    std::mutex m_event_mutex;
+
+    // State
+    std::atomic<bool> m_running{false};
+    std::atomic<bool> m_initialized{false};
+
+    // Background threads
+    std::thread m_maintenance_thread;
+    std::atomic<bool> m_stop_maintenance{false};
+
+    // Internal methods
+    void EmitEvent(NodeEventType type, const std::string& message = "");
+    void MaintenanceLoop();
+    void ProcessPendingChannels();
+    void ProcessPendingPayments();
+    void PruneStaleData();
+
+    // Payment forwarding
+    bool ForwardPayment(const ChannelId& incoming_channel,
+                        const ChannelId& outgoing_channel,
+                        uint64_t htlc_id,
+                        CAmount amount_mint,
+                        const uint256& payment_hash,
+                        uint32_t outgoing_cltv);
+
+    // Channel event handlers
+    void OnChannelOpened(const ChannelId& channel_id);
+    void OnChannelClosed(const ChannelId& channel_id, CloseType close_type);
+    void OnHtlcReceived(const ChannelId& channel_id, uint64_t htlc_id,
+                        const uint256& payment_hash, CAmount amount_mint);
+
+    // Update stats
+    void UpdateStats();
+};
+
+/**
+ * Get default Lightning node data directory.
+ */
+std::string GetLightningDataDir(const std::string& base_datadir);
+
+/**
+ * Generate node alias from pubkey if not provided.
+ */
+std::string GenerateNodeAlias(const wallet::CPubKey& pubkey);
+
+} // namespace lightning
+
+#endif // INTCOIN_LIGHTNING_NODE_H

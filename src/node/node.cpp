@@ -17,6 +17,7 @@
 #include <rpc/rawtransaction.h>
 #include <rpc/server.h>
 #include <rpc/wallet_bsms.h>
+#include <rpc/lightning.h>
 #include <storage/blockstore.h>
 #include <sync/ibd.h>
 #include <util/config.h>
@@ -347,6 +348,7 @@ bool Node::InitRPC() {
     rpc::RegisterBSMSRPCCommands(rpc::GetRPCServer());
     rpc::RegisterTimelockRecoveryRPCCommands(rpc::GetRPCServer());
     rpc::RegisterDescriptorRPCCommands(rpc::GetRPCServer());
+    RegisterLightningRPCCommands(rpc::GetRPCServer());
 
     // Configure HTTP server
     rpc::HTTPServerConfig httpConfig;

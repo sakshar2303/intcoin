@@ -11,6 +11,8 @@
 # - Payment routing with pathfinding algorithm
 # - Peer manager for Lightning P2P connections
 # - Channel database persistence
+# - Watchtower client/server for breach protection
+# - LightningNode integration class
 
 add_library(intcoin_lightning STATIC
     keys.cpp
@@ -23,6 +25,8 @@ add_library(intcoin_lightning STATIC
     router.cpp
     peer.cpp
     channeldb.cpp
+    watchtower.cpp
+    node.cpp
 )
 
 target_include_directories(intcoin_lightning
