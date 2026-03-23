@@ -631,7 +631,7 @@ JSONValue prioritisetransaction(const JSONRPCRequest& request)
             "\nArguments:\n"
             "1. txid        (string, required) The transaction id.\n"
             "2. dummy       (numeric, optional) API-compatibility for priority. Ignored.\n"
-            "3. fee_delta   (numeric, required) The fee value (in satoshis) to add (or subtract, if negative).\n"
+            "3. fee_delta   (numeric, required) The fee value (in base units) to add (or subtract, if negative).\n"
             "                The fee is not actually paid, only the algorithm for selecting transactions into a block\n"
             "                considers the transaction as it would have paid a higher (or lower) fee.\n"
         );
@@ -657,7 +657,7 @@ JSONValue prioritisetransaction(const JSONRPCRequest& request)
     if (request.getParam(2).isInt()) {
         fee_delta = request.getParam(2).getInt();
     } else if (request.getParam(2).isDouble()) {
-        // Round to nearest satoshi
+        // Round to nearest base unit
         fee_delta = static_cast<CAmount>(request.getParam(2).getDouble());
     } else {
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "fee_delta must be a number");
@@ -766,7 +766,7 @@ void RegisterMiningRPCCommands(RPCServer& server)
             {
                 {"txid", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Transaction ID"},
                 {"dummy", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Unused"},
-                {"fee_delta", RPCArg::Type::NUM, RPCArg::Flags::NONE, "Fee delta in satoshis"},
+                {"fee_delta", RPCArg::Type::NUM, RPCArg::Flags::NONE, "Fee delta in base units"},
             },
             {RPCResult::Type::BOOL, "true"},
             {"prioritisetransaction \"txid\" 0 10000"},

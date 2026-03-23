@@ -89,7 +89,7 @@ CAmount CommitmentTx::GetTotalHtlcValue() const
     for (const auto& output : outputs) {
         if (output.type == CommitmentOutputType::OFFERED_HTLC ||
             output.type == CommitmentOutputType::RECEIVED_HTLC) {
-            total += output.amount_sat;
+            total += output.amount_base;
         }
     }
     return total;
@@ -199,29 +199,29 @@ CommitmentTx CommitmentTxBuilder::Build(
 
     // Calculate fee
     size_t num_htlcs = htlcs.size();
-    bool has_to_local = (local_balance_mint / 1000) > config.dust_limit_satoshis;
-    bool has_to_remote = (remote_balance_mint / 1000) > config.dust_limit_satoshis;
+    bool has_to_local = (local_balance_mint / 1000) > config.dust_limit_mint;
+    bool has_to_remote = (remote_balance_mint / 1000) > config.dust_limit_mint;
 
-    result.fee_satoshis = CalculateCommitmentFee(
+    result.fee_mint = CalculateCommitmentFee(
         feerate_per_kw, num_htlcs, has_to_local, has_to_remote);
 
     // Determine who pays the fee (the non-funder in anchor mode,
     // otherwise split based on implementation choice)
-    CAmount local_sat = local_balance_mint / 1000;
-    CAmount remote_sat = remote_balance_mint / 1000;
+    CAmount local_base = local_balance_mint / 1000;
+    CAmount remote_base = remote_balance_mint / 1000;
 
     // For simplicity, assume the funder (local in this case) pays the fee
     if (is_local_commitment) {
-        local_sat -= result.fee_satoshis;
+        local_base -= result.fee_mint;
     } else {
-        remote_sat -= result.fee_satoshis;
+        remote_base -= result.fee_mint;
     }
 
     std::vector<CTxOut> outputs;
     std::vector<CommitmentOutput> output_info;
 
     // to_local output (CSV-delayed for us)
-    if (local_sat > static_cast<CAmount>(config.dust_limit_satoshis)) {
+    if (local_base > static_cast<CAmount>(config.dust_limit_mint)) {
         CScript to_local_script = BuildToLocalScript(
             local_keys.revocation_pubkey,
             local_keys.local_delayed_pubkey,
@@ -234,20 +234,20 @@ CommitmentTx CommitmentTxBuilder::Build(
         output_script << OP_0 << ToByteVector(script_hash);
 
         CTxOut out;
-        out.nValue = local_sat;
+        out.nValue = local_base;
         out.scriptPubKey = output_script;
         outputs.push_back(out);
 
         CommitmentOutput info;
         info.type = CommitmentOutputType::TO_LOCAL;
-        info.amount_sat = local_sat;
+        info.amount_base = local_base;
         info.script_pubkey = output_script;
         info.witness_script = to_local_script;
         output_info.push_back(info);
     }
 
     // to_remote output (immediately spendable by them)
-    if (remote_sat > static_cast<CAmount>(config.dust_limit_satoshis)) {
+    if (remote_base > static_cast<CAmount>(config.dust_limit_mint)) {
         CScript to_remote_script = BuildToRemoteScript(local_keys.remote_htlc_pubkey);
 
         // P2WSH wrapper
@@ -257,13 +257,13 @@ CommitmentTx CommitmentTxBuilder::Build(
         output_script << OP_0 << ToByteVector(script_hash);
 
         CTxOut out;
-        out.nValue = remote_sat;
+        out.nValue = remote_base;
         out.scriptPubKey = output_script;
         outputs.push_back(out);
 
         CommitmentOutput info;
         info.type = CommitmentOutputType::TO_REMOTE;
-        info.amount_sat = remote_sat;
+        info.amount_base = remote_base;
         info.script_pubkey = output_script;
         info.witness_script = to_remote_script;
         output_info.push_back(info);
@@ -271,10 +271,10 @@ CommitmentTx CommitmentTxBuilder::Build(
 
     // HTLC outputs
     for (const HTLC* htlc : htlcs) {
-        CAmount htlc_sat = htlc->GetAmountSat();
+        CAmount htlc_base = htlc->GetAmountBase();
 
         // Skip dust HTLCs
-        if (htlc_sat < static_cast<CAmount>(config.dust_limit_satoshis)) {
+        if (htlc_base < static_cast<CAmount>(config.dust_limit_mint)) {
             continue;
         }
 
@@ -306,13 +306,13 @@ CommitmentTx CommitmentTxBuilder::Build(
         output_script << OP_0 << ToByteVector(script_hash);
 
         CTxOut out;
-        out.nValue = htlc_sat;
+        out.nValue = htlc_base;
         out.scriptPubKey = output_script;
         outputs.push_back(out);
 
         CommitmentOutput info;
         info.type = output_type;
-        info.amount_sat = htlc_sat;
+        info.amount_base = htlc_base;
         info.script_pubkey = output_script;
         info.witness_script = htlc_script;
         info.htlc_id = htlc->id;
@@ -338,7 +338,7 @@ CommitmentTx CommitmentTxBuilder::Build(
 
     // Compute sighash
     result.sighash = ComputeCommitmentSighash(
-        result.tx, funding.funding_script, funding.funding_satoshis);
+        result.tx, funding.funding_script, funding.funding_mint);
 
     return result;
 }
@@ -470,7 +470,7 @@ CTransaction SecondStageTxBuilder::BuildHtlcSuccess(
     p2wsh << OP_0 << ToByteVector(script_hash);
 
     CAmount fee = CalculateHtlcTxFee(feerate_per_kw, true);
-    CAmount output_value = htlc_output.amount_sat - fee;
+    CAmount output_value = htlc_output.amount_base - fee;
 
     CTxOut out;
     out.nValue = output_value;
@@ -509,7 +509,7 @@ CTransaction SecondStageTxBuilder::BuildHtlcTimeout(
     p2wsh << OP_0 << ToByteVector(script_hash);
 
     CAmount fee = CalculateHtlcTxFee(feerate_per_kw, false);
-    CAmount output_value = htlc_output.amount_sat - fee;
+    CAmount output_value = htlc_output.amount_base - fee;
 
     CTxOut out;
     out.nValue = output_value;
@@ -557,7 +557,7 @@ CTransaction PenaltyTxBuilder::BuildToLocalPenalty(
 
     // Calculate fee (rough estimate)
     CAmount fee = (500 * feerate_per_kw) / 1000;  // ~500 vbytes
-    CAmount output_value = to_local_output.amount_sat - fee;
+    CAmount output_value = to_local_output.amount_base - fee;
 
     if (output_value <= 0) {
         return CTransaction();  // Not worth claiming
@@ -600,7 +600,7 @@ std::vector<CTransaction> PenaltyTxBuilder::BuildHtlcPenalties(
         mtx.vin.push_back(input);
 
         CAmount fee = (400 * feerate_per_kw) / 1000;
-        CAmount output_value = htlc_output.amount_sat - fee;
+        CAmount output_value = htlc_output.amount_base - fee;
 
         if (output_value <= 0) {
             continue;

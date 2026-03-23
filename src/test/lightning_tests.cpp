@@ -20,7 +20,7 @@
 #include <lightning/router.h>
 #include <lightning/watchtower.h>
 #include <crypto/crypto.h>
-#include <crypto/sha3.h>
+#include <crypto/interface/hash.h>
 
 #include <cstring>
 #include <random>
@@ -170,15 +170,15 @@ BOOST_AUTO_TEST_CASE(htlc_creation)
     htlc.amount_mint = 1000000;  // 1 INT in milli-INT
     htlc.payment_hash = RandomHash();
     htlc.cltv_expiry = 500100;
-    htlc.direction = lightning::HTLCDirection::OFFERED;
-    htlc.state = lightning::HTLCState::PENDING;
+    htlc.direction = lightning::HtlcDirection::OFFERED;
+    htlc.state = lightning::HtlcState::LOCAL_PROPOSED;
 
     BOOST_CHECK_EQUAL(htlc.id, 1ULL);
     BOOST_CHECK_EQUAL(htlc.amount_mint, 1000000);
     BOOST_CHECK(!htlc.payment_hash.IsNull());
     BOOST_CHECK_EQUAL(htlc.cltv_expiry, 500100U);
-    BOOST_CHECK(htlc.direction == lightning::HTLCDirection::OFFERED);
-    BOOST_CHECK(htlc.state == lightning::HTLCState::PENDING);
+    BOOST_CHECK(htlc.direction == lightning::HtlcDirection::OFFERED);
+    BOOST_CHECK(htlc.state == lightning::HtlcState::LOCAL_PROPOSED);
 }
 
 BOOST_AUTO_TEST_CASE(htlc_manager_add_remove)
@@ -189,23 +189,23 @@ BOOST_AUTO_TEST_CASE(htlc_manager_add_remove)
     uint256 hash2 = RandomHash();
 
     // Add HTLCs
-    auto id1 = manager.AddOfferedHtlc(1000000, hash1, 500100);
-    auto id2 = manager.AddOfferedHtlc(2000000, hash2, 500200);
+    auto id1 = manager.AddOutgoingHtlc(1000000, hash1, 500100);
+    auto id2 = manager.AddOutgoingHtlc(2000000, hash2, 500200);
 
     BOOST_CHECK(id1.has_value());
     BOOST_CHECK(id2.has_value());
     BOOST_CHECK(*id1 != *id2);
 
     // Check counts
-    BOOST_CHECK_EQUAL(manager.GetPendingHtlcCount(), 2U);
+    BOOST_CHECK_EQUAL(manager.GetPendingCount(), 2U);
 
     // Fulfill one
     BOOST_CHECK(manager.FulfillHtlc(*id1, RandomHash()));
-    BOOST_CHECK_EQUAL(manager.GetPendingHtlcCount(), 1U);
+    BOOST_CHECK_EQUAL(manager.GetPendingCount(), 1U);
 
     // Fail the other
     BOOST_CHECK(manager.FailHtlc(*id2, {}));
-    BOOST_CHECK_EQUAL(manager.GetPendingHtlcCount(), 0U);
+    BOOST_CHECK_EQUAL(manager.GetPendingCount(), 0U);
 }
 
 // ============================================================================
@@ -217,8 +217,8 @@ BOOST_AUTO_TEST_CASE(channel_config_defaults)
     lightning::ChannelConfig config;
 
     // Check defaults are reasonable
-    BOOST_CHECK(config.dust_limit > 0);
-    BOOST_CHECK(config.reserve_balance >= 0);
+    BOOST_CHECK(config.dust_limit_mint > 0);
+    BOOST_CHECK(config.channel_reserve_mint >= 0);
     BOOST_CHECK(config.to_self_delay > 0);
     BOOST_CHECK(config.max_accepted_htlcs > 0);
     BOOST_CHECK(config.max_accepted_htlcs <= 483);  // BOLT limit
@@ -232,8 +232,8 @@ BOOST_AUTO_TEST_CASE(channel_initialization)
 {
     auto seed = TestSeed();
     lightning::ChannelConfig config;
-    config.dust_limit = 546;
-    config.reserve_balance = 10000;
+    config.dust_limit_mint = 546;
+    config.channel_reserve_mint = 10000;
     config.to_self_delay = 144;
     config.max_accepted_htlcs = 30;
 
@@ -294,18 +294,18 @@ BOOST_AUTO_TEST_CASE(commitment_number_obscuring)
     auto bp2 = km2.GetBasepoints();
 
     // Compute obscuring factor
-    uint64_t obscured = lightning::ComputeCommitmentNumberObscuringFactor(
+    uint64_t obscured = lightning::LightningKeyDerivation::ComputeCommitmentObscuringFactor(
         bp1.payment, bp2.payment);
 
     BOOST_CHECK(obscured != 0);
 
     // Should be deterministic
-    uint64_t obscured2 = lightning::ComputeCommitmentNumberObscuringFactor(
+    uint64_t obscured2 = lightning::LightningKeyDerivation::ComputeCommitmentObscuringFactor(
         bp1.payment, bp2.payment);
     BOOST_CHECK_EQUAL(obscured, obscured2);
 
     // Order matters
-    uint64_t obscured_reverse = lightning::ComputeCommitmentNumberObscuringFactor(
+    uint64_t obscured_reverse = lightning::LightningKeyDerivation::ComputeCommitmentObscuringFactor(
         bp2.payment, bp1.payment);
     BOOST_CHECK(obscured != obscured_reverse);
 }
@@ -485,12 +485,12 @@ BOOST_AUTO_TEST_CASE(watchtower_channel_registration)
 
 BOOST_AUTO_TEST_CASE(watchtower_txid_hint)
 {
-    CMutableTransaction mtx;
-    mtx.nVersion = 2;
-    mtx.vin.emplace_back(COutPoint(RandomHash(), 0), CScript());
-    mtx.vout.emplace_back(1000000, CScript() << OP_TRUE);
+    std::vector<CTxIn> vin;
+    std::vector<CTxOut> vout;
+    vin.emplace_back(COutPoint(RandomHash(), 0), CScript());
+    vout.emplace_back(1000000, CScript() << OP_TRUE);
 
-    CTransaction tx(mtx);
+    CTransaction tx(std::move(vin), std::move(vout), 2, 0);
     auto hint = lightning::WatchtowerState::ComputeTxidHint(tx);
 
     BOOST_CHECK_EQUAL(hint.size(), 16U);
@@ -507,16 +507,16 @@ BOOST_AUTO_TEST_CASE(watchtower_txid_hint)
 BOOST_AUTO_TEST_CASE(message_type_names)
 {
     BOOST_CHECK_EQUAL(
-        lightning::MessageTypeName(lightning::MessageType::INIT),
+        lightning::MessageCodec::GetMessageTypeName(lightning::MessageType::INIT),
         "init");
     BOOST_CHECK_EQUAL(
-        lightning::MessageTypeName(lightning::MessageType::OPEN_CHANNEL),
+        lightning::MessageCodec::GetMessageTypeName(lightning::MessageType::OPEN_CHANNEL),
         "open_channel");
     BOOST_CHECK_EQUAL(
-        lightning::MessageTypeName(lightning::MessageType::COMMITMENT_SIGNED),
+        lightning::MessageCodec::GetMessageTypeName(lightning::MessageType::COMMITMENT_SIGNED),
         "commitment_signed");
     BOOST_CHECK_EQUAL(
-        lightning::MessageTypeName(lightning::MessageType::UPDATE_ADD_HTLC),
+        lightning::MessageCodec::GetMessageTypeName(lightning::MessageType::UPDATE_ADD_HTLC),
         "update_add_htlc");
 }
 
@@ -558,8 +558,8 @@ BOOST_AUTO_TEST_CASE(channel_manager_create_channel)
     auto seed = TestSeed();
 
     lightning::ChannelConfig config;
-    config.dust_limit = 546;
-    config.reserve_balance = 10000;
+    config.dust_limit_mint = 546;
+    config.channel_reserve_mint = 10000;
 
     auto channel = manager.CreateChannel(seed, config, 10000000, 0);
     BOOST_CHECK(channel != nullptr);
@@ -608,7 +608,7 @@ BOOST_AUTO_TEST_CASE(payment_data_serialization)
     lightning::PaymentData payment;
     payment.payment_hash = RandomHash();
     payment.amount_mint = 5000000;
-    payment.fee_mint = 1000;
+    payment.fees_mint = 1000;
     payment.status = lightning::PaymentData::Status::SUCCEEDED;
     payment.destination = "testnode123";
     payment.description = "Test payment";
@@ -907,7 +907,7 @@ BOOST_AUTO_TEST_CASE(invoice_request_creation)
         offer, payer_key, 100000);
 
     BOOST_CHECK(request.GetOfferId() == offer.GetOfferId());
-    BOOST_CHECK(!request.GetPayerId().IsNull());
+    BOOST_CHECK(request.GetPayerId().IsValid());
     BOOST_CHECK(request.GetAmountMint().has_value());
 }
 

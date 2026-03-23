@@ -742,10 +742,10 @@ BOOST_AUTO_TEST_CASE(transaction_build_with_anti_fee_sniping) {
     wallet::CKey key;
     BOOST_REQUIRE(key.MakeNewKey());
     wallet::CPubKey pubkey = key.GetPubKey();
-    CKeyID keyId = pubkey.GetID();
+    wallet::CKeyID keyId(pubkey.GetID());
     coin.txout.scriptPubKey = std::vector<uint8_t>(
-        GetScriptForDestination(CTxDestination(keyId)).begin(),
-        GetScriptForDestination(CTxDestination(keyId)).end());
+        GetScriptForDestination(wallet::CTxDestination(keyId)).begin(),
+        GetScriptForDestination(wallet::CTxDestination(keyId)).end());
     coin.nHeight = 500000;
     coin.fCoinBase = false;
 
@@ -753,31 +753,31 @@ BOOST_AUTO_TEST_CASE(transaction_build_with_anti_fee_sniping) {
     wallet::CKey recipientKey;
     BOOST_REQUIRE(recipientKey.MakeNewKey());
     wallet::CPubKey recipientPubkey = recipientKey.GetPubKey();
-    CKeyID recipientKeyId = recipientPubkey.GetID();
+    wallet::CKeyID recipientKeyId(recipientPubkey.GetID());
 
     wallet::Recipient recipient;
-    recipient.destination = CTxDestination(recipientKeyId);
+    recipient.destination = wallet::CTxDestination(recipientKeyId);
     recipient.amount = 50000;  // 5 INT
 
     // Simple signing provider
     class TestProvider : public wallet::SigningProvider {
     public:
-        wallet::CKey m_key;
-        CKeyID m_keyId;
+        const wallet::CKey& m_key;
+        wallet::CKeyID m_keyId;
 
-        TestProvider(const wallet::CKey& key, const CKeyID& keyId)
+        TestProvider(const wallet::CKey& key, const wallet::CKeyID& keyId)
             : m_key(key), m_keyId(keyId) {}
 
-        std::optional<wallet::CKey> GetKey(const CKeyID& keyId) const override {
-            if (keyId == m_keyId) return m_key;
+        std::optional<wallet::CKey> GetKey(const wallet::CKeyID& /*keyId*/) const override {
+            // Cannot return CKey by value (non-copyable)
             return std::nullopt;
         }
-        std::optional<wallet::CPubKey> GetPubKey(const CKeyID& keyId) const override {
+        std::optional<wallet::CPubKey> GetPubKey(const wallet::CKeyID& keyId) const override {
             if (keyId == m_keyId) return m_key.GetPubKey();
             return std::nullopt;
         }
-        bool HaveKey(const CTxDestination& dest) const override {
-            if (auto* kid = std::get_if<CKeyID>(&dest)) {
+        bool HaveKey(const wallet::CTxDestination& dest) const override {
+            if (auto* kid = std::get_if<wallet::CKeyID>(&dest)) {
                 return *kid == m_keyId;
             }
             return false;
@@ -790,7 +790,7 @@ BOOST_AUTO_TEST_CASE(transaction_build_with_anti_fee_sniping) {
     wallet::TransactionBuildOptions options;
     options.useAntiFeeSnipping = true;
     options.currentHeight = 500000;
-    options.changeAddress = CTxDestination(keyId);
+    options.changeAddress = wallet::CTxDestination(keyId);
     options.sign = false;  // Skip signing for this test
 
     auto result = wallet::TransactionBuilder::Build(
@@ -816,35 +816,35 @@ BOOST_AUTO_TEST_CASE(transaction_build_explicit_locktime) {
     coin.txout.nValue = 100000;
     wallet::CKey key;
     BOOST_REQUIRE(key.MakeNewKey());
-    CKeyID keyId = key.GetPubKey().GetID();
+    wallet::CKeyID keyId(key.GetPubKey().GetID());
     coin.txout.scriptPubKey = std::vector<uint8_t>(
-        GetScriptForDestination(CTxDestination(keyId)).begin(),
-        GetScriptForDestination(CTxDestination(keyId)).end());
+        GetScriptForDestination(wallet::CTxDestination(keyId)).begin(),
+        GetScriptForDestination(wallet::CTxDestination(keyId)).end());
     coin.nHeight = 500000;
     coin.fCoinBase = false;
 
     wallet::CKey recipientKey;
     BOOST_REQUIRE(recipientKey.MakeNewKey());
     wallet::Recipient recipient;
-    recipient.destination = CTxDestination(recipientKey.GetPubKey().GetID());
+    recipient.destination = wallet::CTxDestination(wallet::CKeyID(recipientKey.GetPubKey().GetID()));
     recipient.amount = 50000;
 
     class TestProvider : public wallet::SigningProvider {
     public:
-        wallet::CKey m_key;
-        CKeyID m_keyId;
-        TestProvider(const wallet::CKey& key, const CKeyID& keyId)
+        const wallet::CKey& m_key;
+        wallet::CKeyID m_keyId;
+        TestProvider(const wallet::CKey& key, const wallet::CKeyID& keyId)
             : m_key(key), m_keyId(keyId) {}
-        std::optional<wallet::CKey> GetKey(const CKeyID& keyId) const override {
-            if (keyId == m_keyId) return m_key;
+        std::optional<wallet::CKey> GetKey(const wallet::CKeyID& /*keyId*/) const override {
+            // Cannot return CKey by value (non-copyable)
             return std::nullopt;
         }
-        std::optional<wallet::CPubKey> GetPubKey(const CKeyID& keyId) const override {
+        std::optional<wallet::CPubKey> GetPubKey(const wallet::CKeyID& keyId) const override {
             if (keyId == m_keyId) return m_key.GetPubKey();
             return std::nullopt;
         }
-        bool HaveKey(const CTxDestination& dest) const override {
-            if (auto* kid = std::get_if<CKeyID>(&dest)) return *kid == m_keyId;
+        bool HaveKey(const wallet::CTxDestination& dest) const override {
+            if (auto* kid = std::get_if<wallet::CKeyID>(&dest)) return *kid == m_keyId;
             return false;
         }
     };
@@ -856,7 +856,7 @@ BOOST_AUTO_TEST_CASE(transaction_build_explicit_locktime) {
     options.useAntiFeeSnipping = true;
     options.currentHeight = 500000;
     options.lockTime = 499000;  // Explicit locktime
-    options.changeAddress = CTxDestination(keyId);
+    options.changeAddress = wallet::CTxDestination(keyId);
     options.sign = false;
 
     auto result = wallet::TransactionBuilder::Build(

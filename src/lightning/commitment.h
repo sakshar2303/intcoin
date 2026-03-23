@@ -24,13 +24,13 @@ namespace lightning {
  */
 struct FundingInfo {
     COutPoint funding_outpoint;      // The funding transaction output
-    CAmount funding_satoshis{0};     // Total channel capacity
+    CAmount funding_mint{0};     // Total channel capacity
     wallet::CPubKey local_funding_pubkey;
     wallet::CPubKey remote_funding_pubkey;
     CScript funding_script;          // 2-of-2 multisig script
 
     bool IsValid() const {
-        return !funding_outpoint.IsNull() && funding_satoshis > 0 &&
+        return !funding_outpoint.IsNull() && funding_mint > 0 &&
                local_funding_pubkey.IsValid() && remote_funding_pubkey.IsValid();
     }
 };
@@ -40,7 +40,7 @@ struct FundingInfo {
  */
 struct ChannelConfig {
     // Dust limit for outputs (below this, output is trimmed)
-    CAmount dust_limit_satoshis{546};
+    CAmount dust_limit_mint{546};
 
     // Maximum HTLCs we accept
     uint16_t max_accepted_htlcs{483};
@@ -55,7 +55,7 @@ struct ChannelConfig {
     uint16_t to_self_delay{144};  // ~1 day
 
     // Reserve we must maintain
-    CAmount channel_reserve_satoshis{10000};
+    CAmount channel_reserve_mint{10000};
 
     // Fee rate for commitment transactions (sat/vB)
     uint32_t feerate_per_kw{1000};
@@ -81,7 +81,7 @@ enum class CommitmentOutputType {
  */
 struct CommitmentOutput {
     CommitmentOutputType type;
-    CAmount amount_sat{0};
+    CAmount amount_base{0};
     CScript script_pubkey;      // The output script (P2WSH)
     CScript witness_script;     // The witness script
     uint32_t output_index{0};   // Index in the transaction
@@ -91,7 +91,7 @@ struct CommitmentOutput {
     std::optional<uint32_t> cltv_expiry;
 
     bool IsDust(CAmount dust_limit) const {
-        return amount_sat < dust_limit;
+        return amount_base < dust_limit;
     }
 };
 
@@ -107,7 +107,7 @@ struct CommitmentTx {
     std::vector<CommitmentOutput> outputs;
 
     // Fees
-    CAmount fee_satoshis{0};
+    CAmount fee_mint{0};
 
     // Balances after this commitment
     CAmount local_balance_mint{0};
@@ -127,7 +127,7 @@ struct CommitmentTx {
           commitment_number(other.commitment_number),
           is_local(other.is_local),
           outputs(std::move(other.outputs)),
-          fee_satoshis(other.fee_satoshis),
+          fee_mint(other.fee_mint),
           local_balance_mint(other.local_balance_mint),
           remote_balance_mint(other.remote_balance_mint),
           sighash(other.sighash),
@@ -191,7 +191,7 @@ public:
      * @param local_balance_mint Our balance in milli-INT (mint)
      * @param remote_balance_mint Their balance in milli-INT (mint)
      * @param htlcs HTLCs to include
-     * @param feerate_per_kw Fee rate (satoshis per 1000 weight units)
+     * @param feerate_per_kw Fee rate (mint per 1000 weight units)
      * @param is_local_commitment True if building our commitment
      * @param obscuring_factor Commitment number obscuring factor
      * @return Built commitment transaction
@@ -291,11 +291,11 @@ public:
     /**
      * Calculate the fee for a commitment transaction.
      *
-     * @param feerate_per_kw Fee rate (satoshis per 1000 weight units)
+     * @param feerate_per_kw Fee rate (mint per 1000 weight units)
      * @param num_htlcs Number of HTLC outputs
      * @param has_to_local Whether to_local output exists
      * @param has_to_remote Whether to_remote output exists
-     * @return Fee in satoshis
+     * @return Fee in mint
      */
     static CAmount CalculateCommitmentFee(
         uint32_t feerate_per_kw,
@@ -317,7 +317,7 @@ private:
     static constexpr size_t TO_REMOTE_OUTPUT_WEIGHT = 31;
 
     // Anchor output constants
-    static constexpr CAmount ANCHOR_OUTPUT_VALUE = 330;  // Satoshis
+    static constexpr CAmount ANCHOR_OUTPUT_VALUE = 330;  // mint
 };
 
 /**

@@ -71,7 +71,7 @@ struct ChannelData {
 
     // Funding info
     COutPoint funding_outpoint;
-    CAmount funding_satoshis{0};
+    CAmount funding_mint{0};
     CAmount push_mint{0};
     CAmount local_balance_mint{0};
     CAmount remote_balance_mint{0};
@@ -84,8 +84,8 @@ struct ChannelData {
 
     // Fees
     uint32_t feerate_per_kw{0};
-    CAmount local_reserve_satoshis{0};
-    CAmount remote_reserve_satoshis{0};
+    CAmount local_reserve_mint{0};
+    CAmount remote_reserve_mint{0};
 
     // Peer info
     wallet::CPubKey remote_node_id;

@@ -211,7 +211,7 @@ struct RBFFeeResult {
  * @param replacement_fee Fee paid by replacement transaction
  * @param replacement_vsize Virtual size of replacement transaction
  * @param conflict_fees Total fees of all conflicting transactions + descendants
- * @param relay_fee_rate Minimum relay fee rate (satoshis per KB)
+ * @param relay_fee_rate Minimum relay fee rate (base units per KB)
  * @return RBFFeeResult with sufficiency check and details
  */
 RBFFeeResult PaysForRBF(
@@ -262,7 +262,7 @@ size_t GetVirtualTransactionSize(const CTransaction& tx);
  * its own relay bandwidth cost.
  *
  * @param vsize Virtual size of replacement transaction
- * @param relay_fee_rate Relay fee rate in satoshis per KB
+ * @param relay_fee_rate Relay fee rate in base units per KB
  * @return Minimum incremental fee required
  */
 CAmount GetIncrementalRelayFee(size_t vsize, CAmount relay_fee_rate);

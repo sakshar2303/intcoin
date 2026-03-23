@@ -83,9 +83,9 @@ struct HTLC {
     }
 
     /**
-     * Get the amount in satoshis (rounded down).
+     * Get the amount in base units (rounded down from mint).
      */
-    CAmount GetAmountSat() const {
+    CAmount GetAmountBase() const {
         return amount_mint / 1000;
     }
 
@@ -103,7 +103,7 @@ struct HTLC {
 struct HtlcOutput {
     uint64_t htlc_id{0};
     HtlcDirection direction;
-    CAmount amount_sat{0};
+    CAmount amount_base{0};
     uint256 payment_hash;
     uint32_t cltv_expiry{0};
     uint32_t output_index{0};  // Index in the commitment tx
@@ -257,8 +257,8 @@ public:
 class HtlcManager {
 public:
     static constexpr size_t MAX_ACCEPTED_HTLCS = 483;  // Per BOLT #2
-    static constexpr CAmount MIN_HTLC_MSAT = 1;        // 1 millisatoshi
-    static constexpr CAmount MAX_HTLC_VALUE_IN_FLIGHT_MSAT = 100000000000;  // 1000 INT
+    static constexpr CAmount MIN_HTLC_MINT = 1;        // 1 milli-INT (mint)
+    static constexpr CAmount MAX_HTLC_VALUE_IN_FLIGHT_MINT = 100000000000;  // 1000 INT
 
     HtlcManager() = default;
 
@@ -352,17 +352,17 @@ public:
     /**
      * Get total value of pending HTLCs (offered + received).
      */
-    CAmount GetTotalPendingMsat() const;
+    CAmount GetTotalPendingMint() const;
 
     /**
      * Get total value of offered (outgoing) HTLCs.
      */
-    CAmount GetTotalOfferedMsat() const;
+    CAmount GetTotalOfferedMint() const;
 
     /**
      * Get total value of received (incoming) HTLCs.
      */
-    CAmount GetTotalReceivedMsat() const;
+    CAmount GetTotalReceivedMint() const;
 
     /**
      * Get number of pending HTLCs.
@@ -389,9 +389,9 @@ private:
     uint64_t m_next_htlc_id{0};
 
     // Channel limits
-    CAmount m_max_htlc_value_in_flight_mint{MAX_HTLC_VALUE_IN_FLIGHT_MSAT};
+    CAmount m_max_htlc_value_in_flight_mint{MAX_HTLC_VALUE_IN_FLIGHT_MINT};
     size_t m_max_accepted_htlcs{MAX_ACCEPTED_HTLCS};
-    CAmount m_htlc_minimum_mint{MIN_HTLC_MSAT};
+    CAmount m_htlc_minimum_mint{MIN_HTLC_MINT};
 };
 
 /**

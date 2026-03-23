@@ -495,7 +495,7 @@ public:
      * Create a funded PST from wallet UTXOs.
      *
      * @param outputs Array of {address: amount} pairs
-     * @param feeRate Fee rate in satoshis per KB
+     * @param feeRate Fee rate in base units per KB
      * @return Base64-encoded PST
      */
     virtual util::Result<QString> CreateFundedPST(const QJsonArray& outputs, int64_t feeRate = 10000) = 0;

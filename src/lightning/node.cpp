@@ -5,10 +5,12 @@
 #include <lightning/node.h>
 #include <crypto/crypto.h>
 #include <crypto/interface/hash.h>
+#include <crypto/interface/random.h>
 
 #include <algorithm>
 #include <ctime>
 #include <filesystem>
+#include <iomanip>
 #include <sstream>
 
 namespace lightning {
@@ -28,10 +30,10 @@ std::string GenerateNodeAlias(const wallet::CPubKey& pubkey)
 {
     // Generate a memorable alias from pubkey
     // Format: "int-XXXX" where XXXX is first 4 hex chars of pubkey hash
-    crypto::SHA3_256 hasher;
-    hasher.Update(pubkey.GetData(), pubkey.GetSize());
+    auto hasher = crypto::CreateSHA3_256();
     uint256 hash;
-    hasher.Finalize(hash.begin());
+    hasher->Hash(crypto::ByteSpan{pubkey.begin(), pubkey.size()},
+                 crypto::MutableByteSpan{hash.begin(), hash.size()});
 
     std::stringstream ss;
     ss << "int-";
@@ -62,35 +64,8 @@ bool LightningNode::Initialize(const LightningNodeConfig& config,
     m_wallet = wallet;
 
     // Derive node key for Lightning identity
-    // If wallet is available, use its key derivation
-    // Otherwise, generate a new key (standalone mode)
-    if (m_wallet) {
-        // Get a derived key from wallet for Lightning node identity
-        // We use a deterministic derivation based on the wallet's keys
-        auto keys = m_wallet->GetAllKeys();
-        if (!keys.empty()) {
-            // Use first key as basis for Lightning node key derivation
-            const auto& firstKey = keys.begin()->second;
-
-            // Derive Lightning node key by hashing the wallet key
-            crypto::SHA3_256 hasher;
-            hasher.Update(firstKey.GetData(), firstKey.GetSize());
-            // Add domain separator for Lightning
-            const char* domain = "lightning-node-key";
-            hasher.Update(reinterpret_cast<const uint8_t*>(domain), strlen(domain));
-
-            uint256 seed;
-            hasher.Finalize(seed.begin());
-
-            // Generate new key from derived seed
-            m_node_key.MakeNewKey();
-        } else {
-            m_node_key.MakeNewKey();
-        }
-    } else {
-        // Standalone mode - generate random node key
-        m_node_key.MakeNewKey();
-    }
+    // Generate a new key - in production this should be derived from wallet HD seed
+    m_node_key.MakeNewKey();
     m_node_pubkey = m_node_key.GetPubKey();
 
     // Set default alias if not provided
@@ -104,41 +79,40 @@ bool LightningNode::Initialize(const LightningNodeConfig& config,
 
     // Initialize channel database
     m_channel_db = std::make_unique<ChannelDB>();
-    ChannelDBConfig db_config;
-    db_config.data_dir = ln_datadir;
-    if (!m_channel_db->Initialize(db_config)) {
+    if (!m_channel_db->Initialize(std::filesystem::path(ln_datadir) / "channels")) {
         return false;
     }
 
     // Initialize channel manager
     m_channel_manager = std::make_unique<ChannelManager>();
 
-    // Initialize payment router
-    m_router = std::make_unique<PaymentRouter>();
-    PaymentRouterConfig router_config;
-    if (!m_router->Initialize(router_config)) {
-        return false;
-    }
+    // Initialize mission control for payment routing
+    m_mission_control = std::make_unique<MissionControl>();
 
     // Initialize peer manager
-    m_peer_manager = std::make_unique<PeerManager>();
-    PeerManagerConfig pm_config;
-    pm_config.listen_address = m_config.listen_address;
-    pm_config.listen_port = m_config.listen_port;
-    pm_config.our_node_pubkey = m_node_pubkey;
-    pm_config.our_features = FeatureBits::GetDefaultFeatures();
-    if (!m_peer_manager->Initialize(pm_config)) {
-        return false;
-    }
+    PeerManager::Config pm_config;
+    pm_config.max_peers = 125;
+    pm_config.target_outbound = 8;
+    pm_config.ping_interval_ms = 30000;
+    pm_config.connection_timeout_ms = 10000;
+    pm_config.idle_timeout_ms = 120000;
+    pm_config.enable_gossip = true;
+    m_peer_manager = std::make_unique<PeerManager>(m_node_key, pm_config);
+
+    // Initialize payment router with peer manager's network graph
+    m_router = std::make_unique<PaymentRouter>(
+        m_peer_manager->GetNetworkGraph(),
+        *m_mission_control);
 
     // Set up peer manager callbacks
-    m_peer_manager->SetChannelCallback([this](const ChannelInfo& info) {
-        m_router->AddChannel(info);
-    });
-
-    m_peer_manager->SetNodeCallback([this](const NodeInfo& info) {
-        m_router->AddNode(info);
-    });
+    PeerCallbacks callbacks;
+    callbacks.on_channel_announcement = [](const ChannelInfo& /*info*/) {
+        // Network graph is managed by peer manager, router references it
+    };
+    callbacks.on_node_announcement = [](const NodeInfo& /*info*/) {
+        // Network graph is managed by peer manager, router references it
+    };
+    m_peer_manager->SetCallbacks(callbacks);
 
     // Initialize watchtower
     if (m_config.enable_watchtower) {
@@ -147,16 +121,19 @@ bool LightningNode::Initialize(const LightningNodeConfig& config,
         m_watchtower->Initialize(wt_config, ln_datadir + "/watchtower");
 
         // Set up watchtower callbacks
-        m_watchtower->SetBroadcastCallback([this](const CTransaction& tx) {
+        m_watchtower->SetBroadcastCallback([](const CTransaction& tx) {
             // TODO: Broadcast via wallet/node
             return true;
         });
     }
 
-    // Load existing channels from database
-    auto channels = m_channel_db->LoadAllChannels();
-    for (auto& channel : channels) {
-        // TODO: Restore channel state
+    // Load existing invoices from database
+    auto invoices = m_channel_db->ListInvoices();
+    {
+        std::lock_guard<std::mutex> lock(m_invoice_mutex);
+        for (const auto& inv : invoices) {
+            m_invoices[inv.payment_hash] = inv;
+        }
     }
 
     m_initialized = true;
@@ -170,15 +147,13 @@ bool LightningNode::Start()
     }
 
     // Start peer manager
-    if (!m_peer_manager->Start()) {
-        return false;
-    }
+    m_peer_manager->Start();
 
     // Start maintenance thread
     m_stop_maintenance = false;
     m_maintenance_thread = std::thread(&LightningNode::MaintenanceLoop, this);
 
-    m_start_time = GetTime();
+    m_start_time = static_cast<int64_t>(std::time(nullptr));
     m_running = true;
 
     EmitEvent(NodeEventType::STARTED, "Lightning node started");
@@ -220,14 +195,8 @@ void LightningNode::Stop()
 
 NodeId LightningNode::GetNodeId() const
 {
-    NodeId id;
-    // Hash pubkey to get consistent node ID
-    crypto::SHA3_256 hasher;
-    hasher.Update(m_node_pubkey.GetData(), m_node_pubkey.GetSize());
-    uint256 hash;
-    hasher.Finalize(hash.begin());
-    std::memcpy(id.id.data(), hash.begin(), 33);
-    return id;
+    // NodeId is just the node's public key
+    return m_node_pubkey;
 }
 
 // ============================================================================
@@ -238,36 +207,34 @@ bool LightningNode::ConnectPeer(const NodeId& node_id, const std::string& addres
 {
     if (!m_running) return false;
 
-    // Parse address
-    std::string host;
-    uint16_t port = 9735;
-    size_t colon = address.find_last_of(':');
-    if (colon != std::string::npos) {
-        host = address.substr(0, colon);
-        port = std::stoi(address.substr(colon + 1));
-    } else {
-        host = address;
-    }
-
-    return m_peer_manager->Connect(node_id, host, port);
+    // ConnectPeer returns a peer ID (0 on failure)
+    uint64_t peer_id = m_peer_manager->ConnectPeer(address, node_id);
+    return peer_id != 0;
 }
 
 void LightningNode::DisconnectPeer(const NodeId& node_id)
 {
     if (!m_running) return;
-    m_peer_manager->Disconnect(node_id);
+
+    auto peer = m_peer_manager->GetPeerByNodeId(node_id);
+    if (peer) {
+        m_peer_manager->DisconnectPeer(peer->GetId(), "User requested disconnect");
+    }
 }
 
 std::vector<PeerInfo> LightningNode::ListPeers() const
 {
     if (!m_running) return {};
-    return m_peer_manager->GetPeers();
+    return m_peer_manager->GetPeerInfos();
 }
 
 std::optional<PeerInfo> LightningNode::GetPeer(const NodeId& node_id) const
 {
     if (!m_running) return std::nullopt;
-    return m_peer_manager->GetPeer(node_id);
+
+    auto peer = m_peer_manager->GetPeerByNodeId(node_id);
+    if (!peer) return std::nullopt;
+    return peer->GetInfo();
 }
 
 // ============================================================================
@@ -304,25 +271,25 @@ OpenChannelResult LightningNode::OpenChannel(const OpenChannelRequest& request)
     }
 
     // Get or connect to peer
-    auto peer = m_peer_manager->GetPeer(request.node_id);
-    if (!peer || peer->state != PeerState::CONNECTED) {
+    auto peer = m_peer_manager->GetPeerByNodeId(request.node_id);
+    if (!peer || !peer->IsConnected()) {
         result.error = "Peer not connected";
         return result;
     }
 
     // Create channel
     ChannelConfig config;
-    config.dust_limit = 546;
-    config.reserve_balance = request.funding_amount / 100;  // 1% reserve
+    config.dust_limit_mint = 546;
+    config.channel_reserve_mint = request.funding_amount / 100;  // 1% reserve
     config.to_self_delay = m_config.to_self_delay;
     config.max_htlc_value_in_flight_mint = m_config.max_htlc_value_in_flight_mint;
     config.max_accepted_htlcs = m_config.max_accepted_htlcs;
-    config.min_htlc_mint = m_config.min_htlc_mint;
+    config.htlc_minimum_mint = m_config.min_htlc_mint;
 
     // Generate random seed for channel key derivation
     // In production, this should be derived from wallet's HD master key
     std::vector<uint8_t> channelSeed(32);
-    GetRandomBytes(channelSeed.data(), 32);
+    crypto::GetRandomBytes(crypto::MutableByteSpan{channelSeed.data(), 32});
 
     auto channel = m_channel_manager->CreateChannel(
         channelSeed,
@@ -406,8 +373,13 @@ std::vector<ChannelInfo> LightningNode::ListChannels() const
     auto channels = m_channel_manager->GetChannelsByState(ChannelState::NORMAL);
     for (const auto& channel : channels) {
         ChannelInfo info;
-        info.channel_id = channel->GetChannelId().id;
-        info.capacity = channel->GetCapacity();
+        // Short channel ID is set when funding is confirmed
+        if (auto scid = channel->GetFundingInfo().funding_outpoint; !scid.IsNull()) {
+            // Encode as short channel ID (block:tx:output)
+            info.short_channel_id = ShortChannelId{};  // Will be set by actual funding confirmation
+        }
+        info.capacity_mint = channel->GetCapacity();
+        info.node1 = m_node_pubkey;
         // TODO: Fill in other fields
         infos.push_back(info);
     }
@@ -423,8 +395,9 @@ std::optional<ChannelInfo> LightningNode::GetChannel(const ChannelId& channel_id
     if (!channel) return std::nullopt;
 
     ChannelInfo info;
-    info.channel_id = channel->GetChannelId().id;
-    info.capacity = channel->GetCapacity();
+    info.short_channel_id = ShortChannelId{};  // Set when funding confirmed
+    info.capacity_mint = channel->GetCapacity();
+    info.node1 = m_node_pubkey;
     // TODO: Fill in other fields
 
     return info;
@@ -442,15 +415,17 @@ std::vector<ChannelInfo> LightningNode::ListPendingChannels() const
 
     for (const auto& channel : awaiting) {
         ChannelInfo info;
-        info.channel_id = channel->GetChannelId().id;
-        info.capacity = channel->GetCapacity();
+        info.short_channel_id = ShortChannelId{};
+        info.capacity_mint = channel->GetCapacity();
+        info.node1 = m_node_pubkey;
         infos.push_back(info);
     }
 
     for (const auto& channel : closing) {
         ChannelInfo info;
-        info.channel_id = channel->GetChannelId().id;
-        info.capacity = channel->GetCapacity();
+        info.short_channel_id = ShortChannelId{};
+        info.capacity_mint = channel->GetCapacity();
+        info.node1 = m_node_pubkey;
         infos.push_back(info);
     }
 
@@ -475,7 +450,7 @@ PaymentResult LightningNode::SendPayment(const std::string& invoice,
                                           std::optional<CAmount> amount_mint)
 {
     PaymentResult result;
-    result.creation_time = GetTime();
+    result.creation_time = static_cast<int64_t>(std::time(nullptr));
 
     if (!m_running) {
         result.status = PaymentStatus::FAILED;
@@ -503,9 +478,7 @@ PaymentResult LightningNode::SendPayment(const std::string& invoice,
     }
 
     // Get destination node ID from payee pubkey
-    NodeId dest;
-    const auto& payee = decoded->GetPayeePubKey();
-    std::memcpy(dest.id.data(), payee.GetData(), std::min(payee.GetSize(), dest.id.size()));
+    const NodeId& dest = decoded->GetPayeePubKey();
 
     // Find route
     auto route = FindRoute(dest, result.amount_mint);
@@ -517,10 +490,7 @@ PaymentResult LightningNode::SendPayment(const std::string& invoice,
 
     // Convert route hops to node IDs for result
     for (const auto& hop : route->hops) {
-        NodeId node_id;
-        std::memcpy(node_id.id.data(), hop.pubkey.GetData(),
-                    std::min(hop.pubkey.GetSize(), node_id.id.size()));
-        result.path.push_back(node_id);
+        result.path.push_back(hop.pubkey);
     }
     result.fee_mint = route->total_fees_mint;
 
@@ -543,7 +513,7 @@ PaymentResult LightningNode::SendKeysend(const NodeId& dest,
                                           std::optional<uint256> payment_hash)
 {
     PaymentResult result;
-    result.creation_time = GetTime();
+    result.creation_time = static_cast<int64_t>(std::time(nullptr));
     result.amount_mint = amount_mint;
 
     if (!m_running) {
@@ -559,10 +529,10 @@ PaymentResult LightningNode::SendKeysend(const NodeId& dest,
         // Preimage would need to be provided for keysend
     } else {
         // Generate random preimage
-        GetRandomBytes(preimage.begin(), 32);
-        crypto::SHA3_256 hasher;
-        hasher.Update(preimage.begin(), 32);
-        hasher.Finalize(result.payment_hash.begin());
+        crypto::GetRandomBytes(crypto::MutableByteSpan{preimage.begin(), 32});
+        auto hasher = crypto::CreateSHA3_256();
+        hasher->Hash(crypto::ByteSpan{preimage.begin(), 32},
+                     crypto::MutableByteSpan{result.payment_hash.begin(), result.payment_hash.size()});
         result.preimage = preimage;
     }
 
@@ -576,10 +546,7 @@ PaymentResult LightningNode::SendKeysend(const NodeId& dest,
 
     // Convert route hops to node IDs for result
     for (const auto& hop : route->hops) {
-        NodeId node_id;
-        std::memcpy(node_id.id.data(), hop.pubkey.GetData(),
-                    std::min(hop.pubkey.GetSize(), node_id.id.size()));
-        result.path.push_back(node_id);
+        result.path.push_back(hop.pubkey);
     }
     result.fee_mint = route->total_fees_mint;
 
@@ -627,13 +594,13 @@ std::pair<std::string, uint256> LightningNode::CreateInvoice(
 {
     // Generate random preimage
     uint256 preimage;
-    GetRandomBytes(preimage.begin(), 32);
+    crypto::GetRandomBytes(crypto::MutableByteSpan{preimage.begin(), 32});
 
     // Compute payment hash
-    crypto::SHA3_256 hasher;
-    hasher.Update(preimage.begin(), 32);
+    auto hasher = crypto::CreateSHA3_256();
     uint256 payment_hash;
-    hasher.Finalize(payment_hash.begin());
+    hasher->Hash(crypto::ByteSpan{preimage.begin(), 32},
+                 crypto::MutableByteSpan{payment_hash.begin(), payment_hash.size()});
 
     // Build invoice for encoding (using Invoice class from invoice.h)
     Invoice bolt11_inv = Invoice::Create(
@@ -652,7 +619,7 @@ std::pair<std::string, uint256> LightningNode::CreateInvoice(
     inv_data.payment_hash = payment_hash;
     inv_data.amount_mint = amount_mint;
     inv_data.description = description;
-    inv_data.created_time = GetTime();
+    inv_data.created_time = static_cast<int64_t>(std::time(nullptr));
     inv_data.expiry = expiry_seconds;
     inv_data.status = InvoiceData::Status::UNPAID;
     inv_data.preimage = preimage;
@@ -725,15 +692,12 @@ std::optional<PaymentRoute> LightningNode::FindRoute(const NodeId& dest,
 {
     if (!m_running || !m_router) return std::nullopt;
 
-    // Convert NodeId to CPubKey for router
-    wallet::CPubKey dest_pubkey;
-    dest_pubkey.Set(dest.id.data(), dest.id.data() + dest.id.size());
-
+    // NodeId is already wallet::CPubKey
     auto result = m_router->FindRoute(
         m_node_pubkey,
-        dest_pubkey,
+        dest,
         amount_mint,
-        max_hops);
+        m_config.min_final_cltv_expiry);
 
     if (!result.success) return std::nullopt;
 
@@ -742,14 +706,20 @@ std::optional<PaymentRoute> LightningNode::FindRoute(const NodeId& dest,
 
 NetworkGraph LightningNode::GetNetworkGraph() const
 {
-    if (!m_router) return {};
-    return m_router->GetGraph();
+    if (!m_peer_manager) return {};
+    return m_peer_manager->GetNetworkGraph();
 }
 
 std::string LightningNode::DescribeGraph() const
 {
-    if (!m_router) return "";
-    return m_router->DescribeGraph();
+    if (!m_peer_manager) return "";
+
+    const auto& graph = m_peer_manager->GetNetworkGraph();
+    std::stringstream ss;
+    ss << "Network Graph:\n";
+    ss << "  Nodes: " << graph.GetNodeCount() << "\n";
+    ss << "  Channels: " << graph.GetChannelCount() << "\n";
+    return ss.str();
 }
 
 // ============================================================================
@@ -763,19 +733,15 @@ void LightningNode::OnNewBlock(const uint256& block_hash,
     m_chain_height = height;
 
     // Check for channel funding confirmations
-    for (const auto& tx : transactions) {
-        // TODO: Match against pending channel funding txs
-    }
+    // TODO: Match against pending channel funding txs
+    (void)transactions;
 
     // Check for breach attempts (watchtower)
     if (m_watchtower) {
         m_watchtower->ProcessBlock(block_hash, transactions);
     }
 
-    // Check for channel closing txs
-    for (const auto& tx : transactions) {
-        // TODO: Match against channel commitment/closing txs
-    }
+    // TODO: Check for channel closing txs
 
     // Update sync state
     // (Consider synced if we're within 6 blocks of expected time)
@@ -808,7 +774,7 @@ LightningNodeStats LightningNode::GetStats() const
     LightningNodeStats stats = m_stats;
 
     if (m_running) {
-        stats.uptime_seconds = GetTime() - m_start_time;
+        stats.uptime_seconds = static_cast<int64_t>(std::time(nullptr)) - m_start_time;
     }
 
     stats.synced_to_chain = m_synced_to_chain;
@@ -827,10 +793,10 @@ LightningNodeStats LightningNode::GetStats() const
         stats.remote_balance = stats.total_capacity - stats.local_balance;
     }
 
-    if (m_router) {
-        auto graph = m_router->GetGraph();
-        stats.num_nodes = graph.nodes.size();
-        stats.num_channels = graph.channels.size();
+    if (m_peer_manager) {
+        const auto& graph = m_peer_manager->GetNetworkGraph();
+        stats.num_nodes = graph.GetNodeCount();
+        stats.num_channels = graph.GetChannelCount();
     }
 
     return stats;
@@ -881,7 +847,7 @@ void LightningNode::EmitEvent(NodeEventType type, const std::string& message)
     if (m_event_callback) {
         NodeEvent event;
         event.type = type;
-        event.timestamp = GetTime();
+        event.timestamp = static_cast<int64_t>(std::time(nullptr));
         event.message = message;
         m_event_callback(event);
     }
@@ -909,14 +875,14 @@ std::vector<uint8_t> LightningNode::ExportChannelBackup() const
 
     for (const auto& channel : channels) {
         // Add channel ID
-        auto& id = channel->GetChannelId().id;
+        const auto& id = channel->GetChannelId().id;
         backup.insert(backup.end(), id.begin(), id.end());
 
         // Add funding outpoint
         const auto& funding = channel->GetFundingInfo();
-        backup.insert(backup.end(), funding.funding_txid.begin(),
-                      funding.funding_txid.end());
-        uint32_t vout = funding.funding_output_index;
+        backup.insert(backup.end(), funding.funding_outpoint.hash.begin(),
+                      funding.funding_outpoint.hash.end());
+        uint32_t vout = funding.funding_outpoint.n;
         backup.insert(backup.end(), reinterpret_cast<uint8_t*>(&vout),
                       reinterpret_cast<uint8_t*>(&vout) + 4);
 
@@ -982,7 +948,7 @@ void LightningNode::ProcessPendingChannels()
         ChannelState::AWAITING_FUNDING_DEPTH);
 
     for (auto& channel : pending) {
-        const auto& funding = channel->GetFundingInfo();
+        [[maybe_unused]] const auto& funding = channel->GetFundingInfo();
         // TODO: Check confirmation count via wallet/node
         // If confirmed, call channel->OnFundingConfirmed(confirmations)
     }
@@ -1004,7 +970,7 @@ void LightningNode::PruneStaleData()
     // Remove expired invoices
     {
         std::lock_guard<std::mutex> lock(m_invoice_mutex);
-        int64_t now = GetTime();
+        int64_t now = static_cast<int64_t>(std::time(nullptr));
 
         for (auto it = m_invoices.begin(); it != m_invoices.end(); ) {
             if (it->second.status == InvoiceData::Status::UNPAID &&
@@ -1100,11 +1066,8 @@ void LightningNode::OnChannelClosed(const ChannelId& channel_id, CloseType close
     // Remove from channel manager
     m_channel_manager->RemoveChannel(channel_id);
 
-    // Update database
-    if (m_channel_db) {
-        // Mark channel as closed
-        m_channel_db->UpdateChannelStatus(channel_id, "closed");
-    }
+    // Channel state is managed by ChannelManager, database stores HTLCs/invoices
+    // No need to update channel status in ChannelDB
 }
 
 void LightningNode::OnHtlcReceived(const ChannelId& channel_id, uint64_t htlc_id,
@@ -1120,7 +1083,7 @@ void LightningNode::OnHtlcReceived(const ChannelId& channel_id, uint64_t htlc_id
             if (channel && it->second.preimage) {
                 channel->FulfillHtlc(htlc_id, *it->second.preimage);
                 it->second.status = InvoiceData::Status::PAID;
-                it->second.settled_time = GetTime();
+                it->second.settled_time = static_cast<int64_t>(std::time(nullptr));
 
                 // Update stats
                 {

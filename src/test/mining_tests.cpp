@@ -1298,15 +1298,15 @@ BOOST_AUTO_TEST_CASE(fee_per_weight_comparison)
 
 BOOST_AUTO_TEST_CASE(fee_per_weight_conversion)
 {
-    // Test conversion to sat/vB
-    mining::FeePerWeight fpw(1000, 1000);  // 1 sat/WU = 4 sat/vB
-    double satPerVB = fpw.ToSatPerVB();
-    BOOST_CHECK_CLOSE(satPerVB, 4.0, 0.001);
+    // Test conversion to base units/vB
+    mining::FeePerWeight fpw(1000, 1000);  // 1 base/WU = 4 base/vB
+    double basePerVB = fpw.ToBasePerVB();
+    BOOST_CHECK_CLOSE(basePerVB, 4.0, 0.001);
 
     // Test FeePerVSize conversion
     mining::FeePerVSize fpvs = mining::ToFeePerVSize(fpw);
     BOOST_CHECK_EQUAL(fpvs.vsize, 250);  // 1000 / 4 = 250 vB
-    BOOST_CHECK_CLOSE(fpvs.ToSatPerVB(), 4.0, 0.001);
+    BOOST_CHECK_CLOSE(fpvs.ToBasePerVB(), 4.0, 0.001);
 }
 
 BOOST_AUTO_TEST_CASE(fee_per_weight_shift_comparison)
@@ -1428,9 +1428,9 @@ BOOST_AUTO_TEST_CASE(block_template_package_feerate_tracking)
     BOOST_CHECK_EQUAL(tmpl.m_package_feerates.size(), 3u);
 
     // Verify ordering is preserved (should be in selection order)
-    BOOST_CHECK_CLOSE(tmpl.m_package_feerates[0].ToSatPerVB(), 4.0, 0.001);
-    BOOST_CHECK_CLOSE(tmpl.m_package_feerates[1].ToSatPerVB(), 2.0, 0.001);
-    BOOST_CHECK_CLOSE(tmpl.m_package_feerates[2].ToSatPerVB(), 1.0, 0.001);
+    BOOST_CHECK_CLOSE(tmpl.m_package_feerates[0].ToBasePerVB(), 4.0, 0.001);
+    BOOST_CHECK_CLOSE(tmpl.m_package_feerates[1].ToBasePerVB(), 2.0, 0.001);
+    BOOST_CHECK_CLOSE(tmpl.m_package_feerates[2].ToBasePerVB(), 1.0, 0.001);
 }
 
 BOOST_AUTO_TEST_CASE(block_template_tx_fees_tracking)

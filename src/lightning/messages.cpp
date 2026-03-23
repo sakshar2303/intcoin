@@ -306,11 +306,11 @@ std::vector<uint8_t> OpenChannelMessage::Serialize() const {
     // Full serialization would include all fields
     out.insert(out.end(), chain_hash.begin(), chain_hash.end());
     out.insert(out.end(), temporary_channel_id.id.begin(), temporary_channel_id.id.end());
-    WriteU64BE(out, funding_satoshis);
+    WriteU64BE(out, funding_mint);
     WriteU64BE(out, push_mint);
-    WriteU64BE(out, dust_limit_satoshis);
+    WriteU64BE(out, dust_limit_mint);
     WriteU64BE(out, max_htlc_value_in_flight_mint);
-    WriteU64BE(out, channel_reserve_satoshis);
+    WriteU64BE(out, channel_reserve_mint);
     WriteU64BE(out, htlc_minimum_mint);
     WriteU32BE(out, feerate_per_kw);
     WriteU16BE(out, to_self_delay);
@@ -325,7 +325,7 @@ bool OpenChannelMessage::Deserialize(const std::vector<uint8_t>& data) {
     std::memcpy(chain_hash.data(), data.data(), 32);
     std::memcpy(temporary_channel_id.id.data(), data.data() + 32, 32);
     if (data.size() >= 64) {
-        funding_satoshis = ReadU64BE(data.data() + 64);
+        funding_mint = ReadU64BE(data.data() + 64);
     }
     return true;
 }
@@ -335,9 +335,9 @@ std::vector<uint8_t> AcceptChannelMessage::Serialize() const {
     std::vector<uint8_t> out;
     WriteU16BE(out, static_cast<uint16_t>(MessageType::ACCEPT_CHANNEL));
     out.insert(out.end(), temporary_channel_id.id.begin(), temporary_channel_id.id.end());
-    WriteU64BE(out, dust_limit_satoshis);
+    WriteU64BE(out, dust_limit_mint);
     WriteU64BE(out, max_htlc_value_in_flight_mint);
-    WriteU64BE(out, channel_reserve_satoshis);
+    WriteU64BE(out, channel_reserve_mint);
     WriteU64BE(out, htlc_minimum_mint);
     WriteU32BE(out, minimum_depth);
     WriteU16BE(out, to_self_delay);
@@ -427,7 +427,7 @@ std::vector<uint8_t> ClosingSignedMessage::Serialize() const {
     std::vector<uint8_t> out;
     WriteU16BE(out, static_cast<uint16_t>(MessageType::CLOSING_SIGNED));
     out.insert(out.end(), channel_id.id.begin(), channel_id.id.end());
-    WriteU64BE(out, fee_satoshis);
+    WriteU64BE(out, fee_mint);
     WriteU16BE(out, static_cast<uint16_t>(signature.size()));
     out.insert(out.end(), signature.begin(), signature.end());
     return out;
@@ -436,7 +436,7 @@ std::vector<uint8_t> ClosingSignedMessage::Serialize() const {
 bool ClosingSignedMessage::Deserialize(const std::vector<uint8_t>& data) {
     if (data.size() < 40) return false;
     std::memcpy(channel_id.id.data(), data.data(), 32);
-    fee_satoshis = ReadU64BE(data.data() + 32);
+    fee_mint = ReadU64BE(data.data() + 32);
     return true;
 }
 

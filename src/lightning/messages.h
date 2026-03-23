@@ -211,11 +211,11 @@ struct PongMessage : Message {
 struct OpenChannelMessage : Message {
     uint256 chain_hash;              // Chain identifier
     ChannelId temporary_channel_id;  // Temporary channel ID
-    CAmount funding_satoshis{0};     // Total channel funding
+    CAmount funding_mint{0};     // Total channel funding
     CAmount push_mint{0};            // Initial remote balance
-    CAmount dust_limit_satoshis{0};  // Minimum output value
+    CAmount dust_limit_mint{0};  // Minimum output value
     CAmount max_htlc_value_in_flight_mint{0};
-    CAmount channel_reserve_satoshis{0};
+    CAmount channel_reserve_mint{0};
     CAmount htlc_minimum_mint{0};
     uint32_t feerate_per_kw{0};
     uint16_t to_self_delay{0};       // CSV delay for local outputs
@@ -246,9 +246,9 @@ struct OpenChannelMessage : Message {
  */
 struct AcceptChannelMessage : Message {
     ChannelId temporary_channel_id;
-    CAmount dust_limit_satoshis{0};
+    CAmount dust_limit_mint{0};
     CAmount max_htlc_value_in_flight_mint{0};
-    CAmount channel_reserve_satoshis{0};
+    CAmount channel_reserve_mint{0};
     CAmount htlc_minimum_mint{0};
     uint32_t minimum_depth{0};
     uint16_t to_self_delay{0};
@@ -329,12 +329,12 @@ struct ShutdownMessage : Message {
  */
 struct ClosingSignedMessage : Message {
     ChannelId channel_id;
-    CAmount fee_satoshis{0};
+    CAmount fee_mint{0};
     std::vector<uint8_t> signature;
 
     // Optional TLV
-    std::optional<CAmount> min_fee_satoshis;
-    std::optional<CAmount> max_fee_satoshis;
+    std::optional<CAmount> min_fee_mint;
+    std::optional<CAmount> max_fee_mint;
 
     MessageType GetType() const override { return MessageType::CLOSING_SIGNED; }
     std::vector<uint8_t> Serialize() const override;

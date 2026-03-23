@@ -3,9 +3,9 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <lightning/gossipsync.h>
-#include <util/time.h>
 
 #include <algorithm>
+#include <ctime>
 #include <cstring>
 #include <zlib.h>
 
@@ -601,7 +601,9 @@ std::vector<std::pair<uint32_t, uint32_t>> GossipSyncManager::GetChannelChecksum
 
 void GossipSyncManager::RegisterPeer(uint64_t peer_id) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_peer_states[peer_id] = GossipSyncState{peer_id};
+    GossipSyncState state{};
+    state.peer_id = peer_id;
+    m_peer_states[peer_id] = state;
 }
 
 void GossipSyncManager::UnregisterPeer(uint64_t peer_id) {

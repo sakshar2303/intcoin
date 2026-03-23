@@ -177,7 +177,7 @@ public:
      * @param master_seed HD master seed for key derivation
      * @param channel_index Unique channel index
      * @param config Channel configuration
-     * @param funding_satoshis Total channel capacity
+     * @param funding_mint Total channel capacity
      * @param push_mint Initial balance to push to remote
      * @return Result code
      */
@@ -185,7 +185,7 @@ public:
         const std::vector<uint8_t>& master_seed,
         uint64_t channel_index,
         const ChannelConfig& config,
-        CAmount funding_satoshis,
+        CAmount funding_mint,
         CAmount push_mint = 0);
 
     /**
@@ -210,7 +210,7 @@ public:
      *
      * @param remote_config Their channel configuration
      * @param remote_basepoints Their basepoints
-     * @param funding_satoshis Proposed funding amount
+     * @param funding_mint Proposed funding amount
      * @param push_mint Amount pushed to us
      * @param temp_channel_id Temporary channel ID
      * @return Result code
@@ -218,7 +218,7 @@ public:
     ChannelResult ReceiveOpenChannel(
         const ChannelConfig& remote_config,
         const ChannelBasepoints& remote_basepoints,
-        CAmount funding_satoshis,
+        CAmount funding_mint,
         CAmount push_mint,
         const ChannelId& temp_channel_id);
 
@@ -430,20 +430,20 @@ public:
     /**
      * Send closing_signed with proposed fee.
      *
-     * @param fee_satoshis Proposed fee
+     * @param fee_mint Proposed fee
      * @return Signature on closing tx
      */
-    std::pair<ChannelResult, std::vector<uint8_t>> SignClosing(CAmount fee_satoshis);
+    std::pair<ChannelResult, std::vector<uint8_t>> SignClosing(CAmount fee_mint);
 
     /**
      * Handle received closing_signed message.
      *
-     * @param fee_satoshis Their proposed fee
+     * @param fee_mint Their proposed fee
      * @param signature Their signature
      * @return Result code and final closing tx if agreed
      */
     std::pair<ChannelResult, std::optional<CTransaction>> ReceiveClosingSigned(
-        CAmount fee_satoshis,
+        CAmount fee_mint,
         const std::vector<uint8_t>& signature);
 
     /**
@@ -480,11 +480,11 @@ public:
     bool IsShuttingDown() const;
     bool IsClosed() const;
 
-    CAmount GetCapacity() const { return m_funding_satoshis; }
+    CAmount GetCapacity() const { return m_funding_mint; }
     CAmount GetLocalBalance() const { return m_local_balance_mint / 1000; }
     CAmount GetRemoteBalance() const { return m_remote_balance_mint / 1000; }
-    CAmount GetLocalBalanceMsat() const { return m_local_balance_mint; }
-    CAmount GetRemoteBalanceMsat() const { return m_remote_balance_mint; }
+    CAmount GetLocalBalanceMint() const { return m_local_balance_mint; }
+    CAmount GetRemoteBalanceMint() const { return m_remote_balance_mint; }
 
     uint64_t GetLocalCommitmentNumber() const { return m_local_commitment_number; }
     uint64_t GetRemoteCommitmentNumber() const { return m_remote_commitment_number; }
@@ -498,7 +498,7 @@ public:
     const CommitmentTx& GetCurrentLocalCommitment() const { return m_current_local_commitment; }
 
     size_t GetPendingHtlcCount() const;
-    CAmount GetPendingHtlcValueMsat() const;
+    CAmount GetPendingHtlcValueMint() const;
 
     /**
      * Set event callback.
@@ -526,7 +526,7 @@ private:
 
     // Funding
     FundingInfo m_funding;
-    CAmount m_funding_satoshis{0};
+    CAmount m_funding_mint{0};
     CAmount m_push_mint{0};
 
     // Balances (in milli-INT (mint)s)
@@ -587,14 +587,14 @@ public:
      *
      * @param master_seed HD seed for key derivation
      * @param config Channel configuration
-     * @param funding_satoshis Funding amount
+     * @param funding_mint Funding amount
      * @param push_mint Initial push amount
      * @return New channel or nullptr on error
      */
     std::shared_ptr<Channel> CreateChannel(
         const std::vector<uint8_t>& master_seed,
         const ChannelConfig& config,
-        CAmount funding_satoshis,
+        CAmount funding_mint,
         CAmount push_mint = 0);
 
     /**

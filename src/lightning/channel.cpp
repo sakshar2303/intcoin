@@ -97,7 +97,7 @@ ChannelResult Channel::InitializeAsOpener(
     const std::vector<uint8_t>& master_seed,
     uint64_t channel_index,
     const ChannelConfig& config,
-    CAmount funding_satoshis,
+    CAmount funding_mint,
     CAmount push_mint)
 {
     if (m_state != ChannelState::NONE) {
@@ -110,11 +110,11 @@ ChannelResult Channel::InitializeAsOpener(
 
     m_is_opener = true;
     m_local_config = config;
-    m_funding_satoshis = funding_satoshis;
+    m_funding_mint = funding_mint;
     m_push_mint = push_mint;
 
     // Initial balances
-    m_local_balance_mint = (funding_satoshis * 1000) - push_mint;
+    m_local_balance_mint = (funding_mint * 1000) - push_mint;
     m_remote_balance_mint = push_mint;
 
     // Generate temporary channel ID
@@ -160,7 +160,7 @@ ChannelResult Channel::InitializeAsAcceptor(
 ChannelResult Channel::ReceiveOpenChannel(
     const ChannelConfig& remote_config,
     const ChannelBasepoints& remote_basepoints,
-    CAmount funding_satoshis,
+    CAmount funding_mint,
     CAmount push_mint,
     const ChannelId& temp_channel_id)
 {
@@ -170,13 +170,13 @@ ChannelResult Channel::ReceiveOpenChannel(
 
     m_remote_config = remote_config;
     m_key_manager.SetRemoteBasepoints(remote_basepoints);
-    m_funding_satoshis = funding_satoshis;
+    m_funding_mint = funding_mint;
     m_push_mint = push_mint;
     m_temp_channel_id = temp_channel_id;
 
     // Initial balances (we receive the push)
     m_local_balance_mint = push_mint;
-    m_remote_balance_mint = (funding_satoshis * 1000) - push_mint;
+    m_remote_balance_mint = (funding_mint * 1000) - push_mint;
 
     m_state = ChannelState::INIT_RECEIVED;
     EmitEvent(ChannelEvent::Type::STATE_CHANGED, "Received open_channel");
@@ -213,7 +213,7 @@ ChannelResult Channel::SetFundingOutpoint(
     }
 
     m_funding.funding_outpoint = outpoint;
-    m_funding.funding_satoshis = m_funding_satoshis;
+    m_funding.funding_mint = m_funding_mint;
     m_funding.local_funding_pubkey = m_key_manager.GetBasepoints().funding;
     m_funding.remote_funding_pubkey = m_key_manager.GetRemoteBasepoints().funding;
     m_funding.funding_script = m_key_manager.GetFundingScript();
@@ -235,7 +235,7 @@ ChannelResult Channel::ReceiveFundingCreated(
 
     // Set funding info
     m_funding.funding_outpoint = funding_outpoint;
-    m_funding.funding_satoshis = m_funding_satoshis;
+    m_funding.funding_mint = m_funding_mint;
     m_funding.local_funding_pubkey = m_key_manager.GetBasepoints().funding;
     m_funding.remote_funding_pubkey = m_key_manager.GetRemoteBasepoints().funding;
     m_funding.funding_script = m_key_manager.GetFundingScript();
@@ -580,7 +580,7 @@ ChannelResult Channel::ReceiveShutdown(const CScript& script_pubkey)
     return ChannelResult::OK;
 }
 
-std::pair<ChannelResult, std::vector<uint8_t>> Channel::SignClosing(CAmount fee_satoshis)
+std::pair<ChannelResult, std::vector<uint8_t>> Channel::SignClosing(CAmount fee_mint)
 {
     if (m_state != ChannelState::CLOSING_NEGOTIATION &&
         m_state != ChannelState::SHUTDOWN_SENT &&
@@ -594,9 +594,9 @@ std::pair<ChannelResult, std::vector<uint8_t>> Channel::SignClosing(CAmount fee_
 
     // Fee is paid by the funder
     if (m_is_opener) {
-        local_amount -= fee_satoshis;
+        local_amount -= fee_mint;
     } else {
-        remote_amount -= fee_satoshis;
+        remote_amount -= fee_mint;
     }
 
     CTransaction closing_tx = ClosingTxBuilder::Build(
@@ -605,11 +605,11 @@ std::pair<ChannelResult, std::vector<uint8_t>> Channel::SignClosing(CAmount fee_
         m_remote_shutdown_script,
         local_amount,
         remote_amount,
-        fee_satoshis);
+        fee_mint);
 
     // Sign with our funding key
     uint256 sighash = ClosingTxBuilder::ComputeClosingSighash(
-        closing_tx, m_funding.funding_script, m_funding.funding_satoshis);
+        closing_tx, m_funding.funding_script, m_funding.funding_mint);
 
     std::vector<uint8_t> signature;
     const wallet::CKey& funding_key = m_key_manager.GetSecrets().funding;
@@ -617,14 +617,14 @@ std::pair<ChannelResult, std::vector<uint8_t>> Channel::SignClosing(CAmount fee_
         return {ChannelResult::INTERNAL_ERROR, {}};
     }
 
-    m_last_closing_fee = fee_satoshis;
+    m_last_closing_fee = fee_mint;
     m_state = ChannelState::CLOSING_NEGOTIATION;
 
     return {ChannelResult::OK, signature};
 }
 
 std::pair<ChannelResult, std::optional<CTransaction>> Channel::ReceiveClosingSigned(
-    CAmount fee_satoshis,
+    CAmount fee_mint,
     const std::vector<uint8_t>& signature)
 {
     if (m_state != ChannelState::CLOSING_NEGOTIATION) {
@@ -632,15 +632,15 @@ std::pair<ChannelResult, std::optional<CTransaction>> Channel::ReceiveClosingSig
     }
 
     // Check if we agree on the fee
-    if (fee_satoshis == m_last_closing_fee || m_last_closing_fee == 0) {
+    if (fee_mint == m_last_closing_fee || m_last_closing_fee == 0) {
         // Build final closing transaction
         CAmount local_amount = m_local_balance_mint / 1000;
         CAmount remote_amount = m_remote_balance_mint / 1000;
 
         if (m_is_opener) {
-            local_amount -= fee_satoshis;
+            local_amount -= fee_mint;
         } else {
-            remote_amount -= fee_satoshis;
+            remote_amount -= fee_mint;
         }
 
         CTransaction closing_tx = ClosingTxBuilder::Build(
@@ -649,7 +649,7 @@ std::pair<ChannelResult, std::optional<CTransaction>> Channel::ReceiveClosingSig
             m_remote_shutdown_script,
             local_amount,
             remote_amount,
-            fee_satoshis);
+            fee_mint);
 
         m_state = ChannelState::CLOSED;
         m_close_type = CloseType::COOPERATIVE;
@@ -660,7 +660,7 @@ std::pair<ChannelResult, std::optional<CTransaction>> Channel::ReceiveClosingSig
     }
 
     // Continue negotiation
-    m_last_closing_fee = fee_satoshis;
+    m_last_closing_fee = fee_mint;
     return {ChannelResult::OK, std::nullopt};
 }
 
@@ -722,7 +722,7 @@ std::pair<ChannelResult, std::vector<CTransaction>> Channel::HandleBreach(
         const CTxOut& out = revoked_commitment.vout[i];
 
         // Skip dust outputs
-        if (out.nValue < m_local_config.dust_limit_satoshis) {
+        if (out.nValue < m_local_config.dust_limit_mint) {
             continue;
         }
 
@@ -731,13 +731,13 @@ std::pair<ChannelResult, std::vector<CTransaction>> Channel::HandleBreach(
         // (from their perspective) is what we can claim with the revocation key
         CommitmentOutput co;
         co.output_index = static_cast<uint32_t>(i);
-        co.amount_sat = out.nValue;
+        co.amount_base = out.nValue;
         co.script_pubkey = CScript(out.scriptPubKey.begin(), out.scriptPubKey.end());
 
         // For simplicity, treat the largest output as to_local (their balance)
         // and other non-standard outputs as potential HTLCs
         // A full implementation would parse the script to identify output types
-        if (!to_local_output || out.nValue > to_local_output->amount_sat) {
+        if (!to_local_output || out.nValue > to_local_output->amount_base) {
             if (to_local_output) {
                 // Previous candidate becomes an HTLC candidate
                 htlc_outputs.push_back(*to_local_output);
@@ -819,9 +819,9 @@ size_t Channel::GetPendingHtlcCount() const
     return m_htlc_manager.GetPendingCount();
 }
 
-CAmount Channel::GetPendingHtlcValueMsat() const
+CAmount Channel::GetPendingHtlcValueMint() const
 {
-    return m_htlc_manager.GetTotalPendingMsat();
+    return m_htlc_manager.GetTotalPendingMint();
 }
 
 uint256 Channel::GetNextPerCommitmentPoint() const
@@ -862,7 +862,7 @@ ChannelResult Channel::ValidateHtlc(CAmount amount_mint, uint32_t cltv_expiry) c
         return ChannelResult::DUST_HTLC;
     }
 
-    if (m_htlc_manager.GetTotalPendingMsat() + amount_mint > m_remote_config.max_htlc_value_in_flight_mint) {
+    if (m_htlc_manager.GetTotalPendingMint() + amount_mint > m_remote_config.max_htlc_value_in_flight_mint) {
         return ChannelResult::MAX_HTLC_VALUE_EXCEEDED;
     }
 
@@ -956,14 +956,14 @@ void Channel::ApplyPendingFeeUpdate()
 std::shared_ptr<Channel> ChannelManager::CreateChannel(
     const std::vector<uint8_t>& master_seed,
     const ChannelConfig& config,
-    CAmount funding_satoshis,
+    CAmount funding_mint,
     CAmount push_mint)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
 
     auto channel = std::make_shared<Channel>();
     auto result = channel->InitializeAsOpener(
-        master_seed, m_next_channel_index++, config, funding_satoshis, push_mint);
+        master_seed, m_next_channel_index++, config, funding_mint, push_mint);
 
     if (result != ChannelResult::OK) {
         return nullptr;

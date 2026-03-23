@@ -3,8 +3,10 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <lightning/dnsbootstrap.h>
-#include <crypto/sha3.h>
-#include <util/time.h>
+#include <crypto/crypto.h>
+#include <crypto/interface/hash.h>
+
+#include <ctime>
 
 #include <algorithm>
 #include <chrono>
@@ -17,6 +19,7 @@
 #pragma comment(lib, "Dnsapi.lib")
 #else
 #include <arpa/inet.h>
+#include <arpa/nameser.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <resolv.h>
@@ -318,7 +321,10 @@ std::string DNSBootstrap::EncodeNodeIdForDNS(
     // For Dilithium5, the pubkey is 2592 bytes - too large for a single DNS label
     // We use SHA3-256 hash of pubkey for DNS lookups
     std::vector<uint8_t> hash(32);
-    crypto::SHA3_256(node_id.GetVch().data(), node_id.GetVch().size(), hash.data());
+    auto hasher = crypto::CreateSHA3_256();
+    const auto& pubkey_data = node_id.GetVch();
+    hasher->Hash(crypto::ByteSpan{pubkey_data.data(), pubkey_data.size()},
+                 crypto::MutableByteSpan{hash.data(), hash.size()});
 
     // Encode hash as base32 (DNS-safe)
     static const char* base32_alphabet = "abcdefghijklmnopqrstuvwxyz234567";
@@ -498,7 +504,7 @@ std::optional<LNNodeRecord> DNSBootstrap::ParseNodeRecord(
         return std::nullopt;
     }
 
-    record.timestamp = static_cast<uint32_t>(GetTime());
+    record.timestamp = static_cast<uint32_t>(std::time(nullptr));
     return record;
 }
 
@@ -529,7 +535,7 @@ std::vector<std::string> DNSBootstrap::ResolveTXT(const std::string& hostname) {
     }
 #else
     unsigned char answer[4096];
-    int len = res_query(hostname.c_str(), C_IN, T_TXT, answer, sizeof(answer));
+    int len = res_query(hostname.c_str(), ns_c_in, ns_t_txt, answer, sizeof(answer));
 
     if (len > 0) {
         // Parse DNS response (simplified)
@@ -540,7 +546,7 @@ std::vector<std::string> DNSBootstrap::ResolveTXT(const std::string& hostname) {
             for (int i = 0; i < count; ++i) {
                 ns_rr rr;
                 if (ns_parserr(&msg, ns_s_an, i, &rr) == 0) {
-                    if (ns_rr_type(rr) == T_TXT) {
+                    if (ns_rr_type(rr) == ns_t_txt) {
                         const unsigned char* data = ns_rr_rdata(rr);
                         int txt_len = data[0];
                         if (txt_len > 0) {

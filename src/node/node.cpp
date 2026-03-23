@@ -18,6 +18,7 @@
 #include <rpc/server.h>
 #include <rpc/wallet_bsms.h>
 #include <rpc/lightning.h>
+#include <rpc/wallet.h>
 #include <storage/blockstore.h>
 #include <sync/ibd.h>
 #include <util/config.h>
@@ -360,7 +361,7 @@ bool Node::InitRPC() {
     rpc::RegisterBSMSRPCCommands(rpc::GetRPCServer());
     rpc::RegisterTimelockRecoveryRPCCommands(rpc::GetRPCServer());
     rpc::RegisterDescriptorRPCCommands(rpc::GetRPCServer());
-    RegisterLightningRPCCommands(rpc::GetRPCServer());
+    rpc::RegisterLightningRPCCommands(rpc::GetRPCServer());
 
     // Configure HTTP server
     rpc::HTTPServerConfig httpConfig;
@@ -424,17 +425,19 @@ bool Node::InitLightning() {
 
     // Initialize Lightning node (wallet is optional)
     if (!m_lightningNode->Initialize(lnConfig, walletManager)) {
-        LogPrintf("Lightning: Failed to initialize Lightning node\n");
+        LOG_WARNING(logging::Category::NET, "Lightning: Failed to initialize Lightning node");
         m_lightningNode.reset();
         return false;
     }
 
     // Register Lightning RPC commands context
-    SetLightningNode(m_lightningNode.get());
+    rpc::SetLightningNode(m_lightningNode.get());
 
-    LogPrintf("Lightning: Node initialized (port %d)%s\n",
-              lnConfig.listen_port,
-              walletManager ? "" : " (standalone mode, no wallet)");
+    std::string msg = "Lightning: Node initialized (port " + std::to_string(lnConfig.listen_port) + ")";
+    if (!walletManager) {
+        msg += " (standalone mode, no wallet)";
+    }
+    LOG_INFO(logging::Category::NET, msg);
     return true;
 }
 
@@ -442,8 +445,8 @@ void Node::ShutdownLightning() {
     if (m_lightningNode) {
         m_lightningNode->Stop();
         m_lightningNode.reset();
-        SetLightningNode(nullptr);
-        LogPrintf("Lightning: Node shutdown\n");
+        rpc::SetLightningNode(nullptr);
+        LOG_INFO(logging::Category::NET, "Lightning: Node shutdown");
     }
 }
 

@@ -3,9 +3,9 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <lightning/chainmonitor.h>
-#include <crypto/sha3.h>
 #include <script/script.h>
-#include <util/time.h>
+#include <script/interpreter.h>
+#include <script/sign.h>
 
 #include <algorithm>
 #include <chrono>
@@ -16,10 +16,10 @@ namespace lightning {
 // Utility Functions
 // ============================================================================
 
-CAmount GetDustLimit(const CScript& script) {
+CAmount GetDustLimit(const std::vector<uint8_t>& script) {
     // Dilithium5 signatures are large, so dust limit is higher
-    // Standard P2PKH equivalent: 546 satoshis
-    // With Dilithium5: ~5000 satoshis (accounts for larger witness)
+    // Standard P2PKH equivalent: 546 INT
+    // With Dilithium5: ~5000 INT (accounts for larger signature)
     size_t script_size = script.size();
     if (script_size > 100) {
         return 10000;  // Large scripts need higher dust threshold
@@ -27,25 +27,29 @@ CAmount GetDustLimit(const CScript& script) {
     return 5000;
 }
 
+// Overload for CScript
+CAmount GetDustLimit(const CScript& script) {
+    return GetDustLimit(std::vector<uint8_t>(script.begin(), script.end()));
+}
+
 size_t EstimateHtlcTimeoutVsize() {
     // HTLC timeout with Dilithium5 signatures
-    // Input: 40 (outpoint) + 4 (sequence) + witness (signature + script)
+    // Input: 40 (outpoint) + 4 (sequence) + scriptSig (signature + script)
     // Dilithium5 signature: 4627 bytes
-    // Witness discount: /4
-    // Estimate: ~1200 vbytes
-    return 1200;
+    // Estimate: ~5000 bytes
+    return 5000;
 }
 
 size_t EstimateHtlcSuccessVsize() {
     // HTLC success similar to timeout but with preimage
     // Additional 32 bytes for preimage
-    return 1210;
+    return 5032;
 }
 
 bool IsEconomicallySpendable(CAmount amount, CAmount fee_rate) {
     // Check if spending this output makes economic sense
-    size_t estimated_vsize = 200;  // Conservative estimate
-    CAmount fee = fee_rate * estimated_vsize;
+    size_t estimated_size = 5000;  // Conservative estimate for Dilithium5
+    CAmount fee = fee_rate * estimated_size;
     return amount > fee * 2;  // At least 2x the fee
 }
 
@@ -72,6 +76,15 @@ const char* GetUrgencyName(DeadlineUrgency urgency) {
     return "UNKNOWN";
 }
 
+// Helper to convert CMutableTransaction to CTransaction
+static CTransaction MakeTransaction(const CMutableTransaction& mtx) {
+    return CTransaction(
+        std::vector<CTxIn>(mtx.vin),
+        std::vector<CTxOut>(mtx.vout),
+        mtx.nVersion,
+        mtx.nLockTime);
+}
+
 // ============================================================================
 // HTLC Timeout Builder
 // ============================================================================
@@ -84,7 +97,7 @@ std::optional<CTransaction> HtlcTimeoutBuilder::Build(
     uint16_t to_self_delay,
     CAmount amount,
     CAmount fee,
-    const CScript& destination) {
+    [[maybe_unused]] const CScript& destination) {
 
     if (amount <= fee) {
         return std::nullopt;
@@ -125,21 +138,20 @@ std::optional<CTransaction> HtlcTimeoutBuilder::Build(
 
     // Sign the input
     // For HTLC timeout, we need the timeout path of the HTLC script
-    // This requires the local HTLC signature
     std::vector<uint8_t> sig;
-    uint256 sighash = SignatureHash(CScript(), CTransaction(tx), 0, SIGHASH_ALL, amount);
+    uint256 sighash = SignatureHash(CScript(), MakeTransaction(tx), 0, SIGHASH_ALL, amount);
     if (!local_key.Sign(sighash, sig)) {
         return std::nullopt;
     }
 
-    // Build witness with timeout path
-    CScriptWitness witness;
-    witness.stack.push_back(sig);
-    witness.stack.push_back({});  // Empty preimage (timeout path)
-    witness.stack.push_back({0}); // Timeout path selector
-    tx.vin[0].scriptWitness = witness;
+    // Build scriptSig with timeout path (INTcoin uses scriptSig, not witness)
+    CScript scriptSig;
+    scriptSig << sig;
+    scriptSig << std::vector<uint8_t>{};  // Empty preimage (timeout path)
+    scriptSig << std::vector<uint8_t>{0}; // Timeout path selector
+    tx.vin[0].scriptSig = scriptSig;
 
-    return CTransaction(tx);
+    return MakeTransaction(tx);
 }
 
 std::optional<CTransaction> HtlcTimeoutBuilder::BuildSecondStage(
@@ -172,17 +184,17 @@ std::optional<CTransaction> HtlcTimeoutBuilder::BuildSecondStage(
 
     // Sign
     std::vector<uint8_t> sig;
-    uint256 sighash = SignatureHash(CScript(), CTransaction(tx), 0, SIGHASH_ALL, amount);
+    uint256 sighash = SignatureHash(CScript(), MakeTransaction(tx), 0, SIGHASH_ALL, amount);
     if (!delayed_key.Sign(sighash, sig)) {
         return std::nullopt;
     }
 
-    CScriptWitness witness;
-    witness.stack.push_back(sig);
-    witness.stack.push_back({0});  // Non-revocation path
-    tx.vin[0].scriptWitness = witness;
+    CScript scriptSig;
+    scriptSig << sig;
+    scriptSig << std::vector<uint8_t>{0};  // Non-revocation path
+    tx.vin[0].scriptSig = scriptSig;
 
-    return CTransaction(tx);
+    return MakeTransaction(tx);
 }
 
 // ============================================================================
@@ -197,7 +209,7 @@ std::optional<CTransaction> HtlcSuccessBuilder::Build(
     uint16_t to_self_delay,
     CAmount amount,
     CAmount fee,
-    const CScript& destination) {
+    [[maybe_unused]] const CScript& destination) {
 
     if (amount <= fee) {
         return std::nullopt;
@@ -231,19 +243,19 @@ std::optional<CTransaction> HtlcSuccessBuilder::Build(
 
     // Sign
     std::vector<uint8_t> sig;
-    uint256 sighash = SignatureHash(CScript(), CTransaction(tx), 0, SIGHASH_ALL, amount);
+    uint256 sighash = SignatureHash(CScript(), MakeTransaction(tx), 0, SIGHASH_ALL, amount);
     if (!local_key.Sign(sighash, sig)) {
         return std::nullopt;
     }
 
-    // Witness with preimage (success path)
-    CScriptWitness witness;
-    witness.stack.push_back(sig);
-    witness.stack.push_back(std::vector<uint8_t>(preimage.begin(), preimage.end()));
-    witness.stack.push_back({1});  // Success path selector
-    tx.vin[0].scriptWitness = witness;
+    // scriptSig with preimage (success path)
+    CScript scriptSig;
+    scriptSig << sig;
+    scriptSig << std::vector<uint8_t>(preimage.begin(), preimage.end());
+    scriptSig << std::vector<uint8_t>{1};  // Success path selector
+    tx.vin[0].scriptSig = scriptSig;
 
-    return CTransaction(tx);
+    return MakeTransaction(tx);
 }
 
 // ============================================================================
@@ -253,16 +265,15 @@ std::optional<CTransaction> HtlcSuccessBuilder::Build(
 std::optional<CTransaction> AnchorCpfpBuilder::Build(
     const COutPoint& anchor_output,
     const wallet::CKey& anchor_key,
-    const uint256& parent_txid,
+    [[maybe_unused]] const uint256& parent_txid,
     CAmount parent_fee,
     CAmount target_package_fee,
     const CScript& change_script) {
 
-    // Anchor outputs are typically 330 satoshis
+    // Anchor outputs are typically 330 INT
     constexpr CAmount ANCHOR_VALUE = 330;
 
     // Calculate required child fee
-    size_t estimated_parent_size = 500;  // Conservative estimate
     CAmount child_fee = target_package_fee - parent_fee;
 
     if (child_fee <= 0) {
@@ -291,16 +302,16 @@ std::optional<CTransaction> AnchorCpfpBuilder::Build(
 
     // Sign
     std::vector<uint8_t> sig;
-    uint256 sighash = SignatureHash(CScript(), CTransaction(tx), 0, SIGHASH_ALL, ANCHOR_VALUE);
+    uint256 sighash = SignatureHash(CScript(), MakeTransaction(tx), 0, SIGHASH_ALL, ANCHOR_VALUE);
     if (!anchor_key.Sign(sighash, sig)) {
         return std::nullopt;
     }
 
-    CScriptWitness witness;
-    witness.stack.push_back(sig);
-    tx.vin[0].scriptWitness = witness;
+    CScript scriptSig;
+    scriptSig << sig;
+    tx.vin[0].scriptSig = scriptSig;
 
-    return CTransaction(tx);
+    return MakeTransaction(tx);
 }
 
 CAmount AnchorCpfpBuilder::CalculateChildFee(
@@ -314,7 +325,7 @@ CAmount AnchorCpfpBuilder::CalculateChildFee(
     CAmount child_fee = package_fee - parent_fee;
 
     // Ensure child fee is at least the minimum relay fee
-    CAmount min_child_fee = child_size;  // 1 sat/vB minimum
+    CAmount min_child_fee = child_size;  // 1 INT/byte minimum
     return std::max(child_fee, min_child_fee);
 }
 
@@ -325,7 +336,7 @@ CAmount AnchorCpfpBuilder::CalculateChildFee(
 std::optional<CTransaction> PenaltyBuilder::Build(
     const CTransaction& revoked_tx,
     const wallet::CKey& revocation_key,
-    const wallet::CPubKey& local_delayed_key,
+    [[maybe_unused]] const wallet::CPubKey& local_delayed_key,
     CAmount fee,
     const CScript& destination) {
 
@@ -366,19 +377,19 @@ std::optional<CTransaction> PenaltyBuilder::Build(
     for (size_t i = 0; i < tx.vin.size(); ++i) {
         std::vector<uint8_t> sig;
         CAmount input_amount = revoked_tx.vout[tx.vin[i].prevout.n].nValue;
-        uint256 sighash = SignatureHash(CScript(), CTransaction(tx), i, SIGHASH_ALL, input_amount);
+        uint256 sighash = SignatureHash(CScript(), MakeTransaction(tx), i, SIGHASH_ALL, input_amount);
 
         if (!revocation_key.Sign(sighash, sig)) {
             return std::nullopt;
         }
 
-        CScriptWitness witness;
-        witness.stack.push_back(sig);
-        witness.stack.push_back({1});  // Revocation path
-        tx.vin[i].scriptWitness = witness;
+        CScript scriptSig;
+        scriptSig << sig;
+        scriptSig << std::vector<uint8_t>{1};  // Revocation path
+        tx.vin[i].scriptSig = scriptSig;
     }
 
-    return CTransaction(tx);
+    return MakeTransaction(tx);
 }
 
 std::optional<CTransaction> PenaltyBuilder::BuildHtlcPenalty(
@@ -408,17 +419,17 @@ std::optional<CTransaction> PenaltyBuilder::BuildHtlcPenalty(
 
     // Sign with revocation key
     std::vector<uint8_t> sig;
-    uint256 sighash = SignatureHash(CScript(), CTransaction(tx), 0, SIGHASH_ALL, amount);
+    uint256 sighash = SignatureHash(CScript(), MakeTransaction(tx), 0, SIGHASH_ALL, amount);
     if (!revocation_key.Sign(sighash, sig)) {
         return std::nullopt;
     }
 
-    CScriptWitness witness;
-    witness.stack.push_back(sig);
-    witness.stack.push_back({1});  // Revocation path
-    tx.vin[0].scriptWitness = witness;
+    CScript scriptSig;
+    scriptSig << sig;
+    scriptSig << std::vector<uint8_t>{1};  // Revocation path
+    tx.vin[0].scriptSig = scriptSig;
 
-    return CTransaction(tx);
+    return MakeTransaction(tx);
 }
 
 // ============================================================================
@@ -482,7 +493,7 @@ void ChainMonitor::WatchFundingOutput(
 
 void ChainMonitor::WatchCommitmentOutputs(
     const ChannelId& channel_id,
-    const CTransaction& commitment_tx,
+    [[maybe_unused]] const CTransaction& commitment_tx,
     const std::vector<MonitoredOutput>& outputs) {
 
     std::lock_guard<std::mutex> lock(m_outputs_mutex);
@@ -644,7 +655,7 @@ void ChainMonitor::ProcessBlock(const CBlock& block, uint32_t height) {
 void ChainMonitor::DisconnectBlock(const CBlock& block, uint32_t height) {
     std::lock_guard<std::mutex> lock(m_outputs_mutex);
 
-    uint256 block_hash = block.GetHash();
+    [[maybe_unused]] uint256 block_hash = block.GetHash();
 
     // Revert any outputs marked as spent in this block
     for (auto& [channel_id, outputs] : m_channel_outputs) {
@@ -659,10 +670,7 @@ void ChainMonitor::DisconnectBlock(const CBlock& block, uint32_t height) {
 
     // Revert deadlines marked as resolved in this block
     std::lock_guard<std::mutex> dlock(m_deadlines_mutex);
-    for (auto& d : m_deadlines) {
-        // If resolution was in this block, unresolve
-        // (Note: we'd need to track resolution height for this)
-    }
+    // (Note: we'd need to track resolution height for this)
 
     // Emit reorg event
     ChainEvent event;
@@ -726,7 +734,7 @@ void ChainMonitor::DeadlineLoop() {
 
         // Process urgent deadlines
         auto critical = GetDeadlinesByUrgency(DeadlineUrgency::CRITICAL, m_current_height);
-        for (const auto& deadline : critical) {
+        for ([[maybe_unused]] const auto& deadline : critical) {
             // Would trigger automatic sweep broadcasting here
         }
     }
@@ -739,7 +747,7 @@ FeeBumpRequest ChainMonitor::RequestFeeBump(
     FeeBumpRequest request;
     request.txid = txid;
     request.target = target;
-    request.target_fee = m_fee_estimator->GetFeeRate(target) * 200;  // Estimate 200 vbytes
+    request.target_fee = m_fee_estimator->GetFeeRate(target) * 5000;  // Estimate 5000 bytes
     request.strategy = FeeBumpStrategy::CPFP_ANCHOR;  // Default to CPFP
 
     return request;
@@ -776,7 +784,7 @@ CAmount ChainMonitor::GetRecommendedFee(
 }
 
 void ChainMonitor::RegisterRevokedCommitment(
-    const ChannelId& channel_id,
+    [[maybe_unused]] const ChannelId& channel_id,
     uint64_t commitment_number,
     const uint256& txid,
     const uint256& revocation_secret) {
@@ -801,7 +809,7 @@ std::optional<std::pair<uint256, uint64_t>> ChainMonitor::GetRevocationData(
     return std::nullopt;
 }
 
-bool ChainMonitor::DetectBreach(const CTransaction& tx, ChannelId& channel_id) {
+bool ChainMonitor::DetectBreach(const CTransaction& tx, [[maybe_unused]] ChannelId& channel_id) {
     std::lock_guard<std::mutex> lock(m_revoked_mutex);
 
     auto it = m_revoked_commitments.find(tx.GetHash());
@@ -848,8 +856,8 @@ void SweepManager::ScheduleSweep(
 
 std::optional<CTransaction> SweepManager::BuildSweep(
     const PendingSweep& sweep,
-    const wallet::CKey& key,
-    const CScript& destination) {
+    [[maybe_unused]] const wallet::CKey& key,
+    [[maybe_unused]] const CScript& destination) {
 
     // Build appropriate transaction based on type
     switch (sweep.type) {
@@ -894,7 +902,7 @@ std::vector<PendingSweep> SweepManager::GetPendingSweeps() const {
     return pending;
 }
 
-void SweepManager::ProcessBlock(uint32_t height) {
+void SweepManager::ProcessBlock([[maybe_unused]] uint32_t height) {
     std::lock_guard<std::mutex> lock(m_mutex);
 
     // Check for confirmed sweeps
@@ -917,7 +925,7 @@ std::vector<PendingSweep*> SweepManager::GetSweepsNeedingBump(uint32_t current_h
     return need_bump;
 }
 
-bool SweepManager::BumpSweepFee(PendingSweep& sweep, FeeTarget target) {
+bool SweepManager::BumpSweepFee(PendingSweep& sweep, [[maybe_unused]] FeeTarget target) {
     // Would rebuild transaction with higher fee
     sweep.bump_count++;
     return false;  // Placeholder
@@ -925,7 +933,7 @@ bool SweepManager::BumpSweepFee(PendingSweep& sweep, FeeTarget target) {
 
 std::optional<CTransaction> SweepManager::BatchSweeps(
     const std::vector<PendingSweep*>& sweeps,
-    const CScript& destination) {
+    [[maybe_unused]] const CScript& destination) {
 
     if (sweeps.empty() || sweeps.size() > MAX_BATCH_SIZE) {
         return std::nullopt;

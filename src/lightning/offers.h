@@ -71,7 +71,7 @@ struct BlindedPath {
      * Check if path is valid.
      */
     bool IsValid() const {
-        return !introduction_node_id.IsNull() && !hops.empty();
+        return introduction_node_id.IsValid() && !hops.empty();
     }
 
     /**
@@ -367,7 +367,7 @@ private:
     std::optional<uint32_t> m_recurrence_counter;
     std::optional<uint64_t> m_recurrence_start;
 
-    uint64_t m_features{0};
+    [[maybe_unused]] uint64_t m_features{0};  // Reserved for future BOLT 12 features
     std::vector<uint8_t> m_signature;
 
     std::vector<uint8_t> SerializeTLV() const;
@@ -468,7 +468,7 @@ private:
 
     std::vector<std::string> m_fallback_addresses;
 
-    uint64_t m_features{0};
+    [[maybe_unused]] uint64_t m_features{0};  // Reserved for future BOLT 12 features
     std::vector<uint8_t> m_signature;
 
     std::vector<uint8_t> SerializeTLV() const;

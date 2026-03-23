@@ -559,6 +559,7 @@ private:
     // Core components
     std::unique_ptr<PeerManager> m_peer_manager;
     std::unique_ptr<ChannelManager> m_channel_manager;
+    std::unique_ptr<MissionControl> m_mission_control;
     std::unique_ptr<PaymentRouter> m_router;
     std::unique_ptr<ChannelDB> m_channel_db;
     std::unique_ptr<WatchtowerClient> m_watchtower;

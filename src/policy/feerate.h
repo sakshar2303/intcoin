@@ -39,7 +39,7 @@ enum class FeeRateFormat {
 class CFeeRate {
 private:
     /** Fee rate stored as base units per 1000 vB */
-    CAmount nSatoshisPerK{0};
+    CAmount nBasePerK{0};
 
 public:
     /** Default constructor: zero fee rate */
@@ -48,9 +48,9 @@ public:
     /**
      * Construct from fee per kvB (1000 virtual bytes).
      *
-     * @param nSatoshisPerKIn Fee in base units per 1000 vB
+     * @param nBasePerKIn Fee in base units per 1000 vB
      */
-    explicit CFeeRate(CAmount nSatoshisPerKIn) : nSatoshisPerK(nSatoshisPerKIn) {}
+    explicit CFeeRate(CAmount nBasePerKIn) : nBasePerK(nBasePerKIn) {}
 
     /**
      * Construct from total fee and transaction size.
@@ -84,7 +84,7 @@ public:
      *
      * @return Fee rate in base units per kvB
      */
-    CAmount GetFeePerK() const { return nSatoshisPerK; }
+    CAmount GetFeePerK() const { return nBasePerK; }
 
     /**
      * Get fee rate as FeePerVSize.
@@ -94,7 +94,7 @@ public:
      * @return FeePerVSize representation
      */
     mining::FeePerVSize GetFeePerVSize() const {
-        return mining::FeePerVSize(nSatoshisPerK, 1000);
+        return mining::FeePerVSize(nBasePerK, 1000);
     }
 
     /**
@@ -107,7 +107,7 @@ public:
      * @return Reference to this
      */
     CFeeRate& operator+=(const CFeeRate& a) {
-        nSatoshisPerK += a.nSatoshisPerK;
+        nBasePerK += a.nBasePerK;
         return *this;
     }
 
@@ -120,7 +120,7 @@ public:
      * @return New scaled fee rate
      */
     CFeeRate operator*(int64_t factor) const {
-        return CFeeRate(nSatoshisPerK * factor);
+        return CFeeRate(nBasePerK * factor);
     }
 
     /**
@@ -130,7 +130,7 @@ public:
      * precision issues: a/b < c/d iff a*d < c*b
      */
     friend bool operator<(const CFeeRate& a, const CFeeRate& b) {
-        return a.nSatoshisPerK < b.nSatoshisPerK;
+        return a.nBasePerK < b.nBasePerK;
     }
 
     friend bool operator>(const CFeeRate& a, const CFeeRate& b) {
@@ -146,7 +146,7 @@ public:
     }
 
     friend bool operator==(const CFeeRate& a, const CFeeRate& b) {
-        return a.nSatoshisPerK == b.nSatoshisPerK;
+        return a.nBasePerK == b.nBasePerK;
     }
 
     friend bool operator!=(const CFeeRate& a, const CFeeRate& b) {
@@ -165,7 +165,7 @@ public:
      * Serialization support for persistence.
      */
     SERIALIZE_METHODS(CFeeRate, obj) {
-        READWRITE(obj.nSatoshisPerK);
+        READWRITE(obj.nBasePerK);
     }
 };
 

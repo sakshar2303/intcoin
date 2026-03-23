@@ -114,7 +114,7 @@ JSONValue generateblock(const JSONRPCRequest& request);
  * Arguments:
  *   1. txid        (string, required) Transaction ID
  *   2. dummy       (number, optional) Unused (for RPC compatibility)
- *   3. fee_delta   (number, required) Fee delta in satoshis
+ *   3. fee_delta   (number, required) Fee delta in base units
  *
  * Returns: (bool) true
  */

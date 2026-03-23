@@ -5,8 +5,9 @@
 #ifndef INTCOIN_LIGHTNING_DNSBOOTSTRAP_H
 #define INTCOIN_LIGHTNING_DNSBOOTSTRAP_H
 
-#include <wallet/wallet.h>
+#include <consensus/amount.h>
 #include <primitives/uint256.h>
+#include <wallet/wallet.h>
 
 #include <atomic>
 #include <cstdint>

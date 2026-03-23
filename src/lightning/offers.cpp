@@ -3,13 +3,21 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <lightning/offers.h>
-#include <crypto/chacha20poly1305.h>
-#include <crypto/sha3.h>
-#include <util/time.h>
+#include <crypto/crypto.h>
+#include <crypto/interface/aead.h>
+#include <crypto/interface/hash.h>
+
+#include <ctime>
 
 #include <algorithm>
 
 namespace lightning {
+
+// Helper to hash data with SHA3-256
+static void HashSHA3_256(const uint8_t* data, size_t len, uint8_t* out) {
+    auto hasher = crypto::CreateSHA3_256();
+    hasher->Hash(crypto::ByteSpan{data, len}, crypto::MutableByteSpan{out, 32});
+}
 
 // ============================================================================
 // Blinded Path
@@ -28,7 +36,7 @@ BlindedPath BlindedPath::Create(
 
     // Generate blinding key from session key
     std::vector<uint8_t> blinding_seed(32);
-    crypto::SHA3_256(session_key.data(), session_key.size(), blinding_seed.data());
+    HashSHA3_256(session_key.data(), session_key.size(), blinding_seed.data());
 
     // Create ephemeral blinding key pair
     wallet::CKey blinding_key;
@@ -50,7 +58,7 @@ BlindedPath BlindedPath::Create(
         ss_input.insert(ss_input.end(), hop_bytes.begin(), hop_bytes.end());
 
         uint256 shared_secret;
-        crypto::SHA3_256(ss_input.data(), ss_input.size(), shared_secret.begin());
+        HashSHA3_256(ss_input.data(), ss_input.size(), shared_secret.begin());
 
         // Blind the node ID
         // blinded_node_id = hop_pubkey + SHA3(shared_secret || "blinded_node_id")
@@ -60,7 +68,7 @@ BlindedPath BlindedPath::Create(
         blind_input.insert(blind_input.end(), hop_bytes.begin(), hop_bytes.end());
 
         std::vector<uint8_t> blinded_id(32);
-        crypto::SHA3_256(blind_input.data(), blind_input.size(), blinded_id.data());
+        HashSHA3_256(blind_input.data(), blind_input.size(), blinded_id.data());
 
         // Store blinded hop (simplified - real impl would properly blind Dilithium keys)
         hop.blinded_node_id = real_path[i];  // Placeholder
@@ -144,8 +152,8 @@ std::optional<BlindedRecipientData> BlindedRecipientData::Deserialize(
                     std::vector<uint8_t> pubkey_bytes(
                         data.begin() + offset,
                         data.begin() + offset + length);
-                    wallet::CPubKey pubkey;
-                    if (pubkey.Set(pubkey_bytes.data(), pubkey_bytes.size())) {
+                    wallet::CPubKey pubkey(pubkey_bytes);
+                    if (pubkey.IsValid()) {
                         result.next_node_id = pubkey;
                     }
                 }
@@ -316,20 +324,20 @@ bool Offer::Sign(const wallet::CKey& signing_key) {
 
     // Compute signature hash
     uint256 sighash;
-    crypto::SHA3_256(tlv.data(), tlv.size(), sighash.begin());
+    HashSHA3_256(tlv.data(), tlv.size(), sighash.begin());
 
     // Sign
     return signing_key.Sign(sighash, m_signature);
 }
 
 bool Offer::Verify() const {
-    if (m_signature.empty() || m_node_id.IsNull()) {
+    if (m_signature.empty() || !m_node_id.IsValid()) {
         return false;
     }
 
     auto tlv = SerializeTLV();
     uint256 sighash;
-    crypto::SHA3_256(tlv.data(), tlv.size(), sighash.begin());
+    HashSHA3_256(tlv.data(), tlv.size(), sighash.begin());
 
     return m_node_id.Verify(sighash, m_signature);
 }
@@ -338,12 +346,12 @@ bool Offer::IsExpired() const {
     if (!m_absolute_expiry) {
         return false;
     }
-    return static_cast<uint64_t>(GetTime()) > *m_absolute_expiry;
+    return static_cast<uint64_t>(std::time(nullptr)) > *m_absolute_expiry;
 }
 
 void Offer::ComputeOfferId() {
     auto tlv = SerializeTLV();
-    crypto::SHA3_256(tlv.data(), tlv.size(), m_offer_id.begin());
+    HashSHA3_256(tlv.data(), tlv.size(), m_offer_id.begin());
 }
 
 std::vector<uint8_t> Offer::SerializeTLV() const {
@@ -395,7 +403,7 @@ std::vector<uint8_t> Offer::SerializeTLV() const {
     }
 
     // Node ID
-    if (!m_node_id.IsNull()) {
+    if (m_node_id.IsValid()) {
         auto pubkey_bytes = m_node_id.GetVch();
         write_tlv(Bolt12TLV::OFFER_NODE_ID, pubkey_bytes);
     }
@@ -479,18 +487,18 @@ std::optional<InvoiceRequest> InvoiceRequest::Decode(const std::string& encoded)
 bool InvoiceRequest::Sign(const wallet::CKey& payer_key) {
     auto tlv = SerializeTLV();
     uint256 sighash;
-    crypto::SHA3_256(tlv.data(), tlv.size(), sighash.begin());
+    HashSHA3_256(tlv.data(), tlv.size(), sighash.begin());
     return payer_key.Sign(sighash, m_signature);
 }
 
 bool InvoiceRequest::Verify() const {
-    if (m_signature.empty() || m_payer_id.IsNull()) {
+    if (m_signature.empty() || !m_payer_id.IsValid()) {
         return false;
     }
 
     auto tlv = SerializeTLV();
     uint256 sighash;
-    crypto::SHA3_256(tlv.data(), tlv.size(), sighash.begin());
+    HashSHA3_256(tlv.data(), tlv.size(), sighash.begin());
 
     return m_payer_id.Verify(sighash, m_signature);
 }
@@ -556,7 +564,7 @@ Bolt12Invoice Bolt12Invoice::Create(
     for (int i = 7; i >= 0; --i) {
         secret_input.push_back((time >> (i * 8)) & 0xFF);
     }
-    crypto::SHA3_256(secret_input.data(), secret_input.size(),
+    HashSHA3_256(secret_input.data(), secret_input.size(),
         invoice.m_payment_secret.begin());
 
     invoice.Sign(payee_key);
@@ -587,7 +595,7 @@ Bolt12Invoice Bolt12Invoice::CreateFromOffer(
     for (int i = 7; i >= 0; --i) {
         secret_input.push_back((time >> (i * 8)) & 0xFF);
     }
-    crypto::SHA3_256(secret_input.data(), secret_input.size(),
+    HashSHA3_256(secret_input.data(), secret_input.size(),
         invoice.m_payment_secret.begin());
 
     invoice.Sign(payee_key);
@@ -623,24 +631,24 @@ std::optional<Bolt12Invoice> Bolt12Invoice::Decode(const std::string& encoded) {
 bool Bolt12Invoice::Sign(const wallet::CKey& payee_key) {
     auto tlv = SerializeTLV();
     uint256 sighash;
-    crypto::SHA3_256(tlv.data(), tlv.size(), sighash.begin());
+    HashSHA3_256(tlv.data(), tlv.size(), sighash.begin());
     return payee_key.Sign(sighash, m_signature);
 }
 
 bool Bolt12Invoice::Verify() const {
-    if (m_signature.empty() || m_node_id.IsNull()) {
+    if (m_signature.empty() || !m_node_id.IsValid()) {
         return false;
     }
 
     auto tlv = SerializeTLV();
     uint256 sighash;
-    crypto::SHA3_256(tlv.data(), tlv.size(), sighash.begin());
+    HashSHA3_256(tlv.data(), tlv.size(), sighash.begin());
 
     return m_node_id.Verify(sighash, m_signature);
 }
 
 bool Bolt12Invoice::IsExpired() const {
-    return static_cast<uint64_t>(GetTime()) > m_created_at + m_relative_expiry;
+    return static_cast<uint64_t>(std::time(nullptr)) > m_created_at + m_relative_expiry;
 }
 
 std::vector<uint8_t> Bolt12Invoice::SerializeTLV() const {
@@ -753,12 +761,12 @@ std::optional<Bolt12Invoice> OfferManager::HandleInvoiceRequest(
     }
 
     // Generate invoice
+    // Note: preimage should be stored for payment verification (TODO)
     auto [payment_hash, preimage] = GeneratePaymentCredentials();
-    CAmount amount = request.GetAmountMint().value_or(
-        offer->GetAmountMint().value_or(0));
+    (void)preimage;  // Suppress unused warning - will be used for payment verification
 
     return Bolt12Invoice::Create(
-        request, m_node_key, payment_hash, GetTime());
+        request, m_node_key, payment_hash, std::time(nullptr));
 }
 
 std::vector<const Offer*> OfferManager::GetAllOffers() const {
@@ -792,13 +800,13 @@ void OfferManager::PruneExpired() {
 std::pair<uint256, uint256> OfferManager::GeneratePaymentCredentials() {
     // Generate random preimage
     std::vector<uint8_t> preimage_bytes(32);
-    GetRandBytes(preimage_bytes);
+    crypto::GetRandomBytes(crypto::MutableByteSpan{preimage_bytes.data(), preimage_bytes.size()});
     uint256 preimage;
     std::copy(preimage_bytes.begin(), preimage_bytes.end(), preimage.begin());
 
     // Compute payment hash
     uint256 payment_hash;
-    crypto::SHA3_256(preimage.begin(), 32, payment_hash.begin());
+    HashSHA3_256(preimage.begin(), 32, payment_hash.begin());
 
     return {payment_hash, preimage};
 }
@@ -817,7 +825,7 @@ std::vector<BlindedPath> CreateReceivePaths(
         std::vector<wallet::CPubKey> real_path = {intro_node, node_key.GetPubKey()};
 
         std::vector<uint8_t> session_key(32);
-        GetRandBytes(session_key);
+        crypto::GetRandomBytes(crypto::MutableByteSpan{session_key.data(), session_key.size()});
 
         paths.push_back(BlindedPath::Create(real_path, session_key));
     }
@@ -837,18 +845,19 @@ std::vector<uint8_t> EncryptRecipientData(
     key_input.insert(key_input.end(), shared_secret.begin(), shared_secret.end());
     std::string label = "blinded_path_encryption";
     key_input.insert(key_input.end(), label.begin(), label.end());
-    crypto::SHA3_256(key_input.data(), key_input.size(), encryption_key.begin());
+    HashSHA3_256(key_input.data(), key_input.size(), encryption_key.begin());
 
     // Encrypt with ChaCha20-Poly1305
-    std::vector<uint8_t> ciphertext(plaintext.size() + crypto::POLY1305_TAG_SIZE);
+    auto aead = crypto::CreateChaCha20Poly1305();
+    std::vector<uint8_t> ciphertext(plaintext.size() + aead->TagSize());
     std::array<uint8_t, 12> nonce{};  // Zero nonce (single use key)
 
-    crypto::ChaCha20Poly1305 aead;
-    aead.SetKey(encryption_key.begin(), 32);
-    aead.Encrypt(nonce.data(), nonce.size(),
-                 nullptr, 0,
-                 plaintext.data(), plaintext.size(),
-                 ciphertext.data());
+    aead->Encrypt(
+        crypto::ByteSpan{encryption_key.begin(), 32},
+        crypto::ByteSpan{nonce.data(), nonce.size()},
+        crypto::ByteSpan{},  // No AAD
+        crypto::ByteSpan{plaintext.data(), plaintext.size()},
+        crypto::MutableByteSpan{ciphertext.data(), ciphertext.size()});
 
     return ciphertext;
 }
@@ -857,7 +866,9 @@ std::optional<BlindedRecipientData> DecryptRecipientData(
     const std::vector<uint8_t>& encrypted,
     const uint256& shared_secret) {
 
-    if (encrypted.size() < crypto::POLY1305_TAG_SIZE) {
+    auto aead = crypto::CreateChaCha20Poly1305();
+
+    if (encrypted.size() < aead->TagSize()) {
         return std::nullopt;
     }
 
@@ -867,19 +878,20 @@ std::optional<BlindedRecipientData> DecryptRecipientData(
     key_input.insert(key_input.end(), shared_secret.begin(), shared_secret.end());
     std::string label = "blinded_path_encryption";
     key_input.insert(key_input.end(), label.begin(), label.end());
-    crypto::SHA3_256(key_input.data(), key_input.size(), decryption_key.begin());
+    HashSHA3_256(key_input.data(), key_input.size(), decryption_key.begin());
 
     // Decrypt
-    std::vector<uint8_t> plaintext(encrypted.size() - crypto::POLY1305_TAG_SIZE);
+    std::vector<uint8_t> plaintext(encrypted.size() - aead->TagSize());
     std::array<uint8_t, 12> nonce{};
 
-    crypto::ChaCha20Poly1305 aead;
-    aead.SetKey(decryption_key.begin(), 32);
+    auto result = aead->Decrypt(
+        crypto::ByteSpan{decryption_key.begin(), 32},
+        crypto::ByteSpan{nonce.data(), nonce.size()},
+        crypto::ByteSpan{},  // No AAD
+        crypto::ByteSpan{encrypted.data(), encrypted.size()},
+        crypto::MutableByteSpan{plaintext.data(), plaintext.size()});
 
-    if (!aead.Decrypt(nonce.data(), nonce.size(),
-                      nullptr, 0,
-                      encrypted.data(), encrypted.size(),
-                      plaintext.data())) {
+    if (result != crypto::CryptoError::OK) {
         return std::nullopt;
     }
 
