@@ -601,8 +601,9 @@ bool WalletModel::listExternalSigners(QList<ExternalSignerInfo>& devices, QStrin
     }
 
     if (!process.waitForFinished(5000)) {
-        process.kill();  // Kill hung process
-        Q_EMIT showProgress(QString(), 100);  // Clear progress
+        process.kill();
+        process.waitForFinished(3000);  // Wait for process cleanup after kill
+        Q_EMIT showProgress(QString(), 100);
         error = tr("External signer timed out");
         return false;
     }
@@ -700,8 +701,9 @@ bool WalletModel::signWithExternalSigner(const QString& pstBase64, const QString
     }
 
     if (!process.waitForFinished(60000)) {  // 60 second timeout for signing
-        process.kill();  // Kill hung process
-        Q_EMIT showProgress(QString(), 100);  // Clear progress
+        process.kill();
+        process.waitForFinished(3000);  // Wait for process cleanup after kill
+        Q_EMIT showProgress(QString(), 100);
         error = tr("External signer timed out during signing");
         return false;
     }
@@ -773,7 +775,8 @@ bool WalletModel::displayAddressOnExternalSigner(const QString& address, QString
     }
 
     if (!process.waitForFinished(30000)) {
-        process.kill();  // Kill hung process
+        process.kill();
+        process.waitForFinished(3000);  // Wait for process cleanup after kill
         error = tr("External signer timed out");
         return false;
     }

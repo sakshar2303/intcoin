@@ -194,6 +194,7 @@ util::Result<std::vector<PeerInfo>> RpcClient::GetPeerInfo()
     std::vector<PeerInfo> peers;
     QJsonArray arr = result->toArray();
     for (const auto& item : arr) {
+        if (!item.isObject()) continue;  // Skip malformed entries
         peers.push_back(ParsePeerInfo(item.toObject()));
     }
 

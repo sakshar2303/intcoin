@@ -89,11 +89,10 @@ bool WalletFrame::addView(WalletView* view)
     m_walletViews[walletModel] = view;
     m_walletStack->addWidget(view);
 
-    // Connect signals
-    connect(view, SIGNAL(message(QString,QString,unsigned int)),
-            this, SIGNAL(message(QString,QString,unsigned int)));
-    connect(view, SIGNAL(coinsSent()), this, SIGNAL(coinsSent()));
-    connect(view, SIGNAL(encryptionStatusChanged()), this, SLOT(onEncryptionStatusChanged()));
+    // Connect signals (using modern C++11 function pointer syntax)
+    connect(view, &WalletView::message, this, &WalletFrame::message);
+    connect(view, &WalletView::coinsSent, this, &WalletFrame::coinsSent);
+    connect(view, &WalletView::encryptionStatusChanged, this, &WalletFrame::onEncryptionStatusChanged);
 
     // Set as current if first wallet
     if (m_walletViews.size() == 1) {
