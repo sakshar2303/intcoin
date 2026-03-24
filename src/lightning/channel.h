@@ -8,6 +8,7 @@
 #include <lightning/commitment.h>
 #include <lightning/htlc.h>
 #include <lightning/keys.h>
+#include <lightning/onion.h>
 #include <consensus/amount.h>
 #include <primitives/uint256.h>
 
@@ -510,12 +511,36 @@ public:
      */
     uint256 GetNextPerCommitmentPoint() const;
 
+    /**
+     * Get the remote node's public key.
+     */
+    const wallet::CPubKey& GetRemotePubKey() const { return m_remote_pubkey; }
+
+    /**
+     * Get the channel reserve (minimum balance that must be maintained).
+     */
+    CAmount GetChannelReserve() const { return m_remote_config.channel_reserve_mint; }
+
+    /**
+     * Get the short channel ID (set after funding confirmed).
+     */
+    ShortChannelId GetShortChannelId() const { return m_short_channel_id; }
+
+    /**
+     * Get an HTLC by ID.
+     */
+    const HTLC* GetHtlc(uint64_t htlc_id) const { return m_htlc_manager.GetHtlc(htlc_id); }
+
 private:
     // State
     ChannelState m_state{ChannelState::NONE};
     ChannelId m_channel_id;
     ChannelId m_temp_channel_id;
+    ShortChannelId m_short_channel_id;  // Set when funding confirmed
     bool m_is_opener{false};
+
+    // Remote node identity
+    wallet::CPubKey m_remote_pubkey;
 
     // Configuration
     ChannelConfig m_local_config;

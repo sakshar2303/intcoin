@@ -8,6 +8,8 @@
 #include <lightning/channel.h>
 #include <lightning/channeldb.h>
 #include <lightning/invoice.h>
+#include <lightning/offers.h>
+#include <lightning/onion.h>
 #include <lightning/peer.h>
 #include <lightning/router.h>
 #include <lightning/watchtower.h>
@@ -131,6 +133,32 @@ struct PaymentResult {
 };
 
 /**
+ * Pending payment tracking for async completion.
+ *
+ * Tracks the state of an outgoing payment while waiting for
+ * HTLC fulfillment or failure.
+ */
+struct PendingPayment {
+    uint256 payment_hash;
+    uint256 payment_secret;
+    ChannelId channel_id;          // First hop channel
+    uint64_t htlc_id{0};           // HTLC ID on first hop
+    CAmount amount_mint{0};        // Payment amount
+    CAmount fee_mint{0};           // Routing fees
+    std::vector<uint256> shared_secrets;  // For error decryption
+    int64_t creation_time{0};
+    uint32_t timeout_height{0};    // CLTV timeout
+    int retry_count{0};            // Number of retries
+};
+
+/**
+ * Payment completion callback.
+ *
+ * Called when a payment succeeds or fails.
+ */
+using PaymentCallback = std::function<void(const PaymentResult& result)>;
+
+/**
  * Open channel request.
  */
 struct OpenChannelRequest {
@@ -174,6 +202,15 @@ struct CloseChannelResult {
 };
 
 /**
+ * BOLT 12 invoice fetch result.
+ */
+struct FetchBolt12InvoiceResult {
+    bool success{false};
+    Bolt12Invoice invoice;
+    std::string error;
+};
+
+/**
  * Lightning node event types.
  */
 enum class NodeEventType {
@@ -186,6 +223,7 @@ enum class NodeEventType {
     CHANNEL_ACTIVE,
     CHANNEL_INACTIVE,
     PAYMENT_SENT,
+    PAYMENT_FAILED,
     PAYMENT_RECEIVED,
     PAYMENT_FORWARDED,
     INVOICE_CREATED,
@@ -389,6 +427,43 @@ public:
      */
     std::vector<PaymentResult> ListPayments() const;
 
+    /**
+     * Send a payment asynchronously.
+     *
+     * Initiates the payment and returns immediately. The callback is invoked
+     * when the payment succeeds or fails.
+     *
+     * @param invoice BOLT 11 invoice string
+     * @param callback Callback for completion notification
+     * @param amount_mint Override amount (for "any amount" invoices)
+     * @return true if payment was initiated
+     */
+    bool SendPaymentAsync(const std::string& invoice,
+                          PaymentCallback callback,
+                          std::optional<CAmount> amount_mint = std::nullopt);
+
+    /**
+     * Send a keysend payment asynchronously.
+     *
+     * @param dest Destination node ID
+     * @param amount_mint Amount to send
+     * @param callback Callback for completion notification
+     * @param payment_hash Optional payment hash
+     * @return true if payment was initiated
+     */
+    bool SendKeysendAsync(const NodeId& dest,
+                          CAmount amount_mint,
+                          PaymentCallback callback,
+                          std::optional<uint256> payment_hash = std::nullopt);
+
+    /**
+     * Cancel a pending payment.
+     *
+     * @param payment_hash Payment to cancel
+     * @return true if cancelled
+     */
+    bool CancelPayment(const uint256& payment_hash);
+
     // ========================================================================
     // Invoices
     // ========================================================================
@@ -433,6 +508,24 @@ public:
      * @return true if cancelled
      */
     bool CancelInvoice(const uint256& payment_hash);
+
+    // ========================================================================
+    // BOLT 12 Offers
+    // ========================================================================
+
+    /**
+     * Fetch a BOLT 12 invoice for an offer.
+     *
+     * Sends an invoice request via onion message to the offer's node
+     * and waits for a BOLT 12 invoice response.
+     *
+     * @param request The invoice request to send
+     * @param paths Blinded paths from the offer for reaching the merchant
+     * @return Result containing the invoice or error
+     */
+    FetchBolt12InvoiceResult FetchBolt12Invoice(
+        const InvoiceRequest& request,
+        const std::vector<BlindedPath>& paths);
 
     // ========================================================================
     // Routing
@@ -548,6 +641,34 @@ public:
      */
     bool VerifyBackup(const std::vector<uint8_t>& backup) const;
 
+    // ========================================================================
+    // Transaction Broadcast Integration
+    // ========================================================================
+
+    /**
+     * Callback type for broadcasting transactions.
+     * Returns true if the transaction was accepted.
+     */
+    using BroadcastCallback = std::function<bool(const CTransaction& tx)>;
+
+    /**
+     * Set the broadcast callback for relaying transactions to the network.
+     * Must be called before Start().
+     *
+     * @param callback Function to broadcast transactions
+     */
+    void SetBroadcastCallback(BroadcastCallback callback) {
+        m_broadcast_callback = std::move(callback);
+    }
+
+    /**
+     * Broadcast a transaction to the network.
+     *
+     * @param tx Transaction to broadcast
+     * @return true if broadcast was successful
+     */
+    bool BroadcastTransaction(const CTransaction& tx);
+
 private:
     LightningNodeConfig m_config;
     wallet::WalletManager* m_wallet{nullptr};
@@ -572,6 +693,10 @@ private:
     std::map<uint256, PaymentResult> m_payments;
     mutable std::mutex m_payment_mutex;
 
+    // Pending payment tracking (for async completion)
+    std::map<uint256, PendingPayment> m_pending_payments;
+    std::map<uint256, PaymentCallback> m_payment_callbacks;
+
     // Chain state
     std::atomic<int32_t> m_chain_height{0};
     std::atomic<bool> m_synced_to_chain{false};
@@ -584,6 +709,9 @@ private:
     // Events
     NodeEventCallback m_event_callback;
     std::mutex m_event_mutex;
+
+    // Transaction broadcast callback
+    BroadcastCallback m_broadcast_callback;
 
     // State
     std::atomic<bool> m_running{false};
@@ -600,6 +728,15 @@ private:
     void ProcessPendingPayments();
     void PruneStaleData();
 
+    // Payment execution helpers
+    std::shared_ptr<Channel> FindChannelForPeer(const NodeId& peer_id,
+                                                  CAmount required_amount_mint) const;
+    bool ExecutePayment(PaymentResult& result,
+                        const PaymentRoute& route,
+                        const uint256& payment_hash,
+                        const uint256& payment_secret,
+                        const std::optional<uint256>& keysend_preimage = std::nullopt);
+
     // Payment forwarding
     bool ForwardPayment(const ChannelId& incoming_channel,
                         const ChannelId& outgoing_channel,
@@ -613,6 +750,15 @@ private:
     void OnChannelClosed(const ChannelId& channel_id, CloseType close_type);
     void OnHtlcReceived(const ChannelId& channel_id, uint64_t htlc_id,
                         const uint256& payment_hash, CAmount amount_mint);
+
+    // Payment state machine handlers
+    void OnHtlcFulfilled(const ChannelId& channel_id, uint64_t htlc_id,
+                         const uint256& payment_hash, const uint256& preimage);
+    void OnHtlcFailed(const ChannelId& channel_id, uint64_t htlc_id,
+                      const uint256& payment_hash, const std::vector<uint8_t>& error);
+    void CompletePayment(const uint256& payment_hash, PaymentStatus status,
+                         const uint256& preimage = uint256(),
+                         const std::string& failure_reason = "");
 
     // Update stats
     void UpdateStats();

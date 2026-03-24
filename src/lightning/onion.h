@@ -29,6 +29,10 @@ constexpr size_t HMAC_SIZE = 32;             // SHA256 HMAC
 constexpr size_t SHARED_SECRET_SIZE = 32;    // ChaCha20-Poly1305 key size
 constexpr size_t ONION_PACKET_SIZE = 1366;   // Standard onion packet
 
+// Keysend TLV type (spontaneous payments)
+// Using odd type so it can be skipped by receivers that don't support keysend
+constexpr uint64_t TLV_KEYSEND_PREIMAGE = 5482373485;
+
 /**
  * Short channel ID encoding.
  *
@@ -87,6 +91,12 @@ struct HopPayload {
      * Check if this is a final hop payload.
      */
     bool IsFinalHop() const { return !short_channel_id.has_value(); }
+
+    /**
+     * Add keysend preimage to TLV records.
+     * Used for spontaneous payments (keysend).
+     */
+    void AddKeysendPreimage(const uint256& preimage);
 };
 
 /**
@@ -213,12 +223,14 @@ public:
      * @param route Payment route with hop information
      * @param payment_hash Payment hash for the HTLC
      * @param session_key Ephemeral session key (random)
+     * @param keysend_preimage Optional preimage for keysend (added to final hop TLV)
      * @return Onion packet and shared secrets for error decryption
      */
     static std::pair<OnionPacket, std::vector<uint256>> BuildOnion(
         const PaymentRoute& route,
         const uint256& payment_hash,
-        const std::vector<uint8_t>& session_key);
+        const std::vector<uint8_t>& session_key,
+        const std::optional<uint256>& keysend_preimage = std::nullopt);
 
     /**
      * Generate a random session key.
@@ -317,13 +329,15 @@ public:
      * @param final_cltv Final CLTV expiry
      * @param payment_secret Payment secret for final hop
      * @param total_mint Total payment amount (for MPP)
+     * @param keysend_preimage Optional preimage for keysend (spontaneous payment)
      */
     bool Build(
         const std::vector<RouteHop>& hops,
         const uint256& payment_hash,
         uint32_t final_cltv,
         const uint256& payment_secret,
-        CAmount total_mint);
+        CAmount total_mint,
+        const std::optional<uint256>& keysend_preimage = std::nullopt);
 
     /**
      * Get the onion packet.

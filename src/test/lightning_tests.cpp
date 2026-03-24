@@ -1059,4 +1059,321 @@ BOOST_AUTO_TEST_CASE(gossip_checksum_calculation)
     BOOST_CHECK(checksum3 != checksum);
 }
 
+// ============================================================================
+// Onion Packet Tests
+// ============================================================================
+
+BOOST_AUTO_TEST_CASE(onion_packet_serialization)
+{
+    // Create a simple onion packet
+    lightning::OnionPacket packet;
+    packet.version = lightning::ONION_VERSION;
+    packet.public_key.resize(32);
+    GetRandomBytes(packet.public_key.data(), 32);
+    packet.hop_payloads.resize(100);
+    GetRandomBytes(packet.hop_payloads.data(), 100);
+    GetRandomBytes(packet.hmac.data(), lightning::HMAC_SIZE);
+
+    // Serialize
+    auto serialized = packet.Serialize();
+    BOOST_CHECK(!serialized.empty());
+
+    // Deserialize
+    auto deserialized = lightning::OnionPacket::Deserialize(serialized);
+    BOOST_CHECK(deserialized.has_value());
+    BOOST_CHECK_EQUAL(deserialized->version, packet.version);
+    BOOST_CHECK(deserialized->public_key == packet.public_key);
+    BOOST_CHECK(deserialized->hop_payloads == packet.hop_payloads);
+    BOOST_CHECK(deserialized->hmac == packet.hmac);
+}
+
+BOOST_AUTO_TEST_CASE(onion_builder_session_key)
+{
+    // Generate multiple session keys
+    auto key1 = lightning::OnionBuilder::GenerateSessionKey();
+    auto key2 = lightning::OnionBuilder::GenerateSessionKey();
+
+    // Keys should be 32 bytes
+    BOOST_CHECK_EQUAL(key1.size(), 32U);
+    BOOST_CHECK_EQUAL(key2.size(), 32U);
+
+    // Keys should be different (random)
+    BOOST_CHECK(key1 != key2);
+}
+
+BOOST_AUTO_TEST_CASE(onion_builder_shared_secret_derivation)
+{
+    // Generate test keys
+    wallet::CKey key;
+    key.MakeNewKey();
+    wallet::CPubKey pubkey = key.GetPubKey();
+
+    auto session_key = lightning::OnionBuilder::GenerateSessionKey();
+
+    // Derive shared secret
+    uint256 secret1 = lightning::OnionBuilder::DeriveSharedSecret(session_key, pubkey);
+    BOOST_CHECK(!secret1.IsNull());
+
+    // Same inputs should give same secret
+    uint256 secret2 = lightning::OnionBuilder::DeriveSharedSecret(session_key, pubkey);
+    BOOST_CHECK(secret1 == secret2);
+
+    // Different session key should give different secret
+    auto session_key2 = lightning::OnionBuilder::GenerateSessionKey();
+    uint256 secret3 = lightning::OnionBuilder::DeriveSharedSecret(session_key2, pubkey);
+    BOOST_CHECK(secret1 != secret3);
+}
+
+BOOST_AUTO_TEST_CASE(onion_builder_stream_generation)
+{
+    uint256 shared_secret = RandomHash();
+
+    // Generate stream
+    auto stream = lightning::OnionBuilder::GenerateStream(shared_secret, 100);
+    BOOST_CHECK_EQUAL(stream.size(), 100U);
+
+    // Same secret should give same stream
+    auto stream2 = lightning::OnionBuilder::GenerateStream(shared_secret, 100);
+    BOOST_CHECK(stream == stream2);
+
+    // Different length should give different prefix match
+    auto stream3 = lightning::OnionBuilder::GenerateStream(shared_secret, 200);
+    BOOST_CHECK_EQUAL(stream3.size(), 200U);
+    // First 100 bytes should match
+    BOOST_CHECK(std::equal(stream.begin(), stream.end(), stream3.begin()));
+}
+
+BOOST_AUTO_TEST_CASE(onion_builder_hmac)
+{
+    uint256 shared_secret = RandomHash();
+    std::vector<uint8_t> data(64);
+    GetRandomBytes(data.data(), data.size());
+
+    // Compute HMAC
+    auto hmac1 = lightning::OnionBuilder::ComputeHMAC(shared_secret, data);
+    BOOST_CHECK_EQUAL(hmac1.size(), lightning::HMAC_SIZE);
+
+    // Same inputs should give same HMAC
+    auto hmac2 = lightning::OnionBuilder::ComputeHMAC(shared_secret, data);
+    BOOST_CHECK(hmac1 == hmac2);
+
+    // Different data should give different HMAC
+    data[0] ^= 0xFF;
+    auto hmac3 = lightning::OnionBuilder::ComputeHMAC(shared_secret, data);
+    BOOST_CHECK(hmac1 != hmac3);
+}
+
+BOOST_AUTO_TEST_CASE(onion_builder_key_blinding)
+{
+    auto ephemeral_key = lightning::OnionBuilder::GenerateSessionKey();
+    uint256 shared_secret = RandomHash();
+
+    // Blind the key
+    auto blinded = lightning::OnionBuilder::BlindKey(ephemeral_key, shared_secret);
+    BOOST_CHECK_EQUAL(blinded.size(), 32U);
+
+    // Blinded key should be different from original
+    BOOST_CHECK(blinded != ephemeral_key);
+
+    // Same inputs should give same blinded key
+    auto blinded2 = lightning::OnionBuilder::BlindKey(ephemeral_key, shared_secret);
+    BOOST_CHECK(blinded == blinded2);
+}
+
+BOOST_AUTO_TEST_CASE(keysend_preimage_tlv)
+{
+    // Create a hop payload
+    lightning::HopPayload payload;
+    payload.amt_to_forward = 1000000;
+    payload.outgoing_cltv_value = 500000;
+
+    // Add keysend preimage
+    uint256 preimage = RandomHash();
+    payload.AddKeysendPreimage(preimage);
+
+    // TLV records should not be empty
+    BOOST_CHECK(!payload.tlv_records.empty());
+
+    // Serialize the payload
+    auto serialized = payload.Serialize();
+    BOOST_CHECK(!serialized.empty());
+
+    // Deserialize should succeed
+    auto deserialized = lightning::HopPayload::Deserialize(serialized);
+    BOOST_CHECK(deserialized.has_value());
+    BOOST_CHECK_EQUAL(deserialized->amt_to_forward, payload.amt_to_forward);
+    BOOST_CHECK_EQUAL(deserialized->outgoing_cltv_value, payload.outgoing_cltv_value);
+}
+
+BOOST_AUTO_TEST_CASE(payment_path_construction)
+{
+    // Create test keys for hops
+    wallet::CKey key1, key2, key3;
+    key1.MakeNewKey();
+    key2.MakeNewKey();
+    key3.MakeNewKey();
+
+    // Build a 3-hop route
+    std::vector<lightning::RouteHop> hops;
+
+    lightning::RouteHop hop1;
+    hop1.pubkey = key1.GetPubKey();
+    hop1.short_channel_id = lightning::ShortChannelId(100, 1, 0);
+    hop1.fee_mint = 1000;
+    hop1.cltv_expiry_delta = 40;
+    hops.push_back(hop1);
+
+    lightning::RouteHop hop2;
+    hop2.pubkey = key2.GetPubKey();
+    hop2.short_channel_id = lightning::ShortChannelId(200, 2, 0);
+    hop2.fee_mint = 500;
+    hop2.cltv_expiry_delta = 20;
+    hops.push_back(hop2);
+
+    lightning::RouteHop hop3;
+    hop3.pubkey = key3.GetPubKey();
+    hop3.short_channel_id = lightning::ShortChannelId(300, 3, 0);
+    hop3.fee_mint = 0;  // Final hop has no fee
+    hop3.cltv_expiry_delta = 0;
+    hops.push_back(hop3);
+
+    // Build payment path
+    lightning::PaymentPath path;
+    uint256 payment_hash = RandomHash();
+    uint256 payment_secret = RandomHash();
+
+    bool built = path.Build(hops, payment_hash, 500144, payment_secret, 10000000);
+    BOOST_CHECK(built);
+
+    // Check onion packet was created
+    const auto& onion = path.GetOnionPacket();
+    BOOST_CHECK_EQUAL(onion.version, lightning::ONION_VERSION);
+    BOOST_CHECK(!onion.public_key.empty());
+    BOOST_CHECK(!onion.hop_payloads.empty());
+
+    // Check shared secrets were created (one per hop)
+    const auto& secrets = path.GetSharedSecrets();
+    BOOST_CHECK_EQUAL(secrets.size(), 3U);
+
+    // Check first hop amount/CLTV calculations
+    CAmount first_hop_amount = path.GetFirstHopAmount();
+    BOOST_CHECK(first_hop_amount > 10000000);  // Should include fees
+
+    uint32_t first_hop_cltv = path.GetFirstHopCLTV();
+    BOOST_CHECK(first_hop_cltv > 500144);  // Should include CLTV deltas
+}
+
+BOOST_AUTO_TEST_CASE(payment_path_with_keysend)
+{
+    // Create test key for single hop
+    wallet::CKey key;
+    key.MakeNewKey();
+
+    std::vector<lightning::RouteHop> hops;
+    lightning::RouteHop hop;
+    hop.pubkey = key.GetPubKey();
+    hop.short_channel_id = lightning::ShortChannelId(100, 1, 0);
+    hop.fee_mint = 0;
+    hop.cltv_expiry_delta = 0;
+    hops.push_back(hop);
+
+    // Build path with keysend preimage
+    lightning::PaymentPath path;
+    uint256 payment_hash = RandomHash();
+    uint256 payment_secret = RandomHash();
+    uint256 keysend_preimage = RandomHash();
+
+    bool built = path.Build(hops, payment_hash, 500100, payment_secret,
+                            10000000, keysend_preimage);
+    BOOST_CHECK(built);
+
+    // Verify onion packet was created
+    const auto& onion = path.GetOnionPacket();
+    BOOST_CHECK(!onion.hop_payloads.empty());
+}
+
+BOOST_AUTO_TEST_CASE(onion_error_serialization)
+{
+    lightning::OnionError error;
+    error.code = lightning::OnionErrorCode::TEMPORARY_NODE_FAILURE;
+    error.data = {0x01, 0x02, 0x03, 0x04};
+
+    auto serialized = error.Serialize();
+    BOOST_CHECK(!serialized.empty());
+
+    // Should contain error code (2 bytes) + length (2 bytes) + data
+    BOOST_CHECK(serialized.size() >= 8);
+}
+
+BOOST_AUTO_TEST_CASE(onion_error_encryption)
+{
+    lightning::OnionError error;
+    error.code = lightning::OnionErrorCode::FEE_INSUFFICIENT;
+
+    // Create shared secrets for encryption
+    std::vector<uint256> secrets;
+    secrets.push_back(RandomHash());
+    secrets.push_back(RandomHash());
+
+    auto encrypted = error.Encrypt(secrets);
+    BOOST_CHECK(!encrypted.empty());
+
+    // Encrypted should be larger than serialized
+    BOOST_CHECK(encrypted.size() > error.Serialize().size());
+}
+
+BOOST_AUTO_TEST_CASE(onion_build_full_route)
+{
+    // Create keys for a 3-hop route
+    wallet::CKey key1, key2, key3;
+    key1.MakeNewKey();
+    key2.MakeNewKey();
+    key3.MakeNewKey();
+
+    // Build payment route
+    lightning::PaymentRoute route;
+    route.total_amount_mint = 10000000;
+    route.total_cltv_expiry = 500100;
+    route.total_fees_mint = 1500;
+
+    lightning::RouteHop hop1;
+    hop1.pubkey = key1.GetPubKey();
+    hop1.short_channel_id = lightning::ShortChannelId(100, 1, 0);
+    hop1.fee_mint = 1000;
+    hop1.cltv_expiry_delta = 40;
+    route.hops.push_back(hop1);
+
+    lightning::RouteHop hop2;
+    hop2.pubkey = key2.GetPubKey();
+    hop2.short_channel_id = lightning::ShortChannelId(200, 2, 0);
+    hop2.fee_mint = 500;
+    hop2.cltv_expiry_delta = 20;
+    route.hops.push_back(hop2);
+
+    lightning::RouteHop hop3;
+    hop3.pubkey = key3.GetPubKey();
+    hop3.short_channel_id = lightning::ShortChannelId(300, 3, 0);
+    hop3.fee_mint = 0;
+    hop3.cltv_expiry_delta = 0;
+    route.hops.push_back(hop3);
+
+    // Build onion packet
+    uint256 payment_hash = RandomHash();
+    auto session_key = lightning::OnionBuilder::GenerateSessionKey();
+
+    auto [packet, secrets] = lightning::OnionBuilder::BuildOnion(
+        route, payment_hash, session_key);
+
+    // Verify packet was created
+    BOOST_CHECK_EQUAL(packet.version, lightning::ONION_VERSION);
+    BOOST_CHECK(!packet.public_key.empty());
+    BOOST_CHECK(!packet.hop_payloads.empty());
+
+    // Verify we got secrets for each hop
+    BOOST_CHECK_EQUAL(secrets.size(), 3U);
+    for (const auto& secret : secrets) {
+        BOOST_CHECK(!secret.IsNull());
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

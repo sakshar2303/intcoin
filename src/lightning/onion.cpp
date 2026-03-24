@@ -268,6 +268,14 @@ std::optional<HopPayload> HopPayload::Deserialize(const std::vector<uint8_t>& da
     return payload;
 }
 
+void HopPayload::AddKeysendPreimage(const uint256& preimage) {
+    // Encode keysend preimage as TLV record
+    // Type: 5482373484, Length: 32, Value: preimage
+    WriteBigSize(tlv_records, TLV_KEYSEND_PREIMAGE);
+    WriteBigSize(tlv_records, 32);
+    tlv_records.insert(tlv_records.end(), preimage.begin(), preimage.end());
+}
+
 // ============================================================================
 // OnionPacket
 // ============================================================================
@@ -526,7 +534,8 @@ std::vector<uint8_t> OnionBuilder::BlindKey(
 std::pair<OnionPacket, std::vector<uint256>> OnionBuilder::BuildOnion(
     const PaymentRoute& route,
     const uint256& payment_hash,
-    const std::vector<uint8_t>& session_key)
+    const std::vector<uint8_t>& session_key,
+    const std::optional<uint256>& keysend_preimage)
 {
     if (route.hops.empty() || route.hops.size() > MAX_HOPS) {
         return {{}, {}};
@@ -583,8 +592,12 @@ std::pair<OnionPacket, std::vector<uint256>> OnionBuilder::BuildOnion(
         if (hopIndex < route.hops.size() - 1) {
             // Intermediate hop - include next channel
             payload.short_channel_id = route.hops[hopIndex + 1].short_channel_id;
+        } else {
+            // Final hop - add keysend preimage if present
+            if (keysend_preimage.has_value()) {
+                payload.AddKeysendPreimage(*keysend_preimage);
+            }
         }
-        // Final hop doesn't need short_channel_id
 
         auto serializedPayload = payload.Serialize();
 
@@ -750,7 +763,8 @@ bool PaymentPath::Build(
     const uint256& payment_hash,
     uint32_t final_cltv,
     const uint256& payment_secret,
-    CAmount total_mint)
+    CAmount total_mint,
+    const std::optional<uint256>& keysend_preimage)
 {
     if (hops.empty() || hops.size() > MAX_HOPS) {
         return false;
@@ -770,8 +784,9 @@ bool PaymentPath::Build(
     // Generate session key
     auto session_key = OnionBuilder::GenerateSessionKey();
 
-    // Build onion packet
-    auto [packet, secrets] = OnionBuilder::BuildOnion(m_route, payment_hash, session_key);
+    // Build onion packet with optional keysend preimage
+    auto [packet, secrets] = OnionBuilder::BuildOnion(
+        m_route, payment_hash, session_key, keysend_preimage);
 
     m_onion = packet;
     m_shared_secrets = secrets;

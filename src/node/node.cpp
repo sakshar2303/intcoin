@@ -430,6 +430,13 @@ bool Node::InitLightning() {
         return false;
     }
 
+    // Set broadcast callback for Lightning to relay transactions
+    m_lightningNode->SetBroadcastCallback([this](const CTransaction& tx) -> bool {
+        std::string error;
+        CTransactionRef txRef = std::make_shared<const CTransaction>(tx);
+        return this->AcceptAndRelayTransaction(txRef, error);
+    });
+
     // Register Lightning RPC commands context
     rpc::SetLightningNode(m_lightningNode.get());
 

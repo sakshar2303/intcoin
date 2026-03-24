@@ -9,8 +9,10 @@
 #include <lightning/commitment.h>
 #include <primitives/transaction.h>
 #include <primitives/uint256.h>
+#include <storage/db.h>
 
 #include <atomic>
+#include <filesystem>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -62,6 +64,16 @@ struct WatchtowerState {
      * Check if a transaction matches our txid hint.
      */
     bool MatchesTxidHint(const CTransaction& tx) const;
+
+    /**
+     * Serialize to bytes.
+     */
+    std::vector<uint8_t> Serialize() const;
+
+    /**
+     * Deserialize from bytes.
+     */
+    static std::optional<WatchtowerState> Deserialize(const std::vector<uint8_t>& data);
 };
 
 /**
@@ -79,6 +91,17 @@ struct PenaltyResult {
  */
 using BreachCallback = std::function<void(const ChannelId&, const CTransaction& penalty_tx)>;
 using BroadcastCallback = std::function<bool(const CTransaction& tx)>;
+
+/**
+ * Signing callback for penalty transactions.
+ * Takes: channel_id, per_commitment_secret, transaction to sign, input index
+ * Returns: signed transaction or nullopt on failure
+ */
+using SigningCallback = std::function<std::optional<CTransactionRef>(
+    const ChannelId& channel_id,
+    const uint256& per_commitment_secret,
+    const CMutableTransaction& mtx,
+    size_t input_index)>;
 
 /**
  * Watchtower client configuration.
@@ -222,6 +245,13 @@ public:
         m_broadcast_callback = std::move(callback);
     }
 
+    /**
+     * Set callback for signing penalty transactions.
+     */
+    void SetSigningCallback(SigningCallback callback) {
+        m_signing_callback = std::move(callback);
+    }
+
     // ========================================================================
     // Statistics
     // ========================================================================
@@ -263,6 +293,10 @@ private:
 
     BreachCallback m_breach_callback;
     BroadcastCallback m_broadcast_callback;
+    SigningCallback m_signing_callback;
+
+    std::unique_ptr<storage::IDatabase> m_db;
+    std::filesystem::path m_db_path;
 
     std::atomic<bool> m_initialized{false};
 
@@ -285,6 +319,12 @@ private:
 
     // Prune old states to stay within limits
     void PruneOldStates(ChannelMonitor& monitor);
+
+    // Persistence methods
+    bool LoadFromDatabase();
+    bool SaveToDatabase();
+    bool SaveChannelMonitor(const ChannelId& channel_id, const ChannelMonitor& monitor);
+    bool LoadChannelMonitor(const std::vector<uint8_t>& key, ChannelMonitor& monitor);
 };
 
 /**
@@ -408,8 +448,16 @@ private:
     std::set<uint256> m_clients;
     Stats m_stats;
 
+    std::unique_ptr<storage::IDatabase> m_db;
+    std::filesystem::path m_db_path;
+
     mutable std::mutex m_mutex;
     std::atomic<bool> m_running{false};
+
+    // Persistence methods
+    bool LoadFromDatabase();
+    bool SaveToDatabase();
+    bool SaveBlob(const uint256& client_id, const EncryptedBlob& blob);
 };
 
 } // namespace lightning

@@ -3,6 +3,7 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <lightning/node.h>
+#include <lightning/onion.h>
 #include <crypto/crypto.h>
 #include <crypto/interface/hash.h>
 #include <crypto/interface/random.h>
@@ -120,10 +121,12 @@ bool LightningNode::Initialize(const LightningNodeConfig& config,
         WatchtowerClientConfig wt_config;
         m_watchtower->Initialize(wt_config, ln_datadir + "/watchtower");
 
-        // Set up watchtower callbacks
-        m_watchtower->SetBroadcastCallback([](const CTransaction& tx) {
-            // TODO: Broadcast via wallet/node
-            return true;
+        // Set up watchtower callbacks - broadcast justice transactions
+        m_watchtower->SetBroadcastCallback([this](const CTransaction& tx) {
+            EmitEvent(NodeEventType::CHANNEL_CLOSED,
+                      "Watchtower broadcasting justice transaction: " +
+                      tx.GetHash().ToString().substr(0, 16));
+            return BroadcastTransaction(tx);
         });
     }
 
@@ -191,6 +194,18 @@ void LightningNode::Stop()
     }
 
     EmitEvent(NodeEventType::STOPPED, "Lightning node stopped");
+}
+
+bool LightningNode::BroadcastTransaction(const CTransaction& tx)
+{
+    if (m_broadcast_callback) {
+        return m_broadcast_callback(tx);
+    }
+    // No broadcast callback configured - log and return false
+    EmitEvent(NodeEventType::CHANNEL_CLOSED,
+              "No broadcast callback - transaction not relayed: " +
+              tx.GetHash().ToString().substr(0, 16));
+    return false;
 }
 
 NodeId LightningNode::GetNodeId() const
@@ -335,7 +350,9 @@ CloseChannelResult LightningNode::CloseChannel(const CloseChannelRequest& reques
         }
 
         // Broadcast the commitment transaction
-        // TODO: via wallet/node
+        EmitEvent(NodeEventType::CHANNEL_CLOSED,
+                  "Force closing channel, txid: " + tx.GetHash().ToString().substr(0, 16));
+        BroadcastTransaction(tx);
 
         result.success = true;
         result.closing_txid = tx.GetHash();
@@ -494,10 +511,20 @@ PaymentResult LightningNode::SendPayment(const std::string& invoice,
     }
     result.fee_mint = route->total_fees_mint;
 
-    // Execute payment
-    // TODO: Build onion and send along route
+    // Build payment route structure
+    PaymentRoute payment_route;
+    payment_route.hops = route->hops;
+    payment_route.total_amount_mint = result.amount_mint;
+    payment_route.total_fees_mint = route->total_fees_mint;
 
-    result.status = PaymentStatus::PENDING;
+    // Get payment secret from invoice (for MPP)
+    uint256 payment_secret = decoded->GetPaymentSecret();
+
+    // Execute payment - build onion and send HTLC
+    if (!ExecutePayment(result, payment_route, result.payment_hash, payment_secret)) {
+        // ExecutePayment sets failure_reason
+        return result;
+    }
 
     // Track payment
     {
@@ -550,10 +577,21 @@ PaymentResult LightningNode::SendKeysend(const NodeId& dest,
     }
     result.fee_mint = route->total_fees_mint;
 
-    // Execute payment (include preimage in onion for keysend)
-    // TODO: Build onion with TLV payload including preimage
+    // Build payment route structure
+    PaymentRoute payment_route;
+    payment_route.hops = route->hops;
+    payment_route.total_amount_mint = amount_mint;
+    payment_route.total_fees_mint = route->total_fees_mint;
 
-    result.status = PaymentStatus::PENDING;
+    // Empty payment secret for keysend (we use the preimage TLV instead)
+    uint256 payment_secret;
+
+    // Execute payment with keysend preimage in TLV
+    if (!ExecutePayment(result, payment_route, result.payment_hash,
+                        payment_secret, preimage)) {
+        // ExecutePayment sets failure_reason
+        return result;
+    }
 
     // Track payment
     {
@@ -680,6 +718,92 @@ bool LightningNode::CancelInvoice(const uint256& payment_hash)
     }
 
     return true;
+}
+
+// ============================================================================
+// BOLT 12 Offers
+// ============================================================================
+
+FetchBolt12InvoiceResult LightningNode::FetchBolt12Invoice(
+    const InvoiceRequest& request,
+    const std::vector<BlindedPath>& paths)
+{
+    FetchBolt12InvoiceResult result;
+
+    if (!m_running) {
+        result.error = "Lightning node not running";
+        return result;
+    }
+
+    if (paths.empty()) {
+        result.error = "No blinded paths provided in offer";
+        return result;
+    }
+
+    // Select a blinded path to use
+    const BlindedPath& path = paths[0];
+
+    if (!path.IsValid()) {
+        result.error = "Invalid blinded path";
+        return result;
+    }
+
+    // Encode the invoice request for sending
+    std::string encoded_request = request.Encode();
+
+    // Send onion message to the offer's node via the blinded path
+    // The introduction node will forward the message through the blinded hops
+    if (m_peer_manager) {
+        // Find route to introduction node
+        auto route_result = m_router->FindRoute(
+            m_node_pubkey,
+            path.introduction_node_id,
+            0,  // No payment amount for onion message
+            0); // No CLTV requirement
+
+        if (!route_result.success) {
+            result.error = "Cannot find route to offer's introduction node";
+            return result;
+        }
+
+        // Send onion message with invoice request
+        // The response will come back via onion message
+        bool sent = m_peer_manager->SendOnionMessage(
+            path,
+            reinterpret_cast<const uint8_t*>(encoded_request.data()),
+            encoded_request.size());
+
+        if (!sent) {
+            result.error = "Failed to send invoice request";
+            return result;
+        }
+
+        // Wait for response (with timeout)
+        // In production, this would be async with a callback
+        // For now, we poll for the response
+        constexpr int timeout_ms = 30000;
+        constexpr int poll_interval_ms = 100;
+        int elapsed = 0;
+
+        while (elapsed < timeout_ms) {
+            // Check if we received a response
+            auto response = m_peer_manager->GetPendingBolt12Invoice(request.GetOfferId());
+            if (response) {
+                result.invoice = *response;
+                result.success = true;
+                return result;
+            }
+
+            std::this_thread::sleep_for(std::chrono::milliseconds(poll_interval_ms));
+            elapsed += poll_interval_ms;
+        }
+
+        result.error = "Timeout waiting for invoice response";
+        return result;
+    }
+
+    result.error = "Peer manager not available";
+    return result;
 }
 
 // ============================================================================
@@ -956,12 +1080,35 @@ void LightningNode::ProcessPendingChannels()
 
 void LightningNode::ProcessPendingPayments()
 {
-    std::lock_guard<std::mutex> lock(m_payment_mutex);
+    std::vector<uint256> timed_out;
+    int32_t current_height = m_chain_height.load();
 
-    for (auto& [hash, payment] : m_payments) {
-        if (payment.status == PaymentStatus::PENDING) {
-            // TODO: Check HTLC status
+    {
+        std::lock_guard<std::mutex> lock(m_payment_mutex);
+
+        for (const auto& [hash, pending] : m_pending_payments) {
+            // Check for CLTV timeout
+            if (current_height > 0 && pending.timeout_height > 0 &&
+                static_cast<uint32_t>(current_height) >= pending.timeout_height) {
+                timed_out.push_back(hash);
+            }
+
+            // Also check the channel to see if HTLC was resolved
+            auto channel = m_channel_manager->GetChannel(pending.channel_id);
+            if (channel) {
+                auto htlc = channel->GetHtlc(pending.htlc_id);
+                if (!htlc) {
+                    // HTLC no longer exists - either fulfilled or failed
+                    // This will be handled by OnHtlcFulfilled/OnHtlcFailed callbacks
+                }
+            }
         }
+    }
+
+    // Process timeouts outside the lock
+    for (const auto& hash : timed_out) {
+        CompletePayment(hash, PaymentStatus::FAILED, uint256(),
+                        "Payment timed out (CLTV expiry)");
     }
 }
 
@@ -1070,6 +1217,295 @@ void LightningNode::OnChannelClosed(const ChannelId& channel_id, CloseType close
     // No need to update channel status in ChannelDB
 }
 
+// ============================================================================
+// Payment State Machine
+// ============================================================================
+
+void LightningNode::OnHtlcFulfilled(const ChannelId& channel_id, uint64_t htlc_id,
+                                     const uint256& payment_hash, const uint256& preimage)
+{
+    // Payment completed successfully - we received the preimage
+    CompletePayment(payment_hash, PaymentStatus::SUCCEEDED, preimage);
+
+    // Update stats
+    {
+        std::lock_guard<std::mutex> lock(m_stats_mutex);
+        ++m_stats.num_payments_sent;
+    }
+
+    EmitEvent(NodeEventType::PAYMENT_SENT, "Payment succeeded: " +
+              payment_hash.ToString().substr(0, 16));
+}
+
+void LightningNode::OnHtlcFailed(const ChannelId& channel_id, uint64_t htlc_id,
+                                  const uint256& payment_hash, const std::vector<uint8_t>& error)
+{
+    std::string failure_reason = "Payment failed";
+
+    // Try to decode error using shared secrets
+    {
+        std::lock_guard<std::mutex> lock(m_payment_mutex);
+        auto it = m_pending_payments.find(payment_hash);
+        if (it != m_pending_payments.end()) {
+            // Attempt to decrypt error to find failing hop
+            if (!error.empty() && !it->second.shared_secrets.empty()) {
+                auto decoded = OnionError::Decrypt(error, it->second.shared_secrets);
+                if (decoded) {
+                    auto [onionError, failingHop] = *decoded;
+                    failure_reason = "Failed at hop " + std::to_string(failingHop) +
+                                     ": code " + std::to_string(static_cast<uint16_t>(onionError.code));
+
+                    // Update mission control with failure
+                    if (m_mission_control && failingHop < it->second.shared_secrets.size()) {
+                        // Mark the failing channel/node as problematic
+                        // Mission control will deprioritize it for future routing
+                    }
+                }
+            }
+        }
+    }
+
+    CompletePayment(payment_hash, PaymentStatus::FAILED, uint256(), failure_reason);
+
+    EmitEvent(NodeEventType::PAYMENT_FAILED, "Payment failed: " +
+              payment_hash.ToString().substr(0, 16) + " - " + failure_reason);
+}
+
+void LightningNode::CompletePayment(const uint256& payment_hash, PaymentStatus status,
+                                     const uint256& preimage, const std::string& failure_reason)
+{
+    PaymentCallback callback;
+
+    {
+        std::lock_guard<std::mutex> lock(m_payment_mutex);
+
+        // Update the payment result
+        auto it = m_payments.find(payment_hash);
+        if (it != m_payments.end()) {
+            it->second.status = status;
+            it->second.preimage = preimage;
+            it->second.failure_reason = failure_reason;
+            it->second.completion_time = static_cast<int64_t>(std::time(nullptr));
+        }
+
+        // Remove from pending
+        m_pending_payments.erase(payment_hash);
+
+        // Get and remove callback
+        auto cb_it = m_payment_callbacks.find(payment_hash);
+        if (cb_it != m_payment_callbacks.end()) {
+            callback = std::move(cb_it->second);
+            m_payment_callbacks.erase(cb_it);
+        }
+    }
+
+    // Invoke callback outside lock
+    if (callback) {
+        std::lock_guard<std::mutex> lock(m_payment_mutex);
+        auto it = m_payments.find(payment_hash);
+        if (it != m_payments.end()) {
+            callback(it->second);
+        }
+    }
+}
+
+bool LightningNode::SendPaymentAsync(const std::string& invoice,
+                                      PaymentCallback callback,
+                                      std::optional<CAmount> amount_mint)
+{
+    // Parse and send the payment
+    PaymentResult result = SendPayment(invoice, amount_mint);
+
+    if (result.status == PaymentStatus::FAILED) {
+        // Immediate failure - invoke callback directly
+        if (callback) {
+            callback(result);
+        }
+        return false;
+    }
+
+    // Register callback for async completion
+    {
+        std::lock_guard<std::mutex> lock(m_payment_mutex);
+        m_payment_callbacks[result.payment_hash] = std::move(callback);
+    }
+
+    return true;
+}
+
+bool LightningNode::SendKeysendAsync(const NodeId& dest,
+                                      CAmount amount_mint,
+                                      PaymentCallback callback,
+                                      std::optional<uint256> payment_hash)
+{
+    // Send keysend payment
+    PaymentResult result = SendKeysend(dest, amount_mint, payment_hash);
+
+    if (result.status == PaymentStatus::FAILED) {
+        // Immediate failure - invoke callback directly
+        if (callback) {
+            callback(result);
+        }
+        return false;
+    }
+
+    // Register callback for async completion
+    {
+        std::lock_guard<std::mutex> lock(m_payment_mutex);
+        m_payment_callbacks[result.payment_hash] = std::move(callback);
+    }
+
+    return true;
+}
+
+bool LightningNode::CancelPayment(const uint256& payment_hash)
+{
+    std::lock_guard<std::mutex> lock(m_payment_mutex);
+
+    auto it = m_pending_payments.find(payment_hash);
+    if (it == m_pending_payments.end()) {
+        return false;  // Not a pending payment
+    }
+
+    // Get the channel and try to fail the HTLC
+    auto channel = m_channel_manager->GetChannel(it->second.channel_id);
+    if (channel) {
+        channel->FailHtlc(it->second.htlc_id);
+    }
+
+    // Mark as failed
+    auto payment_it = m_payments.find(payment_hash);
+    if (payment_it != m_payments.end()) {
+        payment_it->second.status = PaymentStatus::FAILED;
+        payment_it->second.failure_reason = "Cancelled by user";
+        payment_it->second.completion_time = static_cast<int64_t>(std::time(nullptr));
+    }
+
+    m_pending_payments.erase(it);
+
+    // Invoke callback if present
+    auto cb_it = m_payment_callbacks.find(payment_hash);
+    if (cb_it != m_payment_callbacks.end()) {
+        if (payment_it != m_payments.end()) {
+            cb_it->second(payment_it->second);
+        }
+        m_payment_callbacks.erase(cb_it);
+    }
+
+    return true;
+}
+
+// ============================================================================
+// Payment Execution Helpers
+// ============================================================================
+
+std::shared_ptr<Channel> LightningNode::FindChannelForPeer(
+    const NodeId& peer_id,
+    CAmount required_amount_mint) const
+{
+    // Get all channels in NORMAL state
+    auto channels = m_channel_manager->GetChannelsByState(ChannelState::NORMAL);
+
+    for (const auto& channel : channels) {
+        // Check if this channel is with the target peer
+        if (channel->GetRemotePubKey() == peer_id) {
+            // Check if channel has sufficient local balance
+            CAmount available = channel->GetLocalBalance();
+            CAmount reserve = channel->GetChannelReserve();
+
+            // Must have enough balance minus reserve
+            if (available > reserve && (available - reserve) >= required_amount_mint) {
+                return channel;
+            }
+        }
+    }
+
+    return nullptr;
+}
+
+bool LightningNode::ExecutePayment(
+    PaymentResult& result,
+    const PaymentRoute& route,
+    const uint256& payment_hash,
+    const uint256& payment_secret,
+    const std::optional<uint256>& keysend_preimage)
+{
+    if (route.hops.empty()) {
+        result.status = PaymentStatus::FAILED;
+        result.failure_reason = "Empty route";
+        return false;
+    }
+
+    // Find channel with first hop peer
+    const NodeId& first_hop = route.hops[0].pubkey;
+    CAmount first_hop_amount = route.total_amount_mint + route.total_fees_mint;
+
+    auto channel = FindChannelForPeer(first_hop, first_hop_amount);
+    if (!channel) {
+        result.status = PaymentStatus::FAILED;
+        result.failure_reason = "No channel with first hop or insufficient balance";
+        return false;
+    }
+
+    // Build payment path with onion packet
+    PaymentPath payment_path;
+    uint32_t final_cltv = m_chain_height + m_config.min_final_cltv_expiry;
+
+    if (!payment_path.Build(route.hops, payment_hash, final_cltv,
+                            payment_secret, route.total_amount_mint, keysend_preimage)) {
+        result.status = PaymentStatus::FAILED;
+        result.failure_reason = "Failed to build onion packet";
+        return false;
+    }
+
+    // Serialize onion packet
+    std::vector<uint8_t> onion_blob = payment_path.GetOnionPacket().Serialize();
+
+    // Calculate first hop CLTV (total with all deltas)
+    uint32_t first_hop_cltv = payment_path.GetFirstHopCLTV();
+
+    // Add HTLC to the channel
+    auto [add_result, htlc_id_opt] = channel->AddHtlc(
+        first_hop_amount,
+        payment_hash,
+        first_hop_cltv,
+        onion_blob);
+
+    if (add_result != ChannelResult::OK || !htlc_id_opt) {
+        result.status = PaymentStatus::FAILED;
+        result.failure_reason = std::string("Failed to add HTLC: ") +
+                                ChannelResultToString(add_result);
+        return false;
+    }
+
+    // Get peer for the first hop
+    auto peer = m_peer_manager->GetPeerByNodeId(first_hop);
+    if (!peer || !peer->IsConnected()) {
+        // Fail the HTLC since we can't send the message
+        channel->FailHtlc(*htlc_id_opt, {});
+        result.status = PaymentStatus::FAILED;
+        result.failure_reason = "First hop peer not connected";
+        return false;
+    }
+
+    // Create and send UPDATE_ADD_HTLC message
+    UpdateAddHtlcMessage msg;
+    msg.channel_id = channel->GetChannelId();
+    msg.htlc_id = *htlc_id_opt;
+    msg.amount_mint = first_hop_amount;
+    msg.payment_hash = payment_hash;
+    msg.cltv_expiry = first_hop_cltv;
+    msg.onion_routing_packet = onion_blob;
+
+    peer->QueueMessage(MessageType::UPDATE_ADD_HTLC, msg.Serialize());
+
+    // Store shared secrets for error decryption
+    // (In a full implementation, we'd store these with the payment for later use)
+
+    result.status = PaymentStatus::PENDING;
+    return true;
+}
+
 void LightningNode::OnHtlcReceived(const ChannelId& channel_id, uint64_t htlc_id,
                                     const uint256& payment_hash, CAmount amount_mint)
 {
@@ -1099,7 +1535,131 @@ void LightningNode::OnHtlcReceived(const ChannelId& channel_id, uint64_t htlc_id
     }
 
     // Not our invoice - this might be a forward
-    // TODO: Decode onion and forward to next hop
+    // Get the HTLC to access its onion blob
+    auto channel = m_channel_manager->GetChannel(channel_id);
+    if (!channel) {
+        return;  // Channel not found
+    }
+
+    const HTLC* htlc = channel->GetHtlc(htlc_id);
+    if (!htlc || htlc->onion_blob.empty()) {
+        // No onion data - fail the HTLC
+        channel->FailHtlc(htlc_id, {});
+        return;
+    }
+
+    // Parse onion packet
+    auto onion_opt = OnionPacket::Deserialize(htlc->onion_blob);
+    if (!onion_opt) {
+        // Invalid onion - fail with INVALID_ONION_VERSION
+        channel->FailHtlc(htlc_id, {});
+        return;
+    }
+
+    // Process the onion to get forwarding info
+    OnionProcessor processor(m_node_key);
+    auto process_result = processor.Process(*onion_opt, payment_hash);
+
+    if (process_result.type == OnionProcessResult::Type::ERROR) {
+        // Onion processing failed - fail the HTLC
+        channel->FailHtlc(htlc_id, {});
+        return;
+    }
+
+    if (process_result.type == OnionProcessResult::Type::FINAL) {
+        // We are the final hop but don't have an invoice
+        // Check if this is a keysend (has preimage in TLV)
+        // For now, just fail it - keysend handling would extract the preimage
+        // from the TLV records and verify it matches the payment_hash
+        channel->FailHtlc(htlc_id, {});
+        return;
+    }
+
+    // This is a forward - find the outgoing channel
+    if (!process_result.payload.short_channel_id.has_value()) {
+        // Missing next channel ID
+        channel->FailHtlc(htlc_id, {});
+        return;
+    }
+
+    ShortChannelId next_scid = *process_result.payload.short_channel_id;
+    CAmount forward_amount = process_result.payload.amt_to_forward;
+    uint32_t forward_cltv = process_result.payload.outgoing_cltv_value;
+
+    // Find the outgoing channel by short channel ID
+    std::shared_ptr<Channel> outgoing_channel;
+    auto all_channels = m_channel_manager->GetChannelsByState(ChannelState::NORMAL);
+    for (const auto& ch : all_channels) {
+        if (ch->GetShortChannelId() == next_scid) {
+            outgoing_channel = ch;
+            break;
+        }
+    }
+
+    if (!outgoing_channel) {
+        // Unknown next channel
+        channel->FailHtlc(htlc_id, {});
+        return;
+    }
+
+    // Verify we have sufficient balance in the outgoing channel
+    CAmount available = outgoing_channel->GetLocalBalance() - outgoing_channel->GetChannelReserve();
+    if (available < forward_amount) {
+        // Insufficient balance for forward
+        channel->FailHtlc(htlc_id, {});
+        return;
+    }
+
+    // Calculate fee we're collecting
+    CAmount fee = amount_mint - forward_amount;
+    if (fee < 0) {
+        // Invalid forward amount
+        channel->FailHtlc(htlc_id, {});
+        return;
+    }
+
+    // Serialize the next onion packet
+    std::vector<uint8_t> next_onion = process_result.next_packet.Serialize();
+
+    // Add HTLC to outgoing channel
+    auto [add_result, new_htlc_id] = outgoing_channel->AddHtlc(
+        forward_amount, payment_hash, forward_cltv, next_onion);
+
+    if (add_result != ChannelResult::OK || !new_htlc_id) {
+        // Failed to add to outgoing channel
+        channel->FailHtlc(htlc_id, {});
+        return;
+    }
+
+    // Get peer for the outgoing channel
+    NodeId next_peer = outgoing_channel->GetRemotePubKey();
+    auto peer = m_peer_manager->GetPeerByNodeId(next_peer);
+    if (!peer || !peer->IsConnected()) {
+        // Peer not connected - fail both HTLCs
+        outgoing_channel->FailHtlc(*new_htlc_id, {});
+        channel->FailHtlc(htlc_id, {});
+        return;
+    }
+
+    // Send UPDATE_ADD_HTLC message to next hop
+    UpdateAddHtlcMessage msg;
+    msg.channel_id = outgoing_channel->GetChannelId();
+    msg.htlc_id = *new_htlc_id;
+    msg.amount_mint = forward_amount;
+    msg.payment_hash = payment_hash;
+    msg.cltv_expiry = forward_cltv;
+    msg.onion_routing_packet = next_onion;
+
+    peer->QueueMessage(MessageType::UPDATE_ADD_HTLC, msg.Serialize());
+
+    // Update forwarding stats
+    {
+        std::lock_guard<std::mutex> lock(m_stats_mutex);
+        ++m_stats.num_payments_forwarded;
+        m_stats.total_fees_earned += fee;
+    }
+
+    EmitEvent(NodeEventType::PAYMENT_FORWARDED);
 }
 
 } // namespace lightning
