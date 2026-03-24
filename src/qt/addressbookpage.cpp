@@ -322,6 +322,8 @@ void AddressBookPage::onDoubleClicked(const QModelIndex& index)
         accept();
     } else {
         // Edit address
+        if (!m_model) return;
+
         EditAddressDialog::Mode dialogMode = (m_tab == ReceivingTab) ?
             EditAddressDialog::EditReceivingAddress :
             EditAddressDialog::EditSendingAddress;

@@ -9,6 +9,7 @@
 #include <QDateTime>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QTimer>
 
 #include <atomic>
 #include <cstdint>
@@ -197,6 +198,7 @@ Q_SIGNALS:
 
 private:
     gui::INodeInterface* m_node;
+    QTimer* m_updateTimer{nullptr};
 
     // Mutex for thread-safe cache access
     mutable QMutex m_cacheMutex;

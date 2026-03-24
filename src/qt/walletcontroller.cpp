@@ -48,18 +48,35 @@ std::vector<WalletModel*> WalletController::getOpenWallets() const
 
 WalletModel* WalletController::getOrCreateWallet(const QString& name)
 {
-    QMutexLocker locker(&m_mutex);
+    {
+        QMutexLocker locker(&m_mutex);
 
-    // Check if already open
-    for (WalletModel* wallet : m_wallets) {
-        if (wallet->getWalletName() == name) {
-            return wallet;
+        // Check if already open
+        for (WalletModel* wallet : m_wallets) {
+            if (wallet->getWalletName() == name) {
+                return wallet;
+            }
         }
     }
 
-    // Try to load from node
-    // Note: actual wallet loading is handled by the node interface
-    return nullptr;
+    // Try to load the wallet via node interface
+    if (!m_node) {
+        return nullptr;
+    }
+
+    std::string walletName = name.toStdString();
+    std::string error;
+
+    if (!m_node->loadWallet(walletName, error)) {
+        // Wallet couldn't be loaded - may not exist or other error
+        return nullptr;
+    }
+
+    // Create wallet model for the loaded wallet
+    WalletModel* walletModel = new WalletModel(m_node, m_optionsModel);
+    addWallet(walletModel);
+
+    return walletModel;
 }
 
 std::vector<QString> WalletController::listWalletDir() const

@@ -24,15 +24,21 @@ ClientModel::ClientModel(gui::INodeInterface* node, QObject* parent)
     }
 
     // Set up periodic update timer
-    QTimer* timer = new QTimer(this);
-    connect(timer, &QTimer::timeout, this, &ClientModel::updateTimer);
-    timer->start(1000);  // Update every second
+    m_updateTimer = new QTimer(this);
+    connect(m_updateTimer, &QTimer::timeout, this, &ClientModel::updateTimer);
+    m_updateTimer->start(1000);  // Update every second
 
     // Initial update
     updateTimer();
 }
 
-ClientModel::~ClientModel() = default;
+ClientModel::~ClientModel()
+{
+    // Stop timer to prevent callbacks after destruction begins
+    if (m_updateTimer) {
+        m_updateTimer->stop();
+    }
+}
 
 // ============================================================================
 // Blockchain State (thread-safe accessors)

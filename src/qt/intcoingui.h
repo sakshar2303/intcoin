@@ -303,6 +303,9 @@ private:
     bool isMining_{false};
     CAmount currentBalance_{0};
     bool privacyMode_{false};
+
+    // Signal connections (for cleanup)
+    QList<QMetaObject::Connection> nodeConnections_;
 };
 
 } // namespace gui

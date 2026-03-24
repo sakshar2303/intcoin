@@ -59,6 +59,12 @@ INTcoinGUI::INTcoinGUI(QWidget* parent)
 
 INTcoinGUI::~INTcoinGUI()
 {
+    // Disconnect from node interface to prevent callbacks during destruction
+    for (const auto& conn : nodeConnections_) {
+        QObject::disconnect(conn);
+    }
+    nodeConnections_.clear();
+
     SaveWindowGeometry();
 }
 
@@ -378,11 +384,17 @@ void INTcoinGUI::SetModels(AddressTableModel* addressModel, TransactionTableMode
 
 void INTcoinGUI::SetNodeInterface(INodeInterface* node)
 {
+    // Disconnect previous connections if any
+    for (const auto& conn : nodeConnections_) {
+        QObject::disconnect(conn);
+    }
+    nodeConnections_.clear();
+
     nodeInterface_ = node;
 
     // Connect mining signals if node supports it
     if (node) {
-        connect(this, &INTcoinGUI::miningRequested,
+        nodeConnections_ << connect(this, &INTcoinGUI::miningRequested,
                 this, [this, node](bool enable, const QString& address, int threads) {
             if (enable) {
                 auto result = node->StartMining(address, threads);
@@ -396,14 +408,14 @@ void INTcoinGUI::SetNodeInterface(INodeInterface* node)
         });
 
         // Connect IBD state changes to mining page
-        connect(node, &INodeInterface::ibdStateChanged,
+        nodeConnections_ << connect(node, &INodeInterface::ibdStateChanged,
                 miningPage_, &MiningPage::SetIBDState);
 
         // Initialize mining page with current IBD state
         miningPage_->SetIBDState(node->IsInIBD());
 
         // Connect wallet creation signal to show seed phrase dialog
-        connect(node, &INodeInterface::walletCreated,
+        nodeConnections_ << connect(node, &INodeInterface::walletCreated,
                 this, [this](const QString& mnemonic) {
             if (!mnemonic.isEmpty()) {
                 SeedPhraseDialog dlg(this);

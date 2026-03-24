@@ -54,8 +54,10 @@ WalletModel::WalletModel(gui::INodeInterface* node, OptionsModel* optionsModel, 
     // Subscribe to core signals
     subscribeToCoreSignals();
 
-    // Initial balance fetch
-    updateBalance();
+    // Initial balance fetch (only if node is connected and has wallet)
+    if (m_node && m_node->IsConnected() && m_node->HasWallet()) {
+        updateBalance();
+    }
 }
 
 WalletModel::~WalletModel()
@@ -765,7 +767,13 @@ bool WalletModel::displayAddressOnExternalSigner(const QString& address, QString
     process.setArguments(args);
     process.start();
 
+    if (!process.waitForStarted(3000)) {
+        error = tr("Failed to start external signer: %1").arg(process.errorString());
+        return false;
+    }
+
     if (!process.waitForFinished(30000)) {
+        process.kill();  // Kill hung process
         error = tr("External signer timed out");
         return false;
     }
