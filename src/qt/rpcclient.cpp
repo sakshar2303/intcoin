@@ -1483,8 +1483,8 @@ util::Result<QString> RpcClient::OpenLightningChannel(const QString& nodeId,
 {
     QJsonArray params;
     params.append(nodeId);
-    params.append(localFunding);
-    params.append(pushAmount);
+    params.append(static_cast<qint64>(localFunding));
+    params.append(static_cast<qint64>(pushAmount));
     params.append(isPrivate);
 
     auto result = ExecuteRpc("ln_openchannel", params);
@@ -1561,7 +1561,7 @@ util::Result<std::pair<QString, QString>> RpcClient::CreateLightningInvoice(
     int expirySecs)
 {
     QJsonArray params;
-    params.append(amount);
+    params.append(static_cast<qint64>(amount));
     params.append(description);
     params.append(expirySecs);
 
@@ -1608,7 +1608,7 @@ util::Result<INodeInterface::LightningPayment> RpcClient::PayLightningInvoice(
     QJsonArray params;
     params.append(paymentRequest);
     if (amount) {
-        params.append(*amount);
+        params.append(static_cast<qint64>(*amount));
     }
 
     auto result = ExecuteRpc("ln_sendpayment", params);
@@ -1637,7 +1637,7 @@ util::Result<INodeInterface::LightningPayment> RpcClient::SendLightningKeysend(c
 {
     QJsonArray params;
     params.append(nodeId);
-    params.append(amount);
+    params.append(static_cast<qint64>(amount));
 
     auto result = ExecuteRpc("ln_keysend", params);
     if (!result) {
