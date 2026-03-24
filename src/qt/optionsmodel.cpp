@@ -296,7 +296,7 @@ bool OptionsModel::setData(const QModelIndex& index, const QVariant& value, int 
             int64_t newFee = qBound(0LL, value.toLongLong(), MAX_CUSTOM_FEE);
             if (m_payTxFee != newFee) {
                 m_payTxFee = newFee;
-                m_settings.setValue("nPayTxFee", m_payTxFee);
+                m_settings.setValue("nPayTxFee", static_cast<qlonglong>(m_payTxFee));
                 Q_EMIT feeSettingsChanged();
                 changed = true;
             }
@@ -310,7 +310,7 @@ bool OptionsModel::setData(const QModelIndex& index, const QVariant& value, int 
             int64_t newMaxFee = qBound(MIN_MAX_FEE, value.toLongLong(), MAX_MAX_FEE);
             if (m_maxTxFee != newMaxFee) {
                 m_maxTxFee = newMaxFee;
-                m_settings.setValue("nMaxTxFee", m_maxTxFee);
+                m_settings.setValue("nMaxTxFee", static_cast<qlonglong>(m_maxTxFee));
                 Q_EMIT feeSettingsChanged();
                 changed = true;
             }
