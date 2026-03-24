@@ -305,7 +305,7 @@ void SignVerifyMessageDialog::SetSignatureResult(const QString& signature, bool 
         m_signatureEdit->clear();
         m_copySignatureButton->setEnabled(false);
         m_signStatusLabel->setText(tr("Signing failed: %1").arg(error));
-        m_signStatusLabel->setStyleSheet(QString("color: %1;").arg(colors::ERROR));
+        m_signStatusLabel->setStyleSheet(QString("color: %1;").arg(colors::COLOR_ERROR));
     }
 }
 
@@ -316,10 +316,10 @@ void SignVerifyMessageDialog::SetVerificationResult(bool valid, const QString& e
         m_verifyStatusLabel->setStyleSheet(QString("color: %1; font-weight: bold;").arg(colors::SUCCESS));
     } else if (!error.isEmpty()) {
         m_verifyStatusLabel->setText(tr("Verification failed: %1").arg(error));
-        m_verifyStatusLabel->setStyleSheet(QString("color: %1;").arg(colors::ERROR));
+        m_verifyStatusLabel->setStyleSheet(QString("color: %1;").arg(colors::COLOR_ERROR));
     } else {
         m_verifyStatusLabel->setText(tr("Signature is invalid. The message was NOT signed by this address."));
-        m_verifyStatusLabel->setStyleSheet(QString("color: %1; font-weight: bold;").arg(colors::ERROR));
+        m_verifyStatusLabel->setStyleSheet(QString("color: %1; font-weight: bold;").arg(colors::COLOR_ERROR));
     }
 }
 

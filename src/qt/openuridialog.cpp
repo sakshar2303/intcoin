@@ -167,7 +167,7 @@ void OpenURIDialog::OnURIChanged()
         m_statusLabel->setStyleSheet(QString("color: %1;").arg(colors::SUCCESS));
     } else {
         m_statusLabel->setText(error);
-        m_statusLabel->setStyleSheet(QString("color: %1;").arg(colors::ERROR));
+        m_statusLabel->setStyleSheet(QString("color: %1;").arg(colors::COLOR_ERROR));
     }
 
     m_statusLabel->setVisible(true);

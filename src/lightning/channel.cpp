@@ -371,7 +371,7 @@ ChannelResult Channel::OnFundingUnconfirmed()
     // Revert to awaiting funding depth
     m_state = ChannelState::AWAITING_FUNDING_DEPTH;
 
-    EmitEvent(ChannelEvent::Type::ERROR,
+    EmitEvent(ChannelEvent::Type::CHANNEL_ERROR,
               "Funding unconfirmed due to blockchain reorganization");
 
     return ChannelResult::OK;
@@ -1395,7 +1395,7 @@ ChannelResult Channel::HandleFundingReorg() {
         // For zero-conf channels, a reorg is dangerous - the opener could double-spend
         if (IsZeroConf() && !IsZeroConfSafe()) {
             // Force close to protect our funds
-            EmitEvent(ChannelEvent::Type::ERROR,
+            EmitEvent(ChannelEvent::Type::CHANNEL_ERROR,
                 "Funding reorg detected on untrusted zero-conf channel, force closing");
             m_state = ChannelState::FORCE_CLOSED;
             return ChannelResult::FUNDING_NOT_CONFIRMED;
@@ -1729,7 +1729,7 @@ ChannelResult Channel::HandleSpliceAddInput(uint64_t serial_id, const COutPoint&
         auto result = tx_state.AddInputWithValidation(
             serial_id, prevout, sequence, value, false /* not local */, m_splice_utxo_lookup);
         if (result != InputValidationResult::VALID) {
-            EmitEvent(ChannelEvent::Type::ERROR,
+            EmitEvent(ChannelEvent::Type::CHANNEL_ERROR,
                 "Splice input validation failed: " + std::string(InputValidationResultToString(result)));
             return ChannelResult::INVALID_HTLC;
         }
@@ -1804,14 +1804,14 @@ ChannelResult Channel::HandleSpliceComplete() {
         // Validate the constructed transaction
         std::string error;
         if (!tx_state.Validate(error)) {
-            EmitEvent(ChannelEvent::Type::ERROR, "Splice tx validation failed: " + error);
+            EmitEvent(ChannelEvent::Type::CHANNEL_ERROR, "Splice tx validation failed: " + error);
             return ChannelResult::INVALID_COMMITMENT;
         }
 
         // Validate remote inputs if we have a UTXO callback
         if (m_splice_utxo_lookup) {
             if (!tx_state.ValidateRemoteInputs(m_splice_utxo_lookup, error)) {
-                EmitEvent(ChannelEvent::Type::ERROR, "Splice input validation failed: " + error);
+                EmitEvent(ChannelEvent::Type::CHANNEL_ERROR, "Splice input validation failed: " + error);
                 return ChannelResult::INVALID_COMMITMENT;
             }
         }
@@ -1970,7 +1970,7 @@ ChannelResult Channel::SendSpliceComplete() {
     if (tx_state.BothComplete()) {
         std::string error;
         if (!tx_state.Validate(error)) {
-            EmitEvent(ChannelEvent::Type::ERROR, "Splice tx validation failed: " + error);
+            EmitEvent(ChannelEvent::Type::CHANNEL_ERROR, "Splice tx validation failed: " + error);
             return ChannelResult::INVALID_COMMITMENT;
         }
 

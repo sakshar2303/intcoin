@@ -110,7 +110,7 @@ struct ChannelEvent {
         SHUTDOWN_RECEIVED,
         CLOSED,
         BREACH_DETECTED,
-        ERROR
+        CHANNEL_ERROR  // Renamed to avoid Windows ERROR macro
     };
 
     Type type;

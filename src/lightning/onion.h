@@ -180,10 +180,10 @@ struct OnionProcessResult {
     enum class Type {
         FORWARD,    // Forward to next hop
         FINAL,      // We are the final destination
-        ERROR       // Processing error
+        PROCESS_ERROR  // Processing error (renamed to avoid Windows ERROR macro)
     };
 
-    Type type{Type::ERROR};
+    Type type{Type::PROCESS_ERROR};
     HopPayload payload;
     OnionPacket next_packet;  // For forwarding
     uint16_t error_code{0};

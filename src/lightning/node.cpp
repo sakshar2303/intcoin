@@ -2263,7 +2263,7 @@ void LightningNode::OnHtlcReceived(const ChannelId& channel_id, uint64_t htlc_id
     OnionProcessor processor(m_node_key);
     auto process_result = processor.Process(*onion_opt, payment_hash);
 
-    if (process_result.type == OnionProcessResult::Type::ERROR) {
+    if (process_result.type == OnionProcessResult::Type::PROCESS_ERROR) {
         // Onion processing failed - fail the HTLC
         channel->FailHtlc(htlc_id, {});
         return;

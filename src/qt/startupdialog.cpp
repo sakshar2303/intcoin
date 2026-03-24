@@ -75,7 +75,7 @@ void StartupDialog::ShowError(const QString& error)
     m_stack->setCurrentWidget(m_selectionPage);
 
     m_progressLabel->setText(QString("<span style='color: %1;'>%2</span>")
-                              .arg(colors::ERROR, error));
+                              .arg(colors::COLOR_ERROR, error));
 }
 
 DetectedNode StartupDialog::GetSelectedNode() const

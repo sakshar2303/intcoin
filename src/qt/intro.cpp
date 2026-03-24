@@ -169,7 +169,7 @@ void Intro::SetupUI()
     // Error label
     m_errorLabel = new QLabel(this);
     m_errorLabel->setWordWrap(true);
-    m_errorLabel->setStyleSheet(QString("color: %1;").arg(colors::ERROR));
+    m_errorLabel->setStyleSheet(QString("color: %1;").arg(colors::COLOR_ERROR));
     m_errorLabel->hide();
     layout->addWidget(m_errorLabel);
 
@@ -289,7 +289,7 @@ void Intro::UpdateFreeSpaceLabel()
         m_freespaceBar->setStyleSheet(QString(
             "QProgressBar { background-color: %1; border-radius: 4px; height: 8px; }"
             "QProgressBar::chunk { background: %2; border-radius: 4px; }"
-        ).arg(colors::BG_DARK, colors::ERROR));
+        ).arg(colors::BG_DARK, colors::COLOR_ERROR));
     }
 }
 

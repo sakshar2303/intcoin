@@ -460,7 +460,7 @@ void SendCoinsPage::UpdateTotalDisplay()
 
     // Highlight if exceeds balance
     if (total > balance_) {
-        totalWithFeeLabel_->setStyleSheet(QString("color: %1;").arg(colors::ERROR));
+        totalWithFeeLabel_->setStyleSheet(QString("color: %1;").arg(colors::COLOR_ERROR));
     } else {
         totalWithFeeLabel_->setStyleSheet("");
     }

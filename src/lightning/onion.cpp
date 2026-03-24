@@ -670,7 +670,7 @@ OnionProcessResult OnionProcessor::Process(
 
     // Verify version
     if (packet.version != ONION_VERSION) {
-        result.type = OnionProcessResult::Type::ERROR;
+        result.type = OnionProcessResult::Type::PROCESS_ERROR;
         result.error_code = static_cast<uint16_t>(OnionErrorCode::INVALID_ONION_VERSION);
         result.error_message = "Invalid onion version";
         return result;
@@ -687,7 +687,7 @@ OnionProcessResult OnionProcessor::Process(
     auto expectedHmac = OnionBuilder::ComputeHMAC(shared_secret, hmacData);
 
     if (std::memcmp(packet.hmac.data(), expectedHmac.data(), HMAC_SIZE) != 0) {
-        result.type = OnionProcessResult::Type::ERROR;
+        result.type = OnionProcessResult::Type::PROCESS_ERROR;
         result.error_code = static_cast<uint16_t>(OnionErrorCode::INVALID_ONION_HMAC);
         result.error_message = "Invalid HMAC";
         return result;
@@ -703,7 +703,7 @@ OnionProcessResult OnionProcessor::Process(
     // Parse our hop payload
     auto payloadOpt = HopPayload::Deserialize(decrypted);
     if (!payloadOpt) {
-        result.type = OnionProcessResult::Type::ERROR;
+        result.type = OnionProcessResult::Type::PROCESS_ERROR;
         result.error_code = static_cast<uint16_t>(OnionErrorCode::INVALID_REALM);
         result.error_message = "Failed to parse hop payload";
         return result;

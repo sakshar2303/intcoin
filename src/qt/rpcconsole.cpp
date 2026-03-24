@@ -447,7 +447,7 @@ void RPCConsole::SetNetworkInfo(int connections, bool networkActive)
     m_connectionsLabel->setText(QString::number(connections));
     m_networkActiveLabel->setText(networkActive ? tr("Yes") : tr("No"));
     m_networkActiveLabel->setStyleSheet(QString("color: %1;")
-        .arg(networkActive ? colors::SUCCESS : colors::ERROR));
+        .arg(networkActive ? colors::SUCCESS : colors::COLOR_ERROR));
 }
 
 void RPCConsole::UpdateTraffic(quint64 totalBytesIn, quint64 totalBytesOut)
@@ -532,7 +532,7 @@ void RPCConsole::AddCommandToHistory(const QString& command)
 
 void RPCConsole::ShowResponse(const QString& response, bool isError)
 {
-    QString color = isError ? colors::ERROR : "#e0e0e0";
+    QString color = isError ? colors::COLOR_ERROR : "#e0e0e0";
     m_consoleOutput->append(QString("<span style='color: %1;'>%2</span>")
         .arg(color, response.toHtmlEscaped().replace("\n", "<br>")));
 
@@ -758,7 +758,7 @@ void RPCConsole::LoadDebugLog(int maxLines)
 
         // Color code based on log level
         if (line.contains("[ERROR]") || line.contains("error:", Qt::CaseInsensitive)) {
-            color = colors::ERROR;
+            color = colors::COLOR_ERROR;
         } else if (line.contains("[WARN]") || line.contains("warning:", Qt::CaseInsensitive)) {
             color = "#ffaa00";  // Orange
         } else if (line.contains("[INFO]")) {
@@ -821,7 +821,7 @@ void RPCConsole::OnRefreshDebugLog()
         QString color = "#e0e0e0";
 
         if (line.contains("[ERROR]") || line.contains("error:", Qt::CaseInsensitive)) {
-            color = colors::ERROR;
+            color = colors::COLOR_ERROR;
         } else if (line.contains("[WARN]") || line.contains("warning:", Qt::CaseInsensitive)) {
             color = "#ffaa00";
         } else if (line.contains("[INFO]")) {

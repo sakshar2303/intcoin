@@ -155,7 +155,7 @@ QColor PlatformStyle::WarningColor() const
 
 QColor PlatformStyle::ErrorColor() const
 {
-    return QColor(colors::ERROR);
+    return QColor(colors::COLOR_ERROR);
 }
 
 QColor PlatformStyle::BackgroundColor() const

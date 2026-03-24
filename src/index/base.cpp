@@ -17,7 +17,7 @@ const char* IndexStateToString(IndexState state) {
         case IndexState::INITIALIZING: return "initializing";
         case IndexState::SYNCING:      return "syncing";
         case IndexState::SYNCED:       return "synced";
-        case IndexState::ERROR:        return "error";
+        case IndexState::INDEX_ERROR:        return "error";
     }
     return "unknown";
 }
@@ -64,21 +64,21 @@ bool BaseIndex::Start(storage::ChainStateManager& chainstate,
     // Initialize database
     if (!InitDB(datadir)) {
         LogIndexError("Failed to initialize database");
-        SetState(IndexState::ERROR);
+        SetState(IndexState::INDEX_ERROR);
         return false;
     }
 
     // Load best block from database
     if (!LoadBestBlock()) {
         LogIndexError("Failed to load best block");
-        SetState(IndexState::ERROR);
+        SetState(IndexState::INDEX_ERROR);
         return false;
     }
 
     // Call subclass initialization
     if (!CustomInit()) {
         LogIndexError("Custom initialization failed");
-        SetState(IndexState::ERROR);
+        SetState(IndexState::INDEX_ERROR);
         return false;
     }
 
@@ -150,7 +150,7 @@ void BaseIndex::BlockConnected(const CBlock& block, int height) {
         // Index the block
         if (!WriteBlock(block, height)) {
             LogIndexError("Failed to write block " + std::to_string(height));
-            SetState(IndexState::ERROR);
+            SetState(IndexState::INDEX_ERROR);
             return;
         }
 
@@ -180,7 +180,7 @@ void BaseIndex::BlockDisconnected(const CBlock& block, int height) {
 
     if (!Rewind(rewindHeight)) {
         LogIndexError("Failed to rewind to height " + std::to_string(rewindHeight));
-        SetState(IndexState::ERROR);
+        SetState(IndexState::INDEX_ERROR);
         return;
     }
 

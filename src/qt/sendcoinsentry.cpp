@@ -171,10 +171,10 @@ bool SendCoinsEntry::Validate()
     // Validate address
     QString address = addressEdit_->text().trimmed();
     if (address.isEmpty()) {
-        addressEdit_->setStyleSheet(QString("border-color: %1;").arg(colors::ERROR));
+        addressEdit_->setStyleSheet(QString("border-color: %1;").arg(colors::COLOR_ERROR));
         valid = false;
     } else if (!IsValidAddress(address)) {
-        addressEdit_->setStyleSheet(QString("border-color: %1;").arg(colors::ERROR));
+        addressEdit_->setStyleSheet(QString("border-color: %1;").arg(colors::COLOR_ERROR));
         valid = false;
     } else {
         addressEdit_->setStyleSheet("");
@@ -182,7 +182,7 @@ bool SendCoinsEntry::Validate()
 
     // Validate amount
     if (amountSpinBox_->value() <= 0) {
-        amountSpinBox_->setStyleSheet(QString("border-color: %1;").arg(colors::ERROR));
+        amountSpinBox_->setStyleSheet(QString("border-color: %1;").arg(colors::COLOR_ERROR));
         valid = false;
     } else {
         amountSpinBox_->setStyleSheet("");

@@ -365,7 +365,7 @@ QColor TransactionTableModel::GetAmountColor(const TransactionRecord& record) co
     if (record.amount > 0) {
         return QColor(colors::SUCCESS);
     } else if (record.amount < 0) {
-        return QColor(colors::ERROR);
+        return QColor(colors::COLOR_ERROR);
     }
     return QColor();
 }

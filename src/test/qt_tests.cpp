@@ -801,7 +801,7 @@ BOOST_AUTO_TEST_CASE(colors_valid)
     BOOST_CHECK(isValidHexColor(colors::PURPLE));
     BOOST_CHECK(isValidHexColor(colors::SUCCESS));
     BOOST_CHECK(isValidHexColor(colors::WARNING));
-    BOOST_CHECK(isValidHexColor(colors::ERROR));
+    BOOST_CHECK(isValidHexColor(colors::COLOR_ERROR));
 }
 
 BOOST_AUTO_TEST_SUITE_END() // gui_constants_tests

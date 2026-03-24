@@ -406,7 +406,7 @@ void MiningPage::UpdateUI()
         startStopBtn_->setStyleSheet(QString(
             "QPushButton { background-color: %1; color: white; border-radius: 8px; }"
             "QPushButton:hover { background-color: %2; }"
-        ).arg(colors::ERROR, colors::WARNING));
+        ).arg(colors::COLOR_ERROR, colors::WARNING));
         statusLabel_->setText(tr("Mining active"));
         statusLabel_->setStyleSheet(QString("color: %1;").arg(colors::SUCCESS));
         miningProgress_->setVisible(true);

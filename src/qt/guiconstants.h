@@ -55,7 +55,7 @@ namespace colors {
     static constexpr const char* SUCCESS = "#10b981";
     static constexpr const char* WARNING = "#f59e0b";
     static constexpr const char* WARNING_BG = "#fef3c7";  // Light warning background
-    static constexpr const char* ERROR = "#ef4444";
+    static constexpr const char* COLOR_ERROR = "#ef4444";  // Renamed to avoid Windows ERROR macro
     static constexpr const char* ERROR_BG = "#fee2e2";    // Light error background
     static constexpr const char* INFO = "#3b82f6";
     static constexpr const char* INFO_BG = "#dbeafe";     // Light info background

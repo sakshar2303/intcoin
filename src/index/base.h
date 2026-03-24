@@ -32,7 +32,7 @@ enum class IndexState {
     INITIALIZING,  // Starting up, not yet syncing
     SYNCING,       // Catching up to chain tip
     SYNCED,        // Fully synced with chain tip
-    ERROR          // Fatal error, index stopped
+    INDEX_ERROR    // Fatal error, index stopped (renamed to avoid Windows ERROR macro)
 };
 
 /**
