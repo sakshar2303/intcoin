@@ -820,6 +820,9 @@ util::Result<QJsonValue> RpcClient::DoRpcCall(const QString& method, const QJson
     if (!reply->isFinished()) {
         reply->abort();
         reply->deleteLater();
+        // Timeout suggests connection problem - mark as disconnected
+        m_connected = false;
+        Q_EMIT connectionStateChanged(false);
         return util::Error<QJsonValue>("Request timeout");
     }
 
@@ -830,6 +833,14 @@ util::Result<QJsonValue> RpcClient::DoRpcCall(const QString& method, const QJson
 
         if (statusCode == 401) {
             return util::Error<QJsonValue>("Authentication failed");
+        }
+
+        // Network errors suggest connection problem
+        if (reply->error() == QNetworkReply::ConnectionRefusedError ||
+            reply->error() == QNetworkReply::HostNotFoundError ||
+            reply->error() == QNetworkReply::RemoteHostClosedError) {
+            m_connected = false;
+            Q_EMIT connectionStateChanged(false);
         }
 
         return util::Error<QJsonValue>(error.toStdString());

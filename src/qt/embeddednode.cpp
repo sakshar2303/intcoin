@@ -136,12 +136,22 @@ bool EmbeddedNode::IsInIBD() const
 
 void EmbeddedNode::Shutdown()
 {
+    // Check if already shut down or never started
+    bool wasInitialized = m_initialized.load();
+
     m_shutdownRequested = true;
 
     // Stop and disconnect timer first to prevent callbacks during shutdown
     if (m_updateTimer) {
         m_updateTimer->stop();
         m_updateTimer->disconnect();
+    }
+
+    // Emit connection state change before cleanup if we were initialized
+    if (wasInitialized) {
+        m_initialized = false;
+        Q_EMIT connectionStateChanged(false);
+        Q_EMIT logMessage(0, "Embedded node shutting down");
     }
 
     // Clear wallet context to avoid dangling pointer
@@ -173,19 +183,15 @@ void EmbeddedNode::Shutdown()
     }
 
     m_node.reset();
-
-    m_initialized = false;
-
-    // Only emit signals if not being destroyed (check QObject state)
-    if (!m_shutdownRequested.load()) {
-        Q_EMIT connectionStateChanged(false);
-        Q_EMIT logMessage(0, "Embedded node shut down");
-    }
 }
 
 void EmbeddedNode::NodeThread()
 {
-    if (InitializeNode()) {
+    try {
+        if (!InitializeNode()) {
+            return;  // InitializeNode already emitted initFailed
+        }
+
         m_initialized = true;
 
         // Start update timer (will be processed in main thread via Qt event loop)
@@ -195,10 +201,25 @@ void EmbeddedNode::NodeThread()
         Q_EMIT connectionStateChanged(true);
         Q_EMIT logMessage(0, "Embedded node started");
 
-        // Wait for shutdown
+        // Wait for shutdown with health monitoring
         while (!m_shutdownRequested.load()) {
+            // Check node health periodically
+            if (m_node && !m_node->IsRunning()) {
+                m_initialized = false;
+                Q_EMIT connectionStateChanged(false);
+                Q_EMIT logMessage(2, tr("Embedded node stopped unexpectedly"));
+                break;
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
+    } catch (const std::exception& e) {
+        m_initialized = false;
+        Q_EMIT connectionStateChanged(false);
+        Q_EMIT initFailed(tr("Node thread exception: %1").arg(e.what()));
+    } catch (...) {
+        m_initialized = false;
+        Q_EMIT connectionStateChanged(false);
+        Q_EMIT initFailed(tr("Unknown error in node thread"));
     }
 }
 
@@ -251,8 +272,11 @@ bool EmbeddedNode::InitializeNode()
     m_initProgress = 0.7;
     Q_EMIT initProgress(0.7, tr("Starting network..."));
 
-    // Register callbacks
-    m_node->RegisterBlockConnected([this](const CBlock& block, int height) {
+    // Register callbacks with QPointer safety for destruction
+    QPointer<EmbeddedNode> safeThis = this;
+    m_node->RegisterBlockConnected([safeThis, this](const CBlock& block, int height) {
+        if (!safeThis) return;  // EmbeddedNode was destroyed
+
         QString hash = QString::fromStdString(block.GetHash().ToString());
         Q_EMIT blockConnected(height, hash);
 
@@ -956,6 +980,7 @@ util::Result<int64_t> EmbeddedNode::EstimateSmartFee(int confTarget, bool conser
 
 bool EmbeddedNode::HasWallet() const
 {
+    std::lock_guard<std::mutex> lock(m_walletMutex);
     return m_wallet && m_wallet->IsOpen();
 }
 
@@ -2528,16 +2553,17 @@ bool EmbeddedNode::HasLightning() const
     if (!m_node) {
         return false;
     }
-    return m_node->GetLightningNode() && m_node->GetLightningNode()->IsRunning();
+    auto* ln = m_node->GetLightningNode();
+    return ln && ln->IsRunning();
 }
 
 util::Result<INodeInterface::LightningInfo> EmbeddedNode::GetLightningInfo()
 {
-    if (!m_node || !m_node->GetLightningNode()) {
+    auto* ln = m_node ? m_node->GetLightningNode() : nullptr;
+    if (!ln) {
         return util::Error<LightningInfo>("Lightning not available");
     }
 
-    auto* ln = m_node->GetLightningNode();
     if (!ln->IsRunning()) {
         return util::Error<LightningInfo>("Lightning node not running");
     }
@@ -2564,11 +2590,10 @@ util::Result<INodeInterface::LightningInfo> EmbeddedNode::GetLightningInfo()
 
 util::Result<void> EmbeddedNode::ConnectLightningPeer(const QString& nodeId, const QString& address)
 {
-    if (!m_node || !m_node->GetLightningNode()) {
+    auto* ln = m_node ? m_node->GetLightningNode() : nullptr;
+    if (!ln) {
         return util::Error<void>("Lightning not available");
     }
-
-    auto* ln = m_node->GetLightningNode();
     if (!ln->IsRunning()) {
         return util::Error<void>("Lightning node not running");
     }
@@ -2593,11 +2618,10 @@ util::Result<void> EmbeddedNode::ConnectLightningPeer(const QString& nodeId, con
 
 util::Result<void> EmbeddedNode::DisconnectLightningPeer(const QString& nodeId)
 {
-    if (!m_node || !m_node->GetLightningNode()) {
+    auto* ln = m_node ? m_node->GetLightningNode() : nullptr;
+    if (!ln) {
         return util::Error<void>("Lightning not available");
     }
-
-    auto* ln = m_node->GetLightningNode();
     if (!ln->IsRunning()) {
         return util::Error<void>("Lightning node not running");
     }
@@ -2616,11 +2640,10 @@ util::Result<void> EmbeddedNode::DisconnectLightningPeer(const QString& nodeId)
 
 util::Result<std::vector<INodeInterface::LightningPeer>> EmbeddedNode::ListLightningPeers()
 {
-    if (!m_node || !m_node->GetLightningNode()) {
+    auto* ln = m_node ? m_node->GetLightningNode() : nullptr;
+    if (!ln) {
         return util::Error<std::vector<LightningPeer>>("Lightning not available");
     }
-
-    auto* ln = m_node->GetLightningNode();
     if (!ln->IsRunning()) {
         return util::Error<std::vector<LightningPeer>>("Lightning node not running");
     }
@@ -2646,11 +2669,10 @@ util::Result<QString> EmbeddedNode::OpenLightningChannel(const QString& nodeId,
                                                           int64_t pushAmount,
                                                           bool isPrivate)
 {
-    if (!m_node || !m_node->GetLightningNode()) {
+    auto* ln = m_node ? m_node->GetLightningNode() : nullptr;
+    if (!ln) {
         return util::Error<QString>("Lightning not available");
     }
-
-    auto* ln = m_node->GetLightningNode();
     if (!ln->IsRunning()) {
         return util::Error<QString>("Lightning node not running");
     }
@@ -2679,11 +2701,10 @@ util::Result<QString> EmbeddedNode::OpenLightningChannel(const QString& nodeId,
 
 util::Result<QString> EmbeddedNode::CloseLightningChannel(const QString& channelId, bool force)
 {
-    if (!m_node || !m_node->GetLightningNode()) {
+    auto* ln = m_node ? m_node->GetLightningNode() : nullptr;
+    if (!ln) {
         return util::Error<QString>("Lightning not available");
     }
-
-    auto* ln = m_node->GetLightningNode();
     if (!ln->IsRunning()) {
         return util::Error<QString>("Lightning node not running");
     }
@@ -2707,11 +2728,10 @@ util::Result<QString> EmbeddedNode::CloseLightningChannel(const QString& channel
 
 util::Result<std::vector<INodeInterface::LightningChannel>> EmbeddedNode::ListLightningChannels(bool activeOnly)
 {
-    if (!m_node || !m_node->GetLightningNode()) {
+    auto* ln = m_node ? m_node->GetLightningNode() : nullptr;
+    if (!ln) {
         return util::Error<std::vector<LightningChannel>>("Lightning not available");
     }
-
-    auto* ln = m_node->GetLightningNode();
     if (!ln->IsRunning()) {
         return util::Error<std::vector<LightningChannel>>("Lightning node not running");
     }
@@ -2785,11 +2805,10 @@ util::Result<std::pair<QString, QString>> EmbeddedNode::CreateLightningInvoice(
     const QString& description,
     int expirySecs)
 {
-    if (!m_node || !m_node->GetLightningNode()) {
+    auto* ln = m_node ? m_node->GetLightningNode() : nullptr;
+    if (!ln) {
         return util::Error<std::pair<QString, QString>>("Lightning not available");
     }
-
-    auto* ln = m_node->GetLightningNode();
     if (!ln->IsRunning()) {
         return util::Error<std::pair<QString, QString>>("Lightning node not running");
     }
@@ -2804,11 +2823,10 @@ util::Result<std::pair<QString, QString>> EmbeddedNode::CreateLightningInvoice(
 
 util::Result<INodeInterface::LightningInvoice> EmbeddedNode::DecodeLightningInvoice(const QString& paymentRequest)
 {
-    if (!m_node || !m_node->GetLightningNode()) {
+    auto* ln = m_node ? m_node->GetLightningNode() : nullptr;
+    if (!ln) {
         return util::Error<LightningInvoice>("Lightning not available");
     }
-
-    auto* ln = m_node->GetLightningNode();
 
     auto invoiceOpt = ln->DecodeInvoice(paymentRequest.toStdString());
     if (!invoiceOpt) {
@@ -2836,11 +2854,10 @@ util::Result<INodeInterface::LightningPayment> EmbeddedNode::PayLightningInvoice
     const QString& paymentRequest,
     std::optional<int64_t> amount)
 {
-    if (!m_node || !m_node->GetLightningNode()) {
+    auto* ln = m_node ? m_node->GetLightningNode() : nullptr;
+    if (!ln) {
         return util::Error<LightningPayment>("Lightning not available");
     }
-
-    auto* ln = m_node->GetLightningNode();
     if (!ln->IsRunning()) {
         return util::Error<LightningPayment>("Lightning node not running");
     }
@@ -2883,11 +2900,10 @@ util::Result<INodeInterface::LightningPayment> EmbeddedNode::PayLightningInvoice
 
 util::Result<INodeInterface::LightningPayment> EmbeddedNode::SendLightningKeysend(const QString& nodeId, int64_t amount)
 {
-    if (!m_node || !m_node->GetLightningNode()) {
+    auto* ln = m_node ? m_node->GetLightningNode() : nullptr;
+    if (!ln) {
         return util::Error<LightningPayment>("Lightning not available");
     }
-
-    auto* ln = m_node->GetLightningNode();
     if (!ln->IsRunning()) {
         return util::Error<LightningPayment>("Lightning node not running");
     }
@@ -2933,11 +2949,10 @@ util::Result<INodeInterface::LightningPayment> EmbeddedNode::SendLightningKeysen
 
 util::Result<std::vector<INodeInterface::LightningInvoice>> EmbeddedNode::ListLightningInvoices(bool pendingOnly)
 {
-    if (!m_node || !m_node->GetLightningNode()) {
+    auto* ln = m_node ? m_node->GetLightningNode() : nullptr;
+    if (!ln) {
         return util::Error<std::vector<LightningInvoice>>("Lightning not available");
     }
-
-    auto* ln = m_node->GetLightningNode();
     if (!ln->IsRunning()) {
         return util::Error<std::vector<LightningInvoice>>("Lightning node not running");
     }
@@ -2982,11 +2997,10 @@ util::Result<std::vector<INodeInterface::LightningInvoice>> EmbeddedNode::ListLi
 
 util::Result<std::vector<INodeInterface::LightningPayment>> EmbeddedNode::ListLightningPayments()
 {
-    if (!m_node || !m_node->GetLightningNode()) {
+    auto* ln = m_node ? m_node->GetLightningNode() : nullptr;
+    if (!ln) {
         return util::Error<std::vector<LightningPayment>>("Lightning not available");
     }
-
-    auto* ln = m_node->GetLightningNode();
     if (!ln->IsRunning()) {
         return util::Error<std::vector<LightningPayment>>("Lightning node not running");
     }
@@ -3031,11 +3045,10 @@ util::Result<std::vector<INodeInterface::LightningPayment>> EmbeddedNode::ListLi
 
 util::Result<std::pair<int64_t, int64_t>> EmbeddedNode::GetLightningBalance()
 {
-    if (!m_node || !m_node->GetLightningNode()) {
+    auto* ln = m_node ? m_node->GetLightningNode() : nullptr;
+    if (!ln) {
         return util::Error<std::pair<int64_t, int64_t>>("Lightning not available");
     }
-
-    auto* ln = m_node->GetLightningNode();
     if (!ln->IsRunning()) {
         return util::Error<std::pair<int64_t, int64_t>>("Lightning node not running");
     }
