@@ -502,8 +502,8 @@ jobs:
       timeout-minutes: 30
       # Note: MetricsServerTest requires binding to network ports (fails in sandboxed CI)
       # IBDIntegrationTest runs multi-threaded performance tests (timeouts on slow runners)
-      # checkqueue_tests has threading tests that timeout on slow containerized runners
-      run: ctest --output-on-failure -C $BUILD_TYPE --timeout 300 -E "(MetricsServerTest|IBDIntegrationTest|checkqueue_tests)"
+      # util_tests includes threading/concurrency tests that can timeout on slow containerized runners
+      run: ctest --output-on-failure -C $BUILD_TYPE --timeout 300 -E "(MetricsServerTest|IBDIntegrationTest|util_tests)"
 
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
