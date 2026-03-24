@@ -59,7 +59,7 @@ target_link_libraries(intcoin_lightning
         intcoin_crypto
         intcoin_consensus
         intcoin_storage
-        ZLIB::ZLIB
+        $<$<BOOL:${ZLIB_FOUND}>:ZLIB::ZLIB>
 )
 
 # Platform-specific DNS libraries

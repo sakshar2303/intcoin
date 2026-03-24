@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <ctime>
 #include <cstring>
+#ifdef USE_ZLIB
 #include <zlib.h>
+#endif
 
 namespace lightning {
 
@@ -859,6 +861,7 @@ std::vector<uint8_t> EncodeShortChannelIds(
         }
     }
 
+#ifdef USE_ZLIB
     if (compress && !raw.empty()) {
         auto compressed = ZlibCompress(raw);
         if (!compressed.empty() && compressed.size() < raw.size()) {
@@ -868,6 +871,9 @@ std::vector<uint8_t> EncodeShortChannelIds(
             return result;
         }
     }
+#else
+    (void)compress;  // Suppress unused parameter warning
+#endif
 
     // Uncompressed
     std::vector<uint8_t> result;
@@ -883,11 +889,14 @@ std::vector<ShortChannelId> DecodeShortChannelIds(const std::vector<uint8_t>& da
     std::vector<uint8_t> raw;
     EncodingType type = static_cast<EncodingType>(data[0]);
 
+#ifdef USE_ZLIB
     if (type == EncodingType::ZLIB_COMPRESSED) {
         raw = ZlibDecompress(
             std::vector<uint8_t>(data.begin() + 1, data.end()),
             8 * 1000000);  // Max 1M channels
-    } else {
+    } else
+#endif
+    {
         raw.assign(data.begin() + 1, data.end());
     }
 
@@ -903,6 +912,7 @@ std::vector<ShortChannelId> DecodeShortChannelIds(const std::vector<uint8_t>& da
     return result;
 }
 
+#ifdef USE_ZLIB
 std::vector<uint8_t> ZlibCompress(const std::vector<uint8_t>& data) {
     if (data.empty()) return {};
 
@@ -950,6 +960,7 @@ std::vector<uint8_t> ZlibDecompress(const std::vector<uint8_t>& data, size_t max
     decompressed.resize(decompressed_size);
     return decompressed;
 }
+#endif // USE_ZLIB
 
 uint32_t CalculateGossipChecksum(const ChannelPolicy& policy) {
     // CRC32 of policy fields

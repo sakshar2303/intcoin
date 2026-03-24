@@ -196,7 +196,15 @@ endif()
 find_package(Threads REQUIRED)
 
 # ZLIB (for gossip protocol compression)
-find_package(ZLIB REQUIRED)
+# Optional for fuzzing builds which don't need gossip compression
+if(ENABLE_FUZZING)
+    find_package(ZLIB QUIET)
+else()
+    find_package(ZLIB REQUIRED)
+endif()
+if(ZLIB_FOUND)
+    add_compile_definitions(USE_ZLIB)
+endif()
 
 # LevelDB (for persistent storage)
 find_package(leveldb QUIET)

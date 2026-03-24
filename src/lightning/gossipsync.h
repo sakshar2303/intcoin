@@ -561,6 +561,7 @@ std::vector<uint8_t> EncodeShortChannelIds(
 std::vector<ShortChannelId> DecodeShortChannelIds(
     const std::vector<uint8_t>& data);
 
+#ifdef USE_ZLIB
 /**
  * Compress data using zlib.
  */
@@ -571,6 +572,7 @@ std::vector<uint8_t> ZlibCompress(const std::vector<uint8_t>& data);
  */
 std::vector<uint8_t> ZlibDecompress(const std::vector<uint8_t>& data,
                                      size_t max_size = 1000000);
+#endif
 
 /**
  * Calculate gossip checksum for channel update.
