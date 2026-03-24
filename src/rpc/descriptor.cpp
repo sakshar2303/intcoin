@@ -227,6 +227,9 @@ JSONValue createmultisig(const JSONRPCRequest& request)
 {
     int nRequired = static_cast<int>(GetIntParam(request, 0, "nrequired"));
 
+    if (request.params.size() < 2) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing required parameter: keys");
+    }
     if (!request.params[1].isArray()) {
         throw JSONRPCError(RPCErrorCode::TYPE_ERROR, "keys must be an array");
     }

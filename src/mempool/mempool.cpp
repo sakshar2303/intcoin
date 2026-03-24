@@ -740,9 +740,10 @@ MempoolStats Mempool::GetStats() const
                 stats.median_fee_rate = rates[mid];
             }
 
-            // Percentiles (10th and 90th)
+            // Percentiles (10th and 90th) - clamp indices to valid range
             size_t idx10 = static_cast<size_t>(rates.size() * 0.1);
             size_t idx90 = static_cast<size_t>(rates.size() * 0.9);
+            idx10 = std::min(idx10, rates.size() - 1);
             idx90 = std::min(idx90, rates.size() - 1);
 
             stats.percentile_10_fee_rate = rates[idx10];
