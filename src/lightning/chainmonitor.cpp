@@ -717,13 +717,15 @@ void ChainMonitor::ProcessDeadlines() {
 
         // Log critical deadlines
         if (urgency == DeadlineUrgency::CRITICAL && blocks > 0) {
-            // Would trigger fee bumping and priority handling here
+            // TODO: Trigger fee bumping and priority handling
+            (void)blocks;  // Will be used for fee bump priority
         }
 
         // Check if deadline passed
         if (blocks <= 0 && !deadline.resolved) {
             // Deadline missed - emit warning event
             // In practice, the sweep should have been broadcast before this
+            (void)deadline;  // TODO: Emit warning event
         }
     }
 }

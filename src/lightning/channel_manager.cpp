@@ -358,7 +358,8 @@ ChannelResult IntegratedChannelManager::HandleUpdateAddHtlc(
     auto secret_it = state.expected_payment_secrets.find(payment_hash);
     if (secret_it != state.expected_payment_secrets.end()) {
         // We're expecting this payment - validate secret from onion
-        // For now, just log that we would validate
+        // TODO: Extract and validate payment secret from onion payload
+        (void)secret_it;  // Will be used when onion decoding is implemented
     }
 
     // Process update_add_htlc
@@ -400,10 +401,12 @@ ChannelResult IntegratedChannelManager::HandleChannelReestablish(
         case ReestablishResult::OK:
             // Handle retransmission needs
             if (actions.retransmit_commitment_signed) {
-                // Retransmit our last commitment_signed
+                // TODO: Retransmit our last commitment_signed
+                (void)0;
             }
             if (actions.retransmit_revoke_and_ack) {
-                // Retransmit our last revoke_and_ack
+                // TODO: Retransmit our last revoke_and_ack
+                (void)0;
             }
             return ChannelResult::OK;
 
@@ -447,11 +450,14 @@ void IntegratedChannelManager::HandleError(
     // Handle based on scope
     if (validated_error.channel_id.IsNull()) {
         // Connection-level error - close all channels with this peer
+        // TODO: Iterate m_channels and force-close those belonging to peer_id
+        (void)peer_id;
     } else {
         // Channel-level error - close specific channel
         auto it = m_channels.find(validated_error.channel_id);
         if (it != m_channels.end()) {
-            // Force close the channel
+            // TODO: Force close the channel
+            (void)it;
         }
     }
 }
@@ -493,12 +499,15 @@ void IntegratedChannelManager::ProcessBlock(
 
     // Check for funding confirmations
     for (const auto& tx : transactions) {
-        (void)tx;  // TODO: Use tx to check funding confirmation
         for (auto& [channel_id, channel] : m_channels) {
             if (channel->GetState() == lightning::ChannelState::FUNDING_SIGNED ||
                 channel->GetState() == lightning::ChannelState::AWAITING_FUNDING_DEPTH) {
-                // Check if this confirms our funding
-                // (Would compare tx hash to funding outpoint)
+                // Check if this confirms our funding by comparing tx hash to funding outpoint
+                const auto& funding = channel->GetFundingInfo();
+                if (tx.GetHash() == funding.funding_outpoint.hash) {
+                    // TODO: Transition channel to NORMAL state after sufficient depth
+                    (void)channel_id;
+                }
             }
         }
     }
@@ -511,7 +520,8 @@ void IntegratedChannelManager::ProcessMempoolTx(const CTransaction& tx)
     // Early breach detection from mempool
     auto breach = m_breach_detector.ProcessMempoolTx(tx);
     if (breach) {
-        // Prepare penalty transaction immediately
+        // TODO: Prepare and broadcast penalty transaction immediately
+        (void)breach;
     }
 }
 

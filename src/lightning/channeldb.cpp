@@ -24,11 +24,6 @@ void WriteUint8(std::vector<uint8_t>& out, uint8_t v) {
     out.push_back(v);
 }
 
-void WriteUint16(std::vector<uint8_t>& out, uint16_t v) {
-    out.push_back((v >> 8) & 0xFF);
-    out.push_back(v & 0xFF);
-}
-
 void WriteUint32(std::vector<uint8_t>& out, uint32_t v) {
     out.push_back((v >> 24) & 0xFF);
     out.push_back((v >> 16) & 0xFF);
@@ -63,13 +58,6 @@ void WriteString(std::vector<uint8_t>& out, const std::string& str) {
 bool ReadUint8(const std::vector<uint8_t>& in, size_t& pos, uint8_t& v) {
     if (pos >= in.size()) return false;
     v = in[pos++];
-    return true;
-}
-
-bool ReadUint16(const std::vector<uint8_t>& in, size_t& pos, uint16_t& v) {
-    if (pos + 2 > in.size()) return false;
-    v = (static_cast<uint16_t>(in[pos]) << 8) | in[pos + 1];
-    pos += 2;
     return true;
 }
 

@@ -141,7 +141,8 @@ bool ChannelConfig::ValidatePeerConfig(const ChannelConfig& peer_config,
     CAmount min_reserve = channel_capacity / 100;  // 1%
     if (peer_config.channel_reserve_mint < min_reserve) {
         // This is a warning but not necessarily an error
-        // Peers may set lower reserves
+        // Peers may set lower reserves - allowed per BOLT #2
+        (void)min_reserve;  // Informational check only
     }
 
     // Validate max_htlc_value_in_flight

@@ -374,10 +374,8 @@ bool ChannelGuard::CanInitiateShutdown(
 
     // Note: We CAN initiate shutdown with pending HTLCs
     // They must be resolved before closing negotiation
-    // This is just informational
-    if (has_pending_htlcs) {
-        // This is allowed, just noting it
-    }
+    // Per BOLT #2, shutdown is allowed with pending HTLCs
+    (void)has_pending_htlcs;  // Informational - allowed per protocol
 
     return true;
 }

@@ -1764,6 +1764,7 @@ void LightningNode::ProcessPendingPayments()
                 if (!htlc) {
                     // HTLC no longer exists - either fulfilled or failed
                     // This will be handled by OnHtlcFulfilled/OnHtlcFailed callbacks
+                    (void)channel;  // Acknowledged - callback handles resolution
                 }
             }
         }
@@ -1850,6 +1851,7 @@ bool LightningNode::ForwardPayment(const ChannelId& incoming_channel,
         amount_mint - fee,
         payment_hash,
         outgoing_cltv);
+    (void)new_htlc_id;  // Will be used for HTLC tracking
 
     if (result != ChannelResult::OK) {
         return false;
@@ -1957,8 +1959,9 @@ void LightningNode::OnHtlcFailed(const ChannelId& channel_id, uint64_t htlc_id,
 
                     // Update mission control with failure
                     if (m_mission_control && failingHop < it->second.shared_secrets.size()) {
-                        // Mark the failing channel/node as problematic
+                        // TODO: Mark the failing channel/node as problematic
                         // Mission control will deprioritize it for future routing
+                        (void)onionError;  // Will be used to update mission control
                     }
                 }
             }

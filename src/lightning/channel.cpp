@@ -1051,7 +1051,7 @@ ChannelResult Channel::ValidateHtlc(CAmount amount_mint, uint32_t cltv_expiry) c
     if (htlc_value_base < trimmed_htlc_threshold) {
         // HTLC is "trim to dust" - the value minus fees would be below dust
         // This is still valid but the HTLC won't appear on the commitment tx
-        // Log for informational purposes but allow it
+        (void)trimmed_htlc_threshold;  // Informational - HTLC will be trimmed
     }
 
     return ChannelResult::OK;
