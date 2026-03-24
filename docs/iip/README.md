@@ -82,6 +82,28 @@ This directory contains IIP specifications adapted from Bitcoin BIPs for INTcoin
 | [IIP-415](iip-0415.md) | Lightning Channel Splicing | Draft | BOLT #2 (Proposal) |
 | [IIP-416](iip-0416.md) | Lightning Dual-Funding | Draft | BOLT #2 (Proposal) |
 | [IIP-417](iip-0417.md) | Zero-Conf Channels and SCID Aliases | Draft | BOLT #2 (Proposal) |
+| [IIP-418](iip-0418.md) | Trampoline Routing | Draft | Trampoline Proposal |
+| [IIP-419](iip-0419.md) | Payment Metadata | Draft | BOLT #11 (Proposal) |
+
+#### Validation and Security
+
+| IIP | Title | Status | Description |
+|-----|-------|--------|-------------|
+| [IIP-420](iip-0420.md) | Lightning Gossip Message Validation | Draft | BOLT #7 message authentication |
+| [IIP-421](iip-0421.md) | HTLC Dust and Reserve Validation | Draft | Dust limits and reserve requirements |
+| [IIP-422](iip-0422.md) | Fee Rate Bounds Validation | Draft | Fee rate limits and change protection |
+| [IIP-423](iip-0423.md) | Query Rate Limiting | Draft | DoS protection for gossip queries |
+| [IIP-424](iip-0424.md) | Channel Configuration Validation | Draft | Parameter bounds validation |
+| [IIP-425](iip-0425.md) | RevokeAndAck Secret Validation | Draft | Per-commitment secret verification |
+| [IIP-426](iip-0426.md) | Dual-Funding UTXO Validation | Draft | UTXO verification for dual-funding |
+| [IIP-427](iip-0427.md) | Channel Reestablishment Protocol | Draft | State recovery after reconnection |
+| [IIP-428](iip-0428.md) | TLV Stream Validation | Draft | BigSize encoding and type ordering |
+| [IIP-429](iip-0429.md) | Channel State Machine Enforcement | Draft | State transitions and guards |
+| [IIP-430](iip-0430.md) | Breach Detection and Penalty Transactions | Draft | Revoked commitment detection |
+| [IIP-431](iip-0431.md) | Payment Secret Validation | Draft | MPP and payment security |
+| [IIP-432](iip-0432.md) | HTLC Signature Verification | Draft | Dilithium5 HTLC signatures |
+| [IIP-433](iip-0433.md) | Channel Type Negotiation | Draft | Feature-based channel types |
+| [IIP-434](iip-0434.md) | Error Message Validation | Draft | Error/warning message parsing |
 
 ### Output Script Descriptors
 

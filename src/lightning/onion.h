@@ -17,17 +17,39 @@
 namespace lightning {
 
 /**
- * Onion routing constants per BOLT #4.
+ * Onion routing constants per BOLT #4 adapted for post-quantum cryptography.
  *
- * Note: INTcoin uses larger keys (Dilithium5/Kyber1024) so packet sizes
- * are adjusted accordingly.
+ * INTcoin uses Kyber1024 for ephemeral key exchange instead of secp256k1,
+ * resulting in larger onion packets:
+ *
+ * Classic BOLT #4:  1 + 33 + 1300 + 32 = 1366 bytes
+ * Post-quantum:     1 + 1568 + 2000 + 32 = 3601 bytes (rounded to 4096)
+ *
+ * The larger packet size accommodates:
+ * - Kyber1024 ephemeral public keys (1568 bytes vs 33 bytes)
+ * - Extended per-hop payloads for TLV extensions
+ * - Future post-quantum signature requirements
  */
 constexpr size_t ONION_VERSION = 0;
 constexpr size_t MAX_HOPS = 20;
-constexpr size_t HOP_PAYLOAD_SIZE = 65;      // Per-hop payload size
-constexpr size_t HMAC_SIZE = 32;             // SHA256 HMAC
+constexpr size_t HMAC_SIZE = 32;             // SHA3-256 HMAC
 constexpr size_t SHARED_SECRET_SIZE = 32;    // ChaCha20-Poly1305 key size
-constexpr size_t ONION_PACKET_SIZE = 1366;   // Standard onion packet
+
+// Post-quantum key sizes (Kyber1024 / ML-KEM-1024)
+constexpr size_t EPHEMERAL_KEY_SIZE_CLASSIC = 33;    // secp256k1 compressed
+constexpr size_t EPHEMERAL_KEY_SIZE_PQ = 1568;       // Kyber1024 public key
+
+// Per-hop payload sizes
+constexpr size_t HOP_PAYLOAD_SIZE_CLASSIC = 65;      // Classic per-hop payload
+constexpr size_t HOP_PAYLOAD_SIZE = 100;             // Extended for TLV/metadata
+
+// Encrypted payload section sizes
+constexpr size_t HOP_DATA_SIZE_CLASSIC = 1300;       // 20 × 65 bytes
+constexpr size_t HOP_DATA_SIZE = 2000;               // 20 × 100 bytes
+
+// Total onion packet sizes
+constexpr size_t ONION_PACKET_SIZE_CLASSIC = 1366;   // Classic BOLT #4 size
+constexpr size_t ONION_PACKET_SIZE = 4096;           // Post-quantum size (aligned)
 
 // Keysend TLV type (spontaneous payments)
 // Using odd type so it can be skipped by receivers that don't support keysend
@@ -122,12 +144,18 @@ struct PaymentRoute {
 };
 
 /**
- * Onion packet structure.
+ * Onion packet structure (BOLT #4 with post-quantum extensions).
+ *
+ * Total size: ONION_PACKET_SIZE (4096 bytes for post-quantum)
+ * - version: 1 byte
+ * - public_key: EPHEMERAL_KEY_SIZE_PQ bytes (1568 for Kyber1024)
+ * - hop_payloads: HOP_DATA_SIZE bytes (2000 for extended payloads)
+ * - hmac: HMAC_SIZE bytes (32)
  */
 struct OnionPacket {
     uint8_t version{ONION_VERSION};
-    std::vector<uint8_t> public_key;  // Ephemeral public key (Kyber1024: 1568 bytes)
-    std::vector<uint8_t> hop_payloads; // Encrypted payloads
+    std::vector<uint8_t> public_key;   // Ephemeral Kyber1024 public key (1568 bytes)
+    std::vector<uint8_t> hop_payloads; // Encrypted payloads (2000 bytes)
     std::array<uint8_t, HMAC_SIZE> hmac;
 
     /**

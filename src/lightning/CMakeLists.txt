@@ -23,6 +23,8 @@ add_library(intcoin_lightning STATIC
     htlc.cpp
     commitment.cpp
     channel.cpp
+    channel_manager.cpp
+    channel_reestablish.cpp
     messages.cpp
     invoice.cpp
     onion.cpp
@@ -36,6 +38,12 @@ add_library(intcoin_lightning STATIC
     offers.cpp
     gossipsync.cpp
     route_blinding.cpp
+    interactive_tx.cpp
+    gossip_validation.cpp
+    tlv_validation.cpp
+    state_machine.cpp
+    breach_detection.cpp
+    validation.cpp
 )
 
 target_include_directories(intcoin_lightning

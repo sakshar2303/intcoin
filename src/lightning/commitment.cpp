@@ -37,6 +37,155 @@ std::vector<uint8_t> ToByteVector(const uint256& hash) {
 }  // anonymous namespace
 
 // ============================================================================
+// ChannelConfig Validation
+// ============================================================================
+
+bool ChannelConfig::IsValid(std::string& error) const
+{
+    // Validate dust limit
+    if (dust_limit_mint < MIN_DUST_LIMIT) {
+        error = "dust_limit below minimum (" + std::to_string(MIN_DUST_LIMIT) + ")";
+        return false;
+    }
+    if (dust_limit_mint > MAX_DUST_LIMIT) {
+        error = "dust_limit above maximum (" + std::to_string(MAX_DUST_LIMIT) + ")";
+        return false;
+    }
+
+    // Validate max_accepted_htlcs
+    if (max_accepted_htlcs > MAX_HTLCS_LIMIT) {
+        error = "max_accepted_htlcs exceeds limit (" + std::to_string(MAX_HTLCS_LIMIT) + ")";
+        return false;
+    }
+
+    // Validate to_self_delay
+    if (to_self_delay < MIN_TO_SELF_DELAY) {
+        error = "to_self_delay below minimum (" + std::to_string(MIN_TO_SELF_DELAY) + ")";
+        return false;
+    }
+    if (to_self_delay > MAX_TO_SELF_DELAY) {
+        error = "to_self_delay above maximum (" + std::to_string(MAX_TO_SELF_DELAY) + ")";
+        return false;
+    }
+
+    // Validate feerate
+    if (feerate_per_kw < MIN_FEERATE_PER_KW) {
+        error = "feerate below minimum (" + std::to_string(MIN_FEERATE_PER_KW) + ")";
+        return false;
+    }
+    if (feerate_per_kw > MAX_FEERATE_PER_KW) {
+        error = "feerate above maximum (" + std::to_string(MAX_FEERATE_PER_KW) + ")";
+        return false;
+    }
+
+    // Validate htlc_minimum
+    if (htlc_minimum_mint < 0) {
+        error = "htlc_minimum cannot be negative";
+        return false;
+    }
+
+    // Validate max_htlc_value_in_flight
+    if (max_htlc_value_in_flight_mint <= 0) {
+        error = "max_htlc_value_in_flight must be positive";
+        return false;
+    }
+
+    // Validate channel_reserve
+    if (channel_reserve_mint < 0) {
+        error = "channel_reserve cannot be negative";
+        return false;
+    }
+
+    return true;
+}
+
+bool ChannelConfig::ValidatePeerConfig(const ChannelConfig& peer_config,
+                                         CAmount channel_capacity,
+                                         std::string& error)
+{
+    // Validate dust limit
+    if (peer_config.dust_limit_mint < MIN_DUST_LIMIT) {
+        error = "Peer dust_limit too low";
+        return false;
+    }
+    if (peer_config.dust_limit_mint > MAX_DUST_LIMIT) {
+        error = "Peer dust_limit too high";
+        return false;
+    }
+
+    // Validate max_accepted_htlcs
+    if (peer_config.max_accepted_htlcs > MAX_HTLCS_LIMIT) {
+        error = "Peer max_accepted_htlcs exceeds limit";
+        return false;
+    }
+    if (peer_config.max_accepted_htlcs == 0) {
+        error = "Peer max_accepted_htlcs is zero (no HTLCs allowed)";
+        return false;
+    }
+
+    // Validate to_self_delay
+    if (peer_config.to_self_delay > MAX_TO_SELF_DELAY) {
+        error = "Peer to_self_delay too long (" + std::to_string(peer_config.to_self_delay) +
+                " blocks, max " + std::to_string(MAX_TO_SELF_DELAY) + ")";
+        return false;
+    }
+
+    // Validate channel reserve relative to capacity
+    // BOLT #2: channel_reserve_satoshis is less than dust_limit_satoshis
+    if (peer_config.channel_reserve_mint < peer_config.dust_limit_mint) {
+        error = "Peer channel_reserve less than dust_limit";
+        return false;
+    }
+
+    // BOLT #2: channel_reserve_satoshis is greater than or equal to 1% of funding
+    CAmount min_reserve = channel_capacity / 100;  // 1%
+    if (peer_config.channel_reserve_mint < min_reserve) {
+        // This is a warning but not necessarily an error
+        // Peers may set lower reserves
+    }
+
+    // Validate max_htlc_value_in_flight
+    if (peer_config.max_htlc_value_in_flight_mint == 0) {
+        error = "Peer max_htlc_value_in_flight is zero";
+        return false;
+    }
+
+    // Validate htlc_minimum - shouldn't be higher than channel capacity
+    if (peer_config.htlc_minimum_mint >= channel_capacity * 1000) {
+        error = "Peer htlc_minimum higher than channel capacity";
+        return false;
+    }
+
+    // Validate feerate bounds
+    if (peer_config.feerate_per_kw < MIN_FEERATE_PER_KW) {
+        error = "Peer feerate too low";
+        return false;
+    }
+    if (peer_config.feerate_per_kw > MAX_FEERATE_PER_KW) {
+        error = "Peer feerate too high";
+        return false;
+    }
+
+    return true;
+}
+
+bool ChannelConfig::ValidateChannelCapacity(CAmount capacity, std::string& error)
+{
+    if (capacity < MIN_CHANNEL_CAPACITY) {
+        error = "Channel capacity below minimum (" + std::to_string(MIN_CHANNEL_CAPACITY) + ")";
+        return false;
+    }
+
+    // Check against MAX_MONEY (consensus limit)
+    if (capacity > MAX_MONEY) {
+        error = "Channel capacity exceeds MAX_MONEY";
+        return false;
+    }
+
+    return true;
+}
+
+// ============================================================================
 // CommitmentTx
 // ============================================================================
 
@@ -454,6 +603,27 @@ CAmount CommitmentTxBuilder::CalculateCommitmentFee(
 {
     size_t weight = CalculateCommitmentWeight(num_htlcs, has_to_local, has_to_remote, use_anchors);
     return (weight * feerate_per_kw) / 1000;
+}
+
+CAmount CommitmentTxBuilder::CalculateHtlcFee(uint32_t feerate_per_kw, bool is_offered)
+{
+    // Calculate the fee for one HTLC output on the commitment transaction.
+    // This uses the weight of the HTLC output itself (COMMITMENT_TX_WEIGHT_PER_HTLC).
+    //
+    // BOLT #3: An HTLC is "trimmed" if its value minus fees would be below dust limit.
+    // The fee considered is the commitment tx fee share for that HTLC output.
+    //
+    // For offered HTLCs (we're offering, they need to timeout/claim):
+    //   - HTLC-timeout tx weight: 663 (we claim after timeout)
+    // For received HTLCs (we received, we need to success/claim):
+    //   - HTLC-success tx weight: 703 (we claim with preimage)
+    //
+    // But for trimming calculation, we use the commitment tx HTLC output weight.
+
+    // Weight of HTLC output on commitment transaction
+    size_t htlc_weight = COMMITMENT_TX_WEIGHT_PER_HTLC;
+
+    return (htlc_weight * feerate_per_kw) / 1000;
 }
 
 void CommitmentTxBuilder::SortOutputs(std::vector<CTxOut>& outputs,

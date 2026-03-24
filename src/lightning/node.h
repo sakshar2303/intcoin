@@ -6,6 +6,7 @@
 #define INTCOIN_LIGHTNING_NODE_H
 
 #include <lightning/channel.h>
+#include <lightning/channel_manager.h>
 #include <lightning/channeldb.h>
 #include <lightning/invoice.h>
 #include <lightning/offers.h>
@@ -729,6 +730,7 @@ private:
     // Core components
     std::unique_ptr<PeerManager> m_peer_manager;
     std::unique_ptr<ChannelManager> m_channel_manager;
+    std::unique_ptr<IntegratedChannelManager> m_integrated_manager;  // Validation layer
     std::unique_ptr<MissionControl> m_mission_control;
     std::unique_ptr<PaymentRouter> m_router;
     std::unique_ptr<ChannelDB> m_channel_db;

@@ -341,7 +341,7 @@ std::pair<ChannelResult, std::optional<uint64_t>> Channel::AddHtlc(
         return {ChannelResult::SHUTDOWN_IN_PROGRESS, std::nullopt};
     }
 
-    // Validate HTLC
+    // Validate HTLC (min value, max in flight, max count, dust)
     auto validation = ValidateHtlc(amount_mint, cltv_expiry);
     if (validation != ChannelResult::OK) {
         return {validation, std::nullopt};
@@ -353,6 +353,12 @@ std::pair<ChannelResult, std::optional<uint64_t>> Channel::AddHtlc(
 
     if (m_local_balance_mint < amount_mint + (fee_for_htlc * 1000)) {
         return {ChannelResult::INSUFFICIENT_FUNDS, std::nullopt};
+    }
+
+    // Check channel reserve requirements
+    // Adding this outgoing HTLC must not push us below the counterparty's required reserve
+    if (!ValidateReserve(amount_mint, true /* outgoing */)) {
+        return {ChannelResult::RESERVE_VIOLATION, std::nullopt};
     }
 
     // Add the HTLC
@@ -379,9 +385,16 @@ ChannelResult Channel::ReceiveHtlc(
         return ChannelResult::INVALID_STATE;
     }
 
+    // Validate HTLC (min value, max in flight, max count, dust)
     auto validation = ValidateHtlc(amount_mint, cltv_expiry);
     if (validation != ChannelResult::OK) {
         return validation;
+    }
+
+    // Check channel reserve requirements
+    // Receiving this incoming HTLC must not push the remote party below our required reserve
+    if (!ValidateReserve(amount_mint, false /* incoming */)) {
+        return ChannelResult::RESERVE_VIOLATION;
     }
 
     if (!m_htlc_manager.AddIncomingHtlc(htlc_id, amount_mint, payment_hash, cltv_expiry, onion_blob)) {
@@ -513,6 +526,27 @@ ChannelResult Channel::ReceiveRevokeAndAck(
     const uint256& per_commitment_secret,
     const uint256& next_per_commitment_point)
 {
+    // Verify the secret matches the expected per-commitment point
+    // The revealed secret should derive to the current remote per-commitment point
+    uint256 derived_point = CommitmentSecretGenerator::DerivePoint(per_commitment_secret);
+
+    if (derived_point != m_remote_current_per_commitment_point) {
+        // The revealed secret is invalid - it doesn't match what we expected
+        // This could be an attack or protocol violation
+        return ChannelResult::INVALID_COMMITMENT;
+    }
+
+    // Verify the next per-commitment point is not null
+    if (next_per_commitment_point.IsNull()) {
+        return ChannelResult::INVALID_COMMITMENT;
+    }
+
+    // Verify the next per-commitment point is different from the current one
+    // (each commitment should have a unique point)
+    if (next_per_commitment_point == m_remote_current_per_commitment_point) {
+        return ChannelResult::INVALID_COMMITMENT;
+    }
+
     // Store the revealed secret
     if (!m_key_manager.StoreRemoteSecret(m_remote_commitment_number, per_commitment_secret)) {
         return ChannelResult::INVALID_COMMITMENT;
@@ -544,6 +578,11 @@ ChannelResult Channel::UpdateFee(uint32_t feerate_per_kw)
         return ChannelResult::INVALID_STATE;
     }
 
+    // Validate fee rate bounds
+    if (!ValidateFeeRate(feerate_per_kw)) {
+        return ChannelResult::FEE_TOO_LOW;  // or FEE_TOO_HIGH
+    }
+
     m_pending_feerate_per_kw = feerate_per_kw;
     return ChannelResult::OK;
 }
@@ -557,6 +596,27 @@ ChannelResult Channel::ReceiveUpdateFee(uint32_t feerate_per_kw)
     if (m_is_opener) {
         // We should be receiving this, not sending
         return ChannelResult::INVALID_STATE;
+    }
+
+    // Validate fee rate bounds
+    if (!ValidateFeeRate(feerate_per_kw)) {
+        if (feerate_per_kw < ChannelConfig::MIN_FEERATE_PER_KW) {
+            return ChannelResult::FEE_TOO_LOW;
+        }
+        return ChannelResult::FEE_TOO_HIGH;
+    }
+
+    // Check that the new fee doesn't put us below reserve
+    CAmount new_fee = CommitmentTxBuilder::CalculateCommitmentFee(
+        feerate_per_kw, m_htlc_manager.GetPendingCount(), true, true);
+
+    // Fee increase comes from the opener's balance
+    // We need to verify they can still cover the reserve after paying the fee
+    CAmount opener_balance_mint = m_is_opener ? m_local_balance_mint : m_remote_balance_mint;
+    CAmount new_fee_mint = new_fee * 1000;
+
+    if (opener_balance_mint - new_fee_mint < m_local_config.channel_reserve_mint * 1000) {
+        return ChannelResult::INSUFFICIENT_FUNDS;
     }
 
     m_pending_feerate_per_kw = feerate_per_kw;
@@ -885,16 +945,179 @@ void Channel::EmitHtlcEvent(ChannelEvent::Type type, uint64_t htlc_id,
 
 ChannelResult Channel::ValidateHtlc(CAmount amount_mint, uint32_t cltv_expiry) const
 {
+    // Check minimum HTLC value
     if (amount_mint < m_remote_config.htlc_minimum_mint) {
         return ChannelResult::DUST_HTLC;
     }
 
+    // Check max HTLC value in flight
     if (m_htlc_manager.GetTotalPendingMint() + amount_mint > m_remote_config.max_htlc_value_in_flight_mint) {
         return ChannelResult::MAX_HTLC_VALUE_EXCEEDED;
     }
 
+    // Check max number of HTLCs
     if (m_htlc_manager.GetPendingCount() >= m_remote_config.max_accepted_htlcs) {
         return ChannelResult::CHANNEL_FULL;
+    }
+
+    // Check if HTLC would be dust on commitment transaction
+    // HTLC outputs must be above the dust limit to appear on chain
+    CAmount htlc_value_base = amount_mint / 1000;  // Convert milli-satoshis to base units
+    if (htlc_value_base < m_remote_config.dust_limit_mint) {
+        return ChannelResult::DUST_HTLC;
+    }
+
+    // Calculate fee impact of adding this HTLC
+    CAmount fee_per_htlc = CommitmentTxBuilder::CalculateHtlcFee(m_feerate_per_kw, true);
+    CAmount trimmed_htlc_threshold = m_remote_config.dust_limit_mint + fee_per_htlc;
+
+    // HTLC would be trimmed if value < dust_limit + htlc_fee
+    if (htlc_value_base < trimmed_htlc_threshold) {
+        // HTLC is "trim to dust" - the value minus fees would be below dust
+        // This is still valid but the HTLC won't appear on the commitment tx
+        // Log for informational purposes but allow it
+    }
+
+    return ChannelResult::OK;
+}
+
+bool Channel::ValidateReserve(CAmount amount_mint, bool is_outgoing) const
+{
+    // Calculate new balance after HTLC
+    CAmount new_local_balance = m_local_balance_mint;
+    CAmount new_remote_balance = m_remote_balance_mint;
+
+    if (is_outgoing) {
+        // Outgoing HTLC: deducted from our balance
+        new_local_balance -= amount_mint;
+    } else {
+        // Incoming HTLC: deducted from their balance
+        new_remote_balance -= amount_mint;
+    }
+
+    // Calculate fee impact (fees come from channel opener's balance)
+    CAmount fee_for_htlc = CommitmentTxBuilder::CalculateCommitmentFee(
+        m_feerate_per_kw, m_htlc_manager.GetPendingCount() + 1, true, true);
+    CAmount total_fees_mint = fee_for_htlc * 1000;  // Convert to milli-satoshis
+
+    // The opener pays fees
+    if (m_is_opener) {
+        new_local_balance -= total_fees_mint;
+    } else {
+        new_remote_balance -= total_fees_mint;
+    }
+
+    // Convert to base units for comparison with reserve
+    CAmount local_balance_base = new_local_balance / 1000;
+    CAmount remote_balance_base = new_remote_balance / 1000;
+
+    // Check channel reserves
+    // We must maintain our counterparty's required reserve
+    if (local_balance_base < m_remote_config.channel_reserve_mint) {
+        return false;  // Our balance would go below what they require
+    }
+
+    // They must maintain our required reserve
+    if (remote_balance_base < m_local_config.channel_reserve_mint) {
+        return false;  // Their balance would go below what we require
+    }
+
+    return true;
+}
+
+CAmount Channel::CalculateAvailableBalance() const
+{
+    // Calculate how much we can send, accounting for:
+    // 1. Current pending HTLCs
+    // 2. Reserve requirements
+    // 3. Fee requirements
+
+    CAmount pending_outgoing = 0;
+    for (const auto* htlc : m_htlc_manager.GetPendingHtlcs()) {
+        if (htlc->direction == HtlcDirection::OFFERED) {
+            pending_outgoing += htlc->amount_mint;
+        }
+    }
+
+    // Base available = our balance - pending outgoing
+    CAmount available = m_local_balance_mint - pending_outgoing;
+
+    // Deduct fees if we're the opener
+    if (m_is_opener) {
+        CAmount fee_for_current = CommitmentTxBuilder::CalculateCommitmentFee(
+            m_feerate_per_kw, m_htlc_manager.GetPendingCount() + 1, true, true);
+        available -= fee_for_current * 1000;
+    }
+
+    // Deduct reserve (counterparty's required reserve for us)
+    available -= m_remote_config.channel_reserve_mint * 1000;
+
+    return available > 0 ? available : 0;
+}
+
+CAmount Channel::GetHtlcDustThreshold() const
+{
+    // Calculate the threshold below which HTLCs are considered dust
+    // This includes the dust limit plus the fee to claim the HTLC
+    CAmount fee_per_htlc = CommitmentTxBuilder::CalculateHtlcFee(m_feerate_per_kw, true);
+    return m_remote_config.dust_limit_mint + fee_per_htlc;
+}
+
+bool Channel::ValidateFeeRate(uint32_t feerate_per_kw) const
+{
+    // Check minimum fee rate (prevents channel becoming uneconomical)
+    if (feerate_per_kw < ChannelConfig::MIN_FEERATE_PER_KW) {
+        return false;
+    }
+
+    // Check maximum fee rate (prevents fee griefing attacks)
+    if (feerate_per_kw > ChannelConfig::MAX_FEERATE_PER_KW) {
+        return false;
+    }
+
+    // Additional check: fee rate shouldn't be > 10x or < 0.1x current rate
+    // This prevents sudden dramatic fee changes that could be exploitative
+    if (m_feerate_per_kw > 0) {
+        if (feerate_per_kw > m_feerate_per_kw * 10) {
+            return false;  // More than 10x increase
+        }
+        if (feerate_per_kw * 10 < m_feerate_per_kw) {
+            return false;  // More than 10x decrease
+        }
+    }
+
+    return true;
+}
+
+ChannelResult Channel::ValidateFeeRateChange(uint32_t new_feerate, std::string& error) const
+{
+    // Minimum fee rate
+    if (new_feerate < ChannelConfig::MIN_FEERATE_PER_KW) {
+        error = "Fee rate below minimum (" + std::to_string(ChannelConfig::MIN_FEERATE_PER_KW) + ")";
+        return ChannelResult::FEE_TOO_LOW;
+    }
+
+    // Maximum fee rate
+    if (new_feerate > ChannelConfig::MAX_FEERATE_PER_KW) {
+        error = "Fee rate above maximum (" + std::to_string(ChannelConfig::MAX_FEERATE_PER_KW) + ")";
+        return ChannelResult::FEE_TOO_HIGH;
+    }
+
+    // Calculate new commitment fee
+    CAmount new_fee = CommitmentTxBuilder::CalculateCommitmentFee(
+        new_feerate, m_htlc_manager.GetPendingCount(), true, true);
+    CAmount new_fee_mint = new_fee * 1000;
+
+    // Get opener's balance (they pay fees)
+    CAmount opener_balance_mint = m_is_opener ? m_local_balance_mint : m_remote_balance_mint;
+    CAmount opener_reserve_mint = m_is_opener ?
+        m_remote_config.channel_reserve_mint * 1000 :
+        m_local_config.channel_reserve_mint * 1000;
+
+    // Check opener can still cover reserve after paying new fee
+    if (opener_balance_mint - new_fee_mint < opener_reserve_mint) {
+        error = "Fee increase would push opener below channel reserve";
+        return ChannelResult::RESERVE_VIOLATION;
     }
 
     return ChannelResult::OK;
@@ -1082,6 +1305,162 @@ CAmount ChannelManager::GetTotalCapacity() const
         }
     }
     return total;
+}
+
+// ============================================================================
+// Zero-Conf Channel Support (IIP-417)
+// ============================================================================
+
+ChannelResult Channel::HandleFundingReorg() {
+    // If funding becomes unconfirmed due to reorg, we must handle it carefully
+    if (m_funding_confirmed) {
+        m_funding_confirmed = false;
+
+        // For zero-conf channels, a reorg is dangerous - the opener could double-spend
+        if (IsZeroConf() && !IsZeroConfSafe()) {
+            // Force close to protect our funds
+            EmitEvent(ChannelEvent::Type::ERROR,
+                "Funding reorg detected on untrusted zero-conf channel, force closing");
+            m_state = ChannelState::FORCE_CLOSED;
+            return ChannelResult::FUNDING_NOT_CONFIRMED;
+        }
+
+        // For regular channels, just go back to awaiting confirmation
+        if (m_state == ChannelState::NORMAL) {
+            m_state = ChannelState::AWAITING_FUNDING_DEPTH;
+            EmitEvent(ChannelEvent::Type::STATE_CHANGED,
+                "Funding reorg detected, awaiting reconfirmation");
+        }
+    }
+    return ChannelResult::OK;
+}
+
+// ============================================================================
+// Splicing Support (IIP-415)
+// ============================================================================
+
+ChannelResult Channel::InitiateSpliceIn(CAmount additional_mint, uint32_t feerate) {
+    if (m_state != ChannelState::NORMAL) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    if (m_splice_in_progress) {
+        return ChannelResult::INVALID_STATE;  // Already splicing
+    }
+
+    if (additional_mint <= 0) {
+        return ChannelResult::INSUFFICIENT_FUNDS;
+    }
+
+    m_splice_in_progress = true;
+    m_splice_contribution = additional_mint;
+
+    EmitEvent(ChannelEvent::Type::STATE_CHANGED,
+        "Initiating splice-in for " + std::to_string(additional_mint) + " mint");
+
+    return ChannelResult::OK;
+}
+
+ChannelResult Channel::InitiateSpliceOut(CAmount withdrawal_mint,
+                                          const CScript& withdrawal_script,
+                                          uint32_t feerate) {
+    if (m_state != ChannelState::NORMAL) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    if (m_splice_in_progress) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    // Check we have enough balance to withdraw
+    if (withdrawal_mint > m_local_balance_mint) {
+        return ChannelResult::INSUFFICIENT_FUNDS;
+    }
+
+    // Check channel reserve is maintained
+    if (m_local_balance_mint - withdrawal_mint < m_remote_config.channel_reserve_mint * 1000) {
+        return ChannelResult::RESERVE_VIOLATION;
+    }
+
+    m_splice_in_progress = true;
+    m_splice_contribution = -withdrawal_mint;  // Negative = out
+
+    EmitEvent(ChannelEvent::Type::STATE_CHANGED,
+        "Initiating splice-out for " + std::to_string(withdrawal_mint) + " mint");
+
+    return ChannelResult::OK;
+}
+
+ChannelResult Channel::ReceiveSpliceInit(CAmount their_contribution, uint32_t feerate,
+                                          uint32_t locktime, const wallet::CPubKey& funding_pubkey) {
+    if (m_state != ChannelState::NORMAL) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    if (m_splice_in_progress) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    // Validate their contribution makes sense
+    if (their_contribution < 0) {
+        // Splice-out: check they have enough balance
+        if (-their_contribution > m_remote_balance_mint) {
+            return ChannelResult::INSUFFICIENT_FUNDS;
+        }
+    }
+
+    m_splice_in_progress = true;
+    m_splice_funding_pubkey = funding_pubkey;
+
+    EmitEvent(ChannelEvent::Type::STATE_CHANGED,
+        "Received splice_init, contribution=" + std::to_string(their_contribution));
+
+    return ChannelResult::OK;
+}
+
+ChannelResult Channel::ReceiveSpliceAck(CAmount their_contribution,
+                                         const wallet::CPubKey& funding_pubkey) {
+    if (!m_splice_in_progress) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    m_splice_funding_pubkey = funding_pubkey;
+
+    EmitEvent(ChannelEvent::Type::STATE_CHANGED,
+        "Received splice_ack, their contribution=" + std::to_string(their_contribution));
+
+    // Now proceed to interactive transaction construction
+    return ChannelResult::OK;
+}
+
+ChannelResult Channel::ReceiveSpliceLocked(const uint256& splice_txid) {
+    if (!m_splice_in_progress) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    // Verify this is the splice tx we're expecting
+    if (m_pending_splice_txid != splice_txid && !m_pending_splice_txid.IsNull()) {
+        return ChannelResult::INVALID_COMMITMENT;
+    }
+
+    // Update channel capacity
+    m_funding_mint += m_splice_contribution;
+
+    // Update balances based on contribution
+    if (m_splice_contribution > 0) {
+        m_local_balance_mint += m_splice_contribution * 1000;
+    } else {
+        m_local_balance_mint += m_splice_contribution * 1000;  // Negative, reduces balance
+    }
+
+    m_splice_in_progress = false;
+    m_splice_contribution = 0;
+    m_pending_splice_txid = uint256();
+
+    EmitEvent(ChannelEvent::Type::STATE_CHANGED,
+        "Splice completed, new capacity=" + std::to_string(m_funding_mint));
+
+    return ChannelResult::OK;
 }
 
 } // namespace lightning

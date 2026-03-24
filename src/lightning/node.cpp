@@ -94,6 +94,29 @@ bool LightningNode::Initialize(const LightningNodeConfig& config,
     // Initialize channel manager
     m_channel_manager = std::make_unique<ChannelManager>();
 
+    // Initialize integrated channel manager with validation layer
+    m_integrated_manager = std::make_unique<IntegratedChannelManager>();
+    ChannelManagerConfig icm_config;
+    // Derive master seed from node key for channel key derivation
+    auto node_key_data = std::vector<uint8_t>(m_node_key.begin(), m_node_key.end());
+    icm_config.master_seed = node_key_data;
+    icm_config.default_config.to_self_delay = m_config.to_self_delay;
+    icm_config.default_config.min_htlc_mint = m_config.min_htlc_mint;
+    icm_config.default_config.max_htlc_value_in_flight_mint = m_config.max_htlc_value_in_flight_mint;
+    icm_config.default_config.max_accepted_htlcs = m_config.max_accepted_htlcs;
+    icm_config.auto_accept_channels = false;
+    icm_config.max_channels = 100;
+    // Chain hash is derived from network type
+    icm_config.chain_hash = uint256();  // Will be set based on network
+    if (!m_integrated_manager->Initialize(icm_config)) {
+        return false;
+    }
+
+    // Set broadcast callback for integrated manager
+    m_integrated_manager->SetBroadcastCallback([this](const CTransaction& tx) {
+        return BroadcastTransaction(tx);
+    });
+
     // Initialize mission control for payment routing
     m_mission_control = std::make_unique<MissionControl>();
 
@@ -112,7 +135,7 @@ bool LightningNode::Initialize(const LightningNodeConfig& config,
         m_peer_manager->GetNetworkGraph(),
         *m_mission_control);
 
-    // Set up peer manager callbacks
+    // Set up peer manager callbacks with integrated validation
     PeerCallbacks callbacks;
     callbacks.on_connected = [this](uint64_t peer_id, const wallet::CPubKey& node_id) {
         // Check if this peer has pending recovery
@@ -124,6 +147,77 @@ bool LightningNode::Initialize(const LightningNodeConfig& config,
     callbacks.on_node_announcement = [](const NodeInfo& /*info*/) {
         // Network graph is managed by peer manager, router references it
     };
+
+    // Channel protocol callbacks - delegate to IntegratedChannelManager for validation
+    callbacks.on_commitment_signed = [this](uint64_t peer_id, const ChannelId& channel_id,
+                                             const std::vector<uint8_t>& signature,
+                                             const std::vector<std::vector<uint8_t>>& htlc_signatures) {
+        std::string error;
+        auto result = m_integrated_manager->HandleCommitmentSigned(
+            peer_id, channel_id, signature, htlc_signatures, error);
+        if (result != ChannelResult::OK) {
+            EmitEvent(NodeEventType::CHANNEL_CLOSED,
+                      "Commitment signature validation failed: " + error);
+        }
+    };
+
+    callbacks.on_revoke_and_ack = [this](uint64_t peer_id, const ChannelId& channel_id,
+                                          const uint256& per_commitment_secret,
+                                          const uint256& next_per_commitment_point) {
+        std::string error;
+        auto result = m_integrated_manager->HandleRevokeAndAck(
+            peer_id, channel_id, per_commitment_secret, next_per_commitment_point, error);
+        if (result != ChannelResult::OK) {
+            EmitEvent(NodeEventType::CHANNEL_CLOSED,
+                      "Revoke and ack validation failed: " + error);
+        }
+    };
+
+    callbacks.on_channel_reestablish = [this](uint64_t peer_id, const ChannelId& channel_id,
+                                               uint64_t next_commitment_number,
+                                               uint64_t next_revocation_number,
+                                               const uint256& your_last_per_commitment_secret,
+                                               const uint256& my_current_per_commitment_point) {
+        std::string error;
+        auto result = m_integrated_manager->HandleChannelReestablish(
+            peer_id, channel_id, next_commitment_number, next_revocation_number,
+            your_last_per_commitment_secret, my_current_per_commitment_point, error);
+        if (result != ChannelResult::OK) {
+            EmitEvent(NodeEventType::CHANNEL_CLOSED,
+                      "Channel reestablishment failed: " + error);
+        }
+    };
+
+    callbacks.on_update_fee = [this](uint64_t peer_id, const ChannelId& channel_id,
+                                      uint32_t feerate_per_kw) {
+        std::string error;
+        auto result = m_integrated_manager->HandleUpdateFee(
+            peer_id, channel_id, feerate_per_kw, error);
+        if (result != ChannelResult::OK) {
+            EmitEvent(NodeEventType::CHANNEL_INACTIVE,
+                      "Fee update rejected: " + error);
+        }
+    };
+
+    callbacks.on_shutdown = [this](uint64_t peer_id, const ChannelId& channel_id,
+                                    const CScript& scriptpubkey) {
+        std::string error;
+        auto result = m_integrated_manager->HandleShutdown(
+            peer_id, channel_id, scriptpubkey, error);
+        if (result == ChannelResult::OK) {
+            EmitEvent(NodeEventType::CHANNEL_INACTIVE,
+                      "Channel shutdown initiated: " + channel_id.id.ToString().substr(0, 16));
+        }
+    };
+
+    // Set message send callback for IntegratedChannelManager
+    m_integrated_manager->SetSendMessageCallback(
+        [this](uint64_t peer_id, MessageType type, const std::vector<uint8_t>& payload) {
+            if (m_peer_manager) {
+                m_peer_manager->SendMessage(peer_id, type, payload);
+            }
+        });
+
     m_peer_manager->SetCallbacks(callbacks);
 
     // Initialize watchtower
@@ -284,6 +378,11 @@ void LightningNode::Stop()
     // Close watchtower
     if (m_watchtower) {
         m_watchtower->Shutdown();
+    }
+
+    // Shutdown integrated channel manager
+    if (m_integrated_manager) {
+        m_integrated_manager->Shutdown();
     }
 
     // Close database
@@ -1092,6 +1191,11 @@ void LightningNode::OnNewBlock(const uint256& block_hash,
     // Check for breach attempts (watchtower)
     if (m_watchtower) {
         m_watchtower->ProcessBlock(block_hash, transactions);
+    }
+
+    // Process block for integrated breach detection
+    if (m_integrated_manager) {
+        m_integrated_manager->ProcessBlock(height, block_hash, transactions);
     }
 
     // Update sync state

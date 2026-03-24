@@ -26,6 +26,31 @@ src/lightning/
   route_blinding.cpp/h # Post-quantum route blinding
 ```
 
+## Onion Routing Constants
+
+INTcoin uses enlarged onion packets to accommodate post-quantum cryptography:
+
+```cpp
+#include <lightning/onion.h>
+
+// Post-quantum packet sizes (vs Bitcoin's 1366 bytes)
+constexpr size_t ONION_PACKET_SIZE = 4096;        // Total packet size
+constexpr size_t EPHEMERAL_KEY_SIZE_PQ = 1568;    // Kyber1024 public key
+constexpr size_t HOP_PAYLOAD_SIZE = 100;          // Extended per-hop payload
+constexpr size_t HOP_DATA_SIZE = 2000;            // 20 hops × 100 bytes
+constexpr size_t HMAC_SIZE = 32;                  // SHA3-256 HMAC
+
+// Classic sizes (for reference/compatibility)
+constexpr size_t ONION_PACKET_SIZE_CLASSIC = 1366;
+constexpr size_t EPHEMERAL_KEY_SIZE_CLASSIC = 33; // secp256k1 compressed
+constexpr size_t HOP_PAYLOAD_SIZE_CLASSIC = 65;
+```
+
+The larger packet allows for:
+- Kyber1024 ephemeral keys (1568 bytes vs 33 bytes)
+- Extended TLV payloads for payment metadata
+- Future post-quantum signature requirements
+
 ## Key Derivation
 
 INTcoin Lightning uses SHA3-256 based key derivation instead of secp256k1 (see IIP-403):
@@ -356,6 +381,91 @@ peer.SetCallbacks({
 });
 ```
 
+## Payment Metadata (IIP-419)
+
+Include arbitrary data with payments for richer context:
+
+```cpp
+#include <lightning/invoice.h>
+
+// Create invoice with metadata
+Invoice invoice = Invoice::Create(
+    InvoiceNetwork::MAINNET,
+    payment_hash,
+    "Order #12345",
+    100000  // 10 INT
+);
+
+// Add order metadata (JSON example)
+std::string json = R"({"order_id":"12345","items":["coffee"]})";
+invoice.SetMetadata(std::vector<uint8_t>(json.begin(), json.end()));
+
+// Encode invoice
+std::string encoded = invoice.Encode(node_key);
+
+// On payment receipt, extract metadata
+void OnPaymentReceived(const Payment& payment) {
+    if (payment.HasMetadata()) {
+        auto metadata = payment.GetMetadata();
+        std::string json(metadata.begin(), metadata.end());
+        // Process order info...
+    }
+}
+```
+
+## Interactive Transaction State Machine
+
+For dual-funding and splicing, use `InteractiveTxState`:
+
+```cpp
+#include <lightning/interactive_tx.h>
+
+// Create state for responder (even serial IDs)
+InteractiveTxState tx_state(channel_id, InteractiveTxState::Role::RESPONDER);
+
+// Add our input
+uint64_t our_serial = tx_state.GetNextSerialId();  // Even: 0, 2, 4...
+tx_state.AddInput(our_serial, our_utxo, 0xFFFFFFFD, utxo_value, true);
+
+// Add our change output
+uint64_t change_serial = tx_state.GetNextSerialId();
+tx_state.AddOutput(change_serial, change_amount, change_script, true);
+
+// Mark ourselves complete
+tx_state.SetLocalComplete();
+
+// When peer completes too
+tx_state.SetRemoteComplete();
+if (tx_state.BothComplete()) {
+    // Validate and build
+    std::string error;
+    if (tx_state.Validate(error)) {
+        auto tx = tx_state.BuildTransaction();
+        // Sign and exchange signatures
+    }
+}
+```
+
+### Peer-Managed Interactive TX
+
+The `LightningPeer` class manages `InteractiveTxState` automatically when handling
+dual-funding and splicing messages:
+
+```cpp
+// Peer automatically tracks state when handling tx_add_input, tx_add_output, etc.
+peer.SetCallbacks({
+    .on_tx_complete = [](uint64_t peer_id, const ChannelId& channel_id) {
+        // State is already updated - check if both complete
+    }
+});
+
+// Manual state access
+InteractiveTxState* state = peer.GetInteractiveTxState(channel_id);
+if (state && state->BothComplete()) {
+    // Ready for signatures
+}
+```
+
 ## Error Handling
 
 ```cpp
@@ -383,5 +493,5 @@ channel.SetEventCallback([](const ChannelEvent& event) {
 
 ## References
 
-- [IIP-500](../iip/iip-0500.md) through [IIP-417](../iip/iip-0417.md) - Technical specifications
+- [IIP-500](../iip/iip-0500.md) through [IIP-419](../iip/iip-0419.md) - Technical specifications
 - [BOLT specifications](https://github.com/lightning/bolts) - Original Lightning spec

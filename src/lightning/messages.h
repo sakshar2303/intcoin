@@ -550,6 +550,12 @@ struct TxAbortMessage : Message {
 
 /**
  * Update add HTLC message.
+ *
+ * The onion_routing_packet size depends on post-quantum mode:
+ * - Classic: 1366 bytes (33-byte secp256k1 ephemeral key)
+ * - Post-quantum: 4096 bytes (1568-byte Kyber1024 ephemeral key)
+ *
+ * INTcoin uses post-quantum mode by default.
  */
 struct UpdateAddHtlcMessage : Message {
     ChannelId channel_id;
@@ -557,7 +563,7 @@ struct UpdateAddHtlcMessage : Message {
     CAmount amount_mint{0};
     uint256 payment_hash;
     uint32_t cltv_expiry{0};
-    std::vector<uint8_t> onion_routing_packet;  // 1366 bytes
+    std::vector<uint8_t> onion_routing_packet;  // 4096 bytes (post-quantum)
 
     MessageType GetType() const override { return MessageType::UPDATE_ADD_HTLC; }
     std::vector<uint8_t> Serialize() const override;

@@ -512,6 +512,53 @@ public:
     CAmount GetPendingHtlcValueMint() const;
 
     /**
+     * Validate that adding an HTLC won't violate channel reserves.
+     *
+     * @param amount_mint HTLC amount in milli-satoshis
+     * @param is_outgoing True if this is an outgoing HTLC
+     * @return True if reserve requirements are met
+     */
+    bool ValidateReserve(CAmount amount_mint, bool is_outgoing) const;
+
+    /**
+     * Calculate available balance for sending.
+     *
+     * Accounts for pending HTLCs, reserve requirements, and fees.
+     *
+     * @return Available balance in milli-satoshis
+     */
+    CAmount CalculateAvailableBalance() const;
+
+    /**
+     * Get the dust threshold for HTLCs.
+     *
+     * HTLCs below this threshold will be trimmed from commitment transactions.
+     *
+     * @return Dust threshold in base units
+     */
+    CAmount GetHtlcDustThreshold() const;
+
+    /**
+     * Validate a proposed fee rate.
+     *
+     * Checks that the fee rate is within acceptable bounds and not
+     * a dramatic change from the current rate.
+     *
+     * @param feerate_per_kw Proposed fee rate
+     * @return True if fee rate is acceptable
+     */
+    bool ValidateFeeRate(uint32_t feerate_per_kw) const;
+
+    /**
+     * Validate a fee rate change with detailed error reporting.
+     *
+     * @param new_feerate Proposed new fee rate
+     * @param error Output error message
+     * @return Validation result
+     */
+    ChannelResult ValidateFeeRateChange(uint32_t new_feerate, std::string& error) const;
+
+    /**
      * Set event callback.
      */
     void SetEventCallback(EventCallback callback) { m_event_callback = callback; }
@@ -552,6 +599,108 @@ public:
      * Get an HTLC by ID.
      */
     const HTLC* GetHtlc(uint64_t htlc_id) const { return m_htlc_manager.GetHtlc(htlc_id); }
+
+    // ========================================================================
+    // Zero-Conf Channel Support (IIP-417)
+    // ========================================================================
+
+    /**
+     * Check if this is a zero-conf channel.
+     */
+    bool IsZeroConf() const { return m_local_config.minimum_depth == 0; }
+
+    /**
+     * Check if zero-conf is safe (we are receiver or trust the opener).
+     */
+    bool IsZeroConfSafe() const { return !m_is_opener || m_trust_zero_conf; }
+
+    /**
+     * Mark that we trust zero-conf for this channel.
+     */
+    void SetTrustZeroConf(bool trust) { m_trust_zero_conf = trust; }
+
+    /**
+     * Get the SCID alias for this channel.
+     */
+    uint64_t GetScidAlias() const { return m_scid_alias; }
+
+    /**
+     * Set the SCID alias.
+     */
+    void SetScidAlias(uint64_t alias) { m_scid_alias = alias; }
+
+    /**
+     * Get the remote's SCID alias for this channel.
+     */
+    uint64_t GetRemoteScidAlias() const { return m_remote_scid_alias; }
+
+    /**
+     * Set the remote's SCID alias.
+     */
+    void SetRemoteScidAlias(uint64_t alias) { m_remote_scid_alias = alias; }
+
+    /**
+     * Check if funding has been confirmed.
+     */
+    bool IsFundingConfirmed() const { return m_funding_confirmed; }
+
+    /**
+     * Handle reorg that unconfirms the funding transaction.
+     * For zero-conf channels, this requires immediate force-close.
+     */
+    ChannelResult HandleFundingReorg();
+
+    // ========================================================================
+    // Splicing Support (IIP-415)
+    // ========================================================================
+
+    /**
+     * Check if a splice is in progress.
+     */
+    bool IsSpliceInProgress() const { return m_splice_in_progress; }
+
+    /**
+     * Initiate a splice-in (add capacity).
+     *
+     * @param additional_mint Amount to add
+     * @param feerate Fee rate for splice tx
+     * @return Result code
+     */
+    ChannelResult InitiateSpliceIn(CAmount additional_mint, uint32_t feerate);
+
+    /**
+     * Initiate a splice-out (remove capacity).
+     *
+     * @param withdrawal_mint Amount to remove
+     * @param withdrawal_script Script for withdrawal output
+     * @param feerate Fee rate for splice tx
+     * @return Result code
+     */
+    ChannelResult InitiateSpliceOut(CAmount withdrawal_mint,
+                                     const CScript& withdrawal_script,
+                                     uint32_t feerate);
+
+    /**
+     * Handle received splice_init message.
+     */
+    ChannelResult ReceiveSpliceInit(CAmount their_contribution, uint32_t feerate,
+                                     uint32_t locktime, const wallet::CPubKey& funding_pubkey);
+
+    /**
+     * Handle received splice_ack message.
+     */
+    ChannelResult ReceiveSpliceAck(CAmount their_contribution,
+                                    const wallet::CPubKey& funding_pubkey);
+
+    /**
+     * Handle received splice_locked message.
+     */
+    ChannelResult ReceiveSpliceLocked(const uint256& splice_txid);
+
+    /**
+     * Get the current splice contribution (positive = in, negative = out).
+     */
+    CAmount GetSpliceContribution() const { return m_splice_contribution; }
 
 private:
     // State
@@ -602,6 +751,18 @@ private:
     CScript m_remote_shutdown_script;
     CAmount m_last_closing_fee{0};
     CloseType m_close_type{CloseType::NONE};
+
+    // Zero-conf state (IIP-417)
+    bool m_trust_zero_conf{false};      // Whether we trust this zero-conf channel
+    bool m_funding_confirmed{false};    // Has funding tx been confirmed
+    uint64_t m_scid_alias{0};           // Our SCID alias for this channel
+    uint64_t m_remote_scid_alias{0};    // Remote's SCID alias
+
+    // Splicing state (IIP-415)
+    bool m_splice_in_progress{false};
+    CAmount m_splice_contribution{0};   // Our contribution (positive=in, negative=out)
+    uint256 m_pending_splice_txid;      // Splice tx awaiting confirmation
+    wallet::CPubKey m_splice_funding_pubkey;  // New funding pubkey for splice
 
     // Callbacks
     EventCallback m_event_callback;

@@ -166,6 +166,22 @@ public:
     void SetPayeePubKey(const wallet::CPubKey& pubkey) { m_payee_pubkey = pubkey; }
     void AddRoutingHint(const RoutingHint& hint) { m_routing_hints.push_back(hint); }
 
+    /**
+     * Set payment metadata (IIP-419).
+     * Arbitrary data delivered to the recipient with the payment.
+     */
+    void SetMetadata(const std::vector<uint8_t>& metadata) { m_metadata = metadata; }
+
+    /**
+     * Get payment metadata.
+     */
+    const std::vector<uint8_t>& GetMetadata() const { return m_metadata; }
+
+    /**
+     * Check if invoice has metadata.
+     */
+    bool HasMetadata() const { return !m_metadata.empty(); }
+
     // ========================================================================
     // Utility
     // ========================================================================
@@ -206,6 +222,7 @@ private:
 
     std::vector<RoutingHint> m_routing_hints;
     std::vector<uint8_t> m_signature;
+    std::vector<uint8_t> m_metadata;  // Payment metadata (IIP-419)
 
     // BOLT #11 tagged field types
     enum class TagType : uint8_t {

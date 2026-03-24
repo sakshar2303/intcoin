@@ -10,6 +10,7 @@
 #include <primitives/uint256.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -19,6 +20,103 @@
 #include <vector>
 
 namespace lightning {
+
+// ============================================================================
+// Query Rate Limiter
+// ============================================================================
+
+/**
+ * Rate limiter for gossip queries.
+ *
+ * Prevents DoS attacks by limiting the rate of queries per peer.
+ * Uses a token bucket algorithm with configurable limits.
+ */
+class QueryRateLimiter {
+public:
+    /**
+     * Rate limit configuration.
+     */
+    struct Config {
+        // Maximum queries per time window
+        uint32_t max_queries{10};
+
+        // Time window in seconds
+        uint32_t window_seconds{60};
+
+        // Maximum range of blocks per query_channel_range
+        uint32_t max_blocks_per_query{10000};
+
+        // Maximum number of short_channel_ids per query
+        uint32_t max_scids_per_query{8000};
+
+        // Burst allowance (extra queries allowed in short bursts)
+        uint32_t burst_allowance{5};
+    };
+
+    QueryRateLimiter();
+    explicit QueryRateLimiter(const Config& config);
+
+    /**
+     * Check if a query is allowed for a peer.
+     *
+     * @param peer_id Peer identifier
+     * @return True if query is allowed, false if rate limited
+     */
+    bool AllowQuery(uint64_t peer_id);
+
+    /**
+     * Check if a channel range query is within limits.
+     *
+     * @param peer_id Peer identifier
+     * @param num_blocks Number of blocks requested
+     * @return True if allowed
+     */
+    bool AllowChannelRangeQuery(uint64_t peer_id, uint32_t num_blocks);
+
+    /**
+     * Check if a short channel IDs query is within limits.
+     *
+     * @param peer_id Peer identifier
+     * @param num_scids Number of short channel IDs requested
+     * @return True if allowed
+     */
+    bool AllowShortChannelIdsQuery(uint64_t peer_id, uint32_t num_scids);
+
+    /**
+     * Reset rate limit state for a peer.
+     *
+     * Called when peer disconnects.
+     */
+    void ResetPeer(uint64_t peer_id);
+
+    /**
+     * Get rate limit statistics for a peer.
+     */
+    struct PeerStats {
+        uint32_t queries_in_window{0};
+        uint32_t queries_rejected{0};
+        std::chrono::steady_clock::time_point window_start;
+    };
+    PeerStats GetPeerStats(uint64_t peer_id) const;
+
+    /**
+     * Update configuration.
+     */
+    void UpdateConfig(const Config& config);
+
+private:
+    struct PeerState {
+        uint32_t queries{0};
+        uint32_t rejected{0};
+        std::chrono::steady_clock::time_point window_start;
+    };
+
+    Config m_config;
+    mutable std::mutex m_mutex;
+    std::map<uint64_t, PeerState> m_peer_states;
+
+    void CleanupExpiredWindows();
+};
 
 /**
  * BOLT #7: P2P Node and Channel Discovery - Gossip Sync
@@ -394,10 +492,25 @@ public:
 
     SyncStats GetStats() const;
 
+    /**
+     * Check if a query from a peer is rate limited.
+     *
+     * @param peer_id Peer identifier
+     * @return True if query should be rejected due to rate limiting
+     */
+    bool IsRateLimited(uint64_t peer_id) const;
+
+    /**
+     * Get the rate limiter (for configuration).
+     */
+    QueryRateLimiter& GetRateLimiter() { return m_rate_limiter; }
+    const QueryRateLimiter& GetRateLimiter() const { return m_rate_limiter; }
+
 private:
     NetworkGraph& m_graph;
     uint256 m_chain_hash;
     GossipMessageCallback m_send_message;
+    QueryRateLimiter m_rate_limiter;
 
     std::map<uint64_t, GossipSyncState> m_peer_states;
     mutable std::mutex m_mutex;

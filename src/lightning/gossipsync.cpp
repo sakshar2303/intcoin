@@ -12,6 +12,126 @@
 namespace lightning {
 
 // ============================================================================
+// Query Rate Limiter
+// ============================================================================
+
+QueryRateLimiter::QueryRateLimiter()
+    : m_config{}
+{
+}
+
+QueryRateLimiter::QueryRateLimiter(const Config& config)
+    : m_config(config)
+{
+}
+
+bool QueryRateLimiter::AllowQuery(uint64_t peer_id)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto now = std::chrono::steady_clock::now();
+    auto& state = m_peer_states[peer_id];
+
+    // Initialize window start if needed
+    if (state.window_start == std::chrono::steady_clock::time_point{}) {
+        state.window_start = now;
+    }
+
+    // Check if window has expired
+    auto window_duration = std::chrono::seconds(m_config.window_seconds);
+    if (now - state.window_start > window_duration) {
+        // Reset window
+        state.queries = 0;
+        state.window_start = now;
+    }
+
+    // Check if within limits (allow burst)
+    if (state.queries >= m_config.max_queries + m_config.burst_allowance) {
+        state.rejected++;
+        return false;
+    }
+
+    state.queries++;
+    return true;
+}
+
+bool QueryRateLimiter::AllowChannelRangeQuery(uint64_t peer_id, uint32_t num_blocks)
+{
+    // First check general rate limit
+    if (!AllowQuery(peer_id)) {
+        return false;
+    }
+
+    // Check block range limit
+    if (num_blocks > m_config.max_blocks_per_query) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_peer_states[peer_id].rejected++;
+        return false;
+    }
+
+    return true;
+}
+
+bool QueryRateLimiter::AllowShortChannelIdsQuery(uint64_t peer_id, uint32_t num_scids)
+{
+    // First check general rate limit
+    if (!AllowQuery(peer_id)) {
+        return false;
+    }
+
+    // Check SCID count limit
+    if (num_scids > m_config.max_scids_per_query) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_peer_states[peer_id].rejected++;
+        return false;
+    }
+
+    return true;
+}
+
+void QueryRateLimiter::ResetPeer(uint64_t peer_id)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_peer_states.erase(peer_id);
+}
+
+QueryRateLimiter::PeerStats QueryRateLimiter::GetPeerStats(uint64_t peer_id) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto it = m_peer_states.find(peer_id);
+    if (it == m_peer_states.end()) {
+        return PeerStats{};
+    }
+
+    PeerStats stats;
+    stats.queries_in_window = it->second.queries;
+    stats.queries_rejected = it->second.rejected;
+    stats.window_start = it->second.window_start;
+    return stats;
+}
+
+void QueryRateLimiter::UpdateConfig(const Config& config)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_config = config;
+}
+
+void QueryRateLimiter::CleanupExpiredWindows()
+{
+    auto now = std::chrono::steady_clock::now();
+    auto window_duration = std::chrono::seconds(m_config.window_seconds * 2);  // Keep for 2x window
+
+    for (auto it = m_peer_states.begin(); it != m_peer_states.end(); ) {
+        if (now - it->second.window_start > window_duration) {
+            it = m_peer_states.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+// ============================================================================
 // Query Channel Range Message
 // ============================================================================
 
@@ -342,6 +462,13 @@ void GossipSyncManager::HandleQueryChannelRange(
         return;
     }
 
+    // Check rate limit
+    if (!m_rate_limiter.AllowChannelRangeQuery(peer_id, msg.number_of_blocks)) {
+        // Rate limited - silently drop the request
+        // Could optionally send an error message
+        return;
+    }
+
     // Get channels in range
     auto scids = GetChannelsInRange(msg.first_blocknum, msg.number_of_blocks);
 
@@ -403,6 +530,13 @@ void GossipSyncManager::HandleQueryShortChannelIds(
     if (msg.chain_hash != m_chain_hash) return;
 
     auto scids = msg.GetChannelIds();
+
+    // Check rate limit
+    if (!m_rate_limiter.AllowShortChannelIdsQuery(peer_id, static_cast<uint32_t>(scids.size()))) {
+        // Rate limited - send empty reply
+        SendReplyShortChannelIdsEnd(peer_id, false);
+        return;
+    }
 
     // Send gossip for each requested channel
     for (const auto& scid : scids) {
@@ -609,6 +743,13 @@ void GossipSyncManager::RegisterPeer(uint64_t peer_id) {
 void GossipSyncManager::UnregisterPeer(uint64_t peer_id) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_peer_states.erase(peer_id);
+    m_rate_limiter.ResetPeer(peer_id);
+}
+
+bool GossipSyncManager::IsRateLimited(uint64_t peer_id) const {
+    // Check if the peer has been rate limited
+    auto stats = m_rate_limiter.GetPeerStats(peer_id);
+    return stats.queries_rejected > 0;
 }
 
 std::optional<GossipSyncState> GossipSyncManager::GetPeerState(uint64_t peer_id) const {

@@ -65,6 +65,8 @@ Lightning enables:
 - [IIP-415](../iip/iip-0415.md) - Channel Splicing
 - [IIP-416](../iip/iip-0416.md) - Dual-Funding
 - [IIP-417](../iip/iip-0417.md) - Zero-Conf Channels and SCID Aliases
+- [IIP-418](../iip/iip-0418.md) - Trampoline Routing
+- [IIP-419](../iip/iip-0419.md) - Payment Metadata
 
 ## Terminology
 

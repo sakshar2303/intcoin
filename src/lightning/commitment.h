@@ -57,8 +57,12 @@ struct ChannelConfig {
     // Reserve we must maintain
     CAmount channel_reserve_mint{10000};
 
-    // Fee rate for commitment transactions (sat/vB)
+    // Fee rate for commitment transactions (satoshi per 1000 weight units)
     uint32_t feerate_per_kw{1000};
+
+    // Fee rate bounds for validation
+    static constexpr uint32_t MIN_FEERATE_PER_KW = 253;      // Minimum reasonable feerate (~1 sat/vB)
+    static constexpr uint32_t MAX_FEERATE_PER_KW = 500000;   // Maximum reasonable feerate (~2000 sat/vB)
 
     // Minimum depth for funding confirmation (0 = zero-conf)
     uint16_t minimum_depth{3};
@@ -105,6 +109,61 @@ struct ChannelConfig {
 
     // Maximum channel value (0 = no limit beyond consensus)
     CAmount max_channel_value_mint{0};
+
+    // ========================================================================
+    // Validation Constants
+    // ========================================================================
+
+    // Minimum dust limit we accept from peers
+    static constexpr CAmount MIN_DUST_LIMIT = 354;  // P2WSH dust limit
+
+    // Maximum dust limit we accept from peers
+    static constexpr CAmount MAX_DUST_LIMIT = 100000;
+
+    // Minimum to_self_delay we accept
+    static constexpr uint16_t MIN_TO_SELF_DELAY = 1;
+
+    // Maximum to_self_delay we accept (4 weeks of blocks)
+    static constexpr uint16_t MAX_TO_SELF_DELAY = 2016 * 4;
+
+    // Maximum number of HTLCs (BOLT spec limit)
+    static constexpr uint16_t MAX_HTLCS_LIMIT = 483;
+
+    // Minimum channel capacity
+    static constexpr CAmount MIN_CHANNEL_CAPACITY = 1000;
+
+    // ========================================================================
+    // Validation Methods
+    // ========================================================================
+
+    /**
+     * Validate this configuration.
+     *
+     * @param error Output error message
+     * @return True if configuration is valid
+     */
+    bool IsValid(std::string& error) const;
+
+    /**
+     * Validate a peer's configuration against our requirements.
+     *
+     * @param peer_config Configuration received from peer
+     * @param channel_capacity Total channel capacity
+     * @param error Output error message
+     * @return True if peer's config is acceptable
+     */
+    static bool ValidatePeerConfig(const ChannelConfig& peer_config,
+                                    CAmount channel_capacity,
+                                    std::string& error);
+
+    /**
+     * Validate channel capacity.
+     *
+     * @param capacity Proposed channel capacity
+     * @param error Output error message
+     * @return True if capacity is acceptable
+     */
+    static bool ValidateChannelCapacity(CAmount capacity, std::string& error);
 };
 
 /**
@@ -351,6 +410,18 @@ public:
         bool has_to_local,
         bool has_to_remote,
         bool use_anchors = false);
+
+    /**
+     * Calculate the fee for a single HTLC on the commitment transaction.
+     *
+     * This is used to determine the "trim to dust" threshold for HTLCs.
+     * An HTLC is trimmed if its value minus this fee would be below dust.
+     *
+     * @param feerate_per_kw Fee rate (mint per 1000 weight units)
+     * @param is_offered True for offered HTLCs (timeout), false for received (success)
+     * @return Fee for one HTLC output in base units
+     */
+    static CAmount CalculateHtlcFee(uint32_t feerate_per_kw, bool is_offered);
 
     /**
      * Sort outputs for commitment transaction (BIP69-like).

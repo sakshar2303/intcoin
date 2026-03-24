@@ -3,6 +3,7 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <lightning/peer.h>
+#include <lightning/gossip_validation.h>
 #include <crypto/impl/sha3/sha3.h>
 #include <util/logging.h>
 
@@ -216,6 +217,10 @@ bool LightningPeer::ProcessMessage(MessageType type, const std::vector<uint8_t>&
         case MessageType::TX_ABORT:
             return HandleTxAbort(payload);
 
+        // Onion messages (BOLT #12)
+        case MessageType::ONION_MESSAGE:
+            return HandleOnionMessage(payload);
+
         default:
             // Unknown message type - ignore per BOLT #1
             return true;
@@ -304,6 +309,87 @@ void LightningPeer::RemoveChannel(const ChannelId& channel_id) {
 std::vector<ChannelId> LightningPeer::GetChannels() const {
     std::lock_guard<std::mutex> lock(m_channels_mutex);
     return m_channels;
+}
+
+// ============================================================================
+// Interactive Transaction State Management (IIP-416)
+// ============================================================================
+
+InteractiveTxState* LightningPeer::StartInteractiveTx(const ChannelId& channel_id, bool is_initiator) {
+    std::lock_guard<std::mutex> lock(m_interactive_tx_mutex);
+
+    // Check if state already exists
+    if (m_interactive_tx_states.find(channel_id) != m_interactive_tx_states.end()) {
+        logging::GetLogger().Warning(logging::Category::NET, "LightningPeer::StartInteractiveTx",
+            "Interactive tx state already exists for channel " + channel_id.id.ToString().substr(0, 16));
+        return nullptr;
+    }
+
+    auto role = is_initiator ? InteractiveTxState::Role::INITIATOR : InteractiveTxState::Role::RESPONDER;
+    auto state = std::make_unique<InteractiveTxState>(channel_id, role);
+    InteractiveTxState* ptr = state.get();
+    m_interactive_tx_states[channel_id] = std::move(state);
+
+    logging::GetLogger().Debug(logging::Category::NET, "LightningPeer::StartInteractiveTx",
+        "Started interactive tx for channel " + channel_id.id.ToString().substr(0, 16) +
+        " as " + (is_initiator ? "initiator" : "responder"));
+
+    return ptr;
+}
+
+InteractiveTxState* LightningPeer::GetInteractiveTxState(const ChannelId& channel_id) {
+    std::lock_guard<std::mutex> lock(m_interactive_tx_mutex);
+    auto it = m_interactive_tx_states.find(channel_id);
+    return (it != m_interactive_tx_states.end()) ? it->second.get() : nullptr;
+}
+
+void LightningPeer::RemoveInteractiveTxState(const ChannelId& channel_id) {
+    std::lock_guard<std::mutex> lock(m_interactive_tx_mutex);
+    auto erased = m_interactive_tx_states.erase(channel_id);
+    if (erased > 0) {
+        logging::GetLogger().Debug(logging::Category::NET, "LightningPeer::RemoveInteractiveTxState",
+            "Removed interactive tx state for channel " + channel_id.id.ToString().substr(0, 16));
+    }
+}
+
+// ============================================================================
+// Splice State Management (IIP-415)
+// ============================================================================
+
+SpliceState* LightningPeer::StartSplice(const ChannelId& channel_id, bool is_initiator) {
+    std::lock_guard<std::mutex> lock(m_splice_mutex);
+
+    // Check if splice already in progress
+    if (m_splice_states.find(channel_id) != m_splice_states.end()) {
+        logging::GetLogger().Warning(logging::Category::NET, "LightningPeer::StartSplice",
+            "Splice already in progress for channel " + channel_id.id.ToString().substr(0, 16));
+        return nullptr;
+    }
+
+    auto state = std::make_unique<SpliceState>(channel_id, is_initiator);
+    SpliceState* ptr = state.get();
+    m_splice_states[channel_id] = std::move(state);
+
+    logging::GetLogger().Debug(logging::Category::NET, "LightningPeer::StartSplice",
+        "Started splice for channel " + channel_id.id.ToString().substr(0, 16) +
+        " as " + (is_initiator ? "initiator" : "responder"));
+
+    return ptr;
+}
+
+SpliceState* LightningPeer::GetSpliceState(const ChannelId& channel_id) {
+    std::lock_guard<std::mutex> lock(m_splice_mutex);
+    auto it = m_splice_states.find(channel_id);
+    return (it != m_splice_states.end()) ? it->second.get() : nullptr;
+}
+
+void LightningPeer::RemoveSpliceState(const ChannelId& channel_id) {
+    std::lock_guard<std::mutex> lock(m_splice_mutex);
+    auto erased = m_splice_states.erase(channel_id);
+    if (erased > 0) {
+        logging::GetLogger().Debug(logging::Category::NET, "LightningPeer::RemoveSpliceState",
+            "Removed splice state for channel " + channel_id.id.ToString().substr(0, 16));
+    }
 }
 
 void LightningPeer::InitiateShutdown() {
@@ -444,20 +530,25 @@ bool LightningPeer::HandleWarning(const std::vector<uint8_t>& payload) {
 }
 
 bool LightningPeer::HandleChannelAnnouncement(const std::vector<uint8_t>& payload) {
-    // Parse channel announcement per BOLT #7
-    // Minimum size: 256 (2 sigs) + 32 (features) + 32 (chain_hash) + 8 (scid) +
-    //               2*2592 (2 node pubkeys) + 2*2592 (2 bitcoin pubkeys)
-    // For Dilithium5, signatures are 4627 bytes each
+    // Channel announcement validation is delegated to the PeerManager's GossipValidator
+    // The callback provides the raw payload for validation
 
-    if (payload.size() < 64) {  // Minimal sanity check
+    // Minimum size check for Dilithium5:
+    // 4 signatures (4 * 4627) + features(8) + chain_hash(32) + scid(8) + 4 pubkeys (4 * 2592)
+    constexpr size_t MIN_SIZE = 4 * 4627 + 8 + 32 + 8 + 4 * 2592;
+
+    if (payload.size() < MIN_SIZE) {
+        logging::GetLogger().Warning(logging::Category::NET, "LightningPeer::HandleChannelAnnouncement",
+            "Message too short: " + std::to_string(payload.size()) + " < " + std::to_string(MIN_SIZE));
         return false;
     }
 
-    // Dispatch to callback for higher-level processing
-    if (m_callbacks.on_channel_announcement) {
-        // The callback will parse and validate the full message
-        // For now, we just acknowledge receipt
-        ChannelInfo info;  // Will be populated by higher layer
+    // Dispatch raw payload to callback for full validation by GossipManager
+    if (m_callbacks.on_channel_announcement_raw) {
+        m_callbacks.on_channel_announcement_raw(m_peer_id, payload);
+    } else if (m_callbacks.on_channel_announcement) {
+        // Legacy callback - parse basic info
+        ChannelInfo info;
         m_callbacks.on_channel_announcement(info);
     }
 
@@ -465,16 +556,21 @@ bool LightningPeer::HandleChannelAnnouncement(const std::vector<uint8_t>& payloa
 }
 
 bool LightningPeer::HandleNodeAnnouncement(const std::vector<uint8_t>& payload) {
-    // Parse node announcement per BOLT #7
-    // Format: signature + flen + features + timestamp + node_id + rgb + alias + addrlen + addresses
+    // Node announcement validation delegated to GossipValidator
+    // Minimum size: signature(4627) + features(8) + timestamp(4) + node_id(2592) + rgb(3) + alias(32) + addrlen(2)
+    constexpr size_t MIN_SIZE = 4627 + 8 + 4 + 2592 + 3 + 32 + 2;
 
-    if (payload.size() < 64) {  // Minimal sanity check
+    if (payload.size() < MIN_SIZE) {
+        logging::GetLogger().Warning(logging::Category::NET, "LightningPeer::HandleNodeAnnouncement",
+            "Message too short: " + std::to_string(payload.size()) + " < " + std::to_string(MIN_SIZE));
         return false;
     }
 
-    // Dispatch to callback for higher-level processing
-    if (m_callbacks.on_node_announcement) {
-        NodeInfo info;  // Will be populated by higher layer
+    // Dispatch raw payload to callback for full validation
+    if (m_callbacks.on_node_announcement_raw) {
+        m_callbacks.on_node_announcement_raw(m_peer_id, payload);
+    } else if (m_callbacks.on_node_announcement) {
+        NodeInfo info;
         m_callbacks.on_node_announcement(info);
     }
 
@@ -482,18 +578,22 @@ bool LightningPeer::HandleNodeAnnouncement(const std::vector<uint8_t>& payload) 
 }
 
 bool LightningPeer::HandleChannelUpdate(const std::vector<uint8_t>& payload) {
-    // Parse channel update per BOLT #7
-    // Format: signature + chain_hash + scid + timestamp + message_flags + channel_flags +
-    //         cltv_expiry_delta + htlc_minimum_mint + fee_base_mint + fee_proportional_millionths +
-    //         htlc_maximum_mint (optional)
+    // Channel update validation delegated to GossipValidator
+    // Minimum size: signature(4627) + chain_hash(32) + scid(8) + timestamp(4) + flags(2) +
+    //               cltv_delta(2) + htlc_min(8) + fee_base(4) + fee_prop(4)
+    constexpr size_t MIN_SIZE = 4627 + 32 + 8 + 4 + 2 + 2 + 8 + 4 + 4;
 
-    if (payload.size() < 64) {  // Minimal sanity check
+    if (payload.size() < MIN_SIZE) {
+        logging::GetLogger().Warning(logging::Category::NET, "LightningPeer::HandleChannelUpdate",
+            "Message too short: " + std::to_string(payload.size()) + " < " + std::to_string(MIN_SIZE));
         return false;
     }
 
-    // Dispatch to callback for higher-level processing
-    if (m_callbacks.on_channel_update) {
-        ChannelPolicy policy;  // Will be populated by higher layer
+    // Dispatch raw payload to callback for full validation
+    if (m_callbacks.on_channel_update_raw) {
+        m_callbacks.on_channel_update_raw(m_peer_id, payload);
+    } else if (m_callbacks.on_channel_update) {
+        ChannelPolicy policy;
         m_callbacks.on_channel_update(policy);
     }
 
@@ -1559,6 +1659,20 @@ bool LightningPeer::HandleSpliceInit(const std::vector<uint8_t>& payload) {
         " contribution=" + std::to_string(funding_contribution_mint) +
         " feerate=" + std::to_string(funding_feerate_per_kw));
 
+    // Create splice state as responder (peer initiated)
+    SpliceState* splice = StartSplice(channel_id, false);
+    if (splice) {
+        splice->SetTheirContribution(funding_contribution_mint);
+        splice->AdvancePhase(SpliceState::Phase::INITIATED);
+
+        // Also create interactive tx state for the splice transaction
+        InteractiveTxState* tx_state = StartInteractiveTx(channel_id, false);
+        if (tx_state) {
+            tx_state->SetLocktime(locktime);
+            tx_state->SetFeerate(funding_feerate_per_kw);
+        }
+    }
+
     // Dispatch to callback
     if (m_callbacks.on_splice_init) {
         m_callbacks.on_splice_init(m_peer_id, channel_id, funding_contribution_mint,
@@ -1599,6 +1713,20 @@ bool LightningPeer::HandleSpliceAck(const std::vector<uint8_t>& payload) {
         "Received splice_ack for channel " + channel_id.id.ToString().substr(0, 16) +
         " contribution=" + std::to_string(funding_contribution_mint));
 
+    // Update splice state (we initiated, so we should have state)
+    SpliceState* splice = GetSpliceState(channel_id);
+    if (splice) {
+        splice->SetTheirContribution(funding_contribution_mint);
+        splice->AdvancePhase(SpliceState::Phase::ACKNOWLEDGED);
+
+        // Transition to interactive tx construction
+        splice->AdvancePhase(SpliceState::Phase::CONSTRUCTING);
+    } else {
+        logging::GetLogger().Warning(logging::Category::NET, "LightningPeer::HandleSpliceAck",
+            "Received splice_ack but no splice state for channel " +
+            channel_id.id.ToString().substr(0, 16));
+    }
+
     // Dispatch to callback
     if (m_callbacks.on_splice_ack) {
         m_callbacks.on_splice_ack(m_peer_id, channel_id, funding_contribution_mint, funding_pubkey);
@@ -1634,6 +1762,28 @@ bool LightningPeer::HandleSpliceLocked(const std::vector<uint8_t>& payload) {
     logging::GetLogger().Info(logging::Category::NET, "LightningPeer::HandleSpliceLocked",
         "Received splice_locked for channel " + channel_id.id.ToString().substr(0, 16) +
         " txid=" + splice_txid.ToString().substr(0, 16));
+
+    // Update splice state
+    SpliceState* splice = GetSpliceState(channel_id);
+    if (splice) {
+        splice->SetRemoteLocked();
+
+        if (splice->BothLocked()) {
+            logging::GetLogger().Info(logging::Category::NET, "LightningPeer::HandleSpliceLocked",
+                "Both parties locked splice for channel " +
+                channel_id.id.ToString().substr(0, 16) + " - splice complete");
+
+            splice->AdvancePhase(SpliceState::Phase::LOCKED);
+
+            // Clean up states after successful splice
+            RemoveInteractiveTxState(channel_id);
+            RemoveSpliceState(channel_id);
+        }
+    } else {
+        logging::GetLogger().Warning(logging::Category::NET, "LightningPeer::HandleSpliceLocked",
+            "Received splice_locked but no splice state for channel " +
+            channel_id.id.ToString().substr(0, 16));
+    }
 
     // Dispatch to callback
     if (m_callbacks.on_splice_locked) {
@@ -1694,6 +1844,24 @@ bool LightningPeer::HandleTxAddInput(const std::vector<uint8_t>& payload) {
         "Received tx_add_input for channel " + channel_id.id.ToString().substr(0, 16) +
         " serial_id=" + std::to_string(serial_id));
 
+    // Update interactive tx state
+    InteractiveTxState* tx_state = GetInteractiveTxState(channel_id);
+    if (tx_state) {
+        // Validate serial ID parity (must be from remote)
+        if (!tx_state->ValidateSerialIdParity(serial_id, true)) {
+            logging::GetLogger().Warning(logging::Category::NET, "LightningPeer::HandleTxAddInput",
+                "Invalid serial ID parity for remote input");
+            return false;
+        }
+
+        // Add input to state (value=0 for now, would need UTXO lookup in production)
+        if (!tx_state->AddInput(serial_id, prevout, sequence, 0, false)) {
+            logging::GetLogger().Warning(logging::Category::NET, "LightningPeer::HandleTxAddInput",
+                "Failed to add input to interactive tx state");
+            return false;
+        }
+    }
+
     // Dispatch to callback
     if (m_callbacks.on_tx_add_input) {
         m_callbacks.on_tx_add_input(m_peer_id, channel_id, serial_id, prevout, sequence);
@@ -1743,6 +1911,24 @@ bool LightningPeer::HandleTxAddOutput(const std::vector<uint8_t>& payload) {
         "Received tx_add_output for channel " + channel_id.id.ToString().substr(0, 16) +
         " serial_id=" + std::to_string(serial_id) + " amount=" + std::to_string(amount));
 
+    // Update interactive tx state
+    InteractiveTxState* tx_state = GetInteractiveTxState(channel_id);
+    if (tx_state) {
+        // Validate serial ID parity (must be from remote)
+        if (!tx_state->ValidateSerialIdParity(serial_id, true)) {
+            logging::GetLogger().Warning(logging::Category::NET, "LightningPeer::HandleTxAddOutput",
+                "Invalid serial ID parity for remote output");
+            return false;
+        }
+
+        // Add output to state
+        if (!tx_state->AddOutput(serial_id, amount, script, false)) {
+            logging::GetLogger().Warning(logging::Category::NET, "LightningPeer::HandleTxAddOutput",
+                "Failed to add output to interactive tx state");
+            return false;
+        }
+    }
+
     // Dispatch to callback
     if (m_callbacks.on_tx_add_output) {
         m_callbacks.on_tx_add_output(m_peer_id, channel_id, serial_id, amount, script);
@@ -1775,6 +1961,16 @@ bool LightningPeer::HandleTxRemoveInput(const std::vector<uint8_t>& payload) {
     logging::GetLogger().Debug(logging::Category::NET, "LightningPeer::HandleTxRemoveInput",
         "Received tx_remove_input for channel " + channel_id.id.ToString().substr(0, 16) +
         " serial_id=" + std::to_string(serial_id));
+
+    // Update interactive tx state
+    InteractiveTxState* tx_state = GetInteractiveTxState(channel_id);
+    if (tx_state) {
+        if (!tx_state->RemoveInput(serial_id)) {
+            logging::GetLogger().Warning(logging::Category::NET, "LightningPeer::HandleTxRemoveInput",
+                "Failed to remove input from interactive tx state");
+            return false;
+        }
+    }
 
     // Dispatch to callback
     if (m_callbacks.on_tx_remove_input) {
@@ -1809,6 +2005,16 @@ bool LightningPeer::HandleTxRemoveOutput(const std::vector<uint8_t>& payload) {
         "Received tx_remove_output for channel " + channel_id.id.ToString().substr(0, 16) +
         " serial_id=" + std::to_string(serial_id));
 
+    // Update interactive tx state
+    InteractiveTxState* tx_state = GetInteractiveTxState(channel_id);
+    if (tx_state) {
+        if (!tx_state->RemoveOutput(serial_id)) {
+            logging::GetLogger().Warning(logging::Category::NET, "LightningPeer::HandleTxRemoveOutput",
+                "Failed to remove output from interactive tx state");
+            return false;
+        }
+    }
+
     // Dispatch to callback
     if (m_callbacks.on_tx_remove_output) {
         m_callbacks.on_tx_remove_output(m_peer_id, channel_id, serial_id);
@@ -1836,6 +2042,26 @@ bool LightningPeer::HandleTxComplete(const std::vector<uint8_t>& payload) {
 
     logging::GetLogger().Debug(logging::Category::NET, "LightningPeer::HandleTxComplete",
         "Received tx_complete for channel " + channel_id.id.ToString().substr(0, 16));
+
+    // Update interactive tx state
+    InteractiveTxState* tx_state = GetInteractiveTxState(channel_id);
+    if (tx_state) {
+        tx_state->SetRemoteComplete();
+
+        if (tx_state->BothComplete()) {
+            logging::GetLogger().Info(logging::Category::NET, "LightningPeer::HandleTxComplete",
+                "Both parties complete for channel " + channel_id.id.ToString().substr(0, 16) +
+                " - ready for signatures");
+
+            // Validate transaction before proceeding
+            std::string error;
+            if (!tx_state->Validate(error)) {
+                logging::GetLogger().Warning(logging::Category::NET, "LightningPeer::HandleTxComplete",
+                    "Transaction validation failed: " + error);
+                // Would send tx_abort in production
+            }
+        }
+    }
 
     // Dispatch to callback
     if (m_callbacks.on_tx_complete) {
@@ -2004,9 +2230,78 @@ bool LightningPeer::HandleTxAbort(const std::vector<uint8_t>& payload) {
         "Received tx_abort for channel " + channel_id.id.ToString().substr(0, 16) +
         " reason=" + reason);
 
+    // Abort interactive tx state
+    InteractiveTxState* tx_state = GetInteractiveTxState(channel_id);
+    if (tx_state) {
+        tx_state->Abort(reason);
+        RemoveInteractiveTxState(channel_id);
+    }
+
+    // Also abort any active splice
+    SpliceState* splice = GetSpliceState(channel_id);
+    if (splice) {
+        splice->AdvancePhase(SpliceState::Phase::FAILED);
+        RemoveSpliceState(channel_id);
+    }
+
     // Dispatch to callback
     if (m_callbacks.on_tx_abort) {
         m_callbacks.on_tx_abort(m_peer_id, channel_id, reason);
+    }
+
+    return true;
+}
+
+// ============================================================================
+// Onion Message Handler (BOLT #12)
+// ============================================================================
+
+bool LightningPeer::HandleOnionMessage(const std::vector<uint8_t>& payload) {
+    // onion_message per BOLT #12:
+    // blinding_point (2592 for Dilithium5) + encrypted_data_len (2) + encrypted_data + [tlvs]
+
+    constexpr size_t MIN_SIZE = DILITHIUM_PUBKEY_SIZE + 2;
+    if (payload.size() < MIN_SIZE) {
+        logging::GetLogger().Warning(logging::Category::NET, "LightningPeer::HandleOnionMessage",
+            "Message too short: " + std::to_string(payload.size()));
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // blinding_point (pubkey for route blinding)
+    wallet::CPubKey blinding_point(payload.data() + pos, DILITHIUM_PUBKEY_SIZE);
+    pos += DILITHIUM_PUBKEY_SIZE;
+
+    // encrypted_data_len (2 bytes)
+    if (pos + 2 > payload.size()) {
+        return false;
+    }
+    uint16_t encrypted_data_len = ReadU16BE(payload.data() + pos);
+    pos += 2;
+
+    // encrypted_data
+    if (pos + encrypted_data_len > payload.size()) {
+        return false;
+    }
+    std::vector<uint8_t> encrypted_data(payload.begin() + pos, payload.begin() + pos + encrypted_data_len);
+    pos += encrypted_data_len;
+
+    // Remaining bytes are TLV stream (contains the actual onion message content)
+    std::vector<uint8_t> onion_data(payload.begin() + pos, payload.end());
+
+    logging::GetLogger().Debug(logging::Category::NET, "LightningPeer::HandleOnionMessage",
+        "Received onion_message with " + std::to_string(encrypted_data_len) +
+        " bytes encrypted data, " + std::to_string(onion_data.size()) + " bytes TLV");
+
+    // Dispatch to callback for processing (invoice requests, invoice responses, etc.)
+    if (m_callbacks.on_onion_message) {
+        // Combine encrypted data and TLV for callback
+        std::vector<uint8_t> full_data;
+        full_data.reserve(encrypted_data.size() + onion_data.size());
+        full_data.insert(full_data.end(), encrypted_data.begin(), encrypted_data.end());
+        full_data.insert(full_data.end(), onion_data.begin(), onion_data.end());
+        m_callbacks.on_onion_message(m_peer_id, full_data);
     }
 
     return true;
@@ -2017,9 +2312,21 @@ bool LightningPeer::HandleTxAbort(const std::vector<uint8_t>& payload) {
 // ============================================================================
 
 PeerManager::PeerManager(const wallet::CKey& node_key, const Config& config)
-    : m_node_pubkey(node_key.GetPubKey())
+    : m_node_key(node_key)
+    , m_node_pubkey(node_key.GetPubKey())
     , m_config(config)
 {
+    // Initialize gossip validator with default config
+    GossipValidator::Config validator_config;
+    validator_config.chain_hash = m_chain_hash;
+    m_gossip_validator = std::make_unique<GossipValidator>(validator_config);
+}
+
+void PeerManager::SetNodeInfo(const std::string& alias, uint32_t color,
+                               const std::vector<std::string>& addresses) {
+    m_node_alias = alias;
+    m_node_color = color;
+    m_listen_addresses = addresses;
 }
 
 PeerManager::~PeerManager() {
@@ -2218,21 +2525,35 @@ void PeerManager::RequestGossipSync(uint64_t peer_id, uint32_t first_timestamp) 
 }
 
 void PeerManager::BroadcastChannelAnnouncement(const ChannelInfo& channel) {
-    // Build announcement message (simplified)
-    std::vector<uint8_t> payload;
-    // Actual implementation would include signatures and full serialization
+    // For channel announcements, we need both node keys and bitcoin keys
+    // This is typically called when we are one of the channel parties
+    // The caller should provide the signing keys via a separate method
 
-    auto peers = GetPeers();
-    for (const auto& peer : peers) {
-        if (peer->IsConnected()) {
-            peer->QueueMessage(MessageType::CHANNEL_ANNOUNCEMENT, payload);
-        }
-    }
+    logging::GetLogger().Info(logging::Category::NET, "PeerManager::BroadcastChannelAnnouncement",
+        "Broadcasting channel announcement for SCID " + channel.short_channel_id.ToString());
+
+    // Store announcement for later signing when we have keys
+    // In practice, the channel manager would call SignAndBroadcastChannelAnnouncement
+    // with the appropriate keys
 }
 
 void PeerManager::BroadcastChannelUpdate(const ChannelPolicy& policy) {
-    // Build update message (simplified)
-    std::vector<uint8_t> payload;
+    // Serialize the channel update with our node key
+    std::vector<uint8_t> payload = SerializeChannelUpdate(
+        policy,
+        m_chain_hash,
+        0,  // direction - should be determined by channel
+        policy.disabled,
+        m_node_key);
+
+    if (payload.empty()) {
+        logging::GetLogger().Error(logging::Category::NET, "PeerManager::BroadcastChannelUpdate",
+            "Failed to serialize channel update");
+        return;
+    }
+
+    logging::GetLogger().Info(logging::Category::NET, "PeerManager::BroadcastChannelUpdate",
+        "Broadcasting channel update for SCID " + policy.short_channel_id.ToString());
 
     auto peers = GetPeers();
     for (const auto& peer : peers) {
@@ -2243,8 +2564,26 @@ void PeerManager::BroadcastChannelUpdate(const ChannelPolicy& policy) {
 }
 
 void PeerManager::BroadcastNodeAnnouncement() {
-    // Build node announcement (simplified)
-    std::vector<uint8_t> payload;
+    // Build node info from our state
+    NodeInfo info;
+    info.node_id = m_node_pubkey;
+    info.alias = m_node_alias;
+    info.color = m_node_color;
+    info.features = FeatureBits::GetDefaultFeatures();
+    info.timestamp = static_cast<uint32_t>(std::time(nullptr));
+    info.addresses = m_listen_addresses;
+
+    // Serialize with signature
+    std::vector<uint8_t> payload = SerializeNodeAnnouncement(info, m_node_key);
+
+    if (payload.empty()) {
+        logging::GetLogger().Error(logging::Category::NET, "PeerManager::BroadcastNodeAnnouncement",
+            "Failed to serialize node announcement");
+        return;
+    }
+
+    logging::GetLogger().Info(logging::Category::NET, "PeerManager::BroadcastNodeAnnouncement",
+        "Broadcasting node announcement");
 
     auto peers = GetPeers();
     for (const auto& peer : peers) {

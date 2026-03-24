@@ -6,6 +6,8 @@
 #define INTCOIN_LIGHTNING_PEER_H
 
 #include <lightning/channel.h>
+#include <lightning/gossip_validation.h>
+#include <lightning/interactive_tx.h>
 #include <lightning/messages.h>
 #include <lightning/offers.h>
 #include <lightning/router.h>
@@ -178,10 +180,15 @@ struct PeerCallbacks {
     std::function<void(const uint256& payment_hash, bool success, const std::string& error)> on_payment_complete;
     std::function<void(const PendingHTLC& htlc)> on_htlc_forward_request;
 
-    // Gossip events
+    // Gossip events (parsed)
     std::function<void(const ChannelInfo& channel)> on_channel_announcement;
     std::function<void(const ChannelPolicy& policy)> on_channel_update;
     std::function<void(const NodeInfo& node)> on_node_announcement;
+
+    // Gossip events (raw - for validation by GossipValidator)
+    std::function<void(uint64_t peer_id, const std::vector<uint8_t>& payload)> on_channel_announcement_raw;
+    std::function<void(uint64_t peer_id, const std::vector<uint8_t>& payload)> on_channel_update_raw;
+    std::function<void(uint64_t peer_id, const std::vector<uint8_t>& payload)> on_node_announcement_raw;
 
     // Channel protocol messages (for coordination with ChannelManager)
     std::function<void(uint64_t peer_id, const ChannelId& temp_channel_id,
@@ -274,6 +281,9 @@ struct PeerCallbacks {
                        CAmount funding_contribution_mint)> on_tx_ack_rbf;
     std::function<void(uint64_t peer_id, const ChannelId& channel_id,
                        const std::string& reason)> on_tx_abort;
+
+    // Onion messages (BOLT #12)
+    std::function<void(uint64_t peer_id, const std::vector<uint8_t>& onion_data)> on_onion_message;
 };
 
 /**
@@ -355,6 +365,62 @@ public:
      */
     std::vector<ChannelId> GetChannels() const;
 
+    // ========================================================================
+    // Interactive Transaction State Management (IIP-416)
+    // ========================================================================
+
+    /**
+     * Start an interactive transaction (dual-funding or splice).
+     *
+     * @param channel_id Channel for the transaction
+     * @param is_initiator Whether we are the initiator
+     * @return Pointer to the created state, or nullptr if already exists
+     */
+    InteractiveTxState* StartInteractiveTx(const ChannelId& channel_id, bool is_initiator);
+
+    /**
+     * Get interactive transaction state for a channel.
+     *
+     * @param channel_id Channel ID
+     * @return Pointer to state, or nullptr if not found
+     */
+    InteractiveTxState* GetInteractiveTxState(const ChannelId& channel_id);
+
+    /**
+     * Remove interactive transaction state.
+     *
+     * @param channel_id Channel ID
+     */
+    void RemoveInteractiveTxState(const ChannelId& channel_id);
+
+    // ========================================================================
+    // Splice State Management (IIP-415)
+    // ========================================================================
+
+    /**
+     * Start a splice operation.
+     *
+     * @param channel_id Channel to splice
+     * @param is_initiator Whether we initiated the splice
+     * @return Pointer to the created state, or nullptr if already exists
+     */
+    SpliceState* StartSplice(const ChannelId& channel_id, bool is_initiator);
+
+    /**
+     * Get splice state for a channel.
+     *
+     * @param channel_id Channel ID
+     * @return Pointer to state, or nullptr if not found
+     */
+    SpliceState* GetSpliceState(const ChannelId& channel_id);
+
+    /**
+     * Remove splice state (after completion or failure).
+     *
+     * @param channel_id Channel ID
+     */
+    void RemoveSpliceState(const ChannelId& channel_id);
+
     /**
      * Set callbacks.
      */
@@ -406,6 +472,14 @@ private:
 
     std::vector<ChannelId> m_channels;
     mutable std::mutex m_channels_mutex;
+
+    // Interactive transaction states for dual-funding and splicing (IIP-416)
+    std::map<ChannelId, std::unique_ptr<InteractiveTxState>> m_interactive_tx_states;
+    mutable std::mutex m_interactive_tx_mutex;
+
+    // Splice states for active splice operations (IIP-415)
+    std::map<ChannelId, std::unique_ptr<SpliceState>> m_splice_states;
+    mutable std::mutex m_splice_mutex;
 
     std::queue<std::pair<MessageType, std::vector<uint8_t>>> m_send_queue;
     mutable std::mutex m_queue_mutex;
@@ -470,6 +544,9 @@ private:
     bool HandleTxInitRbf(const std::vector<uint8_t>& payload);
     bool HandleTxAckRbf(const std::vector<uint8_t>& payload);
     bool HandleTxAbort(const std::vector<uint8_t>& payload);
+
+    // Onion message handler (BOLT #12)
+    bool HandleOnionMessage(const std::vector<uint8_t>& payload);
 };
 
 /**
@@ -629,10 +706,28 @@ public:
      */
     void HandleOnionMessage(const std::vector<uint8_t>& message_data);
 
+    /**
+     * Set node announcement parameters.
+     */
+    void SetNodeInfo(const std::string& alias, uint32_t color,
+                     const std::vector<std::string>& addresses);
+
+    /**
+     * Set chain hash for gossip validation.
+     */
+    void SetChainHash(const uint256& chain_hash) { m_chain_hash = chain_hash; }
+
 private:
+    const wallet::CKey& m_node_key;  // Reference to parent's key (must outlive PeerManager)
     wallet::CPubKey m_node_pubkey;
     Config m_config;
     std::atomic<bool> m_running{false};
+
+    // Node announcement info
+    std::string m_node_alias;
+    uint32_t m_node_color{0x3399FF};  // Default: blue
+    std::vector<std::string> m_listen_addresses;
+    uint256 m_chain_hash;
 
     mutable std::mutex m_peers_mutex;
     std::map<uint64_t, std::shared_ptr<LightningPeer>> m_peers;
@@ -642,6 +737,9 @@ private:
     // BOLT 12 pending invoices (offer_id -> invoice)
     mutable std::mutex m_bolt12_mutex;
     std::map<uint256, Bolt12Invoice> m_pending_bolt12_invoices;
+
+    // Gossip validation
+    std::unique_ptr<GossipValidator> m_gossip_validator;
 
     NetworkGraph m_graph;
     PeerCallbacks m_callbacks;
