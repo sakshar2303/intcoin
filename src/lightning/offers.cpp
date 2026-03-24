@@ -7,9 +7,9 @@
 #include <crypto/interface/aead.h>
 #include <crypto/interface/hash.h>
 
-#include <ctime>
-
 #include <algorithm>
+#include <cstring>
+#include <ctime>
 
 namespace lightning {
 
@@ -17,6 +17,201 @@ namespace lightning {
 static void HashSHA3_256(const uint8_t* data, size_t len, uint8_t* out) {
     auto hasher = crypto::CreateSHA3_256();
     hasher->Hash(crypto::ByteSpan{data, len}, crypto::MutableByteSpan{out, 32});
+}
+
+// ============================================================================
+// INTcoin Chain Hash (for cross-chain protection)
+// ============================================================================
+
+// INTcoin mainnet genesis block hash - used to identify the chain
+// This prevents Bitcoin BOLT 12 offers from being confused with INTcoin offers
+static const uint256 INTCOIN_CHAIN_HASH = []() {
+    uint256 hash;
+    // Genesis hash: 0001c971e15558a084d0cd7e1b6c1f63331e45c5b0d2ccb1ae341d797ac5ce88
+    static const char* hex = "0001c971e15558a084d0cd7e1b6c1f63331e45c5b0d2ccb1ae341d797ac5ce88";
+    for (int i = 0; i < 32; ++i) {
+        auto hex_val = [](char c) -> uint8_t {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return 10 + c - 'a';
+            return 0;
+        };
+        hash.begin()[i] = (hex_val(hex[i*2]) << 4) | hex_val(hex[i*2 + 1]);
+    }
+    return hash;
+}();
+
+// Bitcoin mainnet chain hash (for rejection)
+static const uint256 BITCOIN_CHAIN_HASH = []() {
+    uint256 hash;
+    // Bitcoin genesis: 000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f
+    static const char* hex = "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f";
+    for (int i = 0; i < 32; ++i) {
+        auto hex_val = [](char c) -> uint8_t {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return 10 + c - 'a';
+            return 0;
+        };
+        hash.begin()[i] = (hex_val(hex[i*2]) << 4) | hex_val(hex[i*2 + 1]);
+    }
+    return hash;
+}();
+
+// Check if a chain hash is valid for INTcoin
+static bool IsValidChainHash(const uint256& hash) {
+    // Accept INTcoin chain hash or empty (defaults to INTcoin)
+    return hash == INTCOIN_CHAIN_HASH || hash.IsNull();
+}
+
+// Check if a chain hash is explicitly from another chain (reject)
+static bool IsForeignChainHash(const uint256& hash) {
+    // Reject known foreign chain hashes
+    return hash == BITCOIN_CHAIN_HASH;
+}
+
+// ============================================================================
+// Bech32m Encoding (BOLT #12, BIP-350)
+// ============================================================================
+
+// INTcoin-specific: We use Bech32m for BOLT 12 offers/invoices
+// with prefixes: lno (offer), lnr (invoice request), lni (BOLT 12 invoice)
+
+constexpr char BECH32M_CHARSET[] = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+constexpr uint32_t BECH32M_CONST = 0x2bc830a3;  // Bech32m magic constant
+
+static uint32_t Bech32mPolymod(const std::vector<uint8_t>& values) {
+    constexpr uint32_t GEN[5] = {
+        0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3
+    };
+    uint32_t chk = 1;
+    for (uint8_t v : values) {
+        uint8_t top = chk >> 25;
+        chk = ((chk & 0x1ffffff) << 5) ^ v;
+        for (int i = 0; i < 5; ++i) {
+            if ((top >> i) & 1) {
+                chk ^= GEN[i];
+            }
+        }
+    }
+    return chk;
+}
+
+static std::vector<uint8_t> Bech32mHrpExpand(const std::string& hrp) {
+    std::vector<uint8_t> ret;
+    for (char c : hrp) {
+        ret.push_back(static_cast<uint8_t>(c) >> 5);
+    }
+    ret.push_back(0);
+    for (char c : hrp) {
+        ret.push_back(static_cast<uint8_t>(c) & 0x1f);
+    }
+    return ret;
+}
+
+static std::vector<uint8_t> Bech32mCreateChecksum(const std::string& hrp, const std::vector<uint8_t>& data) {
+    std::vector<uint8_t> values = Bech32mHrpExpand(hrp);
+    values.insert(values.end(), data.begin(), data.end());
+    values.insert(values.end(), 6, 0);
+
+    uint32_t polymod = Bech32mPolymod(values) ^ BECH32M_CONST;
+
+    std::vector<uint8_t> checksum(6);
+    for (size_t i = 0; i < 6; ++i) {
+        checksum[i] = (polymod >> (5 * (5 - i))) & 0x1f;
+    }
+    return checksum;
+}
+
+static bool Bech32mVerifyChecksum(const std::string& hrp, const std::vector<uint8_t>& data) {
+    std::vector<uint8_t> values = Bech32mHrpExpand(hrp);
+    values.insert(values.end(), data.begin(), data.end());
+    return Bech32mPolymod(values) == BECH32M_CONST;
+}
+
+static std::vector<uint8_t> ConvertTo5Bit(const std::vector<uint8_t>& data) {
+    std::vector<uint8_t> ret;
+    int acc = 0;
+    int bits = 0;
+    for (uint8_t value : data) {
+        acc = (acc << 8) | value;
+        bits += 8;
+        while (bits >= 5) {
+            bits -= 5;
+            ret.push_back((acc >> bits) & 0x1f);
+        }
+    }
+    if (bits > 0) {
+        ret.push_back((acc << (5 - bits)) & 0x1f);
+    }
+    return ret;
+}
+
+static bool ConvertFrom5Bit(const std::vector<uint8_t>& data, std::vector<uint8_t>& out) {
+    int acc = 0;
+    int bits = 0;
+    out.clear();
+    for (uint8_t value : data) {
+        if (value >= 32) return false;
+        acc = (acc << 5) | value;
+        bits += 5;
+        while (bits >= 8) {
+            bits -= 8;
+            out.push_back((acc >> bits) & 0xff);
+        }
+    }
+    return true;
+}
+
+// Encode bytes to Bech32m string
+static std::string Bech32mEncode(const std::string& hrp, const std::vector<uint8_t>& data) {
+    std::vector<uint8_t> data5bit = ConvertTo5Bit(data);
+    std::vector<uint8_t> checksum = Bech32mCreateChecksum(hrp, data5bit);
+
+    std::string result = hrp + '1';
+    for (uint8_t c : data5bit) {
+        result += BECH32M_CHARSET[c];
+    }
+    for (uint8_t c : checksum) {
+        result += BECH32M_CHARSET[c];
+    }
+    return result;
+}
+
+// Decode Bech32m string to bytes
+static bool Bech32mDecode(const std::string& str, std::string& hrp, std::vector<uint8_t>& data) {
+    // Find separator
+    auto sep = str.rfind('1');
+    if (sep == std::string::npos || sep == 0 || sep + 7 > str.size()) {
+        return false;
+    }
+
+    hrp = str.substr(0, sep);
+
+    // Decode data part
+    std::vector<uint8_t> data5bit;
+    for (size_t i = sep + 1; i < str.size(); ++i) {
+        char c = str[i];
+        const char* p = std::strchr(BECH32M_CHARSET, c);
+        if (!p) {
+            // Try lowercase
+            if (c >= 'A' && c <= 'Z') {
+                c = c - 'A' + 'a';
+                p = std::strchr(BECH32M_CHARSET, c);
+            }
+            if (!p) return false;
+        }
+        data5bit.push_back(static_cast<uint8_t>(p - BECH32M_CHARSET));
+    }
+
+    // Verify checksum
+    if (!Bech32mVerifyChecksum(hrp, data5bit)) {
+        return false;
+    }
+
+    // Remove checksum (last 6 characters)
+    data5bit.resize(data5bit.size() - 6);
+
+    // Convert to 8-bit
+    return ConvertFrom5Bit(data5bit, data);
 }
 
 // ============================================================================
@@ -220,52 +415,28 @@ Offer Offer::CreateReceiveInvoice(
 std::string Offer::Encode() const {
     auto tlv = SerializeTLV();
 
-    // Bech32m encode with "lno" prefix
-    // For now, return hex encoding (proper bech32m would be added)
-    std::string result = OFFER_HRP;
-    result += "1";  // Separator
-
-    static const char* hex = "0123456789abcdef";
-    for (uint8_t byte : tlv) {
-        result += hex[byte >> 4];
-        result += hex[byte & 0xF];
-    }
-
-    return result;
+    // Bech32m encode with "lno" prefix (BOLT #12)
+    return Bech32mEncode(OFFER_HRP, tlv);
 }
 
 std::optional<Offer> Offer::Decode(const std::string& encoded) {
-    // Check prefix
-    if (encoded.substr(0, 4) != "lno1") {
+    // Decode Bech32m
+    std::string hrp;
+    std::vector<uint8_t> tlv;
+
+    if (!Bech32mDecode(encoded, hrp, tlv)) {
         return std::nullopt;
     }
 
-    // Decode hex (simplified - real impl uses bech32m)
-    std::string hex_data = encoded.substr(4);
-    std::vector<uint8_t> tlv;
-
-    for (size_t i = 0; i < hex_data.size(); i += 2) {
-        if (i + 1 >= hex_data.size()) break;
-        char high = hex_data[i];
-        char low = hex_data[i + 1];
-
-        auto hex_val = [](char c) -> int {
-            if (c >= '0' && c <= '9') return c - '0';
-            if (c >= 'a' && c <= 'f') return 10 + c - 'a';
-            if (c >= 'A' && c <= 'F') return 10 + c - 'A';
-            return -1;
-        };
-
-        int h = hex_val(high);
-        int l = hex_val(low);
-        if (h < 0 || l < 0) return std::nullopt;
-
-        tlv.push_back(static_cast<uint8_t>((h << 4) | l));
+    // Verify prefix
+    if (hrp != OFFER_HRP) {
+        return std::nullopt;
     }
 
-    // Parse TLV (simplified)
+    // Parse TLV
     Offer offer;
     size_t offset = 0;
+    bool has_valid_chain = false;
 
     while (offset + 2 <= tlv.size()) {
         uint64_t type = tlv[offset++];
@@ -277,6 +448,24 @@ std::optional<Offer> Offer::Decode(const std::string& encoded) {
         offset += length;
 
         switch (type) {
+            case Bolt12TLV::OFFER_CHAINS:
+                // Validate chain hash (cross-chain protection)
+                if (value.size() == 32) {
+                    uint256 chain_hash;
+                    std::copy(value.begin(), value.end(), chain_hash.begin());
+
+                    // Reject known foreign chains (e.g., Bitcoin)
+                    if (IsForeignChainHash(chain_hash)) {
+                        return std::nullopt;  // Reject Bitcoin offers
+                    }
+
+                    // Accept INTcoin chain hash
+                    if (IsValidChainHash(chain_hash)) {
+                        has_valid_chain = true;
+                    }
+                }
+                break;
+
             case Bolt12TLV::OFFER_DESCRIPTION:
                 offer.m_description = std::string(value.begin(), value.end());
                 break;
@@ -313,6 +502,12 @@ std::optional<Offer> Offer::Decode(const std::string& encoded) {
                 offer.m_signature = value;
                 break;
         }
+    }
+
+    // Require valid chain hash for safety
+    // Offers without chain hash are rejected to prevent cross-chain confusion
+    if (!has_valid_chain) {
+        return std::nullopt;
     }
 
     offer.ComputeOfferId();
@@ -363,6 +558,11 @@ std::vector<uint8_t> Offer::SerializeTLV() const {
         result.push_back(static_cast<uint8_t>(value.size()));
         result.insert(result.end(), value.begin(), value.end());
     };
+
+    // Chain hash (REQUIRED for cross-chain protection)
+    // This ensures INTcoin offers cannot be confused with Bitcoin offers
+    write_tlv(Bolt12TLV::OFFER_CHAINS,
+        std::vector<uint8_t>(INTCOIN_CHAIN_HASH.begin(), INTCOIN_CHAIN_HASH.end()));
 
     // Description
     if (!m_description.empty()) {
@@ -460,24 +660,25 @@ InvoiceRequest InvoiceRequest::CreateRecurring(
 std::string InvoiceRequest::Encode() const {
     auto tlv = SerializeTLV();
 
-    std::string result = INVOICE_REQUEST_HRP;
-    result += "1";
-
-    static const char* hex = "0123456789abcdef";
-    for (uint8_t byte : tlv) {
-        result += hex[byte >> 4];
-        result += hex[byte & 0xF];
-    }
-
-    return result;
+    // Bech32m encode with "lnr" prefix (BOLT #12)
+    return Bech32mEncode(INVOICE_REQUEST_HRP, tlv);
 }
 
 std::optional<InvoiceRequest> InvoiceRequest::Decode(const std::string& encoded) {
-    if (encoded.substr(0, 4) != "lnr1") {
+    // Decode Bech32m
+    std::string hrp;
+    std::vector<uint8_t> tlv;
+
+    if (!Bech32mDecode(encoded, hrp, tlv)) {
         return std::nullopt;
     }
 
-    // Similar decoding logic as Offer
+    // Verify prefix
+    if (hrp != INVOICE_REQUEST_HRP) {
+        return std::nullopt;
+    }
+
+    // Parse TLV
     InvoiceRequest request;
     // ... (TLV parsing would go here)
 
@@ -605,25 +806,79 @@ Bolt12Invoice Bolt12Invoice::CreateFromOffer(
 std::string Bolt12Invoice::Encode() const {
     auto tlv = SerializeTLV();
 
-    std::string result = BOLT12_INVOICE_HRP;
-    result += "1";
-
-    static const char* hex = "0123456789abcdef";
-    for (uint8_t byte : tlv) {
-        result += hex[byte >> 4];
-        result += hex[byte & 0xF];
-    }
-
-    return result;
+    // Bech32m encode with "lni" prefix (BOLT #12)
+    return Bech32mEncode(BOLT12_INVOICE_HRP, tlv);
 }
 
 std::optional<Bolt12Invoice> Bolt12Invoice::Decode(const std::string& encoded) {
-    if (encoded.substr(0, 4) != "lni1") {
+    // Decode Bech32m
+    std::string hrp;
+    std::vector<uint8_t> tlv;
+
+    if (!Bech32mDecode(encoded, hrp, tlv)) {
+        return std::nullopt;
+    }
+
+    // Verify prefix
+    if (hrp != BOLT12_INVOICE_HRP) {
         return std::nullopt;
     }
 
     Bolt12Invoice invoice;
-    // ... TLV parsing
+
+    // Parse TLV
+    size_t offset = 0;
+    while (offset + 2 <= tlv.size()) {
+        uint64_t type = tlv[offset++];
+        uint64_t length = tlv[offset++];
+
+        if (offset + length > tlv.size()) break;
+
+        std::vector<uint8_t> value(tlv.begin() + offset, tlv.begin() + offset + length);
+        offset += length;
+
+        switch (type) {
+            case Bolt12TLV::INVOICE_PAYMENT_HASH:
+                if (value.size() == 32) {
+                    std::copy(value.begin(), value.end(), invoice.m_payment_hash.begin());
+                }
+                break;
+
+            case Bolt12TLV::INVOICE_AMOUNT:
+                if (value.size() >= 8) {
+                    CAmount amount = 0;
+                    for (size_t i = 0; i < 8; ++i) {
+                        amount = (amount << 8) | value[i];
+                    }
+                    invoice.m_amount_mint = amount;
+                }
+                break;
+
+            case Bolt12TLV::INVOICE_CREATED_AT:
+                if (value.size() >= 8) {
+                    uint64_t ts = 0;
+                    for (size_t i = 0; i < 8; ++i) {
+                        ts = (ts << 8) | value[i];
+                    }
+                    invoice.m_created_at = ts;
+                }
+                break;
+
+            case Bolt12TLV::INVOICE_RELATIVE_EXPIRY:
+                if (value.size() >= 8) {
+                    uint64_t expiry = 0;
+                    for (size_t i = 0; i < 8; ++i) {
+                        expiry = (expiry << 8) | value[i];
+                    }
+                    invoice.m_relative_expiry = expiry;
+                }
+                break;
+
+            case Bolt12TLV::SIGNATURE:
+                invoice.m_signature = value;
+                break;
+        }
+    }
 
     return invoice;
 }
@@ -760,10 +1015,11 @@ std::optional<Bolt12Invoice> OfferManager::HandleInvoiceRequest(
         return m_invoice_callback(request);
     }
 
-    // Generate invoice
-    // Note: preimage should be stored for payment verification (TODO)
+    // Generate invoice credentials
     auto [payment_hash, preimage] = GeneratePaymentCredentials();
-    (void)preimage;  // Suppress unused warning - will be used for payment verification
+
+    // Store preimage for payment verification when HTLC arrives
+    StorePreimage(payment_hash, preimage, request.GetOfferId());
 
     return Bolt12Invoice::Create(
         request, m_node_key, payment_hash, std::time(nullptr));
@@ -809,6 +1065,61 @@ std::pair<uint256, uint256> OfferManager::GeneratePaymentCredentials() {
     HashSHA3_256(preimage.begin(), 32, payment_hash.begin());
 
     return {payment_hash, preimage};
+}
+
+void OfferManager::StorePreimage(const uint256& payment_hash, const uint256& preimage,
+                                  const std::optional<uint256>& offer_id) {
+    std::lock_guard<std::mutex> lock(m_preimages_mutex);
+
+    PreimageEntry entry;
+    entry.preimage = preimage;
+    entry.offer_id = offer_id;
+    entry.created_time = std::time(nullptr);
+
+    m_preimages[payment_hash] = entry;
+}
+
+std::optional<uint256> OfferManager::LookupPreimage(const uint256& payment_hash) const {
+    std::lock_guard<std::mutex> lock(m_preimages_mutex);
+
+    auto it = m_preimages.find(payment_hash);
+    if (it != m_preimages.end()) {
+        return it->second.preimage;
+    }
+    return std::nullopt;
+}
+
+bool OfferManager::VerifyPreimage(const uint256& payment_hash, const uint256& preimage) {
+    // Compute SHA3-256 of preimage
+    uint256 computed_hash;
+    HashSHA3_256(preimage.begin(), 32, computed_hash.begin());
+
+    return computed_hash == payment_hash;
+}
+
+bool OfferManager::RemovePreimage(const uint256& payment_hash) {
+    std::lock_guard<std::mutex> lock(m_preimages_mutex);
+    return m_preimages.erase(payment_hash) > 0;
+}
+
+void OfferManager::PrunePreimages(int64_t max_age_seconds) {
+    std::lock_guard<std::mutex> lock(m_preimages_mutex);
+
+    int64_t now = std::time(nullptr);
+    int64_t cutoff = now - max_age_seconds;
+
+    for (auto it = m_preimages.begin(); it != m_preimages.end();) {
+        if (it->second.created_time < cutoff) {
+            it = m_preimages.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+size_t OfferManager::GetPreimageCount() const {
+    std::lock_guard<std::mutex> lock(m_preimages_mutex);
+    return m_preimages.size();
 }
 
 // ============================================================================

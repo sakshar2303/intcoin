@@ -461,34 +461,54 @@ PenaltyResult WatchtowerClient::BuildPenaltyTransaction(
 
     const ChannelMonitor& monitor = it->second;
 
-    // Build penalty inputs
-    std::vector<CTxIn> inputs;
+    // Track input metadata for signing
+    struct InputMeta {
+        CTxIn input;
+        CAmount amount;
+        CScript witness_script;
+        bool is_htlc;
+        std::optional<uint256> payment_hash;
+    };
+    std::vector<InputMeta> input_metas;
     CAmount total_value = 0;
 
     // 1. Claim to_local output (their funds, now ours via revocation)
     auto to_local_input = BuildToLocalPenaltyInput(state, revoked_tx, monitor);
     if (to_local_input) {
-        inputs.push_back(*to_local_input);
-        total_value += state.to_remote_mint / 1000;  // Their to_local is our to_remote
+        InputMeta meta;
+        meta.input = *to_local_input;
+        meta.amount = state.to_remote_mint / 1000;  // Their to_local is our to_remote
+        // Note: witness_script will be constructed by the signer using channel keys
+        meta.witness_script = CScript();
+        meta.is_htlc = false;
+        input_metas.push_back(meta);
+        total_value += meta.amount;
     }
 
     // 2. Claim HTLC outputs
     auto htlc_inputs = BuildHtlcPenaltyInputs(state, revoked_tx, monitor);
+    size_t htlc_index = 0;
     for (const auto& input : htlc_inputs) {
-        inputs.push_back(input);
-    }
-    for (const auto& htlc : state.htlcs) {
-        total_value += htlc.amount_mint / 1000;
+        InputMeta meta;
+        meta.input = input;
+        if (htlc_index < state.htlcs.size()) {
+            meta.amount = state.htlcs[htlc_index].amount_mint / 1000;
+            meta.payment_hash = state.htlcs[htlc_index].payment_hash;
+            total_value += meta.amount;
+        }
+        meta.is_htlc = true;
+        input_metas.push_back(meta);
+        htlc_index++;
     }
 
-    if (inputs.empty()) {
+    if (input_metas.empty()) {
         result.error = "No claimable outputs found";
         return result;
     }
 
     // Calculate fee
-    // Estimate size: ~150 bytes base + ~100 bytes per input (Dilithium signatures are large)
-    size_t estimated_size = 150 + inputs.size() * 5000;  // Dilithium5 sigs are ~4627 bytes
+    // Estimate size: ~150 bytes base + ~5000 bytes per input (Dilithium signatures are large)
+    size_t estimated_size = 150 + input_metas.size() * 5000;
     uint32_t feerate = std::max(
         static_cast<uint32_t>(state.feerate_per_kw * m_config.penalty_fee_multiplier),
         m_config.min_penalty_feerate * 4  // Convert to per-kw
@@ -498,6 +518,12 @@ PenaltyResult WatchtowerClient::BuildPenaltyTransaction(
     if (fee >= total_value) {
         result.error = "Fee exceeds recoverable value";
         return result;
+    }
+
+    // Build inputs vector
+    std::vector<CTxIn> inputs;
+    for (const auto& meta : input_metas) {
+        inputs.push_back(meta.input);
     }
 
     // Build output
@@ -513,17 +539,24 @@ PenaltyResult WatchtowerClient::BuildPenaltyTransaction(
 
     // Sign inputs with derived revocation keys via callback
     if (m_signing_callback) {
-        for (size_t i = 0; i < inputs.size(); ++i) {
-            auto signed_tx = m_signing_callback(
-                state.channel_id,
-                state.per_commitment_secret,
-                penalty_mtx,
-                i);
+        for (size_t i = 0; i < input_metas.size(); ++i) {
+            PenaltySigningContext context;
+            context.channel_id = state.channel_id;
+            context.per_commitment_secret = state.per_commitment_secret;
+            context.input_index = i;
+            context.input_amount = input_metas[i].amount;
+            context.witness_script = input_metas[i].witness_script;
+            context.is_htlc = input_metas[i].is_htlc;
+            context.payment_hash = input_metas[i].payment_hash;
+
+            auto signed_tx = m_signing_callback(context, penalty_mtx);
             if (!signed_tx) {
                 result.error = "Failed to sign input " + std::to_string(i);
                 return result;
             }
             // The signing callback returns the fully signed tx
+            // Update penalty_mtx for next iteration
+            penalty_mtx = CMutableTransaction(**signed_tx);
             result.penalty_tx = *signed_tx;
         }
     } else {
@@ -609,26 +642,12 @@ wallet::CPubKey WatchtowerClient::DeriveRevocationPubKey(
     const uint256& per_commitment_secret,
     const ChannelBasepoints& basepoints)
 {
-    // Derive revocation pubkey from:
-    // revocation_pubkey = revocation_basepoint * SHA3(revocation_basepoint || per_commitment_point)
-    //                   + per_commitment_point * SHA3(per_commitment_point || revocation_basepoint)
-    //
-    // But with the secret, we can derive the full revocation key
+    // First derive the per_commitment_point from the secret
+    uint256 per_commitment_point = CommitmentSecretGenerator::DerivePoint(per_commitment_secret);
 
-    // For Dilithium5, we use the per_commitment_secret directly combined with
-    // the revocation basepoint to derive the revocation key
-
-    auto hasher = crypto::CreateSHA3_256();
-    hasher->Init();
-    hasher->Update(crypto::ByteSpan{basepoints.revocation.begin(), basepoints.revocation.size()});
-    hasher->Update(crypto::ByteSpan{per_commitment_secret.begin(), per_commitment_secret.size()});
-
-    uint256 hash;
-    hasher->Finalize(crypto::MutableByteSpan{hash.begin(), hash.size()});
-
-    // In practice, we need the full signing key, not just pubkey
-    // This is a placeholder - actual implementation needs key derivation
-    return basepoints.revocation;
+    // Then derive the revocation pubkey using the standard derivation
+    return LightningKeyDerivation::DeriveRevocationPubKey(
+        basepoints.revocation, per_commitment_point);
 }
 
 void WatchtowerClient::PruneOldStates(ChannelMonitor& monitor)

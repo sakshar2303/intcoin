@@ -6,9 +6,11 @@
 #define INTCOIN_RPC_LIGHTNING_H
 
 #include <rpc/server.h>
+#include <memory>
 
 namespace lightning {
 class LightningNode;
+class OfferManager;
 }
 
 namespace rpc {
@@ -27,6 +29,16 @@ void SetLightningNode(lightning::LightningNode* node);
  * Get the Lightning node for RPC commands.
  */
 lightning::LightningNode* GetLightningNode();
+
+/**
+ * Set the Offer manager for BOLT 12 RPC commands.
+ */
+void SetOfferManager(std::unique_ptr<lightning::OfferManager> manager);
+
+/**
+ * Get the Offer manager for BOLT 12 RPC commands.
+ */
+lightning::OfferManager* GetOfferManager();
 
 } // namespace rpc
 

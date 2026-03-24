@@ -135,7 +135,8 @@ struct ChannelEvent {
         CHANNEL_READY,
         SHUTDOWN_RECEIVED,
         CLOSED,
-        BREACH_DETECTED
+        BREACH_DETECTED,
+        ERROR
     };
 
     Type type;
@@ -275,6 +276,15 @@ public:
      * @return Result code
      */
     ChannelResult OnFundingConfirmed(int confirmations);
+
+    /**
+     * Handle funding transaction becoming unconfirmed (due to reorg).
+     *
+     * Transitions the channel back to AWAITING_FUNDING_DEPTH state.
+     *
+     * @return Result code
+     */
+    ChannelResult OnFundingUnconfirmed();
 
     /**
      * Handle received channel_ready message.
@@ -510,6 +520,18 @@ public:
      * Get the per-commitment point for our next commitment.
      */
     uint256 GetNextPerCommitmentPoint() const;
+
+    /**
+     * Derive the revocation private key from a per-commitment secret.
+     *
+     * Used by watchtower to sign penalty transactions when a revoked
+     * commitment is broadcast. Combines our revocation_basepoint_secret
+     * with the revealed per_commitment_secret to derive the full key.
+     *
+     * @param per_commitment_secret The revealed per-commitment secret
+     * @return The revocation keypair, or invalid key on failure
+     */
+    wallet::CKey DeriveRevocationKey(const uint256& per_commitment_secret) const;
 
     /**
      * Get the remote node's public key.

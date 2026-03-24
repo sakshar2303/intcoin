@@ -36,6 +36,9 @@ using NodeId = wallet::CPubKey;
  * Lightning node configuration.
  */
 struct LightningNodeConfig {
+    // Network type (for invoice encoding)
+    InvoiceNetwork network{InvoiceNetwork::MAINNET};
+
     // Network
     std::string listen_address{"0.0.0.0"};
     uint16_t listen_port{9735};
@@ -211,6 +214,11 @@ struct FetchBolt12InvoiceResult {
 };
 
 /**
+ * Callback for async BOLT 12 invoice fetch.
+ */
+using Bolt12InvoiceCallback = std::function<void(const FetchBolt12InvoiceResult& result)>;
+
+/**
  * Lightning node event types.
  */
 enum class NodeEventType {
@@ -298,6 +306,19 @@ public:
      * Check if node is running.
      */
     bool IsRunning() const { return m_running; }
+
+    /**
+     * Callback for checking transaction confirmations.
+     * Returns the number of confirmations, or -1 if transaction not found.
+     */
+    using ConfirmationCallback = std::function<int32_t(const uint256& txid)>;
+
+    /**
+     * Set callback for checking transaction confirmations.
+     */
+    void SetConfirmationCallback(ConfirmationCallback callback) {
+        m_confirmation_callback = std::move(callback);
+    }
 
     // ========================================================================
     // Node Identity
@@ -527,6 +548,34 @@ public:
         const InvoiceRequest& request,
         const std::vector<BlindedPath>& paths);
 
+    /**
+     * Fetch a BOLT 12 invoice asynchronously.
+     *
+     * Sends an invoice request via onion message and returns immediately.
+     * The callback is invoked when the invoice is received or on timeout.
+     *
+     * @param request The invoice request to send
+     * @param paths Blinded paths from the offer
+     * @param callback Callback invoked with result
+     * @param timeout_ms Timeout in milliseconds (default 30 seconds)
+     * @return true if request was sent successfully
+     */
+    bool FetchBolt12InvoiceAsync(
+        const InvoiceRequest& request,
+        const std::vector<BlindedPath>& paths,
+        Bolt12InvoiceCallback callback,
+        uint32_t timeout_ms = 30000);
+
+    /**
+     * Handle incoming BOLT 12 invoice response.
+     *
+     * Called by peer manager when an invoice response arrives via onion message.
+     *
+     * @param offer_id The offer ID this invoice responds to
+     * @param invoice The received invoice
+     */
+    void OnBolt12InvoiceReceived(const uint256& offer_id, const Bolt12Invoice& invoice);
+
     // ========================================================================
     // Routing
     // ========================================================================
@@ -697,6 +746,14 @@ private:
     std::map<uint256, PendingPayment> m_pending_payments;
     std::map<uint256, PaymentCallback> m_payment_callbacks;
 
+    // Pending BOLT 12 invoice requests (offer_id -> callback + timeout)
+    struct PendingBolt12Request {
+        Bolt12InvoiceCallback callback;
+        int64_t timeout_time;
+    };
+    std::map<uint256, PendingBolt12Request> m_pending_bolt12_requests;
+    mutable std::mutex m_bolt12_mutex;
+
     // Chain state
     std::atomic<int32_t> m_chain_height{0};
     std::atomic<bool> m_synced_to_chain{false};
@@ -713,6 +770,13 @@ private:
     // Transaction broadcast callback
     BroadcastCallback m_broadcast_callback;
 
+    // Transaction confirmation callback
+    ConfirmationCallback m_confirmation_callback;
+
+    // Pending recoveries (remote_pubkey -> channel_id)
+    std::map<wallet::CPubKey, ChannelId> m_pending_recoveries;
+    mutable std::mutex m_pending_mutex;
+
     // State
     std::atomic<bool> m_running{false};
     std::atomic<bool> m_initialized{false};
@@ -727,6 +791,10 @@ private:
     void ProcessPendingChannels();
     void ProcessPendingPayments();
     void PruneStaleData();
+
+    // Recovery helpers
+    void InitiateDataLossRecovery(const ChannelId& channel_id, uint64_t peer_id);
+    void CheckPendingRecoveries(const wallet::CPubKey& peer_pubkey, uint64_t peer_id);
 
     // Payment execution helpers
     std::shared_ptr<Channel> FindChannelForPeer(const NodeId& peer_id,

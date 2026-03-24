@@ -7,6 +7,7 @@
 
 #include <lightning/channel.h>
 #include <lightning/messages.h>
+#include <lightning/offers.h>
 #include <lightning/router.h>
 #include <primitives/uint256.h>
 #include <wallet/wallet.h>
@@ -56,6 +57,11 @@ namespace FeatureBits {
     constexpr uint64_t OPTION_ANCHOR_OUTPUTS = 20;
     constexpr uint64_t OPTION_ANCHORS_ZERO_FEE_HTLC_TX = 22;
     constexpr uint64_t OPTION_SHUTDOWN_ANYSEGWIT = 26;
+    constexpr uint64_t OPTION_DUAL_FUND = 28;
+    constexpr uint64_t OPTION_ZEROCONF = 50;
+    constexpr uint64_t OPTION_SCID_ALIAS = 46;
+    constexpr uint64_t OPTION_TRAMPOLINE_ROUTING = 56;
+    constexpr uint64_t OPTION_SPLICING = 62;
 
     // INTcoin-specific features
     constexpr uint64_t OPTION_POST_QUANTUM = 100;  // Dilithium5 signatures
@@ -176,6 +182,98 @@ struct PeerCallbacks {
     std::function<void(const ChannelInfo& channel)> on_channel_announcement;
     std::function<void(const ChannelPolicy& policy)> on_channel_update;
     std::function<void(const NodeInfo& node)> on_node_announcement;
+
+    // Channel protocol messages (for coordination with ChannelManager)
+    std::function<void(uint64_t peer_id, const ChannelId& temp_channel_id,
+                       const ChannelConfig& config, const ChannelBasepoints& basepoints,
+                       CAmount funding_mint, CAmount push_mint)> on_open_channel;
+    std::function<void(uint64_t peer_id, const ChannelId& temp_channel_id,
+                       const ChannelConfig& config, const ChannelBasepoints& basepoints,
+                       const uint256& first_per_commitment_point)> on_accept_channel;
+    std::function<void(uint64_t peer_id, const ChannelId& temp_channel_id,
+                       const COutPoint& funding_outpoint,
+                       const std::vector<uint8_t>& signature)> on_funding_created;
+    std::function<void(uint64_t peer_id, const ChannelId& channel_id,
+                       const std::vector<uint8_t>& signature)> on_funding_signed;
+    std::function<void(uint64_t peer_id, const ChannelId& channel_id,
+                       const uint256& second_per_commitment_point)> on_channel_ready;
+    std::function<void(uint64_t peer_id, const ChannelId& channel_id,
+                       const CScript& scriptpubkey)> on_shutdown;
+    std::function<void(uint64_t peer_id, const ChannelId& channel_id,
+                       CAmount fee_mint, const std::vector<uint8_t>& signature)> on_closing_signed;
+
+    // HTLC messages
+    std::function<void(uint64_t peer_id, const ChannelId& channel_id,
+                       uint64_t htlc_id, CAmount amount_mint, const uint256& payment_hash,
+                       uint32_t cltv_expiry, const std::vector<uint8_t>& onion)> on_update_add_htlc;
+    std::function<void(uint64_t peer_id, const ChannelId& channel_id,
+                       uint64_t htlc_id, const uint256& preimage)> on_update_fulfill_htlc;
+    std::function<void(uint64_t peer_id, const ChannelId& channel_id,
+                       uint64_t htlc_id, const std::vector<uint8_t>& reason)> on_update_fail_htlc;
+    std::function<void(uint64_t peer_id, const ChannelId& channel_id,
+                       uint64_t htlc_id, const uint256& sha256_of_onion,
+                       uint16_t failure_code)> on_update_fail_malformed_htlc;
+
+    // Commitment messages
+    std::function<void(uint64_t peer_id, const ChannelId& channel_id,
+                       const std::vector<uint8_t>& signature,
+                       const std::vector<std::vector<uint8_t>>& htlc_signatures)> on_commitment_signed;
+    std::function<void(uint64_t peer_id, const ChannelId& channel_id,
+                       const uint256& per_commitment_secret,
+                       const uint256& next_per_commitment_point)> on_revoke_and_ack;
+    std::function<void(uint64_t peer_id, const ChannelId& channel_id,
+                       uint32_t feerate_per_kw)> on_update_fee;
+    std::function<void(uint64_t peer_id, const ChannelId& channel_id,
+                       const std::vector<uint8_t>& node_signature,
+                       const std::vector<uint8_t>& bitcoin_signature)> on_announcement_signatures;
+
+    // Channel reestablishment (BOLT #2)
+    std::function<void(uint64_t peer_id, const ChannelId& channel_id,
+                       uint64_t next_commitment_number,
+                       uint64_t next_revocation_number,
+                       const uint256& your_last_per_commitment_secret,
+                       const uint256& my_current_per_commitment_point)> on_channel_reestablish;
+
+    // Gossip queries (BOLT #7)
+    std::function<void(uint64_t peer_id, const uint256& chain_hash,
+                       const std::vector<uint64_t>& short_channel_ids)> on_query_short_channel_ids;
+    std::function<void(uint64_t peer_id, const uint256& chain_hash,
+                       uint32_t first_block, uint32_t number_of_blocks)> on_query_channel_range;
+    std::function<void(uint64_t peer_id, uint32_t first_timestamp,
+                       uint32_t timestamp_range)> on_gossip_timestamp_filter;
+
+    // Splicing (channel capacity adjustment without close)
+    std::function<void(uint64_t peer_id, const ChannelId& channel_id,
+                       CAmount funding_contribution_mint, uint32_t funding_feerate_per_kw,
+                       uint32_t locktime, const wallet::CPubKey& funding_pubkey)> on_splice_init;
+    std::function<void(uint64_t peer_id, const ChannelId& channel_id,
+                       CAmount funding_contribution_mint,
+                       const wallet::CPubKey& funding_pubkey)> on_splice_ack;
+    std::function<void(uint64_t peer_id, const ChannelId& channel_id,
+                       const uint256& splice_txid)> on_splice_locked;
+
+    // Dual-funding (interactive transaction construction)
+    std::function<void(uint64_t peer_id, const ChannelId& channel_id,
+                       uint64_t serial_id, const COutPoint& prevout,
+                       uint32_t sequence)> on_tx_add_input;
+    std::function<void(uint64_t peer_id, const ChannelId& channel_id,
+                       uint64_t serial_id, CAmount amount,
+                       const CScript& script)> on_tx_add_output;
+    std::function<void(uint64_t peer_id, const ChannelId& channel_id,
+                       uint64_t serial_id)> on_tx_remove_input;
+    std::function<void(uint64_t peer_id, const ChannelId& channel_id,
+                       uint64_t serial_id)> on_tx_remove_output;
+    std::function<void(uint64_t peer_id, const ChannelId& channel_id)> on_tx_complete;
+    std::function<void(uint64_t peer_id, const ChannelId& channel_id,
+                       const uint256& txid,
+                       const std::vector<std::vector<uint8_t>>& witnesses)> on_tx_signatures;
+    std::function<void(uint64_t peer_id, const ChannelId& channel_id,
+                       const uint256& txid, uint32_t locktime,
+                       uint32_t feerate)> on_tx_init_rbf;
+    std::function<void(uint64_t peer_id, const ChannelId& channel_id,
+                       CAmount funding_contribution_mint)> on_tx_ack_rbf;
+    std::function<void(uint64_t peer_id, const ChannelId& channel_id,
+                       const std::string& reason)> on_tx_abort;
 };
 
 /**
@@ -302,6 +400,10 @@ private:
     uint32_t m_ping_rtt_ms{0};
     uint16_t m_pending_ping_bytes{0};
 
+    // Gossip timestamp filter state (BOLT #7)
+    uint32_t m_gossip_timestamp_filter_start{0};
+    uint32_t m_gossip_timestamp_filter_end{0};
+
     std::vector<ChannelId> m_channels;
     mutable std::mutex m_channels_mutex;
 
@@ -316,6 +418,58 @@ private:
     bool HandlePong(const std::vector<uint8_t>& payload);
     bool HandleError(const std::vector<uint8_t>& payload);
     bool HandleWarning(const std::vector<uint8_t>& payload);
+
+    // Gossip message handlers
+    bool HandleChannelAnnouncement(const std::vector<uint8_t>& payload);
+    bool HandleNodeAnnouncement(const std::vector<uint8_t>& payload);
+    bool HandleChannelUpdate(const std::vector<uint8_t>& payload);
+
+    // Channel protocol message handlers
+    bool HandleOpenChannel(const std::vector<uint8_t>& payload);
+    bool HandleAcceptChannel(const std::vector<uint8_t>& payload);
+    bool HandleFundingCreated(const std::vector<uint8_t>& payload);
+    bool HandleFundingSigned(const std::vector<uint8_t>& payload);
+    bool HandleChannelReady(const std::vector<uint8_t>& payload);
+    bool HandleShutdown(const std::vector<uint8_t>& payload);
+    bool HandleClosingSigned(const std::vector<uint8_t>& payload);
+
+    // HTLC message handlers
+    bool HandleUpdateAddHtlc(const std::vector<uint8_t>& payload);
+    bool HandleUpdateFulfillHtlc(const std::vector<uint8_t>& payload);
+    bool HandleUpdateFailHtlc(const std::vector<uint8_t>& payload);
+    bool HandleUpdateFailMalformedHtlc(const std::vector<uint8_t>& payload);
+
+    // Commitment message handlers
+    bool HandleCommitmentSigned(const std::vector<uint8_t>& payload);
+    bool HandleRevokeAndAck(const std::vector<uint8_t>& payload);
+    bool HandleUpdateFee(const std::vector<uint8_t>& payload);
+    bool HandleAnnouncementSignatures(const std::vector<uint8_t>& payload);
+
+    // Channel reestablishment (BOLT #2)
+    bool HandleChannelReestablish(const std::vector<uint8_t>& payload);
+
+    // Gossip query handlers (BOLT #7)
+    bool HandleQueryShortChannelIds(const std::vector<uint8_t>& payload);
+    bool HandleReplyShortChannelIdsEnd(const std::vector<uint8_t>& payload);
+    bool HandleQueryChannelRange(const std::vector<uint8_t>& payload);
+    bool HandleReplyChannelRange(const std::vector<uint8_t>& payload);
+    bool HandleGossipTimestampFilter(const std::vector<uint8_t>& payload);
+
+    // Splicing handlers (channel capacity adjustment)
+    bool HandleSpliceInit(const std::vector<uint8_t>& payload);
+    bool HandleSpliceAck(const std::vector<uint8_t>& payload);
+    bool HandleSpliceLocked(const std::vector<uint8_t>& payload);
+
+    // Dual-funding handlers (interactive tx construction)
+    bool HandleTxAddInput(const std::vector<uint8_t>& payload);
+    bool HandleTxAddOutput(const std::vector<uint8_t>& payload);
+    bool HandleTxRemoveInput(const std::vector<uint8_t>& payload);
+    bool HandleTxRemoveOutput(const std::vector<uint8_t>& payload);
+    bool HandleTxComplete(const std::vector<uint8_t>& payload);
+    bool HandleTxSignatures(const std::vector<uint8_t>& payload);
+    bool HandleTxInitRbf(const std::vector<uint8_t>& payload);
+    bool HandleTxAckRbf(const std::vector<uint8_t>& payload);
+    bool HandleTxAbort(const std::vector<uint8_t>& payload);
 };
 
 /**
@@ -446,6 +600,35 @@ public:
      */
     void BroadcastNodeAnnouncement();
 
+    // ========================================================================
+    // BOLT 12 Onion Messages
+    // ========================================================================
+
+    /**
+     * Send an onion message via a blinded path.
+     *
+     * @param path Blinded path to destination
+     * @param data Message data
+     * @param data_len Length of data
+     * @return true if message was sent
+     */
+    bool SendOnionMessage(const BlindedPath& path, const uint8_t* data, size_t data_len);
+
+    /**
+     * Get a pending BOLT 12 invoice for an offer.
+     *
+     * @param offer_id Offer ID to check
+     * @return Invoice if received, nullopt otherwise
+     */
+    std::optional<Bolt12Invoice> GetPendingBolt12Invoice(const uint256& offer_id);
+
+    /**
+     * Handle incoming onion message.
+     *
+     * @param message_data Decrypted onion message data
+     */
+    void HandleOnionMessage(const std::vector<uint8_t>& message_data);
+
 private:
     wallet::CPubKey m_node_pubkey;
     Config m_config;
@@ -455,6 +638,10 @@ private:
     std::map<uint64_t, std::shared_ptr<LightningPeer>> m_peers;
     std::map<std::vector<uint8_t>, uint64_t> m_node_to_peer;  // node_id -> peer_id
     uint64_t m_next_peer_id{1};
+
+    // BOLT 12 pending invoices (offer_id -> invoice)
+    mutable std::mutex m_bolt12_mutex;
+    std::map<uint256, Bolt12Invoice> m_pending_bolt12_invoices;
 
     NetworkGraph m_graph;
     PeerCallbacks m_callbacks;

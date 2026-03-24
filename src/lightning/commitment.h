@@ -60,8 +60,51 @@ struct ChannelConfig {
     // Fee rate for commitment transactions (sat/vB)
     uint32_t feerate_per_kw{1000};
 
-    // Minimum depth for funding confirmation
+    // Minimum depth for funding confirmation (0 = zero-conf)
     uint16_t minimum_depth{3};
+
+    // ========================================================================
+    // Zero-Conf Channel Support
+    // ========================================================================
+
+    // Accept zero-conf channels from trusted peers
+    bool accept_zero_conf{false};
+
+    // Require confirmed inputs for funding tx (prevents dust griefing)
+    bool require_confirmed_inputs{true};
+
+    // ========================================================================
+    // SCID Alias Support (Private Channels)
+    // ========================================================================
+
+    // Use SCID alias instead of real short_channel_id
+    bool use_scid_alias{false};
+
+    // Locally assigned alias for this channel (set by us)
+    uint64_t local_scid_alias{0};
+
+    // Alias assigned by remote for this channel (set by them)
+    uint64_t remote_scid_alias{0};
+
+    // ========================================================================
+    // Anchor Output Support
+    // ========================================================================
+
+    // Use anchor outputs for CPFP fee bumping
+    bool use_anchor_outputs{false};
+
+    // Use zero-fee HTLC transactions (requires anchor outputs)
+    bool use_zero_fee_htlc_tx{false};
+
+    // ========================================================================
+    // Large Channel Support
+    // ========================================================================
+
+    // Allow channels larger than the original 2^24 satoshi limit
+    bool support_large_channels{true};
+
+    // Maximum channel value (0 = no limit beyond consensus)
+    CAmount max_channel_value_mint{0};
 };
 
 /**
@@ -194,6 +237,7 @@ public:
      * @param feerate_per_kw Fee rate (mint per 1000 weight units)
      * @param is_local_commitment True if building our commitment
      * @param obscuring_factor Commitment number obscuring factor
+     * @param use_anchors If true, include anchor outputs (option_anchor_outputs)
      * @return Built commitment transaction
      */
     static CommitmentTx Build(
@@ -206,7 +250,8 @@ public:
         const std::vector<const HTLC*>& htlcs,
         uint32_t feerate_per_kw,
         bool is_local_commitment,
-        uint64_t obscuring_factor);
+        uint64_t obscuring_factor,
+        bool use_anchors = false);
 
     /**
      * Build the to_local output script.
@@ -281,12 +326,14 @@ public:
      * @param num_htlcs Number of HTLC outputs
      * @param has_to_local Whether to_local output exists
      * @param has_to_remote Whether to_remote output exists
+     * @param use_anchors Whether anchor outputs are included
      * @return Transaction weight in weight units
      */
     static size_t CalculateCommitmentWeight(
         size_t num_htlcs,
         bool has_to_local,
-        bool has_to_remote);
+        bool has_to_remote,
+        bool use_anchors = false);
 
     /**
      * Calculate the fee for a commitment transaction.
@@ -295,13 +342,15 @@ public:
      * @param num_htlcs Number of HTLC outputs
      * @param has_to_local Whether to_local output exists
      * @param has_to_remote Whether to_remote output exists
+     * @param use_anchors Whether anchor outputs are included
      * @return Fee in mint
      */
     static CAmount CalculateCommitmentFee(
         uint32_t feerate_per_kw,
         size_t num_htlcs,
         bool has_to_local,
-        bool has_to_remote);
+        bool has_to_remote,
+        bool use_anchors = false);
 
     /**
      * Sort outputs for commitment transaction (BIP69-like).
@@ -315,9 +364,11 @@ private:
     static constexpr size_t COMMITMENT_TX_WEIGHT_PER_HTLC = 172;
     static constexpr size_t TO_LOCAL_OUTPUT_WEIGHT = 43;
     static constexpr size_t TO_REMOTE_OUTPUT_WEIGHT = 31;
+    static constexpr size_t ANCHOR_OUTPUT_WEIGHT = 43;  // P2WSH anchor output weight
 
     // Anchor output constants
-    static constexpr CAmount ANCHOR_OUTPUT_VALUE = 330;  // mint
+    static constexpr CAmount ANCHOR_OUTPUT_VALUE = 330;  // mint (330 base units)
+    static constexpr uint16_t ANCHOR_CSV_DELAY = 16;     // CSV delay for anchor outputs
 };
 
 /**

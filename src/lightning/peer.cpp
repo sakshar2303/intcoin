@@ -65,6 +65,11 @@ std::string ToString(uint64_t features) {
     addFeature(OPTION_ANCHOR_OUTPUTS, "anchor_outputs");
     addFeature(OPTION_ANCHORS_ZERO_FEE_HTLC_TX, "anchors_zero_fee");
     addFeature(OPTION_SHUTDOWN_ANYSEGWIT, "shutdown_anysegwit");
+    addFeature(OPTION_DUAL_FUND, "dual_fund");
+    addFeature(OPTION_SCID_ALIAS, "scid_alias");
+    addFeature(OPTION_ZEROCONF, "zeroconf");
+    addFeature(OPTION_TRAMPOLINE_ROUTING, "trampoline_routing");
+    addFeature(OPTION_SPLICING, "splicing");
     addFeature(OPTION_POST_QUANTUM, "post_quantum");
     addFeature(OPTION_KYBER_TRANSPORT, "kyber_transport");
 
@@ -111,6 +116,7 @@ bool LightningPeer::ProcessMessage(MessageType type, const std::vector<uint8_t>&
     UpdateLastMessageTime();
 
     switch (type) {
+        // Setup & Control
         case MessageType::INIT:
             return HandleInit(payload);
         case MessageType::PING:
@@ -121,8 +127,97 @@ bool LightningPeer::ProcessMessage(MessageType type, const std::vector<uint8_t>&
             return HandleError(payload);
         case MessageType::WARNING:
             return HandleWarning(payload);
+
+        // Channel lifecycle
+        case MessageType::OPEN_CHANNEL:
+            return HandleOpenChannel(payload);
+        case MessageType::ACCEPT_CHANNEL:
+            return HandleAcceptChannel(payload);
+        case MessageType::FUNDING_CREATED:
+            return HandleFundingCreated(payload);
+        case MessageType::FUNDING_SIGNED:
+            return HandleFundingSigned(payload);
+        case MessageType::CHANNEL_READY:
+            return HandleChannelReady(payload);
+        case MessageType::SHUTDOWN:
+            return HandleShutdown(payload);
+        case MessageType::CLOSING_SIGNED:
+            return HandleClosingSigned(payload);
+
+        // HTLC updates
+        case MessageType::UPDATE_ADD_HTLC:
+            return HandleUpdateAddHtlc(payload);
+        case MessageType::UPDATE_FULFILL_HTLC:
+            return HandleUpdateFulfillHtlc(payload);
+        case MessageType::UPDATE_FAIL_HTLC:
+            return HandleUpdateFailHtlc(payload);
+        case MessageType::UPDATE_FAIL_MALFORMED_HTLC:
+            return HandleUpdateFailMalformedHtlc(payload);
+
+        // Commitment updates
+        case MessageType::COMMITMENT_SIGNED:
+            return HandleCommitmentSigned(payload);
+        case MessageType::REVOKE_AND_ACK:
+            return HandleRevokeAndAck(payload);
+        case MessageType::UPDATE_FEE:
+            return HandleUpdateFee(payload);
+
+        // Channel reestablishment (BOLT #2)
+        case MessageType::CHANNEL_REESTABLISH:
+            return HandleChannelReestablish(payload);
+
+        // Gossip
+        case MessageType::CHANNEL_ANNOUNCEMENT:
+            return HandleChannelAnnouncement(payload);
+        case MessageType::NODE_ANNOUNCEMENT:
+            return HandleNodeAnnouncement(payload);
+        case MessageType::CHANNEL_UPDATE:
+            return HandleChannelUpdate(payload);
+        case MessageType::ANNOUNCEMENT_SIGNATURES:
+            return HandleAnnouncementSignatures(payload);
+
+        // Gossip queries (BOLT #7)
+        case MessageType::QUERY_SHORT_CHANNEL_IDS:
+            return HandleQueryShortChannelIds(payload);
+        case MessageType::REPLY_SHORT_CHANNEL_IDS_END:
+            return HandleReplyShortChannelIdsEnd(payload);
+        case MessageType::QUERY_CHANNEL_RANGE:
+            return HandleQueryChannelRange(payload);
+        case MessageType::REPLY_CHANNEL_RANGE:
+            return HandleReplyChannelRange(payload);
+        case MessageType::GOSSIP_TIMESTAMP_FILTER:
+            return HandleGossipTimestampFilter(payload);
+
+        // Splicing (channel capacity adjustment)
+        case MessageType::SPLICE_INIT:
+            return HandleSpliceInit(payload);
+        case MessageType::SPLICE_ACK:
+            return HandleSpliceAck(payload);
+        case MessageType::SPLICE_LOCKED:
+            return HandleSpliceLocked(payload);
+
+        // Dual-funding (interactive tx construction)
+        case MessageType::TX_ADD_INPUT:
+            return HandleTxAddInput(payload);
+        case MessageType::TX_ADD_OUTPUT:
+            return HandleTxAddOutput(payload);
+        case MessageType::TX_REMOVE_INPUT:
+            return HandleTxRemoveInput(payload);
+        case MessageType::TX_REMOVE_OUTPUT:
+            return HandleTxRemoveOutput(payload);
+        case MessageType::TX_COMPLETE:
+            return HandleTxComplete(payload);
+        case MessageType::TX_SIGNATURES:
+            return HandleTxSignatures(payload);
+        case MessageType::TX_INIT_RBF:
+            return HandleTxInitRbf(payload);
+        case MessageType::TX_ACK_RBF:
+            return HandleTxAckRbf(payload);
+        case MessageType::TX_ABORT:
+            return HandleTxAbort(payload);
+
         default:
-            // Other messages handled by higher layers
+            // Unknown message type - ignore per BOLT #1
             return true;
     }
 }
@@ -346,6 +441,1575 @@ bool LightningPeer::HandleError(const std::vector<uint8_t>& payload) {
 bool LightningPeer::HandleWarning(const std::vector<uint8_t>& payload) {
     // Same format as error
     return HandleError(payload);
+}
+
+bool LightningPeer::HandleChannelAnnouncement(const std::vector<uint8_t>& payload) {
+    // Parse channel announcement per BOLT #7
+    // Minimum size: 256 (2 sigs) + 32 (features) + 32 (chain_hash) + 8 (scid) +
+    //               2*2592 (2 node pubkeys) + 2*2592 (2 bitcoin pubkeys)
+    // For Dilithium5, signatures are 4627 bytes each
+
+    if (payload.size() < 64) {  // Minimal sanity check
+        return false;
+    }
+
+    // Dispatch to callback for higher-level processing
+    if (m_callbacks.on_channel_announcement) {
+        // The callback will parse and validate the full message
+        // For now, we just acknowledge receipt
+        ChannelInfo info;  // Will be populated by higher layer
+        m_callbacks.on_channel_announcement(info);
+    }
+
+    return true;
+}
+
+bool LightningPeer::HandleNodeAnnouncement(const std::vector<uint8_t>& payload) {
+    // Parse node announcement per BOLT #7
+    // Format: signature + flen + features + timestamp + node_id + rgb + alias + addrlen + addresses
+
+    if (payload.size() < 64) {  // Minimal sanity check
+        return false;
+    }
+
+    // Dispatch to callback for higher-level processing
+    if (m_callbacks.on_node_announcement) {
+        NodeInfo info;  // Will be populated by higher layer
+        m_callbacks.on_node_announcement(info);
+    }
+
+    return true;
+}
+
+bool LightningPeer::HandleChannelUpdate(const std::vector<uint8_t>& payload) {
+    // Parse channel update per BOLT #7
+    // Format: signature + chain_hash + scid + timestamp + message_flags + channel_flags +
+    //         cltv_expiry_delta + htlc_minimum_mint + fee_base_mint + fee_proportional_millionths +
+    //         htlc_maximum_mint (optional)
+
+    if (payload.size() < 64) {  // Minimal sanity check
+        return false;
+    }
+
+    // Dispatch to callback for higher-level processing
+    if (m_callbacks.on_channel_update) {
+        ChannelPolicy policy;  // Will be populated by higher layer
+        m_callbacks.on_channel_update(policy);
+    }
+
+    return true;
+}
+
+// ============================================================================
+// Channel Protocol Message Handlers
+// ============================================================================
+
+namespace {
+
+// Helper functions for reading from byte vectors
+uint16_t ReadU16BE(const uint8_t* data) {
+    return (static_cast<uint16_t>(data[0]) << 8) | data[1];
+}
+
+uint32_t ReadU32BE(const uint8_t* data) {
+    return (static_cast<uint32_t>(data[0]) << 24) |
+           (static_cast<uint32_t>(data[1]) << 16) |
+           (static_cast<uint32_t>(data[2]) << 8) |
+           data[3];
+}
+
+uint64_t ReadU64BE(const uint8_t* data) {
+    uint64_t result = 0;
+    for (int i = 0; i < 8; ++i) {
+        result = (result << 8) | data[i];
+    }
+    return result;
+}
+
+// Helper functions for writing to byte vectors (big-endian)
+void WriteU16BE(std::vector<uint8_t>& vec, uint16_t val) {
+    vec.push_back((val >> 8) & 0xFF);
+    vec.push_back(val & 0xFF);
+}
+
+void WriteU32BE(std::vector<uint8_t>& vec, uint32_t val) {
+    vec.push_back((val >> 24) & 0xFF);
+    vec.push_back((val >> 16) & 0xFF);
+    vec.push_back((val >> 8) & 0xFF);
+    vec.push_back(val & 0xFF);
+}
+
+void WriteU64BE(std::vector<uint8_t>& vec, uint64_t val) {
+    for (int i = 7; i >= 0; --i) {
+        vec.push_back((val >> (i * 8)) & 0xFF);
+    }
+}
+
+// Dilithium5 pubkey size
+constexpr size_t DILITHIUM_PUBKEY_SIZE = 2592;
+constexpr size_t DILITHIUM_SIG_SIZE = 4627;
+
+}  // namespace
+
+bool LightningPeer::HandleOpenChannel(const std::vector<uint8_t>& payload) {
+    // open_channel per BOLT #2:
+    // chain_hash (32) + temporary_channel_id (32) + funding_satoshis (8) + push_msat (8) +
+    // dust_limit_satoshis (8) + max_htlc_value_in_flight_msat (8) + channel_reserve_satoshis (8) +
+    // htlc_minimum_msat (8) + feerate_per_kw (4) + to_self_delay (2) + max_accepted_htlcs (2) +
+    // funding_pubkey + revocation_basepoint + payment_basepoint + delayed_payment_basepoint +
+    // htlc_basepoint + first_per_commitment_point (32) + channel_flags (1)
+    // Minimum: 32 + 32 + 8*6 + 4 + 2 + 2 + 5*DILITHIUM_PUBKEY_SIZE + 32 + 1
+
+    constexpr size_t MIN_SIZE = 32 + 32 + 48 + 4 + 4 + 5 * DILITHIUM_PUBKEY_SIZE + 32 + 1;
+    if (payload.size() < MIN_SIZE) {
+        logging::GetLogger().Warning(logging::Category::NET, "LightningPeer::HandleOpenChannel",
+            "Message too short: " + std::to_string(payload.size()));
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // chain_hash (32 bytes) - skip, we validate at higher layer
+    pos += 32;
+
+    // temporary_channel_id
+    uint256 temp_id_hash;
+    std::memcpy(temp_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId temp_channel_id(temp_id_hash);
+    pos += 32;
+
+    // funding_satoshis (we use mints)
+    CAmount funding_mint = static_cast<CAmount>(ReadU64BE(payload.data() + pos));
+    pos += 8;
+
+    // push_msat (we use mints)
+    CAmount push_mint = static_cast<CAmount>(ReadU64BE(payload.data() + pos));
+    pos += 8;
+
+    // Parse config
+    ChannelConfig config;
+    config.dust_limit_mint = static_cast<CAmount>(ReadU64BE(payload.data() + pos));
+    pos += 8;
+    config.max_htlc_value_in_flight_mint = static_cast<CAmount>(ReadU64BE(payload.data() + pos));
+    pos += 8;
+    config.channel_reserve_mint = static_cast<CAmount>(ReadU64BE(payload.data() + pos));
+    pos += 8;
+    config.htlc_minimum_mint = static_cast<CAmount>(ReadU64BE(payload.data() + pos));
+    pos += 8;
+    config.feerate_per_kw = ReadU32BE(payload.data() + pos);
+    pos += 4;
+    config.to_self_delay = ReadU16BE(payload.data() + pos);
+    pos += 2;
+    config.max_accepted_htlcs = ReadU16BE(payload.data() + pos);
+    pos += 2;
+
+    // Parse basepoints
+    ChannelBasepoints basepoints;
+    if (pos + 5 * DILITHIUM_PUBKEY_SIZE > payload.size()) {
+        return false;
+    }
+
+    basepoints.funding = wallet::CPubKey(payload.data() + pos, DILITHIUM_PUBKEY_SIZE);
+    pos += DILITHIUM_PUBKEY_SIZE;
+    basepoints.revocation = wallet::CPubKey(payload.data() + pos, DILITHIUM_PUBKEY_SIZE);
+    pos += DILITHIUM_PUBKEY_SIZE;
+    basepoints.payment = wallet::CPubKey(payload.data() + pos, DILITHIUM_PUBKEY_SIZE);
+    pos += DILITHIUM_PUBKEY_SIZE;
+    basepoints.delayed_payment = wallet::CPubKey(payload.data() + pos, DILITHIUM_PUBKEY_SIZE);
+    pos += DILITHIUM_PUBKEY_SIZE;
+    basepoints.htlc = wallet::CPubKey(payload.data() + pos, DILITHIUM_PUBKEY_SIZE);
+    pos += DILITHIUM_PUBKEY_SIZE;
+
+    // first_per_commitment_point - stored in basepoints for convenience
+    // (The actual per-commitment point would be derived, but we receive their first one)
+    // Skip for now, handled at channel level
+    pos += 32;
+
+    // channel_flags
+    // uint8_t channel_flags = payload[pos];
+    pos += 1;
+
+    // Dispatch to callback
+    if (m_callbacks.on_open_channel) {
+        m_callbacks.on_open_channel(m_peer_id, temp_channel_id, config, basepoints,
+                                     funding_mint, push_mint);
+    }
+
+    return true;
+}
+
+bool LightningPeer::HandleAcceptChannel(const std::vector<uint8_t>& payload) {
+    // accept_channel per BOLT #2:
+    // temporary_channel_id (32) + dust_limit (8) + max_htlc_value_in_flight (8) +
+    // channel_reserve (8) + htlc_minimum (8) + minimum_depth (4) + to_self_delay (2) +
+    // max_accepted_htlcs (2) + funding_pubkey + revocation_basepoint + payment_basepoint +
+    // delayed_payment_basepoint + htlc_basepoint + first_per_commitment_point (32)
+
+    constexpr size_t MIN_SIZE = 32 + 8*4 + 4 + 2 + 2 + 5 * DILITHIUM_PUBKEY_SIZE + 32;
+    if (payload.size() < MIN_SIZE) {
+        logging::GetLogger().Warning(logging::Category::NET, "LightningPeer::HandleAcceptChannel",
+            "Message too short: " + std::to_string(payload.size()));
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // temporary_channel_id
+    uint256 temp_id_hash;
+    std::memcpy(temp_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId temp_channel_id(temp_id_hash);
+    pos += 32;
+
+    // Parse config
+    ChannelConfig config;
+    config.dust_limit_mint = static_cast<CAmount>(ReadU64BE(payload.data() + pos));
+    pos += 8;
+    config.max_htlc_value_in_flight_mint = static_cast<CAmount>(ReadU64BE(payload.data() + pos));
+    pos += 8;
+    config.channel_reserve_mint = static_cast<CAmount>(ReadU64BE(payload.data() + pos));
+    pos += 8;
+    config.htlc_minimum_mint = static_cast<CAmount>(ReadU64BE(payload.data() + pos));
+    pos += 8;
+    config.minimum_depth = ReadU32BE(payload.data() + pos);
+    pos += 4;
+    config.to_self_delay = ReadU16BE(payload.data() + pos);
+    pos += 2;
+    config.max_accepted_htlcs = ReadU16BE(payload.data() + pos);
+    pos += 2;
+
+    // Parse basepoints
+    ChannelBasepoints basepoints;
+    basepoints.funding = wallet::CPubKey(payload.data() + pos, DILITHIUM_PUBKEY_SIZE);
+    pos += DILITHIUM_PUBKEY_SIZE;
+    basepoints.revocation = wallet::CPubKey(payload.data() + pos, DILITHIUM_PUBKEY_SIZE);
+    pos += DILITHIUM_PUBKEY_SIZE;
+    basepoints.payment = wallet::CPubKey(payload.data() + pos, DILITHIUM_PUBKEY_SIZE);
+    pos += DILITHIUM_PUBKEY_SIZE;
+    basepoints.delayed_payment = wallet::CPubKey(payload.data() + pos, DILITHIUM_PUBKEY_SIZE);
+    pos += DILITHIUM_PUBKEY_SIZE;
+    basepoints.htlc = wallet::CPubKey(payload.data() + pos, DILITHIUM_PUBKEY_SIZE);
+    pos += DILITHIUM_PUBKEY_SIZE;
+
+    // first_per_commitment_point
+    uint256 first_per_commitment_point;
+    std::memcpy(first_per_commitment_point.begin(), payload.data() + pos, 32);
+    pos += 32;
+
+    // Dispatch to callback
+    if (m_callbacks.on_accept_channel) {
+        m_callbacks.on_accept_channel(m_peer_id, temp_channel_id, config, basepoints,
+                                       first_per_commitment_point);
+    }
+
+    return true;
+}
+
+bool LightningPeer::HandleFundingCreated(const std::vector<uint8_t>& payload) {
+    // funding_created per BOLT #2:
+    // temporary_channel_id (32) + funding_txid (32) + funding_output_index (2) + signature
+
+    constexpr size_t MIN_SIZE = 32 + 32 + 2;
+    if (payload.size() < MIN_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // temporary_channel_id
+    uint256 temp_id_hash;
+    std::memcpy(temp_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId temp_channel_id(temp_id_hash);
+    pos += 32;
+
+    // funding_txid
+    uint256 funding_txid;
+    std::memcpy(funding_txid.begin(), payload.data() + pos, 32);
+    pos += 32;
+
+    // funding_output_index
+    uint16_t funding_output_index = ReadU16BE(payload.data() + pos);
+    pos += 2;
+
+    // signature (remaining bytes, should be DILITHIUM_SIG_SIZE)
+    std::vector<uint8_t> signature(payload.begin() + pos, payload.end());
+
+    COutPoint funding_outpoint(funding_txid, funding_output_index);
+
+    // Dispatch to callback
+    if (m_callbacks.on_funding_created) {
+        m_callbacks.on_funding_created(m_peer_id, temp_channel_id, funding_outpoint, signature);
+    }
+
+    return true;
+}
+
+bool LightningPeer::HandleFundingSigned(const std::vector<uint8_t>& payload) {
+    // funding_signed per BOLT #2:
+    // channel_id (32) + signature
+
+    constexpr size_t MIN_SIZE = 32;
+    if (payload.size() < MIN_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // channel_id
+    uint256 channel_id_hash;
+    std::memcpy(channel_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId channel_id(channel_id_hash);
+    pos += 32;
+
+    // signature
+    std::vector<uint8_t> signature(payload.begin() + pos, payload.end());
+
+    // Dispatch to callback
+    if (m_callbacks.on_funding_signed) {
+        m_callbacks.on_funding_signed(m_peer_id, channel_id, signature);
+    }
+
+    return true;
+}
+
+bool LightningPeer::HandleChannelReady(const std::vector<uint8_t>& payload) {
+    // channel_ready (formerly funding_locked) per BOLT #2:
+    // channel_id (32) + second_per_commitment_point (32)
+
+    constexpr size_t MIN_SIZE = 32 + 32;
+    if (payload.size() < MIN_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // channel_id
+    uint256 channel_id_hash;
+    std::memcpy(channel_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId channel_id(channel_id_hash);
+    pos += 32;
+
+    // second_per_commitment_point
+    uint256 second_per_commitment_point;
+    std::memcpy(second_per_commitment_point.begin(), payload.data() + pos, 32);
+    pos += 32;
+
+    // Dispatch to callback
+    if (m_callbacks.on_channel_ready) {
+        m_callbacks.on_channel_ready(m_peer_id, channel_id, second_per_commitment_point);
+    }
+
+    return true;
+}
+
+bool LightningPeer::HandleShutdown(const std::vector<uint8_t>& payload) {
+    // shutdown per BOLT #2:
+    // channel_id (32) + len (2) + scriptpubkey
+
+    constexpr size_t MIN_SIZE = 32 + 2;
+    if (payload.size() < MIN_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // channel_id
+    uint256 channel_id_hash;
+    std::memcpy(channel_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId channel_id(channel_id_hash);
+    pos += 32;
+
+    // scriptpubkey length
+    uint16_t script_len = ReadU16BE(payload.data() + pos);
+    pos += 2;
+
+    if (pos + script_len > payload.size()) {
+        return false;
+    }
+
+    // scriptpubkey
+    CScript scriptpubkey(payload.begin() + pos, payload.begin() + pos + script_len);
+
+    // Dispatch to callback
+    if (m_callbacks.on_shutdown) {
+        m_callbacks.on_shutdown(m_peer_id, channel_id, scriptpubkey);
+    }
+
+    return true;
+}
+
+bool LightningPeer::HandleClosingSigned(const std::vector<uint8_t>& payload) {
+    // closing_signed per BOLT #2:
+    // channel_id (32) + fee_satoshis (8) + signature
+
+    constexpr size_t MIN_SIZE = 32 + 8;
+    if (payload.size() < MIN_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // channel_id
+    uint256 channel_id_hash;
+    std::memcpy(channel_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId channel_id(channel_id_hash);
+    pos += 32;
+
+    // fee_satoshis (we use mints)
+    CAmount fee_mint = static_cast<CAmount>(ReadU64BE(payload.data() + pos));
+    pos += 8;
+
+    // signature
+    std::vector<uint8_t> signature(payload.begin() + pos, payload.end());
+
+    // Dispatch to callback
+    if (m_callbacks.on_closing_signed) {
+        m_callbacks.on_closing_signed(m_peer_id, channel_id, fee_mint, signature);
+    }
+
+    return true;
+}
+
+// ============================================================================
+// HTLC Message Handlers
+// ============================================================================
+
+bool LightningPeer::HandleUpdateAddHtlc(const std::vector<uint8_t>& payload) {
+    // update_add_htlc per BOLT #2:
+    // channel_id (32) + id (8) + amount_msat (8) + payment_hash (32) +
+    // cltv_expiry (4) + onion_routing_packet (1366)
+
+    constexpr size_t MIN_SIZE = 32 + 8 + 8 + 32 + 4;
+    if (payload.size() < MIN_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // channel_id
+    uint256 channel_id_hash;
+    std::memcpy(channel_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId channel_id(channel_id_hash);
+    pos += 32;
+
+    // id
+    uint64_t htlc_id = ReadU64BE(payload.data() + pos);
+    pos += 8;
+
+    // amount_msat (we use mints)
+    CAmount amount_mint = static_cast<CAmount>(ReadU64BE(payload.data() + pos));
+    pos += 8;
+
+    // payment_hash
+    uint256 payment_hash;
+    std::memcpy(payment_hash.begin(), payload.data() + pos, 32);
+    pos += 32;
+
+    // cltv_expiry
+    uint32_t cltv_expiry = ReadU32BE(payload.data() + pos);
+    pos += 4;
+
+    // onion_routing_packet (remaining bytes)
+    std::vector<uint8_t> onion(payload.begin() + pos, payload.end());
+
+    // Dispatch to callback
+    if (m_callbacks.on_update_add_htlc) {
+        m_callbacks.on_update_add_htlc(m_peer_id, channel_id, htlc_id, amount_mint,
+                                        payment_hash, cltv_expiry, onion);
+    }
+
+    return true;
+}
+
+bool LightningPeer::HandleUpdateFulfillHtlc(const std::vector<uint8_t>& payload) {
+    // update_fulfill_htlc per BOLT #2:
+    // channel_id (32) + id (8) + payment_preimage (32)
+
+    constexpr size_t EXPECTED_SIZE = 32 + 8 + 32;
+    if (payload.size() < EXPECTED_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // channel_id
+    uint256 channel_id_hash;
+    std::memcpy(channel_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId channel_id(channel_id_hash);
+    pos += 32;
+
+    // id
+    uint64_t htlc_id = ReadU64BE(payload.data() + pos);
+    pos += 8;
+
+    // payment_preimage
+    uint256 preimage;
+    std::memcpy(preimage.begin(), payload.data() + pos, 32);
+
+    // Dispatch to callback
+    if (m_callbacks.on_update_fulfill_htlc) {
+        m_callbacks.on_update_fulfill_htlc(m_peer_id, channel_id, htlc_id, preimage);
+    }
+
+    return true;
+}
+
+bool LightningPeer::HandleUpdateFailHtlc(const std::vector<uint8_t>& payload) {
+    // update_fail_htlc per BOLT #2:
+    // channel_id (32) + id (8) + len (2) + reason
+
+    constexpr size_t MIN_SIZE = 32 + 8 + 2;
+    if (payload.size() < MIN_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // channel_id
+    uint256 channel_id_hash;
+    std::memcpy(channel_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId channel_id(channel_id_hash);
+    pos += 32;
+
+    // id
+    uint64_t htlc_id = ReadU64BE(payload.data() + pos);
+    pos += 8;
+
+    // reason length
+    uint16_t reason_len = ReadU16BE(payload.data() + pos);
+    pos += 2;
+
+    if (pos + reason_len > payload.size()) {
+        return false;
+    }
+
+    // reason
+    std::vector<uint8_t> reason(payload.begin() + pos, payload.begin() + pos + reason_len);
+
+    // Dispatch to callback
+    if (m_callbacks.on_update_fail_htlc) {
+        m_callbacks.on_update_fail_htlc(m_peer_id, channel_id, htlc_id, reason);
+    }
+
+    return true;
+}
+
+bool LightningPeer::HandleUpdateFailMalformedHtlc(const std::vector<uint8_t>& payload) {
+    // update_fail_malformed_htlc per BOLT #2:
+    // channel_id (32) + id (8) + sha256_of_onion (32) + failure_code (2)
+
+    constexpr size_t EXPECTED_SIZE = 32 + 8 + 32 + 2;
+    if (payload.size() < EXPECTED_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // channel_id
+    uint256 channel_id_hash;
+    std::memcpy(channel_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId channel_id(channel_id_hash);
+    pos += 32;
+
+    // id
+    uint64_t htlc_id = ReadU64BE(payload.data() + pos);
+    pos += 8;
+
+    // sha256_of_onion
+    uint256 sha256_of_onion;
+    std::memcpy(sha256_of_onion.begin(), payload.data() + pos, 32);
+    pos += 32;
+
+    // failure_code
+    uint16_t failure_code = ReadU16BE(payload.data() + pos);
+
+    // Dispatch to callback
+    if (m_callbacks.on_update_fail_malformed_htlc) {
+        m_callbacks.on_update_fail_malformed_htlc(m_peer_id, channel_id, htlc_id,
+                                                   sha256_of_onion, failure_code);
+    }
+
+    return true;
+}
+
+// ============================================================================
+// Commitment Message Handlers
+// ============================================================================
+
+bool LightningPeer::HandleCommitmentSigned(const std::vector<uint8_t>& payload) {
+    // commitment_signed per BOLT #2:
+    // channel_id (32) + signature + num_htlcs (2) + htlc_signature*num_htlcs
+
+    constexpr size_t MIN_SIZE = 32 + DILITHIUM_SIG_SIZE + 2;
+    if (payload.size() < MIN_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // channel_id
+    uint256 channel_id_hash;
+    std::memcpy(channel_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId channel_id(channel_id_hash);
+    pos += 32;
+
+    // signature
+    std::vector<uint8_t> signature(payload.begin() + pos,
+                                    payload.begin() + pos + DILITHIUM_SIG_SIZE);
+    pos += DILITHIUM_SIG_SIZE;
+
+    // num_htlcs
+    uint16_t num_htlcs = ReadU16BE(payload.data() + pos);
+    pos += 2;
+
+    // Validate size
+    if (pos + num_htlcs * DILITHIUM_SIG_SIZE > payload.size()) {
+        return false;
+    }
+
+    // htlc_signatures
+    std::vector<std::vector<uint8_t>> htlc_signatures;
+    htlc_signatures.reserve(num_htlcs);
+    for (uint16_t i = 0; i < num_htlcs; ++i) {
+        htlc_signatures.emplace_back(payload.begin() + pos,
+                                     payload.begin() + pos + DILITHIUM_SIG_SIZE);
+        pos += DILITHIUM_SIG_SIZE;
+    }
+
+    // Dispatch to callback
+    if (m_callbacks.on_commitment_signed) {
+        m_callbacks.on_commitment_signed(m_peer_id, channel_id, signature, htlc_signatures);
+    }
+
+    return true;
+}
+
+bool LightningPeer::HandleRevokeAndAck(const std::vector<uint8_t>& payload) {
+    // revoke_and_ack per BOLT #2:
+    // channel_id (32) + per_commitment_secret (32) + next_per_commitment_point (32)
+
+    constexpr size_t EXPECTED_SIZE = 32 + 32 + 32;
+    if (payload.size() < EXPECTED_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // channel_id
+    uint256 channel_id_hash;
+    std::memcpy(channel_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId channel_id(channel_id_hash);
+    pos += 32;
+
+    // per_commitment_secret
+    uint256 per_commitment_secret;
+    std::memcpy(per_commitment_secret.begin(), payload.data() + pos, 32);
+    pos += 32;
+
+    // next_per_commitment_point
+    uint256 next_per_commitment_point;
+    std::memcpy(next_per_commitment_point.begin(), payload.data() + pos, 32);
+
+    // Dispatch to callback
+    if (m_callbacks.on_revoke_and_ack) {
+        m_callbacks.on_revoke_and_ack(m_peer_id, channel_id, per_commitment_secret,
+                                       next_per_commitment_point);
+    }
+
+    return true;
+}
+
+bool LightningPeer::HandleUpdateFee(const std::vector<uint8_t>& payload) {
+    // update_fee per BOLT #2:
+    // channel_id (32) + feerate_per_kw (4)
+
+    constexpr size_t EXPECTED_SIZE = 32 + 4;
+    if (payload.size() < EXPECTED_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // channel_id
+    uint256 channel_id_hash;
+    std::memcpy(channel_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId channel_id(channel_id_hash);
+    pos += 32;
+
+    // feerate_per_kw
+    uint32_t feerate_per_kw = ReadU32BE(payload.data() + pos);
+
+    // Dispatch to callback
+    if (m_callbacks.on_update_fee) {
+        m_callbacks.on_update_fee(m_peer_id, channel_id, feerate_per_kw);
+    }
+
+    return true;
+}
+
+bool LightningPeer::HandleAnnouncementSignatures(const std::vector<uint8_t>& payload) {
+    // announcement_signatures per BOLT #7:
+    // channel_id (32) + short_channel_id (8) + node_signature + bitcoin_signature
+
+    constexpr size_t MIN_SIZE = 32 + 8 + 2 * DILITHIUM_SIG_SIZE;
+    if (payload.size() < MIN_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // channel_id
+    uint256 channel_id_hash;
+    std::memcpy(channel_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId channel_id(channel_id_hash);
+    pos += 32;
+
+    // short_channel_id (8 bytes) - skip, we track separately
+    pos += 8;
+
+    // node_signature
+    std::vector<uint8_t> node_signature(payload.begin() + pos,
+                                         payload.begin() + pos + DILITHIUM_SIG_SIZE);
+    pos += DILITHIUM_SIG_SIZE;
+
+    // bitcoin_signature (actually dilithium in our case)
+    std::vector<uint8_t> bitcoin_signature(payload.begin() + pos,
+                                            payload.begin() + pos + DILITHIUM_SIG_SIZE);
+
+    // Dispatch to callback
+    if (m_callbacks.on_announcement_signatures) {
+        m_callbacks.on_announcement_signatures(m_peer_id, channel_id,
+                                                node_signature, bitcoin_signature);
+    }
+
+    return true;
+}
+
+// ============================================================================
+// Channel Reestablishment (BOLT #2)
+// ============================================================================
+
+bool LightningPeer::HandleChannelReestablish(const std::vector<uint8_t>& payload) {
+    // channel_reestablish per BOLT #2:
+    // channel_id (32) + next_commitment_number (8) + next_revocation_number (8) +
+    // your_last_per_commitment_secret (32) + my_current_per_commitment_point (32)
+    // Optional: next_funding_txid (32) if option_splice is negotiated
+
+    constexpr size_t MIN_SIZE = 32 + 8 + 8 + 32 + 32;
+    if (payload.size() < MIN_SIZE) {
+        logging::GetLogger().Warning(logging::Category::NET, "LightningPeer::HandleChannelReestablish",
+            "Message too short: " + std::to_string(payload.size()));
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // channel_id (32 bytes)
+    uint256 channel_id_hash;
+    std::memcpy(channel_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId channel_id(channel_id_hash);
+    pos += 32;
+
+    // next_commitment_number (8 bytes) - The commitment number of the next commitment_signed
+    uint64_t next_commitment_number = ReadU64BE(payload.data() + pos);
+    pos += 8;
+
+    // next_revocation_number (8 bytes) - The revocation number of the next revoke_and_ack
+    uint64_t next_revocation_number = ReadU64BE(payload.data() + pos);
+    pos += 8;
+
+    // your_last_per_commitment_secret (32 bytes)
+    // This is the last per_commitment_secret the sender received (or all zeros if none)
+    uint256 your_last_per_commitment_secret;
+    std::memcpy(your_last_per_commitment_secret.begin(), payload.data() + pos, 32);
+    pos += 32;
+
+    // my_current_per_commitment_point (32 bytes)
+    // This is the sender's current per_commitment_point
+    uint256 my_current_per_commitment_point;
+    std::memcpy(my_current_per_commitment_point.begin(), payload.data() + pos, 32);
+    pos += 32;
+
+    logging::GetLogger().Info(logging::Category::NET, "LightningPeer::HandleChannelReestablish",
+        "Received channel_reestablish for channel " + channel_id.id.ToString().substr(0, 16) +
+        " next_commitment=" + std::to_string(next_commitment_number) +
+        " next_revocation=" + std::to_string(next_revocation_number));
+
+    // Dispatch to callback for channel manager to handle reconciliation
+    if (m_callbacks.on_channel_reestablish) {
+        m_callbacks.on_channel_reestablish(m_peer_id, channel_id,
+                                            next_commitment_number,
+                                            next_revocation_number,
+                                            your_last_per_commitment_secret,
+                                            my_current_per_commitment_point);
+    }
+
+    return true;
+}
+
+// ============================================================================
+// Gossip Queries (BOLT #7)
+// ============================================================================
+
+bool LightningPeer::HandleQueryShortChannelIds(const std::vector<uint8_t>& payload) {
+    // query_short_channel_ids per BOLT #7:
+    // chain_hash (32) + len (2) + encoded_short_ids (len bytes)
+    // The encoded_short_ids can be zlib compressed (encoding_type = 1)
+
+    constexpr size_t MIN_SIZE = 32 + 2;
+    if (payload.size() < MIN_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // chain_hash (32 bytes)
+    uint256 chain_hash;
+    std::memcpy(chain_hash.begin(), payload.data() + pos, 32);
+    pos += 32;
+
+    // len (2 bytes)
+    uint16_t len = ReadU16BE(payload.data() + pos);
+    pos += 2;
+
+    if (pos + len > payload.size()) {
+        return false;
+    }
+
+    // Parse encoded_short_ids
+    // First byte is encoding_type: 0 = uncompressed, 1 = zlib
+    std::vector<uint64_t> short_channel_ids;
+
+    if (len > 0) {
+        uint8_t encoding_type = payload[pos];
+        pos += 1;
+        len -= 1;
+
+        if (encoding_type == 0) {
+            // Uncompressed: each short_channel_id is 8 bytes
+            while (len >= 8) {
+                uint64_t scid = ReadU64BE(payload.data() + pos);
+                short_channel_ids.push_back(scid);
+                pos += 8;
+                len -= 8;
+            }
+        } else if (encoding_type == 1) {
+            // Zlib compressed - for now, we don't support decompression
+            // In a full implementation, decompress and then parse
+            logging::GetLogger().Warning(logging::Category::NET, "HandleQueryShortChannelIds",
+                "Zlib compressed query not supported");
+        }
+    }
+
+    logging::GetLogger().Debug(logging::Category::NET, "HandleQueryShortChannelIds",
+        "Received query for " + std::to_string(short_channel_ids.size()) + " channels");
+
+    // Dispatch to callback
+    if (m_callbacks.on_query_short_channel_ids) {
+        m_callbacks.on_query_short_channel_ids(m_peer_id, chain_hash, short_channel_ids);
+    }
+
+    // Send reply_short_channel_ids_end after processing
+    // In a full implementation, we would send channel info for requested channels first
+    std::vector<uint8_t> reply;
+    reply.insert(reply.end(), chain_hash.begin(), chain_hash.end());
+    reply.push_back(1);  // complete = true (we've sent all we have)
+    QueueMessage(MessageType::REPLY_SHORT_CHANNEL_IDS_END, reply);
+
+    return true;
+}
+
+bool LightningPeer::HandleReplyShortChannelIdsEnd(const std::vector<uint8_t>& payload) {
+    // reply_short_channel_ids_end per BOLT #7:
+    // chain_hash (32) + complete (1)
+
+    constexpr size_t EXPECTED_SIZE = 32 + 1;
+    if (payload.size() < EXPECTED_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // chain_hash (32 bytes)
+    uint256 chain_hash;
+    std::memcpy(chain_hash.begin(), payload.data() + pos, 32);
+    pos += 32;
+
+    // complete (1 byte)
+    bool complete = payload[pos] != 0;
+
+    logging::GetLogger().Debug(logging::Category::NET, "HandleReplyShortChannelIdsEnd",
+        "Received reply_short_channel_ids_end, complete=" + std::to_string(complete));
+
+    // This indicates the peer has finished sending channel_announcement/channel_update
+    // messages in response to our query_short_channel_ids
+
+    return true;
+}
+
+bool LightningPeer::HandleQueryChannelRange(const std::vector<uint8_t>& payload) {
+    // query_channel_range per BOLT #7:
+    // chain_hash (32) + first_blocknum (4) + number_of_blocks (4) + [query_option_flags]
+
+    constexpr size_t MIN_SIZE = 32 + 4 + 4;
+    if (payload.size() < MIN_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // chain_hash (32 bytes)
+    uint256 chain_hash;
+    std::memcpy(chain_hash.begin(), payload.data() + pos, 32);
+    pos += 32;
+
+    // first_blocknum (4 bytes)
+    uint32_t first_block = ReadU32BE(payload.data() + pos);
+    pos += 4;
+
+    // number_of_blocks (4 bytes)
+    uint32_t number_of_blocks = ReadU32BE(payload.data() + pos);
+    pos += 4;
+
+    logging::GetLogger().Debug(logging::Category::NET, "HandleQueryChannelRange",
+        "Received query_channel_range: blocks " + std::to_string(first_block) +
+        " to " + std::to_string(first_block + number_of_blocks));
+
+    // Dispatch to callback
+    if (m_callbacks.on_query_channel_range) {
+        m_callbacks.on_query_channel_range(m_peer_id, chain_hash, first_block, number_of_blocks);
+    }
+
+    // Send reply_channel_range
+    // In a full implementation, we would query our database for channels in this range
+    std::vector<uint8_t> reply;
+    reply.insert(reply.end(), chain_hash.begin(), chain_hash.end());
+    WriteU32BE(reply, first_block);
+    WriteU32BE(reply, number_of_blocks);
+    reply.push_back(1);  // sync_complete = true
+    WriteU16BE(reply, 1);  // len = 1 (just encoding type)
+    reply.push_back(0);  // encoding_type = 0 (uncompressed), no channel ids
+
+    QueueMessage(MessageType::REPLY_CHANNEL_RANGE, reply);
+
+    return true;
+}
+
+bool LightningPeer::HandleReplyChannelRange(const std::vector<uint8_t>& payload) {
+    // reply_channel_range per BOLT #7:
+    // chain_hash (32) + first_blocknum (4) + number_of_blocks (4) +
+    // sync_complete (1) + len (2) + encoded_short_ids (len bytes)
+
+    constexpr size_t MIN_SIZE = 32 + 4 + 4 + 1 + 2;
+    if (payload.size() < MIN_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // chain_hash (32 bytes)
+    uint256 chain_hash;
+    std::memcpy(chain_hash.begin(), payload.data() + pos, 32);
+    pos += 32;
+
+    // first_blocknum (4 bytes)
+    uint32_t first_block = ReadU32BE(payload.data() + pos);
+    pos += 4;
+
+    // number_of_blocks (4 bytes)
+    uint32_t number_of_blocks = ReadU32BE(payload.data() + pos);
+    pos += 4;
+
+    // sync_complete (1 byte)
+    bool sync_complete = payload[pos] != 0;
+    pos += 1;
+
+    // len (2 bytes)
+    uint16_t len = ReadU16BE(payload.data() + pos);
+    pos += 2;
+
+    // Parse encoded_short_ids
+    std::vector<uint64_t> short_channel_ids;
+    if (len > 0 && pos + len <= payload.size()) {
+        uint8_t encoding_type = payload[pos];
+        pos += 1;
+        len -= 1;
+
+        if (encoding_type == 0) {
+            // Uncompressed
+            while (len >= 8) {
+                uint64_t scid = ReadU64BE(payload.data() + pos);
+                short_channel_ids.push_back(scid);
+                pos += 8;
+                len -= 8;
+            }
+        }
+    }
+
+    logging::GetLogger().Debug(logging::Category::NET, "HandleReplyChannelRange",
+        "Received reply_channel_range: " + std::to_string(short_channel_ids.size()) +
+        " channels in blocks " + std::to_string(first_block) + "-" +
+        std::to_string(first_block + number_of_blocks) +
+        ", complete=" + std::to_string(sync_complete));
+
+    // If we received channel IDs, query for their details
+    if (!short_channel_ids.empty()) {
+        // Send query_short_channel_ids to get full channel info
+        std::vector<uint8_t> query;
+        query.insert(query.end(), chain_hash.begin(), chain_hash.end());
+
+        // Build encoded short_ids (uncompressed)
+        std::vector<uint8_t> encoded;
+        encoded.push_back(0);  // encoding_type = 0 (uncompressed)
+        for (uint64_t scid : short_channel_ids) {
+            WriteU64BE(encoded, scid);
+        }
+
+        WriteU16BE(query, static_cast<uint16_t>(encoded.size()));
+        query.insert(query.end(), encoded.begin(), encoded.end());
+
+        QueueMessage(MessageType::QUERY_SHORT_CHANNEL_IDS, query);
+    }
+
+    return true;
+}
+
+bool LightningPeer::HandleGossipTimestampFilter(const std::vector<uint8_t>& payload) {
+    // gossip_timestamp_filter per BOLT #7:
+    // chain_hash (32) + first_timestamp (4) + timestamp_range (4)
+
+    constexpr size_t EXPECTED_SIZE = 32 + 4 + 4;
+    if (payload.size() < EXPECTED_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // chain_hash (32 bytes)
+    uint256 chain_hash;
+    std::memcpy(chain_hash.begin(), payload.data() + pos, 32);
+    pos += 32;
+
+    // first_timestamp (4 bytes)
+    uint32_t first_timestamp = ReadU32BE(payload.data() + pos);
+    pos += 4;
+
+    // timestamp_range (4 bytes)
+    uint32_t timestamp_range = ReadU32BE(payload.data() + pos);
+    pos += 4;
+
+    logging::GetLogger().Debug(logging::Category::NET, "HandleGossipTimestampFilter",
+        "Peer set gossip filter: first_timestamp=" + std::to_string(first_timestamp) +
+        " range=" + std::to_string(timestamp_range));
+
+    // Store the filter settings for this peer
+    m_gossip_timestamp_filter_start = first_timestamp;
+    m_gossip_timestamp_filter_end = (timestamp_range == 0xFFFFFFFF) ?
+        0xFFFFFFFF : first_timestamp + timestamp_range;
+
+    // Dispatch to callback
+    if (m_callbacks.on_gossip_timestamp_filter) {
+        m_callbacks.on_gossip_timestamp_filter(m_peer_id, first_timestamp, timestamp_range);
+    }
+
+    return true;
+}
+
+// ============================================================================
+// Splicing Handlers (Channel Capacity Adjustment)
+// ============================================================================
+
+bool LightningPeer::HandleSpliceInit(const std::vector<uint8_t>& payload) {
+    // splice_init per BOLT #2 proposal:
+    // channel_id (32) + funding_contribution_satoshis (8) + funding_feerate_per_kw (4) +
+    // locktime (4) + funding_pubkey (DILITHIUM_PUBKEY_SIZE)
+
+    constexpr size_t MIN_SIZE = 32 + 8 + 4 + 4 + DILITHIUM_PUBKEY_SIZE;
+    if (payload.size() < MIN_SIZE) {
+        logging::GetLogger().Warning(logging::Category::NET, "LightningPeer::HandleSpliceInit",
+            "Message too short: " + std::to_string(payload.size()));
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // channel_id (32 bytes)
+    uint256 channel_id_hash;
+    std::memcpy(channel_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId channel_id(channel_id_hash);
+    pos += 32;
+
+    // funding_contribution_satoshis (we use mints, 8 bytes)
+    CAmount funding_contribution_mint = static_cast<CAmount>(ReadU64BE(payload.data() + pos));
+    pos += 8;
+
+    // funding_feerate_per_kw (4 bytes)
+    uint32_t funding_feerate_per_kw = ReadU32BE(payload.data() + pos);
+    pos += 4;
+
+    // locktime (4 bytes)
+    uint32_t locktime = ReadU32BE(payload.data() + pos);
+    pos += 4;
+
+    // funding_pubkey (DILITHIUM_PUBKEY_SIZE bytes)
+    wallet::CPubKey funding_pubkey(payload.data() + pos, DILITHIUM_PUBKEY_SIZE);
+    pos += DILITHIUM_PUBKEY_SIZE;
+
+    logging::GetLogger().Info(logging::Category::NET, "LightningPeer::HandleSpliceInit",
+        "Received splice_init for channel " + channel_id.id.ToString().substr(0, 16) +
+        " contribution=" + std::to_string(funding_contribution_mint) +
+        " feerate=" + std::to_string(funding_feerate_per_kw));
+
+    // Dispatch to callback
+    if (m_callbacks.on_splice_init) {
+        m_callbacks.on_splice_init(m_peer_id, channel_id, funding_contribution_mint,
+                                    funding_feerate_per_kw, locktime, funding_pubkey);
+    }
+
+    return true;
+}
+
+bool LightningPeer::HandleSpliceAck(const std::vector<uint8_t>& payload) {
+    // splice_ack per BOLT #2 proposal:
+    // channel_id (32) + funding_contribution_satoshis (8) + funding_pubkey (DILITHIUM_PUBKEY_SIZE)
+
+    constexpr size_t MIN_SIZE = 32 + 8 + DILITHIUM_PUBKEY_SIZE;
+    if (payload.size() < MIN_SIZE) {
+        logging::GetLogger().Warning(logging::Category::NET, "LightningPeer::HandleSpliceAck",
+            "Message too short: " + std::to_string(payload.size()));
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // channel_id (32 bytes)
+    uint256 channel_id_hash;
+    std::memcpy(channel_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId channel_id(channel_id_hash);
+    pos += 32;
+
+    // funding_contribution_satoshis (8 bytes)
+    CAmount funding_contribution_mint = static_cast<CAmount>(ReadU64BE(payload.data() + pos));
+    pos += 8;
+
+    // funding_pubkey (DILITHIUM_PUBKEY_SIZE bytes)
+    wallet::CPubKey funding_pubkey(payload.data() + pos, DILITHIUM_PUBKEY_SIZE);
+    pos += DILITHIUM_PUBKEY_SIZE;
+
+    logging::GetLogger().Info(logging::Category::NET, "LightningPeer::HandleSpliceAck",
+        "Received splice_ack for channel " + channel_id.id.ToString().substr(0, 16) +
+        " contribution=" + std::to_string(funding_contribution_mint));
+
+    // Dispatch to callback
+    if (m_callbacks.on_splice_ack) {
+        m_callbacks.on_splice_ack(m_peer_id, channel_id, funding_contribution_mint, funding_pubkey);
+    }
+
+    return true;
+}
+
+bool LightningPeer::HandleSpliceLocked(const std::vector<uint8_t>& payload) {
+    // splice_locked per BOLT #2 proposal:
+    // channel_id (32) + splice_txid (32)
+
+    constexpr size_t EXPECTED_SIZE = 32 + 32;
+    if (payload.size() < EXPECTED_SIZE) {
+        logging::GetLogger().Warning(logging::Category::NET, "LightningPeer::HandleSpliceLocked",
+            "Message too short: " + std::to_string(payload.size()));
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // channel_id (32 bytes)
+    uint256 channel_id_hash;
+    std::memcpy(channel_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId channel_id(channel_id_hash);
+    pos += 32;
+
+    // splice_txid (32 bytes)
+    uint256 splice_txid;
+    std::memcpy(splice_txid.begin(), payload.data() + pos, 32);
+    pos += 32;
+
+    logging::GetLogger().Info(logging::Category::NET, "LightningPeer::HandleSpliceLocked",
+        "Received splice_locked for channel " + channel_id.id.ToString().substr(0, 16) +
+        " txid=" + splice_txid.ToString().substr(0, 16));
+
+    // Dispatch to callback
+    if (m_callbacks.on_splice_locked) {
+        m_callbacks.on_splice_locked(m_peer_id, channel_id, splice_txid);
+    }
+
+    return true;
+}
+
+// ============================================================================
+// Dual-Funding Handlers (Interactive Transaction Construction)
+// ============================================================================
+
+bool LightningPeer::HandleTxAddInput(const std::vector<uint8_t>& payload) {
+    // tx_add_input per BOLT #2 (dual-funding):
+    // channel_id (32) + serial_id (8) + prevtx_len (2) + prevtx + prevtx_vout (4) + sequence (4)
+
+    constexpr size_t MIN_SIZE = 32 + 8 + 2;
+    if (payload.size() < MIN_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // channel_id (32 bytes)
+    uint256 channel_id_hash;
+    std::memcpy(channel_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId channel_id(channel_id_hash);
+    pos += 32;
+
+    // serial_id (8 bytes)
+    uint64_t serial_id = ReadU64BE(payload.data() + pos);
+    pos += 8;
+
+    // prevtx_len (2 bytes) - we skip prevtx for simplicity, use outpoint directly
+    uint16_t prevtx_len = ReadU16BE(payload.data() + pos);
+    pos += 2;
+
+    // Skip prevtx data
+    if (pos + prevtx_len + 4 + 4 > payload.size()) {
+        return false;
+    }
+    pos += prevtx_len;
+
+    // prevtx_vout (4 bytes)
+    uint32_t prevtx_vout = ReadU32BE(payload.data() + pos);
+    pos += 4;
+
+    // sequence (4 bytes)
+    uint32_t sequence = ReadU32BE(payload.data() + pos);
+    pos += 4;
+
+    // Note: In a full implementation, we would deserialize prevtx and extract the txid
+    uint256 prevtx_hash;  // Would be derived from prevtx
+    COutPoint prevout(prevtx_hash, prevtx_vout);
+
+    logging::GetLogger().Debug(logging::Category::NET, "LightningPeer::HandleTxAddInput",
+        "Received tx_add_input for channel " + channel_id.id.ToString().substr(0, 16) +
+        " serial_id=" + std::to_string(serial_id));
+
+    // Dispatch to callback
+    if (m_callbacks.on_tx_add_input) {
+        m_callbacks.on_tx_add_input(m_peer_id, channel_id, serial_id, prevout, sequence);
+    }
+
+    return true;
+}
+
+bool LightningPeer::HandleTxAddOutput(const std::vector<uint8_t>& payload) {
+    // tx_add_output per BOLT #2 (dual-funding):
+    // channel_id (32) + serial_id (8) + sats (8) + script_len (2) + script
+
+    constexpr size_t MIN_SIZE = 32 + 8 + 8 + 2;
+    if (payload.size() < MIN_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // channel_id (32 bytes)
+    uint256 channel_id_hash;
+    std::memcpy(channel_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId channel_id(channel_id_hash);
+    pos += 32;
+
+    // serial_id (8 bytes)
+    uint64_t serial_id = ReadU64BE(payload.data() + pos);
+    pos += 8;
+
+    // sats (8 bytes)
+    CAmount amount = static_cast<CAmount>(ReadU64BE(payload.data() + pos));
+    pos += 8;
+
+    // script_len (2 bytes)
+    uint16_t script_len = ReadU16BE(payload.data() + pos);
+    pos += 2;
+
+    if (pos + script_len > payload.size()) {
+        return false;
+    }
+
+    // script
+    CScript script(payload.begin() + pos, payload.begin() + pos + script_len);
+    pos += script_len;
+
+    logging::GetLogger().Debug(logging::Category::NET, "LightningPeer::HandleTxAddOutput",
+        "Received tx_add_output for channel " + channel_id.id.ToString().substr(0, 16) +
+        " serial_id=" + std::to_string(serial_id) + " amount=" + std::to_string(amount));
+
+    // Dispatch to callback
+    if (m_callbacks.on_tx_add_output) {
+        m_callbacks.on_tx_add_output(m_peer_id, channel_id, serial_id, amount, script);
+    }
+
+    return true;
+}
+
+bool LightningPeer::HandleTxRemoveInput(const std::vector<uint8_t>& payload) {
+    // tx_remove_input per BOLT #2 (dual-funding):
+    // channel_id (32) + serial_id (8)
+
+    constexpr size_t EXPECTED_SIZE = 32 + 8;
+    if (payload.size() < EXPECTED_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // channel_id (32 bytes)
+    uint256 channel_id_hash;
+    std::memcpy(channel_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId channel_id(channel_id_hash);
+    pos += 32;
+
+    // serial_id (8 bytes)
+    uint64_t serial_id = ReadU64BE(payload.data() + pos);
+    pos += 8;
+
+    logging::GetLogger().Debug(logging::Category::NET, "LightningPeer::HandleTxRemoveInput",
+        "Received tx_remove_input for channel " + channel_id.id.ToString().substr(0, 16) +
+        " serial_id=" + std::to_string(serial_id));
+
+    // Dispatch to callback
+    if (m_callbacks.on_tx_remove_input) {
+        m_callbacks.on_tx_remove_input(m_peer_id, channel_id, serial_id);
+    }
+
+    return true;
+}
+
+bool LightningPeer::HandleTxRemoveOutput(const std::vector<uint8_t>& payload) {
+    // tx_remove_output per BOLT #2 (dual-funding):
+    // channel_id (32) + serial_id (8)
+
+    constexpr size_t EXPECTED_SIZE = 32 + 8;
+    if (payload.size() < EXPECTED_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // channel_id (32 bytes)
+    uint256 channel_id_hash;
+    std::memcpy(channel_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId channel_id(channel_id_hash);
+    pos += 32;
+
+    // serial_id (8 bytes)
+    uint64_t serial_id = ReadU64BE(payload.data() + pos);
+    pos += 8;
+
+    logging::GetLogger().Debug(logging::Category::NET, "LightningPeer::HandleTxRemoveOutput",
+        "Received tx_remove_output for channel " + channel_id.id.ToString().substr(0, 16) +
+        " serial_id=" + std::to_string(serial_id));
+
+    // Dispatch to callback
+    if (m_callbacks.on_tx_remove_output) {
+        m_callbacks.on_tx_remove_output(m_peer_id, channel_id, serial_id);
+    }
+
+    return true;
+}
+
+bool LightningPeer::HandleTxComplete(const std::vector<uint8_t>& payload) {
+    // tx_complete per BOLT #2 (dual-funding):
+    // channel_id (32)
+
+    constexpr size_t EXPECTED_SIZE = 32;
+    if (payload.size() < EXPECTED_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // channel_id (32 bytes)
+    uint256 channel_id_hash;
+    std::memcpy(channel_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId channel_id(channel_id_hash);
+    pos += 32;
+
+    logging::GetLogger().Debug(logging::Category::NET, "LightningPeer::HandleTxComplete",
+        "Received tx_complete for channel " + channel_id.id.ToString().substr(0, 16));
+
+    // Dispatch to callback
+    if (m_callbacks.on_tx_complete) {
+        m_callbacks.on_tx_complete(m_peer_id, channel_id);
+    }
+
+    return true;
+}
+
+bool LightningPeer::HandleTxSignatures(const std::vector<uint8_t>& payload) {
+    // tx_signatures per BOLT #2 (dual-funding):
+    // channel_id (32) + txid (32) + num_witnesses (2) + witness_data...
+
+    constexpr size_t MIN_SIZE = 32 + 32 + 2;
+    if (payload.size() < MIN_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // channel_id (32 bytes)
+    uint256 channel_id_hash;
+    std::memcpy(channel_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId channel_id(channel_id_hash);
+    pos += 32;
+
+    // txid (32 bytes)
+    uint256 txid;
+    std::memcpy(txid.begin(), payload.data() + pos, 32);
+    pos += 32;
+
+    // num_witnesses (2 bytes)
+    uint16_t num_witnesses = ReadU16BE(payload.data() + pos);
+    pos += 2;
+
+    // Parse witnesses
+    std::vector<std::vector<uint8_t>> witnesses;
+    witnesses.reserve(num_witnesses);
+
+    for (uint16_t i = 0; i < num_witnesses && pos < payload.size(); ++i) {
+        if (pos + 2 > payload.size()) break;
+        uint16_t witness_len = ReadU16BE(payload.data() + pos);
+        pos += 2;
+
+        if (pos + witness_len > payload.size()) break;
+        witnesses.emplace_back(payload.begin() + pos, payload.begin() + pos + witness_len);
+        pos += witness_len;
+    }
+
+    logging::GetLogger().Debug(logging::Category::NET, "LightningPeer::HandleTxSignatures",
+        "Received tx_signatures for channel " + channel_id.id.ToString().substr(0, 16) +
+        " txid=" + txid.ToString().substr(0, 16) +
+        " witnesses=" + std::to_string(witnesses.size()));
+
+    // Dispatch to callback
+    if (m_callbacks.on_tx_signatures) {
+        m_callbacks.on_tx_signatures(m_peer_id, channel_id, txid, witnesses);
+    }
+
+    return true;
+}
+
+bool LightningPeer::HandleTxInitRbf(const std::vector<uint8_t>& payload) {
+    // tx_init_rbf per BOLT #2 (dual-funding):
+    // channel_id (32) + locktime (4) + feerate (4) + [funding_output_contribution]
+
+    constexpr size_t MIN_SIZE = 32 + 4 + 4;
+    if (payload.size() < MIN_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // channel_id (32 bytes)
+    uint256 channel_id_hash;
+    std::memcpy(channel_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId channel_id(channel_id_hash);
+    pos += 32;
+
+    // locktime (4 bytes)
+    uint32_t locktime = ReadU32BE(payload.data() + pos);
+    pos += 4;
+
+    // feerate (4 bytes)
+    uint32_t feerate = ReadU32BE(payload.data() + pos);
+    pos += 4;
+
+    // Note: We use a dummy txid since it's constructed during the RBF process
+    uint256 txid;
+
+    logging::GetLogger().Debug(logging::Category::NET, "LightningPeer::HandleTxInitRbf",
+        "Received tx_init_rbf for channel " + channel_id.id.ToString().substr(0, 16) +
+        " locktime=" + std::to_string(locktime) + " feerate=" + std::to_string(feerate));
+
+    // Dispatch to callback
+    if (m_callbacks.on_tx_init_rbf) {
+        m_callbacks.on_tx_init_rbf(m_peer_id, channel_id, txid, locktime, feerate);
+    }
+
+    return true;
+}
+
+bool LightningPeer::HandleTxAckRbf(const std::vector<uint8_t>& payload) {
+    // tx_ack_rbf per BOLT #2 (dual-funding):
+    // channel_id (32) + [funding_output_contribution]
+
+    constexpr size_t MIN_SIZE = 32;
+    if (payload.size() < MIN_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // channel_id (32 bytes)
+    uint256 channel_id_hash;
+    std::memcpy(channel_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId channel_id(channel_id_hash);
+    pos += 32;
+
+    // Optional: funding_output_contribution
+    CAmount funding_contribution_mint = 0;
+    if (pos + 8 <= payload.size()) {
+        funding_contribution_mint = static_cast<CAmount>(ReadU64BE(payload.data() + pos));
+        pos += 8;
+    }
+
+    logging::GetLogger().Debug(logging::Category::NET, "LightningPeer::HandleTxAckRbf",
+        "Received tx_ack_rbf for channel " + channel_id.id.ToString().substr(0, 16));
+
+    // Dispatch to callback
+    if (m_callbacks.on_tx_ack_rbf) {
+        m_callbacks.on_tx_ack_rbf(m_peer_id, channel_id, funding_contribution_mint);
+    }
+
+    return true;
+}
+
+bool LightningPeer::HandleTxAbort(const std::vector<uint8_t>& payload) {
+    // tx_abort per BOLT #2 (dual-funding):
+    // channel_id (32) + data_len (2) + data
+
+    constexpr size_t MIN_SIZE = 32 + 2;
+    if (payload.size() < MIN_SIZE) {
+        return false;
+    }
+
+    size_t pos = 0;
+
+    // channel_id (32 bytes)
+    uint256 channel_id_hash;
+    std::memcpy(channel_id_hash.begin(), payload.data() + pos, 32);
+    ChannelId channel_id(channel_id_hash);
+    pos += 32;
+
+    // data_len (2 bytes)
+    uint16_t data_len = ReadU16BE(payload.data() + pos);
+    pos += 2;
+
+    // Reason data
+    std::string reason;
+    if (pos + data_len <= payload.size()) {
+        reason = std::string(payload.begin() + pos, payload.begin() + pos + data_len);
+    }
+
+    logging::GetLogger().Info(logging::Category::NET, "LightningPeer::HandleTxAbort",
+        "Received tx_abort for channel " + channel_id.id.ToString().substr(0, 16) +
+        " reason=" + reason);
+
+    // Dispatch to callback
+    if (m_callbacks.on_tx_abort) {
+        m_callbacks.on_tx_abort(m_peer_id, channel_id, reason);
+    }
+
+    return true;
 }
 
 // ============================================================================
@@ -587,6 +2251,83 @@ void PeerManager::BroadcastNodeAnnouncement() {
         if (peer->IsConnected()) {
             peer->QueueMessage(MessageType::NODE_ANNOUNCEMENT, payload);
         }
+    }
+}
+
+// ============================================================================
+// BOLT 12 Onion Messages
+// ============================================================================
+
+bool PeerManager::SendOnionMessage(const BlindedPath& path, const uint8_t* data, size_t data_len) {
+    if (!m_running || !path.IsValid()) {
+        return false;
+    }
+
+    // Find the peer connected to the introduction node
+    auto peer = GetPeerByNodeId(path.introduction_node_id);
+    if (!peer || !peer->IsConnected()) {
+        return false;
+    }
+
+    // Build onion message
+    // The message format is:
+    // - Blinding key (pubkey)
+    // - Encrypted payload for each hop
+    // - Final payload (invoice request)
+    std::vector<uint8_t> message;
+
+    // Add blinding key
+    const auto& blinding_key = path.blinding_key.GetVch();
+    message.insert(message.end(), blinding_key.begin(), blinding_key.end());
+
+    // Add each blinded hop's data
+    for (const auto& hop : path.hops) {
+        const auto& blinded_id = hop.blinded_node_id.GetVch();
+        message.insert(message.end(), blinded_id.begin(), blinded_id.end());
+
+        // Encrypted data length (2 bytes, big-endian)
+        uint16_t data_size = static_cast<uint16_t>(hop.encrypted_recipient_data.size());
+        message.push_back(static_cast<uint8_t>(data_size >> 8));
+        message.push_back(static_cast<uint8_t>(data_size & 0xFF));
+
+        message.insert(message.end(),
+                       hop.encrypted_recipient_data.begin(),
+                       hop.encrypted_recipient_data.end());
+    }
+
+    // Add final payload (invoice request data)
+    message.insert(message.end(), data, data + data_len);
+
+    // Queue the onion message
+    peer->QueueMessage(MessageType::ONION_MESSAGE, message);
+
+    return true;
+}
+
+std::optional<Bolt12Invoice> PeerManager::GetPendingBolt12Invoice(const uint256& offer_id) {
+    std::lock_guard<std::mutex> lock(m_bolt12_mutex);
+
+    auto it = m_pending_bolt12_invoices.find(offer_id);
+    if (it == m_pending_bolt12_invoices.end()) {
+        return std::nullopt;
+    }
+
+    // Move the invoice out and remove from pending
+    auto invoice = std::move(it->second);
+    m_pending_bolt12_invoices.erase(it);
+
+    return invoice;
+}
+
+void PeerManager::HandleOnionMessage(const std::vector<uint8_t>& message_data) {
+    // Attempt to decode as BOLT 12 invoice
+    // The message contains the lni1... encoded invoice
+    std::string invoice_str(message_data.begin(), message_data.end());
+
+    auto invoice = Bolt12Invoice::Decode(invoice_str);
+    if (invoice && invoice->Verify()) {
+        std::lock_guard<std::mutex> lock(m_bolt12_mutex);
+        m_pending_bolt12_invoices[invoice->GetOfferId()] = *invoice;
     }
 }
 

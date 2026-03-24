@@ -54,6 +54,19 @@ This directory contains IIP specifications adapted from Bitcoin BIPs for INTcoin
 
 ### Lightning Network
 
+#### Overview
+
+| IIP | Title | Status | Description |
+|-----|-------|--------|-------------|
+| [IIP-500](iip-0500.md) | Lightning Network Overview | Draft | Core concepts and architecture |
+| [IIP-501](iip-0501.md) | Lightning Channels | Draft | Channel lifecycle and management |
+| [IIP-502](iip-0502.md) | HTLC Operations | Draft | Hash Time-Locked Contracts |
+| [IIP-503](iip-0503.md) | Invoices and Payments | Draft | Invoice format and payment flow |
+| [IIP-504](iip-0504.md) | Routing | Draft | Pathfinding and onion routing |
+| [IIP-505](iip-0505.md) | Watchtowers | Draft | Channel breach protection |
+
+#### Protocol Details
+
 | IIP | Title | Status | Based On |
 |-----|-------|--------|----------|
 | [IIP-199](iip-0199.md) | Hashed Time-Locked Contracts | Final | BIP 199 |
@@ -64,6 +77,11 @@ This directory contains IIP specifications adapted from Bitcoin BIPs for INTcoin
 | [IIP-410](iip-0410.md) | DNS Node Discovery | Final | BOLT #10 |
 | [IIP-411](iip-0411.md) | Invoice Protocol | Final | BOLT #11 |
 | [IIP-412](iip-0412.md) | Offers Protocol | Final | BOLT #12 |
+| [IIP-413](iip-0413.md) | Channel Reestablishment | Final | BOLT #2 |
+| [IIP-414](iip-0414.md) | Post-Quantum Route Blinding | Final | BOLT #4 |
+| [IIP-415](iip-0415.md) | Lightning Channel Splicing | Draft | BOLT #2 (Proposal) |
+| [IIP-416](iip-0416.md) | Lightning Dual-Funding | Draft | BOLT #2 (Proposal) |
+| [IIP-417](iip-0417.md) | Zero-Conf Channels and SCID Aliases | Draft | BOLT #2 (Proposal) |
 
 ### Output Script Descriptors
 

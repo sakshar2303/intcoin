@@ -3,12 +3,19 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <lightning/node.h>
+#include <lightning/commitment.h>
+#include <lightning/keys.h>
 #include <lightning/onion.h>
 #include <crypto/crypto.h>
+#include <crypto/interface/aead.h>
 #include <crypto/interface/hash.h>
 #include <crypto/interface/random.h>
+#include <script/address.h>
+#include <script/interpreter.h>
+#include <wallet/wallet.h>
 
 #include <algorithm>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <iomanip>
@@ -107,6 +114,10 @@ bool LightningNode::Initialize(const LightningNodeConfig& config,
 
     // Set up peer manager callbacks
     PeerCallbacks callbacks;
+    callbacks.on_connected = [this](uint64_t peer_id, const wallet::CPubKey& node_id) {
+        // Check if this peer has pending recovery
+        CheckPendingRecoveries(node_id, peer_id);
+    };
     callbacks.on_channel_announcement = [](const ChannelInfo& /*info*/) {
         // Network graph is managed by peer manager, router references it
     };
@@ -127,6 +138,93 @@ bool LightningNode::Initialize(const LightningNodeConfig& config,
                       "Watchtower broadcasting justice transaction: " +
                       tx.GetHash().ToString().substr(0, 16));
             return BroadcastTransaction(tx);
+        });
+
+        // Set up signing callback for penalty transactions
+        m_watchtower->SetSigningCallback(
+            [this](const PenaltySigningContext& context,
+                   const CMutableTransaction& mtx) -> std::optional<CTransactionRef> {
+
+            // Get the channel
+            auto channel = m_channel_manager->GetChannel(context.channel_id);
+            if (!channel) {
+                return std::nullopt;
+            }
+
+            // Derive the revocation key using the per-commitment secret
+            wallet::CKey revocation_key = channel->DeriveRevocationKey(context.per_commitment_secret);
+            if (!revocation_key.IsValid()) {
+                return std::nullopt;
+            }
+
+            // Create a mutable copy of the transaction
+            CMutableTransaction signed_mtx = mtx;
+
+            // Get the amount from the signing context
+            CAmount amount = context.input_amount;
+
+            // Build the witness script for sighash computation if not provided
+            CScript scriptCode = context.witness_script;
+
+            if (scriptCode.empty()) {
+                // Derive the per-commitment point from the secret
+                uint256 per_commitment_point = CommitmentSecretGenerator::DerivePoint(
+                    context.per_commitment_secret);
+
+                // Derive the revocation public key
+                const ChannelBasepoints& remote_basepoints = channel->GetRemoteBasepoints();
+                wallet::CPubKey revocation_pubkey = LightningKeyDerivation::DeriveRevocationPubKey(
+                    remote_basepoints.revocation, per_commitment_point);
+
+                if (context.is_htlc) {
+                    // For HTLC outputs, the revocation path is:
+                    // OP_IF <revocation_pubkey> OP_ENDIF OP_CHECKSIG_DILITHIUM
+                    // Build a simple revocation script
+                    scriptCode << OP_IF;
+                    scriptCode << std::vector<uint8_t>(revocation_pubkey.begin(), revocation_pubkey.end());
+                    scriptCode << OP_ENDIF;
+                    scriptCode << OP_CHECKSIG_DILITHIUM;
+                } else {
+                    // For to_local output, use the standard to_local script structure
+                    // Get the remote's delayed payment pubkey (their to_local is what we claim)
+                    wallet::CPubKey local_delayed_pubkey = LightningKeyDerivation::DerivePublicKey(
+                        remote_basepoints.delayed_payment, per_commitment_point);
+
+                    uint16_t to_self_delay = channel->GetRemoteConfig().to_self_delay;
+
+                    scriptCode = CommitmentTxBuilder::BuildToLocalScript(
+                        revocation_pubkey,
+                        local_delayed_pubkey,
+                        to_self_delay);
+                }
+            }
+
+            // Compute the sighash
+            CTransaction tx_to_sign(
+                std::vector<CTxIn>(signed_mtx.vin),
+                std::vector<CTxOut>(signed_mtx.vout),
+                signed_mtx.nVersion,
+                signed_mtx.nLockTime);
+            uint256 sighash = SignatureHash(scriptCode, tx_to_sign, context.input_index,
+                                            SIGHASH_ALL, amount);
+
+            // Sign with the revocation key
+            std::vector<uint8_t> signature;
+            if (!revocation_key.Sign(sighash, signature)) {
+                return std::nullopt;
+            }
+
+            // Append SIGHASH_ALL byte
+            signature.push_back(static_cast<uint8_t>(SIGHASH_ALL));
+
+            // Build scriptSig: <sig> <1> (OP_TRUE for revocation path)
+            // INTcoin uses scriptSig, not SegWit witness
+            CScript scriptSig;
+            scriptSig << signature;
+            scriptSig << std::vector<uint8_t>{0x01};  // OP_TRUE for revocation path
+            signed_mtx.vin[context.input_index].scriptSig = scriptSig;
+
+            return MakeTransactionRef(signed_mtx);
         });
     }
 
@@ -364,7 +462,17 @@ CloseChannelResult LightningNode::CloseChannel(const CloseChannelRequest& reques
             // Use wallet address
             std::string addr = m_wallet->GetNewAddress("lightning-close");
             if (!addr.empty()) {
-                // TODO: Convert address to script
+                auto script_dest = script::DecodeAddress(addr);
+                if (script_dest) {
+                    // Convert script::CTxDestination to wallet::CTxDestination
+                    if (std::holds_alternative<script::KeyIDWrapper>(*script_dest)) {
+                        const auto& key_id = std::get<script::KeyIDWrapper>(*script_dest);
+                        delivery_script = wallet::GetScriptForDestination(wallet::CKeyID(key_id.hash));
+                    } else if (std::holds_alternative<script::ScriptIDWrapper>(*script_dest)) {
+                        const auto& script_id = std::get<script::ScriptIDWrapper>(*script_dest);
+                        delivery_script = wallet::GetScriptForDestination(wallet::CScriptID(script_id.hash));
+                    }
+                }
             }
         }
 
@@ -390,14 +498,33 @@ std::vector<ChannelInfo> LightningNode::ListChannels() const
     auto channels = m_channel_manager->GetChannelsByState(ChannelState::NORMAL);
     for (const auto& channel : channels) {
         ChannelInfo info;
-        // Short channel ID is set when funding is confirmed
-        if (auto scid = channel->GetFundingInfo().funding_outpoint; !scid.IsNull()) {
-            // Encode as short channel ID (block:tx:output)
-            info.short_channel_id = ShortChannelId{};  // Will be set by actual funding confirmation
-        }
+        info.short_channel_id = channel->GetShortChannelId();
         info.capacity_mint = channel->GetCapacity();
-        info.node1 = m_node_pubkey;
-        // TODO: Fill in other fields
+
+        // Node1 is lexicographically smaller pubkey
+        const auto& remote_pubkey = channel->GetRemotePubKey();
+        if (m_node_pubkey < remote_pubkey) {
+            info.node1 = m_node_pubkey;
+            info.node2 = remote_pubkey;
+        } else {
+            info.node1 = remote_pubkey;
+            info.node2 = m_node_pubkey;
+        }
+
+        // Set routing policies
+        ChannelPolicy our_policy;
+        our_policy.base_fee_mint = 1000;  // 1 sat base fee
+        our_policy.fee_rate_ppm = 1;  // 0.0001% rate
+        our_policy.cltv_expiry_delta = 40;
+        our_policy.htlc_minimum_mint = 1000;  // 1 sat minimum
+        our_policy.htlc_maximum_mint = channel->GetLocalBalance();
+
+        if (info.node1 == m_node_pubkey) {
+            info.policy1_to_2 = our_policy;
+        } else {
+            info.policy2_to_1 = our_policy;
+        }
+
         infos.push_back(info);
     }
 
@@ -412,10 +539,32 @@ std::optional<ChannelInfo> LightningNode::GetChannel(const ChannelId& channel_id
     if (!channel) return std::nullopt;
 
     ChannelInfo info;
-    info.short_channel_id = ShortChannelId{};  // Set when funding confirmed
+    info.short_channel_id = channel->GetShortChannelId();
     info.capacity_mint = channel->GetCapacity();
-    info.node1 = m_node_pubkey;
-    // TODO: Fill in other fields
+
+    // Node1 is lexicographically smaller pubkey
+    const auto& remote_pubkey = channel->GetRemotePubKey();
+    if (m_node_pubkey < remote_pubkey) {
+        info.node1 = m_node_pubkey;
+        info.node2 = remote_pubkey;
+    } else {
+        info.node1 = remote_pubkey;
+        info.node2 = m_node_pubkey;
+    }
+
+    // Set routing policies
+    ChannelPolicy our_policy;
+    our_policy.base_fee_mint = 1000;
+    our_policy.fee_rate_ppm = 1;
+    our_policy.cltv_expiry_delta = 40;
+    our_policy.htlc_minimum_mint = 1000;
+    our_policy.htlc_maximum_mint = channel->GetLocalBalance();
+
+    if (info.node1 == m_node_pubkey) {
+        info.policy1_to_2 = our_policy;
+    } else {
+        info.policy2_to_1 = our_policy;
+    }
 
     return info;
 }
@@ -642,7 +791,7 @@ std::pair<std::string, uint256> LightningNode::CreateInvoice(
 
     // Build invoice for encoding (using Invoice class from invoice.h)
     Invoice bolt11_inv = Invoice::Create(
-        InvoiceNetwork::MAINNET,  // TODO: Use actual network
+        m_config.network,
         payment_hash,
         description,
         amount_mint,
@@ -724,85 +873,132 @@ bool LightningNode::CancelInvoice(const uint256& payment_hash)
 // BOLT 12 Offers
 // ============================================================================
 
-FetchBolt12InvoiceResult LightningNode::FetchBolt12Invoice(
+bool LightningNode::FetchBolt12InvoiceAsync(
     const InvoiceRequest& request,
-    const std::vector<BlindedPath>& paths)
+    const std::vector<BlindedPath>& paths,
+    Bolt12InvoiceCallback callback,
+    uint32_t timeout_ms)
 {
-    FetchBolt12InvoiceResult result;
-
     if (!m_running) {
+        FetchBolt12InvoiceResult result;
         result.error = "Lightning node not running";
-        return result;
+        callback(result);
+        return false;
     }
 
     if (paths.empty()) {
+        FetchBolt12InvoiceResult result;
         result.error = "No blinded paths provided in offer";
-        return result;
+        callback(result);
+        return false;
     }
 
     // Select a blinded path to use
     const BlindedPath& path = paths[0];
 
     if (!path.IsValid()) {
+        FetchBolt12InvoiceResult result;
         result.error = "Invalid blinded path";
-        return result;
+        callback(result);
+        return false;
+    }
+
+    if (!m_peer_manager || !m_router) {
+        FetchBolt12InvoiceResult result;
+        result.error = "Peer manager or router not available";
+        callback(result);
+        return false;
     }
 
     // Encode the invoice request for sending
     std::string encoded_request = request.Encode();
 
-    // Send onion message to the offer's node via the blinded path
-    // The introduction node will forward the message through the blinded hops
-    if (m_peer_manager) {
-        // Find route to introduction node
-        auto route_result = m_router->FindRoute(
-            m_node_pubkey,
-            path.introduction_node_id,
-            0,  // No payment amount for onion message
-            0); // No CLTV requirement
+    // Find route to introduction node
+    auto route_result = m_router->FindRoute(
+        m_node_pubkey,
+        path.introduction_node_id,
+        0,  // No payment amount for onion message
+        0); // No CLTV requirement
 
-        if (!route_result.success) {
-            result.error = "Cannot find route to offer's introduction node";
-            return result;
-        }
+    if (!route_result.success) {
+        FetchBolt12InvoiceResult result;
+        result.error = "Cannot find route to offer's introduction node";
+        callback(result);
+        return false;
+    }
 
-        // Send onion message with invoice request
-        // The response will come back via onion message
-        bool sent = m_peer_manager->SendOnionMessage(
-            path,
-            reinterpret_cast<const uint8_t*>(encoded_request.data()),
-            encoded_request.size());
+    // Register pending request before sending
+    uint256 offer_id = request.GetOfferId();
+    {
+        std::lock_guard<std::mutex> lock(m_bolt12_mutex);
+        int64_t timeout_time = std::time(nullptr) + (timeout_ms / 1000);
+        m_pending_bolt12_requests[offer_id] = {std::move(callback), timeout_time};
+    }
 
-        if (!sent) {
+    // Send onion message with invoice request
+    bool sent = m_peer_manager->SendOnionMessage(
+        path,
+        reinterpret_cast<const uint8_t*>(encoded_request.data()),
+        encoded_request.size());
+
+    if (!sent) {
+        // Remove pending request and call callback with error
+        std::lock_guard<std::mutex> lock(m_bolt12_mutex);
+        auto it = m_pending_bolt12_requests.find(offer_id);
+        if (it != m_pending_bolt12_requests.end()) {
+            FetchBolt12InvoiceResult result;
             result.error = "Failed to send invoice request";
-            return result;
+            it->second.callback(result);
+            m_pending_bolt12_requests.erase(it);
         }
+        return false;
+    }
 
-        // Wait for response (with timeout)
-        // In production, this would be async with a callback
-        // For now, we poll for the response
-        constexpr int timeout_ms = 30000;
-        constexpr int poll_interval_ms = 100;
-        int elapsed = 0;
+    return true;
+}
 
-        while (elapsed < timeout_ms) {
-            // Check if we received a response
-            auto response = m_peer_manager->GetPendingBolt12Invoice(request.GetOfferId());
-            if (response) {
-                result.invoice = *response;
-                result.success = true;
-                return result;
-            }
+void LightningNode::OnBolt12InvoiceReceived(const uint256& offer_id, const Bolt12Invoice& invoice)
+{
+    std::lock_guard<std::mutex> lock(m_bolt12_mutex);
+    auto it = m_pending_bolt12_requests.find(offer_id);
+    if (it != m_pending_bolt12_requests.end()) {
+        FetchBolt12InvoiceResult result;
+        result.success = true;
+        result.invoice = invoice;
+        it->second.callback(result);
+        m_pending_bolt12_requests.erase(it);
+    }
+}
 
-            std::this_thread::sleep_for(std::chrono::milliseconds(poll_interval_ms));
-            elapsed += poll_interval_ms;
-        }
+FetchBolt12InvoiceResult LightningNode::FetchBolt12Invoice(
+    const InvoiceRequest& request,
+    const std::vector<BlindedPath>& paths)
+{
+    // Use async version with synchronization primitives
+    std::mutex result_mutex;
+    std::condition_variable result_cv;
+    FetchBolt12InvoiceResult result;
+    bool completed = false;
 
+    auto callback = [&](const FetchBolt12InvoiceResult& r) {
+        std::lock_guard<std::mutex> lock(result_mutex);
+        result = r;
+        completed = true;
+        result_cv.notify_one();
+    };
+
+    if (!FetchBolt12InvoiceAsync(request, paths, callback, 30000)) {
+        // Async call failed immediately, result already populated by callback
+        return result;
+    }
+
+    // Wait for completion with timeout
+    std::unique_lock<std::mutex> lock(result_mutex);
+    if (!result_cv.wait_for(lock, std::chrono::milliseconds(31000), [&] { return completed; })) {
         result.error = "Timeout waiting for invoice response";
         return result;
     }
 
-    result.error = "Peer manager not available";
     return result;
 }
 
@@ -856,16 +1052,47 @@ void LightningNode::OnNewBlock(const uint256& block_hash,
 {
     m_chain_height = height;
 
-    // Check for channel funding confirmations
-    // TODO: Match against pending channel funding txs
-    (void)transactions;
+    // Get pending channels to check for funding confirmations
+    auto pending = m_channel_manager->GetChannelsByState(
+        ChannelState::AWAITING_FUNDING_DEPTH);
+
+    // Check each transaction in the block
+    for (const auto& tx : transactions) {
+        uint256 txid = tx.GetHash();
+
+        // Check if this is a funding transaction for any pending channel
+        for (auto& channel : pending) {
+            const auto& funding = channel->GetFundingInfo();
+            if (funding.funding_outpoint.hash == txid) {
+                // Funding tx confirmed in this block
+                // Confirmations will be checked in ProcessPendingChannels
+                EmitEvent(NodeEventType::CHANNEL_OPENED,
+                          "Funding tx confirmed: " + txid.ToString().substr(0, 16));
+            }
+        }
+
+        // Check if this tx spends any channel's funding output (closing tx)
+        auto active = m_channel_manager->GetChannelsByState(ChannelState::NORMAL);
+        for (auto& channel : active) {
+            const auto& funding = channel->GetFundingInfo();
+            for (const auto& vin : tx.vin) {
+                if (vin.prevout.hash == funding.funding_outpoint.hash &&
+                    vin.prevout.n == funding.funding_outpoint.n) {
+                    // This tx spends the funding output - channel is closing
+                    EmitEvent(NodeEventType::CHANNEL_CLOSED,
+                              "Channel closed on-chain: " +
+                              channel->GetChannelId().id.ToString().substr(0, 16));
+                    OnChannelClosed(channel->GetChannelId(), CloseType::REMOTE_FORCE);
+                    break;
+                }
+            }
+        }
+    }
 
     // Check for breach attempts (watchtower)
     if (m_watchtower) {
         m_watchtower->ProcessBlock(block_hash, transactions);
     }
-
-    // TODO: Check for channel closing txs
 
     // Update sync state
     // (Consider synced if we're within 6 blocks of expected time)
@@ -879,12 +1106,40 @@ void LightningNode::OnNewBlock(const uint256& block_hash,
 
 void LightningNode::OnBlockDisconnected(const uint256& block_hash, int32_t height)
 {
+    (void)block_hash;
+
     if (height <= m_chain_height) {
         m_chain_height = height - 1;
     }
 
     // Handle reorg impact on channels
-    // TODO: Check if any channel confirmations need to be reverted
+    // Check if any recently confirmed channels need to be reverted to pending
+    auto active = m_channel_manager->GetChannelsByState(ChannelState::NORMAL);
+    for (auto& channel : active) {
+        const auto& funding = channel->GetFundingInfo();
+
+        // If channel was confirmed at or after the disconnected height,
+        // we need to recheck its confirmation status
+        if (m_confirmation_callback) {
+            int32_t confirmations = m_confirmation_callback(funding.funding_outpoint.hash);
+            if (confirmations < 0) {
+                // Transaction no longer confirmed (reorg removed it)
+                // Transition channel back to pending state
+                EmitEvent(NodeEventType::CHANNEL_CLOSED,
+                          "Channel funding unconfirmed due to reorg: " +
+                          channel->GetChannelId().id.ToString().substr(0, 16));
+
+                // Mark channel as needing reconfirmation
+                // The channel manager should handle state transitions
+                channel->OnFundingUnconfirmed();
+            } else if (confirmations < static_cast<int32_t>(m_config.min_confirmations)) {
+                // Still confirmed but below threshold
+                EmitEvent(NodeEventType::CHANNEL_OPENED,
+                          "Channel confirmations reduced to " +
+                          std::to_string(confirmations) + " due to reorg");
+            }
+        }
+    }
 }
 
 // ============================================================================
@@ -986,51 +1241,228 @@ std::vector<uint8_t> LightningNode::ExportChannelBackup() const
     // Static Channel Backup (SCB) format
     // Contains minimal data needed to initiate force close with peer
 
-    std::vector<uint8_t> backup;
+    std::vector<uint8_t> plaintext;
 
     // Add version
-    backup.push_back(1);
+    plaintext.push_back(1);
 
     // Add each channel's backup data
     auto channels = m_channel_manager->GetAllChannels();
     uint32_t count = channels.size();
-    backup.insert(backup.end(), reinterpret_cast<uint8_t*>(&count),
+    plaintext.insert(plaintext.end(), reinterpret_cast<uint8_t*>(&count),
                   reinterpret_cast<uint8_t*>(&count) + 4);
 
     for (const auto& channel : channels) {
         // Add channel ID
         const auto& id = channel->GetChannelId().id;
-        backup.insert(backup.end(), id.begin(), id.end());
+        plaintext.insert(plaintext.end(), id.begin(), id.end());
 
         // Add funding outpoint
         const auto& funding = channel->GetFundingInfo();
-        backup.insert(backup.end(), funding.funding_outpoint.hash.begin(),
+        plaintext.insert(plaintext.end(), funding.funding_outpoint.hash.begin(),
                       funding.funding_outpoint.hash.end());
         uint32_t vout = funding.funding_outpoint.n;
-        backup.insert(backup.end(), reinterpret_cast<uint8_t*>(&vout),
+        plaintext.insert(plaintext.end(), reinterpret_cast<uint8_t*>(&vout),
                       reinterpret_cast<uint8_t*>(&vout) + 4);
 
-        // Add remote basepoints (needed to construct closing tx)
-        // TODO: Serialize basepoints
+        // Add remote node pubkey
+        const auto& remote_pubkey = channel->GetRemotePubKey();
+        uint32_t pk_len = remote_pubkey.size();
+        plaintext.insert(plaintext.end(), reinterpret_cast<uint8_t*>(&pk_len),
+                      reinterpret_cast<uint8_t*>(&pk_len) + 4);
+        plaintext.insert(plaintext.end(), remote_pubkey.begin(), remote_pubkey.end());
+
+        // Add remote basepoints
+        const auto& basepoints = channel->GetRemoteBasepoints();
+        // Funding key
+        plaintext.insert(plaintext.end(), basepoints.funding.begin(), basepoints.funding.end());
+        // Revocation basepoint
+        plaintext.insert(plaintext.end(), basepoints.revocation.begin(), basepoints.revocation.end());
+        // Payment basepoint
+        plaintext.insert(plaintext.end(), basepoints.payment.begin(), basepoints.payment.end());
+        // Delayed payment basepoint
+        plaintext.insert(plaintext.end(), basepoints.delayed_payment.begin(), basepoints.delayed_payment.end());
+        // HTLC basepoint
+        plaintext.insert(plaintext.end(), basepoints.htlc.begin(), basepoints.htlc.end());
     }
 
-    // Encrypt backup with wallet key
-    // TODO: Encrypt with node key
+    // Derive encryption key from node key using tagged hash
+    auto hasher = crypto::CreateSHA3_256();
+    hasher->Init();
+    const std::string tag = "LightningBackupKey";
+    hasher->Update(crypto::ByteSpan{reinterpret_cast<const uint8_t*>(tag.data()), tag.size()});
+    hasher->Update(crypto::ByteSpan{m_node_key.begin(), m_node_key.size()});
+    uint256 enc_key;
+    hasher->Finalize(crypto::MutableByteSpan{enc_key.begin(), enc_key.size()});
+
+    // Generate random nonce
+    std::array<uint8_t, 12> nonce;
+    crypto::GetRandomBytes(crypto::MutableByteSpan{nonce.data(), nonce.size()});
+
+    // Encrypt using ChaCha20-Poly1305
+    auto aead = crypto::CreateChaCha20Poly1305();
+    std::vector<uint8_t> ciphertext = aead->Encrypt(
+        crypto::ByteSpan{enc_key.begin(), 32},
+        crypto::ByteSpan{nonce.data(), nonce.size()},
+        crypto::ByteSpan{},  // No AAD
+        crypto::ByteSpan{plaintext.data(), plaintext.size()});
+
+    // Build final backup: version(1) + nonce(12) + ciphertext
+    std::vector<uint8_t> backup;
+    backup.push_back(2);  // Encrypted backup version
+    backup.insert(backup.end(), nonce.begin(), nonce.end());
+    backup.insert(backup.end(), ciphertext.begin(), ciphertext.end());
 
     return backup;
 }
 
 bool LightningNode::RestoreFromBackup(const std::vector<uint8_t>& backup)
 {
-    if (backup.empty() || backup[0] != 1) {
-        return false;  // Invalid version
+    if (backup.empty()) {
+        return false;
     }
 
-    // Decrypt backup
-    // TODO: Decrypt with node key
+    std::vector<uint8_t> plaintext;
 
-    // Parse and force-close each channel
-    // This ensures we recover funds even if we've lost channel state
+    if (backup[0] == 1) {
+        // Unencrypted legacy format
+        plaintext.assign(backup.begin(), backup.end());
+    } else if (backup[0] == 2) {
+        // Encrypted format: version(1) + nonce(12) + ciphertext
+        if (backup.size() < 1 + 12 + 16) {  // min: version + nonce + tag
+            return false;
+        }
+
+        // Extract nonce
+        std::array<uint8_t, 12> nonce;
+        std::copy(backup.begin() + 1, backup.begin() + 13, nonce.begin());
+
+        // Extract ciphertext
+        std::vector<uint8_t> ciphertext(backup.begin() + 13, backup.end());
+
+        // Derive decryption key from node key
+        auto hasher = crypto::CreateSHA3_256();
+        hasher->Init();
+        const std::string tag = "LightningBackupKey";
+        hasher->Update(crypto::ByteSpan{reinterpret_cast<const uint8_t*>(tag.data()), tag.size()});
+        hasher->Update(crypto::ByteSpan{m_node_key.begin(), m_node_key.size()});
+        uint256 dec_key;
+        hasher->Finalize(crypto::MutableByteSpan{dec_key.begin(), dec_key.size()});
+
+        // Decrypt using ChaCha20-Poly1305
+        auto aead = crypto::CreateChaCha20Poly1305();
+        plaintext = aead->Decrypt(
+            crypto::ByteSpan{dec_key.begin(), 32},
+            crypto::ByteSpan{nonce.data(), nonce.size()},
+            crypto::ByteSpan{},  // No AAD
+            crypto::ByteSpan{ciphertext.data(), ciphertext.size()});
+
+        if (plaintext.empty()) {
+            return false;  // Decryption failed (authentication error)
+        }
+    } else {
+        return false;  // Unknown version
+    }
+
+    // Parse decrypted backup
+    if (plaintext.empty() || plaintext[0] != 1) {
+        return false;  // Invalid inner version
+    }
+
+    size_t pos = 1;
+    if (pos + 4 > plaintext.size()) return false;
+
+    uint32_t count;
+    std::memcpy(&count, plaintext.data() + pos, 4);
+    pos += 4;
+
+    // Process each channel backup
+    for (uint32_t i = 0; i < count; i++) {
+        // Read channel ID
+        if (pos + 32 > plaintext.size()) return false;
+        ChannelId channel_id;
+        channel_id.id = uint256(std::span<const uint8_t>(plaintext.data() + pos, 32));
+        pos += 32;
+
+        // Read funding outpoint
+        if (pos + 36 > plaintext.size()) return false;
+        COutPoint funding_outpoint;
+        funding_outpoint.hash = uint256(std::span<const uint8_t>(plaintext.data() + pos, 32));
+        pos += 32;
+        std::memcpy(&funding_outpoint.n, plaintext.data() + pos, 4);
+        pos += 4;
+
+        // Read remote pubkey
+        if (pos + 4 > plaintext.size()) return false;
+        uint32_t pk_len;
+        std::memcpy(&pk_len, plaintext.data() + pos, 4);
+        pos += 4;
+        if (pos + pk_len > plaintext.size()) return false;
+        wallet::CPubKey remote_pubkey(plaintext.data() + pos, pk_len);
+        pos += pk_len;
+
+        // Read remote basepoints (5 keys, each 2592 bytes for Dilithium5)
+        constexpr size_t PUBKEY_SIZE = 2592;
+        if (pos + 5 * PUBKEY_SIZE > plaintext.size()) return false;
+
+        ChannelBasepoints remote_basepoints;
+        remote_basepoints.funding = wallet::CPubKey(plaintext.data() + pos, PUBKEY_SIZE);
+        pos += PUBKEY_SIZE;
+        remote_basepoints.revocation = wallet::CPubKey(plaintext.data() + pos, PUBKEY_SIZE);
+        pos += PUBKEY_SIZE;
+        remote_basepoints.payment = wallet::CPubKey(plaintext.data() + pos, PUBKEY_SIZE);
+        pos += PUBKEY_SIZE;
+        remote_basepoints.delayed_payment = wallet::CPubKey(plaintext.data() + pos, PUBKEY_SIZE);
+        pos += PUBKEY_SIZE;
+        remote_basepoints.htlc = wallet::CPubKey(plaintext.data() + pos, PUBKEY_SIZE);
+        pos += PUBKEY_SIZE;
+
+        // For recovery, initiate force close with the peer
+        // The peer will broadcast their commitment, which we can claim via watchtower
+        EmitEvent(NodeEventType::CHANNEL_CLOSED,
+                  "Restoring channel " + channel_id.id.ToString().substr(0, 16) +
+                  " - initiating recovery with peer");
+
+        // Try to connect to the peer using their node ID
+        // We'll look up their address from the network graph or DNS
+        NodeId remote_node_id = remote_pubkey;  // NodeId is a CPubKey
+
+        // Check if we're already connected
+        auto peer = m_peer_manager->GetPeerByNodeId(remote_pubkey);
+
+        if (peer) {
+            // Already connected - initiate data loss recovery
+            InitiateDataLossRecovery(channel_id, peer->GetId());
+        } else {
+            // Try to find the peer's address from the network graph
+            const auto& graph = m_peer_manager->GetNetworkGraph();
+            const auto* node_info = graph.GetNode(remote_pubkey);
+
+            if (node_info && !node_info->addresses.empty()) {
+                // Use the first address to connect
+                const std::string& address = node_info->addresses[0];
+
+                EmitEvent(NodeEventType::CHANNEL_CLOSED,
+                          "Connecting to peer at " + address + " for recovery");
+
+                // Connect and schedule recovery
+                if (ConnectPeer(remote_node_id, address)) {
+                    // Queue the recovery for when connection completes
+                    std::lock_guard<std::mutex> lock(m_pending_mutex);
+                    m_pending_recoveries[remote_pubkey] = channel_id;
+                }
+            } else {
+                // Cannot find peer - log and wait for them to connect to us
+                EmitEvent(NodeEventType::CHANNEL_CLOSED,
+                          "Cannot find peer address for recovery. "
+                          "Channel will be recovered when peer connects.");
+
+                // Store for recovery when peer connects
+                std::lock_guard<std::mutex> lock(m_pending_mutex);
+                m_pending_recoveries[remote_pubkey] = channel_id;
+            }
+        }
+    }
 
     return true;
 }
@@ -1038,12 +1470,122 @@ bool LightningNode::RestoreFromBackup(const std::vector<uint8_t>& backup)
 bool LightningNode::VerifyBackup(const std::vector<uint8_t>& backup) const
 {
     if (backup.empty()) return false;
-    if (backup[0] != 1) return false;  // Unknown version
 
-    // Basic structure validation
-    if (backup.size() < 5) return false;
+    uint8_t version = backup[0];
 
-    return true;
+    if (version == 1) {
+        // Unencrypted legacy format
+        if (backup.size() < 5) return false;
+        return true;
+    } else if (version == 2) {
+        // Encrypted format: version(1) + nonce(12) + ciphertext(min 16 for tag)
+        if (backup.size() < 1 + 12 + 16) return false;
+
+        // Try to decrypt to verify
+        std::array<uint8_t, 12> nonce;
+        std::copy(backup.begin() + 1, backup.begin() + 13, nonce.begin());
+        std::vector<uint8_t> ciphertext(backup.begin() + 13, backup.end());
+
+        // Derive decryption key
+        auto hasher = crypto::CreateSHA3_256();
+        hasher->Init();
+        const std::string tag = "LightningBackupKey";
+        hasher->Update(crypto::ByteSpan{reinterpret_cast<const uint8_t*>(tag.data()), tag.size()});
+        hasher->Update(crypto::ByteSpan{m_node_key.begin(), m_node_key.size()});
+        uint256 dec_key;
+        hasher->Finalize(crypto::MutableByteSpan{dec_key.begin(), dec_key.size()});
+
+        // Verify decryption succeeds (authentication check)
+        auto aead = crypto::CreateChaCha20Poly1305();
+        auto plaintext = aead->Decrypt(
+            crypto::ByteSpan{dec_key.begin(), 32},
+            crypto::ByteSpan{nonce.data(), nonce.size()},
+            crypto::ByteSpan{},
+            crypto::ByteSpan{ciphertext.data(), ciphertext.size()});
+
+        if (plaintext.empty()) return false;
+        if (plaintext[0] != 1) return false;  // Invalid inner version
+        if (plaintext.size() < 5) return false;
+
+        return true;
+    }
+
+    return false;  // Unknown version
+}
+
+// ============================================================================
+// Recovery Helpers
+// ============================================================================
+
+void LightningNode::InitiateDataLossRecovery(const ChannelId& channel_id, uint64_t peer_id)
+{
+    // Per BOLT #2, when we've lost data, we send channel_reestablish
+    // with a special value to indicate data loss:
+    // - next_commitment_number = 0
+    // - next_revocation_number = 0
+    // This tells the peer we've lost state and they should force-close
+
+    auto peer = m_peer_manager->GetPeer(peer_id);
+    if (!peer) {
+        return;
+    }
+
+    EmitEvent(NodeEventType::CHANNEL_CLOSED,
+              "Initiating data loss recovery for channel " +
+              channel_id.id.ToString().substr(0, 16));
+
+    // Build channel_reestablish message with data_loss_protect
+    // Message format (BOLT #2):
+    // - channel_id: 32 bytes
+    // - next_commitment_number: 8 bytes
+    // - next_revocation_number: 8 bytes
+    // - your_last_per_commitment_secret: 32 bytes (zeros = data loss)
+    // - my_current_per_commitment_point: 32 bytes (can be zeros for recovery)
+
+    std::vector<uint8_t> payload;
+    payload.reserve(32 + 8 + 8 + 32 + 32);
+
+    // channel_id
+    payload.insert(payload.end(), channel_id.id.begin(), channel_id.id.end());
+
+    // next_commitment_number = 0 (indicates data loss)
+    for (int i = 0; i < 8; ++i) payload.push_back(0);
+
+    // next_revocation_number = 0 (indicates data loss)
+    for (int i = 0; i < 8; ++i) payload.push_back(0);
+
+    // your_last_per_commitment_secret = all zeros (we don't have it)
+    for (int i = 0; i < 32; ++i) payload.push_back(0);
+
+    // my_current_per_commitment_point (generate a dummy one)
+    // In a full implementation, we'd generate a real one
+    for (int i = 0; i < 32; ++i) payload.push_back(0);
+
+    // Queue the channel_reestablish message
+    peer->QueueMessage(MessageType::CHANNEL_REESTABLISH, payload);
+
+    // The peer should respond by force-closing the channel
+    // Our watchtower will then handle the recovery
+}
+
+void LightningNode::CheckPendingRecoveries(const wallet::CPubKey& peer_pubkey, uint64_t peer_id)
+{
+    ChannelId channel_id;
+    bool found = false;
+
+    {
+        std::lock_guard<std::mutex> lock(m_pending_mutex);
+        auto it = m_pending_recoveries.find(peer_pubkey);
+        if (it != m_pending_recoveries.end()) {
+            channel_id = it->second;
+            found = true;
+            m_pending_recoveries.erase(it);
+        }
+    }
+
+    if (found) {
+        InitiateDataLossRecovery(channel_id, peer_id);
+    }
 }
 
 // ============================================================================
@@ -1072,9 +1614,19 @@ void LightningNode::ProcessPendingChannels()
         ChannelState::AWAITING_FUNDING_DEPTH);
 
     for (auto& channel : pending) {
-        [[maybe_unused]] const auto& funding = channel->GetFundingInfo();
-        // TODO: Check confirmation count via wallet/node
-        // If confirmed, call channel->OnFundingConfirmed(confirmations)
+        const auto& funding = channel->GetFundingInfo();
+
+        // Check confirmation count via callback
+        if (m_confirmation_callback) {
+            int32_t confirmations = m_confirmation_callback(funding.funding_outpoint.hash);
+            if (confirmations >= m_config.min_confirmations) {
+                // Funding is confirmed, transition channel state
+                auto result = channel->OnFundingConfirmed(static_cast<uint32_t>(confirmations));
+                if (result == ChannelResult::OK) {
+                    OnChannelOpened(channel->GetChannelId());
+                }
+            }
+        }
     }
 }
 
@@ -1114,10 +1666,11 @@ void LightningNode::ProcessPendingPayments()
 
 void LightningNode::PruneStaleData()
 {
+    int64_t now = static_cast<int64_t>(std::time(nullptr));
+
     // Remove expired invoices
     {
         std::lock_guard<std::mutex> lock(m_invoice_mutex);
-        int64_t now = static_cast<int64_t>(std::time(nullptr));
 
         for (auto it = m_invoices.begin(); it != m_invoices.end(); ) {
             if (it->second.status == InvoiceData::Status::UNPAID &&
@@ -1127,6 +1680,31 @@ void LightningNode::PruneStaleData()
             } else {
                 ++it;
             }
+        }
+    }
+
+    // Timeout expired BOLT 12 invoice requests
+    {
+        std::vector<std::pair<uint256, Bolt12InvoiceCallback>> timed_out;
+
+        {
+            std::lock_guard<std::mutex> lock(m_bolt12_mutex);
+            for (auto it = m_pending_bolt12_requests.begin();
+                 it != m_pending_bolt12_requests.end(); ) {
+                if (now > it->second.timeout_time) {
+                    timed_out.emplace_back(it->first, std::move(it->second.callback));
+                    it = m_pending_bolt12_requests.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+
+        // Call callbacks outside the lock
+        for (auto& [offer_id, callback] : timed_out) {
+            FetchBolt12InvoiceResult result;
+            result.error = "Timeout waiting for invoice response";
+            callback(result);
         }
     }
 }
@@ -1188,7 +1766,17 @@ void LightningNode::OnChannelOpened(const ChannelId& channel_id)
             if (m_wallet) {
                 std::string addr = m_wallet->GetNewAddress("lightning-penalty");
                 if (!addr.empty()) {
-                    // TODO: Convert to script
+                    auto script_dest = script::DecodeAddress(addr);
+                    if (script_dest) {
+                        // Convert script::CTxDestination to wallet::CTxDestination
+                        if (std::holds_alternative<script::KeyIDWrapper>(*script_dest)) {
+                            const auto& key_id = std::get<script::KeyIDWrapper>(*script_dest);
+                            penalty_script = wallet::GetScriptForDestination(wallet::CKeyID(key_id.hash));
+                        } else if (std::holds_alternative<script::ScriptIDWrapper>(*script_dest)) {
+                            const auto& script_id = std::get<script::ScriptIDWrapper>(*script_dest);
+                            penalty_script = wallet::GetScriptForDestination(wallet::CScriptID(script_id.hash));
+                        }
+                    }
                 }
             }
 

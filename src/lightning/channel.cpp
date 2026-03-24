@@ -297,6 +297,22 @@ ChannelResult Channel::OnFundingConfirmed(int confirmations)
     return ChannelResult::OK;
 }
 
+ChannelResult Channel::OnFundingUnconfirmed()
+{
+    // Only revert from NORMAL state or similar active states
+    if (m_state == ChannelState::NONE || m_state == ChannelState::CLOSED) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    // Revert to awaiting funding depth
+    m_state = ChannelState::AWAITING_FUNDING_DEPTH;
+
+    EmitEvent(ChannelEvent::Type::ERROR,
+              "Funding unconfirmed due to blockchain reorganization");
+
+    return ChannelResult::OK;
+}
+
 ChannelResult Channel::ReceiveChannelReady(const uint256& second_per_commitment_point)
 {
     if (m_state != ChannelState::AWAITING_FUNDING_DEPTH) {
@@ -827,6 +843,17 @@ CAmount Channel::GetPendingHtlcValueMint() const
 uint256 Channel::GetNextPerCommitmentPoint() const
 {
     return m_key_manager.GetPerCommitmentPoint(m_local_commitment_number);
+}
+
+wallet::CKey Channel::DeriveRevocationKey(const uint256& per_commitment_secret) const
+{
+    // Get our revocation basepoint secret
+    const wallet::CKey& revocation_basepoint_secret = m_key_manager.GetSecrets().revocation;
+
+    // Derive the full revocation keypair using our basepoint secret
+    // and the counterparty's revealed per-commitment secret
+    return LightningKeyDerivation::DeriveRevocationPrivKey(
+        revocation_basepoint_secret, per_commitment_secret);
 }
 
 void Channel::EmitEvent(ChannelEvent::Type type, const std::string& message)

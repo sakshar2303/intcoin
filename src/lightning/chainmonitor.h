@@ -135,6 +135,7 @@ enum class FeeTarget {
  */
 struct FeeBumpRequest {
     uint256 txid;                   // Transaction to bump
+    ChannelId channel_id;           // Channel owning the transaction
     FeeBumpStrategy strategy;
     FeeTarget target;
     CAmount current_fee;
@@ -143,11 +144,27 @@ struct FeeBumpRequest {
     // For CPFP
     std::optional<COutPoint> anchor_outpoint;
     std::optional<CScript> anchor_script;
+    std::optional<CScript> change_script;  // Destination for change
 
     // Result
     bool success{false};
     std::optional<uint256> bumped_txid;
     std::string error;
+
+    // For RBF: replacement transaction (needs signing)
+    std::optional<CTransaction> replacement_tx;
+    CAmount new_fee{0};
+};
+
+/**
+ * Tracked transaction for fee bumping.
+ */
+struct TrackedTransaction {
+    CTransactionRef tx;
+    ChannelId channel_id;
+    CAmount fee;
+    int64_t timestamp;
+    bool confirmed{false};
 };
 
 /**
@@ -439,6 +456,51 @@ public:
     }
 
     /**
+     * Get fee estimator.
+     */
+    const FeeEstimator& GetFeeEstimator() const {
+        static SimpleFeeEstimator default_estimator;
+        if (m_fee_estimator) {
+            return *m_fee_estimator;
+        }
+        return default_estimator;
+    }
+
+    /**
+     * Get current chain height.
+     */
+    uint32_t GetCurrentHeight() const { return m_current_height; }
+
+    /**
+     * Callback for signing anchor transactions.
+     * Takes: channel_id, anchor_outpoint, transaction to sign
+     * Returns: signed transaction or nullopt on failure
+     */
+    using AnchorSignCallback = std::function<std::optional<CTransactionRef>(
+        const ChannelId& channel_id,
+        const COutPoint& anchor_outpoint,
+        const CMutableTransaction& mtx)>;
+
+    /**
+     * Callback for broadcasting transactions.
+     */
+    using BroadcastCallback = std::function<bool(const CTransaction& tx)>;
+
+    /**
+     * Set anchor signing callback.
+     */
+    void SetAnchorSignCallback(AnchorSignCallback callback) {
+        m_anchor_sign_callback = std::move(callback);
+    }
+
+    /**
+     * Set broadcast callback.
+     */
+    void SetBroadcastCallback(BroadcastCallback callback) {
+        m_broadcast_callback = std::move(callback);
+    }
+
+    /**
      * Subscribe to chain events.
      */
     void Subscribe(ChainEventCallback callback);
@@ -524,11 +586,6 @@ public:
      */
     void UpdateTip(uint32_t height, const uint256& block_hash);
 
-    /**
-     * Get current chain height.
-     */
-    uint32_t GetCurrentHeight() const { return m_current_height; }
-
     // ========================================================================
     // Fee Bumping
     // ========================================================================
@@ -539,6 +596,11 @@ public:
     FeeBumpRequest RequestFeeBump(
         const uint256& txid,
         FeeTarget target);
+
+    /**
+     * Track a transaction for potential fee bumping.
+     */
+    void TrackTransaction(const CTransaction& tx, const ChannelId& channel_id, CAmount fee);
 
     /**
      * Execute a fee bump.
@@ -595,9 +657,17 @@ private:
     std::map<uint256, std::pair<uint256, uint64_t>> m_revoked_commitments;
     mutable std::mutex m_revoked_mutex;
 
+    // Tracked transactions for fee bumping (RBF)
+    std::map<uint256, TrackedTransaction> m_tracked_txs;
+    mutable std::mutex m_tracked_txs_mutex;
+
     // Event subscribers
     std::vector<ChainEventCallback> m_callbacks;
     std::mutex m_callbacks_mutex;
+
+    // Fee bumping callbacks
+    AnchorSignCallback m_anchor_sign_callback;
+    BroadcastCallback m_broadcast_callback;
 
     // Background thread for deadline checking
     std::thread m_deadline_thread;

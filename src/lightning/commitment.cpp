@@ -175,7 +175,8 @@ CommitmentTx CommitmentTxBuilder::Build(
     const std::vector<const HTLC*>& htlcs,
     uint32_t feerate_per_kw,
     bool is_local_commitment,
-    uint64_t obscuring_factor)
+    uint64_t obscuring_factor,
+    bool use_anchors)
 {
     CommitmentTx result;
     result.commitment_number = commitment_number;
@@ -203,7 +204,7 @@ CommitmentTx CommitmentTxBuilder::Build(
     bool has_to_remote = (remote_balance_mint / 1000) > config.dust_limit_mint;
 
     result.fee_mint = CalculateCommitmentFee(
-        feerate_per_kw, num_htlcs, has_to_local, has_to_remote);
+        feerate_per_kw, num_htlcs, has_to_local, has_to_remote, use_anchors);
 
     // Determine who pays the fee (the non-funder in anchor mode,
     // otherwise split based on implementation choice)
@@ -320,6 +321,47 @@ CommitmentTx CommitmentTxBuilder::Build(
         output_info.push_back(info);
     }
 
+    // Anchor outputs (if option_anchor_outputs is enabled)
+    if (use_anchors) {
+        // Local anchor output
+        CScript local_anchor_script = BuildAnchorScript(funding.local_funding_pubkey);
+        uint256 local_anchor_hash = HashSHA3(
+            std::vector<uint8_t>(local_anchor_script.begin(), local_anchor_script.end()));
+        CScript local_anchor_output_script;
+        local_anchor_output_script << OP_0 << ToByteVector(local_anchor_hash);
+
+        CTxOut local_anchor;
+        local_anchor.nValue = ANCHOR_OUTPUT_VALUE;
+        local_anchor.scriptPubKey = local_anchor_output_script;
+        outputs.push_back(local_anchor);
+
+        CommitmentOutput local_anchor_info;
+        local_anchor_info.type = CommitmentOutputType::TO_LOCAL_ANCHOR;
+        local_anchor_info.amount_base = ANCHOR_OUTPUT_VALUE;
+        local_anchor_info.script_pubkey = local_anchor_output_script;
+        local_anchor_info.witness_script = local_anchor_script;
+        output_info.push_back(local_anchor_info);
+
+        // Remote anchor output
+        CScript remote_anchor_script = BuildAnchorScript(funding.remote_funding_pubkey);
+        uint256 remote_anchor_hash = HashSHA3(
+            std::vector<uint8_t>(remote_anchor_script.begin(), remote_anchor_script.end()));
+        CScript remote_anchor_output_script;
+        remote_anchor_output_script << OP_0 << ToByteVector(remote_anchor_hash);
+
+        CTxOut remote_anchor;
+        remote_anchor.nValue = ANCHOR_OUTPUT_VALUE;
+        remote_anchor.scriptPubKey = remote_anchor_output_script;
+        outputs.push_back(remote_anchor);
+
+        CommitmentOutput remote_anchor_info;
+        remote_anchor_info.type = CommitmentOutputType::TO_REMOTE_ANCHOR;
+        remote_anchor_info.amount_base = ANCHOR_OUTPUT_VALUE;
+        remote_anchor_info.script_pubkey = remote_anchor_output_script;
+        remote_anchor_info.witness_script = remote_anchor_script;
+        output_info.push_back(remote_anchor_info);
+    }
+
     // Sort outputs (BIP69-like ordering)
     SortOutputs(outputs, output_info);
 
@@ -381,7 +423,8 @@ void CommitmentTxBuilder::AddCommitmentWitness(
 size_t CommitmentTxBuilder::CalculateCommitmentWeight(
     size_t num_htlcs,
     bool has_to_local,
-    bool has_to_remote)
+    bool has_to_remote,
+    bool use_anchors)
 {
     size_t weight = COMMITMENT_TX_BASE_WEIGHT;
 
@@ -390,6 +433,11 @@ size_t CommitmentTxBuilder::CalculateCommitmentWeight(
     }
     if (has_to_remote) {
         weight += TO_REMOTE_OUTPUT_WEIGHT;
+    }
+
+    // Anchor outputs (one for each party)
+    if (use_anchors) {
+        weight += 2 * ANCHOR_OUTPUT_WEIGHT;
     }
 
     weight += num_htlcs * COMMITMENT_TX_WEIGHT_PER_HTLC;
@@ -401,9 +449,10 @@ CAmount CommitmentTxBuilder::CalculateCommitmentFee(
     uint32_t feerate_per_kw,
     size_t num_htlcs,
     bool has_to_local,
-    bool has_to_remote)
+    bool has_to_remote,
+    bool use_anchors)
 {
-    size_t weight = CalculateCommitmentWeight(num_htlcs, has_to_local, has_to_remote);
+    size_t weight = CalculateCommitmentWeight(num_htlcs, has_to_local, has_to_remote, use_anchors);
     return (weight * feerate_per_kw) / 1000;
 }
 

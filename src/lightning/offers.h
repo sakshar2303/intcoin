@@ -549,12 +549,69 @@ public:
      */
     void PruneExpired();
 
+    /**
+     * Store a payment preimage for later verification.
+     * @param payment_hash The payment hash (SHA3-256 of preimage)
+     * @param preimage The preimage
+     * @param offer_id Associated offer ID (optional)
+     */
+    void StorePreimage(const uint256& payment_hash, const uint256& preimage,
+                       const std::optional<uint256>& offer_id = std::nullopt);
+
+    /**
+     * Lookup a preimage by payment hash.
+     * @param payment_hash The payment hash to look up
+     * @return The preimage if found, nullopt otherwise
+     */
+    std::optional<uint256> LookupPreimage(const uint256& payment_hash) const;
+
+    /**
+     * Verify a preimage matches a payment hash.
+     * @param payment_hash The expected payment hash
+     * @param preimage The preimage to verify
+     * @return true if SHA3-256(preimage) == payment_hash
+     */
+    static bool VerifyPreimage(const uint256& payment_hash, const uint256& preimage);
+
+    /**
+     * Remove a preimage (e.g., after payment settled).
+     * @param payment_hash The payment hash to remove
+     * @return true if removed, false if not found
+     */
+    bool RemovePreimage(const uint256& payment_hash);
+
+    /**
+     * Prune old preimages.
+     * @param max_age_seconds Maximum age in seconds (default: 7 days)
+     */
+    void PrunePreimages(int64_t max_age_seconds = 7 * 24 * 60 * 60);
+
+    /**
+     * Get count of stored preimages.
+     */
+    size_t GetPreimageCount() const;
+
 private:
     wallet::CKey m_node_key;
     std::map<uint256, Offer> m_offers;
     mutable std::mutex m_mutex;
 
     InvoiceRequestCallback m_invoice_callback;
+
+    /**
+     * Stored preimage entry.
+     */
+    struct PreimageEntry {
+        uint256 preimage;
+        std::optional<uint256> offer_id;
+        int64_t created_time;
+    };
+
+    /**
+     * Preimage storage: payment_hash -> PreimageEntry.
+     */
+    std::map<uint256, PreimageEntry> m_preimages;
+    mutable std::mutex m_preimages_mutex;
 
     /**
      * Generate payment hash and preimage.

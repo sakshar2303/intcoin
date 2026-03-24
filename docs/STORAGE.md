@@ -400,6 +400,5 @@ Storage-related configuration options:
 
 ## See Also
 
-- [CLAUDE.md](../CLAUDE.md) - Main development guide
 - [src/storage/](../src/storage/) - Source code
 - [src/test/storage_tests.cpp](../src/test/storage_tests.cpp) - Unit tests

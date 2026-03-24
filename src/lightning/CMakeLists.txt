@@ -35,6 +35,7 @@ add_library(intcoin_lightning STATIC
     dnsbootstrap.cpp
     offers.cpp
     gossipsync.cpp
+    route_blinding.cpp
 )
 
 target_include_directories(intcoin_lightning

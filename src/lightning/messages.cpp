@@ -299,13 +299,21 @@ bool WarningMessage::Deserialize(const std::vector<uint8_t>& data) {
 // Stub implementations for remaining messages
 // ============================================================================
 
+// Dilithium5 pubkey size constant
+constexpr size_t DILITHIUM_PUBKEY_SIZE = 2592;
+
 // OpenChannelMessage
 std::vector<uint8_t> OpenChannelMessage::Serialize() const {
     std::vector<uint8_t> out;
     WriteU16BE(out, static_cast<uint16_t>(MessageType::OPEN_CHANNEL));
-    // Full serialization would include all fields
+
+    // chain_hash (32)
     out.insert(out.end(), chain_hash.begin(), chain_hash.end());
+
+    // temporary_channel_id (32)
     out.insert(out.end(), temporary_channel_id.id.begin(), temporary_channel_id.id.end());
+
+    // Amounts and parameters
     WriteU64BE(out, funding_mint);
     WriteU64BE(out, push_mint);
     WriteU64BE(out, dust_limit_mint);
@@ -315,18 +323,77 @@ std::vector<uint8_t> OpenChannelMessage::Serialize() const {
     WriteU32BE(out, feerate_per_kw);
     WriteU16BE(out, to_self_delay);
     WriteU16BE(out, max_accepted_htlcs);
-    // Add pubkeys...
+
+    // Serialize Dilithium5 pubkeys (5 x 2592 bytes)
+    auto serializePubkey = [&out](const wallet::CPubKey& pubkey) {
+        if (pubkey.IsValid() && pubkey.size() == DILITHIUM_PUBKEY_SIZE) {
+            out.insert(out.end(), pubkey.begin(), pubkey.end());
+        } else {
+            // Pad with zeros if invalid
+            out.resize(out.size() + DILITHIUM_PUBKEY_SIZE, 0);
+        }
+    };
+
+    serializePubkey(funding_pubkey);
+    serializePubkey(revocation_basepoint);
+    serializePubkey(payment_basepoint);
+    serializePubkey(delayed_payment_basepoint);
+    serializePubkey(htlc_basepoint);
+
+    // first_per_commitment_point (32)
+    out.insert(out.end(), first_per_commitment_point.begin(), first_per_commitment_point.end());
+
+    // channel_flags (1)
+    out.push_back(channel_flags);
+
     return out;
 }
 
 bool OpenChannelMessage::Deserialize(const std::vector<uint8_t>& data) {
-    if (data.size() < 64) return false;
-    // Basic deserialization
-    std::memcpy(chain_hash.data(), data.data(), 32);
-    std::memcpy(temporary_channel_id.id.data(), data.data() + 32, 32);
-    if (data.size() >= 64) {
-        funding_mint = ReadU64BE(data.data() + 64);
-    }
+    // Minimum size: 32 + 32 + 8*6 + 4 + 2 + 2 + 5*2592 + 32 + 1
+    constexpr size_t MIN_SIZE = 32 + 32 + 48 + 4 + 4 + 5 * DILITHIUM_PUBKEY_SIZE + 32 + 1;
+    if (data.size() < MIN_SIZE) return false;
+
+    size_t pos = 0;
+
+    // chain_hash (32)
+    std::memcpy(chain_hash.data(), data.data() + pos, 32);
+    pos += 32;
+
+    // temporary_channel_id (32)
+    std::memcpy(temporary_channel_id.id.data(), data.data() + pos, 32);
+    pos += 32;
+
+    // Amounts and parameters
+    funding_mint = ReadU64BE(data.data() + pos); pos += 8;
+    push_mint = ReadU64BE(data.data() + pos); pos += 8;
+    dust_limit_mint = ReadU64BE(data.data() + pos); pos += 8;
+    max_htlc_value_in_flight_mint = ReadU64BE(data.data() + pos); pos += 8;
+    channel_reserve_mint = ReadU64BE(data.data() + pos); pos += 8;
+    htlc_minimum_mint = ReadU64BE(data.data() + pos); pos += 8;
+    feerate_per_kw = ReadU32BE(data.data() + pos); pos += 4;
+    to_self_delay = ReadU16BE(data.data() + pos); pos += 2;
+    max_accepted_htlcs = ReadU16BE(data.data() + pos); pos += 2;
+
+    // Deserialize Dilithium5 pubkeys
+    funding_pubkey = wallet::CPubKey(data.data() + pos, DILITHIUM_PUBKEY_SIZE);
+    pos += DILITHIUM_PUBKEY_SIZE;
+    revocation_basepoint = wallet::CPubKey(data.data() + pos, DILITHIUM_PUBKEY_SIZE);
+    pos += DILITHIUM_PUBKEY_SIZE;
+    payment_basepoint = wallet::CPubKey(data.data() + pos, DILITHIUM_PUBKEY_SIZE);
+    pos += DILITHIUM_PUBKEY_SIZE;
+    delayed_payment_basepoint = wallet::CPubKey(data.data() + pos, DILITHIUM_PUBKEY_SIZE);
+    pos += DILITHIUM_PUBKEY_SIZE;
+    htlc_basepoint = wallet::CPubKey(data.data() + pos, DILITHIUM_PUBKEY_SIZE);
+    pos += DILITHIUM_PUBKEY_SIZE;
+
+    // first_per_commitment_point (32)
+    std::memcpy(first_per_commitment_point.data(), data.data() + pos, 32);
+    pos += 32;
+
+    // channel_flags (1)
+    channel_flags = data[pos];
+
     return true;
 }
 
@@ -334,7 +401,11 @@ bool OpenChannelMessage::Deserialize(const std::vector<uint8_t>& data) {
 std::vector<uint8_t> AcceptChannelMessage::Serialize() const {
     std::vector<uint8_t> out;
     WriteU16BE(out, static_cast<uint16_t>(MessageType::ACCEPT_CHANNEL));
+
+    // temporary_channel_id (32)
     out.insert(out.end(), temporary_channel_id.id.begin(), temporary_channel_id.id.end());
+
+    // Parameters
     WriteU64BE(out, dust_limit_mint);
     WriteU64BE(out, max_htlc_value_in_flight_mint);
     WriteU64BE(out, channel_reserve_mint);
@@ -342,12 +413,64 @@ std::vector<uint8_t> AcceptChannelMessage::Serialize() const {
     WriteU32BE(out, minimum_depth);
     WriteU16BE(out, to_self_delay);
     WriteU16BE(out, max_accepted_htlcs);
+
+    // Serialize Dilithium5 pubkeys (5 x 2592 bytes)
+    auto serializePubkey = [&out](const wallet::CPubKey& pubkey) {
+        if (pubkey.IsValid() && pubkey.size() == DILITHIUM_PUBKEY_SIZE) {
+            out.insert(out.end(), pubkey.begin(), pubkey.end());
+        } else {
+            // Pad with zeros if invalid
+            out.resize(out.size() + DILITHIUM_PUBKEY_SIZE, 0);
+        }
+    };
+
+    serializePubkey(funding_pubkey);
+    serializePubkey(revocation_basepoint);
+    serializePubkey(payment_basepoint);
+    serializePubkey(delayed_payment_basepoint);
+    serializePubkey(htlc_basepoint);
+
+    // first_per_commitment_point (32)
+    out.insert(out.end(), first_per_commitment_point.begin(), first_per_commitment_point.end());
+
     return out;
 }
 
 bool AcceptChannelMessage::Deserialize(const std::vector<uint8_t>& data) {
-    if (data.size() < 32) return false;
-    std::memcpy(temporary_channel_id.id.data(), data.data(), 32);
+    // Minimum size: 32 + 8*4 + 4 + 2 + 2 + 5*2592 + 32
+    constexpr size_t MIN_SIZE = 32 + 32 + 4 + 4 + 5 * DILITHIUM_PUBKEY_SIZE + 32;
+    if (data.size() < MIN_SIZE) return false;
+
+    size_t pos = 0;
+
+    // temporary_channel_id (32)
+    std::memcpy(temporary_channel_id.id.data(), data.data() + pos, 32);
+    pos += 32;
+
+    // Parameters
+    dust_limit_mint = ReadU64BE(data.data() + pos); pos += 8;
+    max_htlc_value_in_flight_mint = ReadU64BE(data.data() + pos); pos += 8;
+    channel_reserve_mint = ReadU64BE(data.data() + pos); pos += 8;
+    htlc_minimum_mint = ReadU64BE(data.data() + pos); pos += 8;
+    minimum_depth = ReadU32BE(data.data() + pos); pos += 4;
+    to_self_delay = ReadU16BE(data.data() + pos); pos += 2;
+    max_accepted_htlcs = ReadU16BE(data.data() + pos); pos += 2;
+
+    // Deserialize Dilithium5 pubkeys
+    funding_pubkey = wallet::CPubKey(data.data() + pos, DILITHIUM_PUBKEY_SIZE);
+    pos += DILITHIUM_PUBKEY_SIZE;
+    revocation_basepoint = wallet::CPubKey(data.data() + pos, DILITHIUM_PUBKEY_SIZE);
+    pos += DILITHIUM_PUBKEY_SIZE;
+    payment_basepoint = wallet::CPubKey(data.data() + pos, DILITHIUM_PUBKEY_SIZE);
+    pos += DILITHIUM_PUBKEY_SIZE;
+    delayed_payment_basepoint = wallet::CPubKey(data.data() + pos, DILITHIUM_PUBKEY_SIZE);
+    pos += DILITHIUM_PUBKEY_SIZE;
+    htlc_basepoint = wallet::CPubKey(data.data() + pos, DILITHIUM_PUBKEY_SIZE);
+    pos += DILITHIUM_PUBKEY_SIZE;
+
+    // first_per_commitment_point (32)
+    std::memcpy(first_per_commitment_point.data(), data.data() + pos, 32);
+
     return true;
 }
 
@@ -583,27 +706,254 @@ bool UpdateFeeMessage::Deserialize(const std::vector<uint8_t>& data) {
     return true;
 }
 
-// Gossip messages - minimal implementations
+// Gossip messages (BOLT #7)
+// Note: Dilithium5 signatures are 4627 bytes, pubkeys are 2592 bytes
+
 std::vector<uint8_t> ChannelAnnouncementMessage::Serialize() const {
     std::vector<uint8_t> out;
     WriteU16BE(out, static_cast<uint16_t>(MessageType::CHANNEL_ANNOUNCEMENT));
+
+    // Signatures (with u16 length prefix each for Dilithium variable-length)
+    WriteU16BE(out, static_cast<uint16_t>(node_signature_1.size()));
+    out.insert(out.end(), node_signature_1.begin(), node_signature_1.end());
+    WriteU16BE(out, static_cast<uint16_t>(node_signature_2.size()));
+    out.insert(out.end(), node_signature_2.begin(), node_signature_2.end());
+    WriteU16BE(out, static_cast<uint16_t>(bitcoin_signature_1.size()));
+    out.insert(out.end(), bitcoin_signature_1.begin(), bitcoin_signature_1.end());
+    WriteU16BE(out, static_cast<uint16_t>(bitcoin_signature_2.size()));
+    out.insert(out.end(), bitcoin_signature_2.begin(), bitcoin_signature_2.end());
+
+    // Features (with u16 length prefix)
+    auto feat = features.Serialize();
+    WriteU16BE(out, static_cast<uint16_t>(feat.size()));
+    out.insert(out.end(), feat.begin(), feat.end());
+
+    // Fixed fields
+    out.insert(out.end(), chain_hash.begin(), chain_hash.end());
+    WriteU64BE(out, short_channel_id);
+
+    // Node IDs (Dilithium5 pubkeys)
+    WriteU16BE(out, static_cast<uint16_t>(node_id_1.size()));
+    out.insert(out.end(), node_id_1.begin(), node_id_1.end());
+    WriteU16BE(out, static_cast<uint16_t>(node_id_2.size()));
+    out.insert(out.end(), node_id_2.begin(), node_id_2.end());
+
+    // Bitcoin keys (also Dilithium5 pubkeys for INTcoin)
+    WriteU16BE(out, static_cast<uint16_t>(bitcoin_key_1.size()));
+    out.insert(out.end(), bitcoin_key_1.begin(), bitcoin_key_1.end());
+    WriteU16BE(out, static_cast<uint16_t>(bitcoin_key_2.size()));
+    out.insert(out.end(), bitcoin_key_2.begin(), bitcoin_key_2.end());
+
     return out;
 }
-bool ChannelAnnouncementMessage::Deserialize(const std::vector<uint8_t>&) { return true; }
+
+bool ChannelAnnouncementMessage::Deserialize(const std::vector<uint8_t>& data) {
+    size_t pos = 0;
+
+    // Read signatures
+    auto read_sig = [&](std::vector<uint8_t>& sig) -> bool {
+        if (pos + 2 > data.size()) return false;
+        uint16_t len = ReadU16BE(data.data() + pos);
+        pos += 2;
+        if (pos + len > data.size()) return false;
+        sig.assign(data.begin() + pos, data.begin() + pos + len);
+        pos += len;
+        return true;
+    };
+
+    if (!read_sig(node_signature_1)) return false;
+    if (!read_sig(node_signature_2)) return false;
+    if (!read_sig(bitcoin_signature_1)) return false;
+    if (!read_sig(bitcoin_signature_2)) return false;
+
+    // Read features
+    if (pos + 2 > data.size()) return false;
+    uint16_t feat_len = ReadU16BE(data.data() + pos);
+    pos += 2;
+    if (pos + feat_len > data.size()) return false;
+    features = Features::Deserialize(std::vector<uint8_t>(data.begin() + pos, data.begin() + pos + feat_len));
+    pos += feat_len;
+
+    // Read fixed fields
+    if (pos + 32 + 8 > data.size()) return false;
+    std::memcpy(chain_hash.data(), data.data() + pos, 32);
+    pos += 32;
+    short_channel_id = ReadU64BE(data.data() + pos);
+    pos += 8;
+
+    // Read pubkeys
+    auto read_pubkey = [&](wallet::CPubKey& pk) -> bool {
+        if (pos + 2 > data.size()) return false;
+        uint16_t len = ReadU16BE(data.data() + pos);
+        pos += 2;
+        if (pos + len > data.size()) return false;
+        pk = wallet::CPubKey(data.data() + pos, len);
+        pos += len;
+        return true;
+    };
+
+    if (!read_pubkey(node_id_1)) return false;
+    if (!read_pubkey(node_id_2)) return false;
+    if (!read_pubkey(bitcoin_key_1)) return false;
+    if (!read_pubkey(bitcoin_key_2)) return false;
+
+    return true;
+}
 
 std::vector<uint8_t> NodeAnnouncementMessage::Serialize() const {
     std::vector<uint8_t> out;
     WriteU16BE(out, static_cast<uint16_t>(MessageType::NODE_ANNOUNCEMENT));
+
+    // Signature (with u16 length prefix)
+    WriteU16BE(out, static_cast<uint16_t>(signature.size()));
+    out.insert(out.end(), signature.begin(), signature.end());
+
+    // Features (with u16 length prefix)
+    auto feat = features.Serialize();
+    WriteU16BE(out, static_cast<uint16_t>(feat.size()));
+    out.insert(out.end(), feat.begin(), feat.end());
+
+    // Timestamp
+    WriteU32BE(out, timestamp);
+
+    // Node ID (Dilithium5 pubkey with u16 length prefix)
+    WriteU16BE(out, static_cast<uint16_t>(node_id.size()));
+    out.insert(out.end(), node_id.begin(), node_id.end());
+
+    // RGB color (3 bytes)
+    out.insert(out.end(), rgb_color.begin(), rgb_color.end());
+
+    // Alias (32 bytes)
+    out.insert(out.end(), alias.begin(), alias.end());
+
+    // Addresses (with u16 length prefix)
+    WriteU16BE(out, static_cast<uint16_t>(addresses.size()));
+    out.insert(out.end(), addresses.begin(), addresses.end());
+
     return out;
 }
-bool NodeAnnouncementMessage::Deserialize(const std::vector<uint8_t>&) { return true; }
+
+bool NodeAnnouncementMessage::Deserialize(const std::vector<uint8_t>& data) {
+    size_t pos = 0;
+
+    // Read signature
+    if (pos + 2 > data.size()) return false;
+    uint16_t sig_len = ReadU16BE(data.data() + pos);
+    pos += 2;
+    if (pos + sig_len > data.size()) return false;
+    signature.assign(data.begin() + pos, data.begin() + pos + sig_len);
+    pos += sig_len;
+
+    // Read features
+    if (pos + 2 > data.size()) return false;
+    uint16_t feat_len = ReadU16BE(data.data() + pos);
+    pos += 2;
+    if (pos + feat_len > data.size()) return false;
+    features = Features::Deserialize(std::vector<uint8_t>(data.begin() + pos, data.begin() + pos + feat_len));
+    pos += feat_len;
+
+    // Read timestamp
+    if (pos + 4 > data.size()) return false;
+    timestamp = ReadU32BE(data.data() + pos);
+    pos += 4;
+
+    // Read node ID
+    if (pos + 2 > data.size()) return false;
+    uint16_t pk_len = ReadU16BE(data.data() + pos);
+    pos += 2;
+    if (pos + pk_len > data.size()) return false;
+    node_id = wallet::CPubKey(data.data() + pos, pk_len);
+    pos += pk_len;
+
+    // Read RGB color
+    if (pos + 3 > data.size()) return false;
+    std::memcpy(rgb_color.data(), data.data() + pos, 3);
+    pos += 3;
+
+    // Read alias
+    if (pos + 32 > data.size()) return false;
+    std::memcpy(alias.data(), data.data() + pos, 32);
+    pos += 32;
+
+    // Read addresses
+    if (pos + 2 > data.size()) return false;
+    uint16_t addr_len = ReadU16BE(data.data() + pos);
+    pos += 2;
+    if (pos + addr_len > data.size()) return false;
+    addresses.assign(data.begin() + pos, data.begin() + pos + addr_len);
+    pos += addr_len;
+
+    return true;
+}
 
 std::vector<uint8_t> ChannelUpdateMessage::Serialize() const {
     std::vector<uint8_t> out;
     WriteU16BE(out, static_cast<uint16_t>(MessageType::CHANNEL_UPDATE));
+
+    // Signature (with u16 length prefix)
+    WriteU16BE(out, static_cast<uint16_t>(signature.size()));
+    out.insert(out.end(), signature.begin(), signature.end());
+
+    // Fixed fields
+    out.insert(out.end(), chain_hash.begin(), chain_hash.end());
+    WriteU64BE(out, short_channel_id);
+    WriteU32BE(out, timestamp);
+    out.push_back(message_flags);
+    out.push_back(channel_flags);
+    WriteU16BE(out, cltv_expiry_delta);
+    WriteU64BE(out, htlc_minimum_mint);
+    WriteU32BE(out, fee_base_mint);
+    WriteU32BE(out, fee_proportional_millionths);
+
+    // Optional htlc_maximum_mint (if message_flags bit 0 is set)
+    if ((message_flags & 0x01) && htlc_maximum_mint) {
+        WriteU64BE(out, *htlc_maximum_mint);
+    }
+
     return out;
 }
-bool ChannelUpdateMessage::Deserialize(const std::vector<uint8_t>&) { return true; }
+
+bool ChannelUpdateMessage::Deserialize(const std::vector<uint8_t>& data) {
+    size_t pos = 0;
+
+    // Read signature
+    if (pos + 2 > data.size()) return false;
+    uint16_t sig_len = ReadU16BE(data.data() + pos);
+    pos += 2;
+    if (pos + sig_len > data.size()) return false;
+    signature.assign(data.begin() + pos, data.begin() + pos + sig_len);
+    pos += sig_len;
+
+    // Read fixed fields (32 + 8 + 4 + 1 + 1 + 2 + 8 + 4 + 4 = 64 bytes)
+    if (pos + 64 > data.size()) return false;
+
+    std::memcpy(chain_hash.data(), data.data() + pos, 32);
+    pos += 32;
+    short_channel_id = ReadU64BE(data.data() + pos);
+    pos += 8;
+    timestamp = ReadU32BE(data.data() + pos);
+    pos += 4;
+    message_flags = data[pos++];
+    channel_flags = data[pos++];
+    cltv_expiry_delta = ReadU16BE(data.data() + pos);
+    pos += 2;
+    htlc_minimum_mint = ReadU64BE(data.data() + pos);
+    pos += 8;
+    fee_base_mint = ReadU32BE(data.data() + pos);
+    pos += 4;
+    fee_proportional_millionths = ReadU32BE(data.data() + pos);
+    pos += 4;
+
+    // Read optional htlc_maximum_mint
+    if ((message_flags & 0x01) && pos + 8 <= data.size()) {
+        htlc_maximum_mint = ReadU64BE(data.data() + pos);
+        pos += 8;
+    } else {
+        htlc_maximum_mint = std::nullopt;
+    }
+
+    return true;
+}
 
 // ============================================================================
 // MessageCodec
@@ -788,6 +1138,412 @@ bool TLVStream::Deserialize(const std::vector<uint8_t>& data) {
 
         pos += length;
     }
+
+    return true;
+}
+
+// ============================================================================
+// Splicing Messages
+// ============================================================================
+
+std::vector<uint8_t> SpliceInitMessage::Serialize() const {
+    std::vector<uint8_t> out;
+    WriteU16BE(out, static_cast<uint16_t>(MessageType::SPLICE_INIT));
+    out.insert(out.end(), channel_id.id.begin(), channel_id.id.end());
+    WriteU64BE(out, static_cast<uint64_t>(relative_satoshis));
+    WriteU32BE(out, funding_feerate_perkw);
+    WriteU32BE(out, locktime);
+
+    // Funding pubkey
+    if (funding_pubkey.IsValid()) {
+        out.insert(out.end(), funding_pubkey.begin(), funding_pubkey.end());
+    } else {
+        out.resize(out.size() + DILITHIUM_PUBKEY_SIZE, 0);
+    }
+
+    // TLV for require_confirmed_inputs
+    if (require_confirmed_inputs) {
+        WriteVarInt(out, 2);  // TLV type
+        WriteVarInt(out, 0);  // Length (presence only)
+    }
+
+    return out;
+}
+
+bool SpliceInitMessage::Deserialize(const std::vector<uint8_t>& data) {
+    if (data.size() < 32 + 8 + 4 + 4 + DILITHIUM_PUBKEY_SIZE) return false;
+
+    size_t pos = 0;
+    std::memcpy(channel_id.id.data(), data.data() + pos, 32);
+    pos += 32;
+
+    relative_satoshis = static_cast<int64_t>(ReadU64BE(data.data() + pos));
+    pos += 8;
+
+    funding_feerate_perkw = ReadU32BE(data.data() + pos);
+    pos += 4;
+
+    locktime = ReadU32BE(data.data() + pos);
+    pos += 4;
+
+    funding_pubkey = wallet::CPubKey(data.data() + pos, DILITHIUM_PUBKEY_SIZE);
+    pos += DILITHIUM_PUBKEY_SIZE;
+
+    // Parse TLV
+    require_confirmed_inputs = false;
+    while (pos < data.size()) {
+        auto [type, typeLen] = ReadVarInt(data.data() + pos, data.size() - pos);
+        if (typeLen == 0) break;
+        pos += typeLen;
+
+        auto [length, lenLen] = ReadVarInt(data.data() + pos, data.size() - pos);
+        if (lenLen == 0) break;
+        pos += lenLen;
+
+        if (type == 2) {
+            require_confirmed_inputs = true;
+        }
+        pos += length;
+    }
+
+    return true;
+}
+
+std::vector<uint8_t> SpliceAckMessage::Serialize() const {
+    std::vector<uint8_t> out;
+    WriteU16BE(out, static_cast<uint16_t>(MessageType::SPLICE_ACK));
+    out.insert(out.end(), channel_id.id.begin(), channel_id.id.end());
+    WriteU64BE(out, static_cast<uint64_t>(relative_satoshis));
+
+    if (funding_pubkey.IsValid()) {
+        out.insert(out.end(), funding_pubkey.begin(), funding_pubkey.end());
+    } else {
+        out.resize(out.size() + DILITHIUM_PUBKEY_SIZE, 0);
+    }
+
+    if (require_confirmed_inputs) {
+        WriteVarInt(out, 2);
+        WriteVarInt(out, 0);
+    }
+
+    return out;
+}
+
+bool SpliceAckMessage::Deserialize(const std::vector<uint8_t>& data) {
+    if (data.size() < 32 + 8 + DILITHIUM_PUBKEY_SIZE) return false;
+
+    size_t pos = 0;
+    std::memcpy(channel_id.id.data(), data.data() + pos, 32);
+    pos += 32;
+
+    relative_satoshis = static_cast<int64_t>(ReadU64BE(data.data() + pos));
+    pos += 8;
+
+    funding_pubkey = wallet::CPubKey(data.data() + pos, DILITHIUM_PUBKEY_SIZE);
+    pos += DILITHIUM_PUBKEY_SIZE;
+
+    require_confirmed_inputs = false;
+    while (pos < data.size()) {
+        auto [type, typeLen] = ReadVarInt(data.data() + pos, data.size() - pos);
+        if (typeLen == 0) break;
+        pos += typeLen;
+        auto [length, lenLen] = ReadVarInt(data.data() + pos, data.size() - pos);
+        if (lenLen == 0) break;
+        pos += lenLen;
+        if (type == 2) require_confirmed_inputs = true;
+        pos += length;
+    }
+
+    return true;
+}
+
+std::vector<uint8_t> SpliceLockedMessage::Serialize() const {
+    std::vector<uint8_t> out;
+    WriteU16BE(out, static_cast<uint16_t>(MessageType::SPLICE_LOCKED));
+    out.insert(out.end(), channel_id.id.begin(), channel_id.id.end());
+    out.insert(out.end(), splice_txid.begin(), splice_txid.end());
+    return out;
+}
+
+bool SpliceLockedMessage::Deserialize(const std::vector<uint8_t>& data) {
+    if (data.size() < 64) return false;
+    std::memcpy(channel_id.id.data(), data.data(), 32);
+    std::memcpy(splice_txid.data(), data.data() + 32, 32);
+    return true;
+}
+
+// ============================================================================
+// Dual-Funding Messages
+// ============================================================================
+
+std::vector<uint8_t> TxAddInputMessage::Serialize() const {
+    std::vector<uint8_t> out;
+    WriteU16BE(out, static_cast<uint16_t>(MessageType::TX_ADD_INPUT));
+    out.insert(out.end(), channel_id.id.begin(), channel_id.id.end());
+    WriteU64BE(out, serial_id);
+    WriteU16BE(out, static_cast<uint16_t>(prevtx.size()));
+    out.insert(out.end(), prevtx.begin(), prevtx.end());
+    WriteU32BE(out, prevtx_vout);
+    WriteU32BE(out, sequence);
+    return out;
+}
+
+bool TxAddInputMessage::Deserialize(const std::vector<uint8_t>& data) {
+    if (data.size() < 32 + 8 + 2 + 4 + 4) return false;
+
+    size_t pos = 0;
+    std::memcpy(channel_id.id.data(), data.data() + pos, 32);
+    pos += 32;
+
+    serial_id = ReadU64BE(data.data() + pos);
+    pos += 8;
+
+    uint16_t prevtx_len = ReadU16BE(data.data() + pos);
+    pos += 2;
+
+    if (pos + prevtx_len + 8 > data.size()) return false;
+    prevtx.assign(data.begin() + pos, data.begin() + pos + prevtx_len);
+    pos += prevtx_len;
+
+    prevtx_vout = ReadU32BE(data.data() + pos);
+    pos += 4;
+
+    sequence = ReadU32BE(data.data() + pos);
+    return true;
+}
+
+std::vector<uint8_t> TxAddOutputMessage::Serialize() const {
+    std::vector<uint8_t> out;
+    WriteU16BE(out, static_cast<uint16_t>(MessageType::TX_ADD_OUTPUT));
+    out.insert(out.end(), channel_id.id.begin(), channel_id.id.end());
+    WriteU64BE(out, serial_id);
+    WriteU64BE(out, sats);
+    WriteU16BE(out, static_cast<uint16_t>(script.size()));
+    out.insert(out.end(), script.begin(), script.end());
+    return out;
+}
+
+bool TxAddOutputMessage::Deserialize(const std::vector<uint8_t>& data) {
+    if (data.size() < 32 + 8 + 8 + 2) return false;
+
+    size_t pos = 0;
+    std::memcpy(channel_id.id.data(), data.data() + pos, 32);
+    pos += 32;
+
+    serial_id = ReadU64BE(data.data() + pos);
+    pos += 8;
+
+    sats = ReadU64BE(data.data() + pos);
+    pos += 8;
+
+    uint16_t script_len = ReadU16BE(data.data() + pos);
+    pos += 2;
+
+    if (pos + script_len > data.size()) return false;
+    script = CScript(data.begin() + pos, data.begin() + pos + script_len);
+    return true;
+}
+
+std::vector<uint8_t> TxRemoveInputMessage::Serialize() const {
+    std::vector<uint8_t> out;
+    WriteU16BE(out, static_cast<uint16_t>(MessageType::TX_REMOVE_INPUT));
+    out.insert(out.end(), channel_id.id.begin(), channel_id.id.end());
+    WriteU64BE(out, serial_id);
+    return out;
+}
+
+bool TxRemoveInputMessage::Deserialize(const std::vector<uint8_t>& data) {
+    if (data.size() < 40) return false;
+    std::memcpy(channel_id.id.data(), data.data(), 32);
+    serial_id = ReadU64BE(data.data() + 32);
+    return true;
+}
+
+std::vector<uint8_t> TxRemoveOutputMessage::Serialize() const {
+    std::vector<uint8_t> out;
+    WriteU16BE(out, static_cast<uint16_t>(MessageType::TX_REMOVE_OUTPUT));
+    out.insert(out.end(), channel_id.id.begin(), channel_id.id.end());
+    WriteU64BE(out, serial_id);
+    return out;
+}
+
+bool TxRemoveOutputMessage::Deserialize(const std::vector<uint8_t>& data) {
+    if (data.size() < 40) return false;
+    std::memcpy(channel_id.id.data(), data.data(), 32);
+    serial_id = ReadU64BE(data.data() + 32);
+    return true;
+}
+
+std::vector<uint8_t> TxCompleteMessage::Serialize() const {
+    std::vector<uint8_t> out;
+    WriteU16BE(out, static_cast<uint16_t>(MessageType::TX_COMPLETE));
+    out.insert(out.end(), channel_id.id.begin(), channel_id.id.end());
+    return out;
+}
+
+bool TxCompleteMessage::Deserialize(const std::vector<uint8_t>& data) {
+    if (data.size() < 32) return false;
+    std::memcpy(channel_id.id.data(), data.data(), 32);
+    return true;
+}
+
+std::vector<uint8_t> TxSignaturesMessage::Serialize() const {
+    std::vector<uint8_t> out;
+    WriteU16BE(out, static_cast<uint16_t>(MessageType::TX_SIGNATURES));
+    out.insert(out.end(), channel_id.id.begin(), channel_id.id.end());
+    out.insert(out.end(), txid.begin(), txid.end());
+
+    WriteU16BE(out, static_cast<uint16_t>(witnesses.size()));
+    for (const auto& witness : witnesses) {
+        WriteU16BE(out, static_cast<uint16_t>(witness.size()));
+        out.insert(out.end(), witness.begin(), witness.end());
+    }
+    return out;
+}
+
+bool TxSignaturesMessage::Deserialize(const std::vector<uint8_t>& data) {
+    if (data.size() < 66) return false;
+
+    size_t pos = 0;
+    std::memcpy(channel_id.id.data(), data.data() + pos, 32);
+    pos += 32;
+
+    std::memcpy(txid.data(), data.data() + pos, 32);
+    pos += 32;
+
+    uint16_t num_witnesses = ReadU16BE(data.data() + pos);
+    pos += 2;
+
+    witnesses.clear();
+    for (uint16_t i = 0; i < num_witnesses && pos + 2 <= data.size(); ++i) {
+        uint16_t witness_len = ReadU16BE(data.data() + pos);
+        pos += 2;
+        if (pos + witness_len > data.size()) break;
+        witnesses.emplace_back(data.begin() + pos, data.begin() + pos + witness_len);
+        pos += witness_len;
+    }
+
+    return true;
+}
+
+std::vector<uint8_t> TxInitRbfMessage::Serialize() const {
+    std::vector<uint8_t> out;
+    WriteU16BE(out, static_cast<uint16_t>(MessageType::TX_INIT_RBF));
+    out.insert(out.end(), channel_id.id.begin(), channel_id.id.end());
+    WriteU32BE(out, locktime);
+    WriteU32BE(out, feerate);
+
+    // TLV: funding_output_contribution
+    WriteVarInt(out, 0);  // TLV type
+    WriteVarInt(out, 8);  // Length
+    WriteU64BE(out, static_cast<uint64_t>(funding_output_contribution));
+
+    if (require_confirmed_inputs) {
+        WriteVarInt(out, 2);
+        WriteVarInt(out, 0);
+    }
+
+    return out;
+}
+
+bool TxInitRbfMessage::Deserialize(const std::vector<uint8_t>& data) {
+    if (data.size() < 40) return false;
+
+    size_t pos = 0;
+    std::memcpy(channel_id.id.data(), data.data() + pos, 32);
+    pos += 32;
+
+    locktime = ReadU32BE(data.data() + pos);
+    pos += 4;
+
+    feerate = ReadU32BE(data.data() + pos);
+    pos += 4;
+
+    // Parse TLVs
+    funding_output_contribution = 0;
+    require_confirmed_inputs = false;
+
+    while (pos < data.size()) {
+        auto [type, typeLen] = ReadVarInt(data.data() + pos, data.size() - pos);
+        if (typeLen == 0) break;
+        pos += typeLen;
+        auto [length, lenLen] = ReadVarInt(data.data() + pos, data.size() - pos);
+        if (lenLen == 0) break;
+        pos += lenLen;
+
+        if (type == 0 && length == 8 && pos + 8 <= data.size()) {
+            funding_output_contribution = static_cast<int64_t>(ReadU64BE(data.data() + pos));
+        } else if (type == 2) {
+            require_confirmed_inputs = true;
+        }
+        pos += length;
+    }
+
+    return true;
+}
+
+std::vector<uint8_t> TxAckRbfMessage::Serialize() const {
+    std::vector<uint8_t> out;
+    WriteU16BE(out, static_cast<uint16_t>(MessageType::TX_ACK_RBF));
+    out.insert(out.end(), channel_id.id.begin(), channel_id.id.end());
+
+    WriteVarInt(out, 0);
+    WriteVarInt(out, 8);
+    WriteU64BE(out, static_cast<uint64_t>(funding_output_contribution));
+
+    if (require_confirmed_inputs) {
+        WriteVarInt(out, 2);
+        WriteVarInt(out, 0);
+    }
+
+    return out;
+}
+
+bool TxAckRbfMessage::Deserialize(const std::vector<uint8_t>& data) {
+    if (data.size() < 32) return false;
+
+    std::memcpy(channel_id.id.data(), data.data(), 32);
+    size_t pos = 32;
+
+    funding_output_contribution = 0;
+    require_confirmed_inputs = false;
+
+    while (pos < data.size()) {
+        auto [type, typeLen] = ReadVarInt(data.data() + pos, data.size() - pos);
+        if (typeLen == 0) break;
+        pos += typeLen;
+        auto [length, lenLen] = ReadVarInt(data.data() + pos, data.size() - pos);
+        if (lenLen == 0) break;
+        pos += lenLen;
+
+        if (type == 0 && length == 8 && pos + 8 <= data.size()) {
+            funding_output_contribution = static_cast<int64_t>(ReadU64BE(data.data() + pos));
+        } else if (type == 2) {
+            require_confirmed_inputs = true;
+        }
+        pos += length;
+    }
+
+    return true;
+}
+
+std::vector<uint8_t> TxAbortMessage::Serialize() const {
+    std::vector<uint8_t> out;
+    WriteU16BE(out, static_cast<uint16_t>(MessageType::TX_ABORT));
+    out.insert(out.end(), channel_id.id.begin(), channel_id.id.end());
+    WriteU16BE(out, static_cast<uint16_t>(data.size()));
+    out.insert(out.end(), data.begin(), data.end());
+    return out;
+}
+
+bool TxAbortMessage::Deserialize(const std::vector<uint8_t>& in_data) {
+    if (in_data.size() < 34) return false;
+
+    std::memcpy(channel_id.id.data(), in_data.data(), 32);
+    uint16_t data_len = ReadU16BE(in_data.data() + 32);
+
+    if (34 + data_len > in_data.size()) return false;
+    data.assign(in_data.begin() + 34, in_data.begin() + 34 + data_len);
 
     return true;
 }

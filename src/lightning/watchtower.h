@@ -93,15 +93,26 @@ using BreachCallback = std::function<void(const ChannelId&, const CTransaction& 
 using BroadcastCallback = std::function<bool(const CTransaction& tx)>;
 
 /**
+ * Signing context for penalty transaction inputs.
+ */
+struct PenaltySigningContext {
+    ChannelId channel_id;
+    uint256 per_commitment_secret;
+    size_t input_index;
+    CAmount input_amount;           // Value of the output being spent
+    CScript witness_script;         // Witness script for sighash computation
+    bool is_htlc{false};            // True if this is an HTLC output
+    std::optional<uint256> payment_hash;  // For HTLC outputs
+};
+
+/**
  * Signing callback for penalty transactions.
- * Takes: channel_id, per_commitment_secret, transaction to sign, input index
+ * Takes: signing context, transaction to sign
  * Returns: signed transaction or nullopt on failure
  */
 using SigningCallback = std::function<std::optional<CTransactionRef>(
-    const ChannelId& channel_id,
-    const uint256& per_commitment_secret,
-    const CMutableTransaction& mtx,
-    size_t input_index)>;
+    const PenaltySigningContext& context,
+    const CMutableTransaction& mtx)>;
 
 /**
  * Watchtower client configuration.

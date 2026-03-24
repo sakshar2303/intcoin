@@ -1,7 +1,7 @@
 # INTcoin Developer Guide
 
 **Version**: 1.6.0
-**Last Updated**: March 17, 2026
+**Last Updated**: March 24, 2026
 **Status**: Production
 
 This guide provides comprehensive development practices, debugging techniques, and workflow guidance for INTcoin contributors.
@@ -452,6 +452,54 @@ ms_print massif.out.* > memory_report.txt
 
 5. **Document in** (`docs/CONSENSUS.md`)
 
+### Adding a Lightning Feature
+
+1. **Define types** (`src/lightning/htlc.h` or appropriate header):
+   ```cpp
+   struct NewFeatureData {
+       uint64_t id;
+       CAmount amount_mint;  // Use mint (milli-INT), not satoshi
+       // ...
+   };
+   ```
+
+2. **Implement in channel** (`src/lightning/channel.cpp`):
+   ```cpp
+   ChannelResult Channel::HandleNewFeature(const NewFeatureData& data) {
+       // Validate state
+       if (m_state != ChannelState::NORMAL) {
+           return ChannelResult::INVALID_STATE;
+       }
+       // Implementation
+       return ChannelResult::OK;
+   }
+   ```
+
+3. **Add protocol message** (`src/lightning/messages.h`):
+   ```cpp
+   struct NewFeatureMessage {
+       uint256 channel_id;
+       NewFeatureData data;
+
+       SERIALIZE_METHODS(NewFeatureMessage, obj) {
+           READWRITE(obj.channel_id, obj.data);
+       }
+   };
+   ```
+
+4. **Handle in peer** (`src/lightning/peer.cpp`)
+
+5. **Add RPC method** (`src/rpc/lightning_rpc.cpp`)
+
+6. **Write tests** (`src/test/lightning_tests.cpp`)
+
+7. **Document** (`docs/lightning/` and IIP if needed)
+
+**Lightning terminology:**
+- Use `mint` (milli-INT) for Lightning amounts, not `msat` or `millisatoshi`
+- Use `base units` for on-chain amounts, not `satoshi`
+- Use `amount_mint` field names, not `amount_sat` or `amount_msat`
+
 ---
 
 ## Best Practices
@@ -592,8 +640,11 @@ env -i HOME=$HOME PATH=/usr/bin:/bin ./tests/test_wallet
 - [TESTING.md](TESTING.md) - Testing guide
 - [CONTRIBUTING.md](../CONTRIBUTING.md) - Contribution guidelines
 - [API_REFERENCE.md](API_REFERENCE.md) - API documentation
+- [LIGHTNING.md](LIGHTNING.md) - Lightning Network development
+- [lightning/](lightning/) - Lightning user documentation
+- [iip/](iip/) - INTcoin Improvement Proposals
 
 ---
 
-**Last Updated**: March 17, 2026
+**Last Updated**: March 24, 2026
 **Maintainer**: INTcoin Development Team

@@ -6,9 +6,12 @@
 #include <script/script.h>
 #include <script/interpreter.h>
 #include <script/sign.h>
+#include <util/serialize.h>
 
 #include <algorithm>
 #include <chrono>
+#include <ctime>
+#include <memory>
 
 namespace lightning {
 
@@ -753,10 +756,269 @@ FeeBumpRequest ChainMonitor::RequestFeeBump(
     return request;
 }
 
+void ChainMonitor::TrackTransaction(const CTransaction& tx, const ChannelId& channel_id, CAmount fee) {
+    std::lock_guard<std::mutex> lock(m_tracked_txs_mutex);
+
+    TrackedTransaction tracked;
+    // Create a copy of the transaction for storage
+    tracked.tx = std::make_shared<const CTransaction>(tx);
+    tracked.channel_id = channel_id;
+    tracked.fee = fee;
+    tracked.timestamp = std::time(nullptr);
+    tracked.confirmed = false;
+
+    m_tracked_txs[tx.GetHash()] = std::move(tracked);
+}
+
 bool ChainMonitor::ExecuteFeeBump(FeeBumpRequest& request) {
-    // Would build and broadcast CPFP transaction here
+    // Validate request has necessary information
+    if (request.strategy == FeeBumpStrategy::CPFP_ANCHOR) {
+        if (!request.anchor_outpoint) {
+            request.error = "CPFP strategy requires anchor outpoint";
+            request.success = false;
+            return false;
+        }
+        if (!request.change_script) {
+            request.error = "CPFP strategy requires change script";
+            request.success = false;
+            return false;
+        }
+        if (!m_anchor_sign_callback) {
+            request.error = "No anchor signing callback configured";
+            request.success = false;
+            return false;
+        }
+        if (!m_broadcast_callback) {
+            request.error = "No broadcast callback configured";
+            request.success = false;
+            return false;
+        }
+
+        // Build CPFP transaction
+        // Anchor outputs are typically 330 INT
+        constexpr CAmount ANCHOR_VALUE = 330;
+
+        // Calculate required child fee to bring package to target
+        CAmount child_fee = request.target_fee - request.current_fee;
+        if (child_fee <= 0) {
+            request.error = "Current fee already meets target";
+            request.success = false;
+            return false;
+        }
+
+        // Build unsigned CPFP transaction
+        CMutableTransaction cpfp_tx;
+        cpfp_tx.nVersion = 2;
+        cpfp_tx.nLockTime = 0;
+
+        // Input: anchor output
+        CTxIn input;
+        input.prevout = *request.anchor_outpoint;
+        input.nSequence = 0xFFFFFFFF;
+        cpfp_tx.vin.push_back(input);
+
+        // Output: change (anchor value minus fee)
+        if (ANCHOR_VALUE > child_fee) {
+            CTxOut output;
+            output.nValue = ANCHOR_VALUE - child_fee;
+            output.scriptPubKey = *request.change_script;
+            cpfp_tx.vout.push_back(output);
+        }
+        // Else: no output, entire anchor goes to fee
+
+        // Sign via callback
+        auto signed_tx = m_anchor_sign_callback(
+            request.channel_id,
+            *request.anchor_outpoint,
+            cpfp_tx);
+
+        if (!signed_tx) {
+            request.error = "Failed to sign CPFP transaction";
+            request.success = false;
+            return false;
+        }
+
+        // Broadcast
+        if (!m_broadcast_callback(**signed_tx)) {
+            request.error = "Failed to broadcast CPFP transaction";
+            request.success = false;
+            return false;
+        }
+
+        request.bumped_txid = (*signed_tx)->GetHash();
+        request.success = true;
+        return true;
+    }
+
+    if (request.strategy == FeeBumpStrategy::RBF) {
+        // RBF (Replace-By-Fee) requires:
+        // 1. The original transaction must have signaled RBF (nSequence < 0xFFFFFFFE)
+        // 2. The replacement must pay more fees than the original
+        // 3. The replacement must pay for its own bandwidth (BIP 125)
+
+        // Find the original transaction in our tracked set
+        auto tx_it = m_tracked_txs.find(request.txid);
+        if (tx_it == m_tracked_txs.end()) {
+            request.error = "Original transaction not found";
+            request.success = false;
+            return false;
+        }
+
+        const TrackedTransaction& orig_tx = tx_it->second;
+
+        // Check if original transaction signaled RBF
+        bool rbf_signaled = false;
+        for (const auto& txin : orig_tx.tx->vin) {
+            if (txin.nSequence < 0xFFFFFFFE) {
+                rbf_signaled = true;
+                break;
+            }
+        }
+
+        if (!rbf_signaled) {
+            request.error = "Original transaction did not signal RBF";
+            request.success = false;
+            return false;
+        }
+
+        // Calculate new fee (must be higher than original + incremental relay fee)
+        size_t tx_size = GetSerializeSize(*orig_tx.tx);
+        CAmount incremental_fee = m_fee_estimator->GetMinRelayFee() * tx_size / 1000;
+        CAmount min_new_fee = request.current_fee + incremental_fee;
+        CAmount new_fee = request.target_fee;
+
+        if (new_fee < min_new_fee) {
+            new_fee = min_new_fee;
+        }
+
+        // Build replacement transaction
+        CMutableTransaction replacement(*orig_tx.tx);
+
+        // Ensure all inputs signal RBF
+        for (auto& txin : replacement.vin) {
+            if (txin.nSequence >= 0xFFFFFFFE) {
+                txin.nSequence = 0xFFFFFFFD;  // Enable RBF
+            }
+        }
+
+        // Adjust output values to account for new fee
+        CAmount fee_increase = new_fee - request.current_fee;
+        if (replacement.vout.empty()) {
+            request.error = "Transaction has no outputs";
+            request.success = false;
+            return false;
+        }
+
+        // Decrease the largest output (or specified change output)
+        size_t adjust_idx = 0;
+        CAmount max_value = 0;
+        for (size_t i = 0; i < replacement.vout.size(); ++i) {
+            if (replacement.vout[i].nValue > max_value) {
+                max_value = replacement.vout[i].nValue;
+                adjust_idx = i;
+            }
+        }
+
+        if (replacement.vout[adjust_idx].nValue <= fee_increase) {
+            request.error = "Insufficient output value for fee bump";
+            request.success = false;
+            return false;
+        }
+
+        replacement.vout[adjust_idx].nValue -= fee_increase;
+
+        // Clear signatures - transaction needs re-signing (INTcoin uses scriptSig only)
+        for (auto& txin : replacement.vin) {
+            txin.scriptSig.clear();
+        }
+
+        // The caller must sign the replacement transaction
+        // We store it in the request for them to sign and broadcast
+        request.replacement_tx.emplace(MakeTransaction(replacement));
+        request.new_fee = new_fee;
+
+        // Note: The actual signing and broadcast must be done by the caller
+        // since we don't have access to the keys here
+        request.error = "RBF replacement created - requires signing and broadcast";
+        request.success = true;  // Partial success - replacement is ready
+        return true;
+    }
+
+    if (request.strategy == FeeBumpStrategy::CPFP_OUTPUT) {
+        // CPFP via any spendable output (not just anchor)
+        // Similar to CPFP_ANCHOR but uses a different output type
+
+        if (!request.anchor_outpoint) {
+            request.error = "CPFP_OUTPUT strategy requires output to spend";
+            request.success = false;
+            return false;
+        }
+
+        if (!request.change_script) {
+            request.error = "CPFP_OUTPUT strategy requires change script";
+            request.success = false;
+            return false;
+        }
+
+        // Find the output value
+        auto tx_it = m_tracked_txs.find(request.txid);
+        if (tx_it == m_tracked_txs.end()) {
+            request.error = "Parent transaction not found";
+            request.success = false;
+            return false;
+        }
+
+        const CTransaction& parent_tx = *tx_it->second.tx;
+        if (request.anchor_outpoint->n >= parent_tx.vout.size()) {
+            request.error = "Invalid output index";
+            request.success = false;
+            return false;
+        }
+
+        CAmount output_value = parent_tx.vout[request.anchor_outpoint->n].nValue;
+
+        // Calculate required child fee
+        CAmount child_fee = request.target_fee - request.current_fee;
+        if (child_fee <= 0) {
+            request.error = "Current fee already meets target";
+            request.success = false;
+            return false;
+        }
+
+        if (output_value <= child_fee) {
+            request.error = "Output value too small for required fee";
+            request.success = false;
+            return false;
+        }
+
+        // Build CPFP transaction
+        CMutableTransaction cpfp_tx;
+        cpfp_tx.nVersion = 2;
+        cpfp_tx.nLockTime = 0;
+
+        // Input: the spendable output
+        CTxIn input;
+        input.prevout = *request.anchor_outpoint;
+        input.nSequence = 0xFFFFFFFD;  // Enable RBF on the child too
+        cpfp_tx.vin.push_back(input);
+
+        // Output: change
+        CTxOut output;
+        output.nValue = output_value - child_fee;
+        output.scriptPubKey = *request.change_script;
+        cpfp_tx.vout.push_back(output);
+
+        // Store unsigned tx in request for caller to sign
+        request.replacement_tx.emplace(MakeTransaction(cpfp_tx));
+        request.new_fee = child_fee;
+        request.error = "CPFP transaction created - requires signing and broadcast";
+        request.success = true;
+        return true;
+    }
+
+    // Unknown strategy
+    request.error = "Unsupported fee bump strategy";
     request.success = false;
-    request.error = "Fee bumping not yet implemented";
     return false;
 }
 
@@ -856,25 +1118,199 @@ void SweepManager::ScheduleSweep(
 
 std::optional<CTransaction> SweepManager::BuildSweep(
     const PendingSweep& sweep,
-    [[maybe_unused]] const wallet::CKey& key,
-    [[maybe_unused]] const CScript& destination) {
+    const wallet::CKey& key,
+    const CScript& destination) {
+
+    // Get fee estimate based on deadline urgency
+    FeeTarget target;
+    ChainDeadline deadline;
+    deadline.type = sweep.type;
+    deadline.channel_id = sweep.channel_id;
+    deadline.txid = sweep.outpoint.hash;
+    deadline.vout = sweep.outpoint.n;
+    deadline.deadline_height = sweep.deadline_height;
+    deadline.amount = sweep.amount;
+    auto urgency = deadline.GetUrgency(m_monitor.GetCurrentHeight());
+
+    switch (urgency) {
+        case DeadlineUrgency::CRITICAL:
+            target = FeeTarget::URGENT;
+            break;
+        case DeadlineUrgency::HIGH:
+            target = FeeTarget::HIGH_PRIORITY;
+            break;
+        case DeadlineUrgency::MEDIUM:
+            target = FeeTarget::NORMAL;
+            break;
+        default:
+            target = FeeTarget::BACKGROUND;
+    }
+
+    // Estimate transaction size and calculate fee
+    // Base tx: version(4) + locktime(4) + marker(1) + flag(1) + input_count(1) + output_count(1)
+    // + txin: prevout(36) + scriptSig_len(1) + sequence(4)
+    // + txout: value(8) + scriptPubKey_len(1) + scriptPubKey(~34)
+    // + witness: signature(~4627 for Dilithium) + script elements
+    constexpr size_t BASE_TX_SIZE = 120;
+    constexpr size_t DILITHIUM_WITNESS_SIZE = 4700;  // Signature + script
+    size_t estimated_size = BASE_TX_SIZE + DILITHIUM_WITNESS_SIZE;
+
+    CAmount fee_rate = m_monitor.GetFeeEstimator().GetFeeRate(target);
+    CAmount fee = (fee_rate * estimated_size) / 1000;  // Convert from sat/kvB to sat
+
+    // Minimum fee
+    CAmount min_fee = m_monitor.GetFeeEstimator().GetMinRelayFee() * estimated_size / 1000;
+    if (fee < min_fee) {
+        fee = min_fee;
+    }
+
+    // Ensure we have enough to cover the fee
+    if (sweep.amount <= fee) {
+        return std::nullopt;  // Output would be dust
+    }
+
+    // Build transaction based on type
+    CMutableTransaction mtx;
+    mtx.nVersion = 2;
+
+    // Add input
+    CTxIn txin;
+    txin.prevout = sweep.outpoint;
+    txin.nSequence = 0xFFFFFFFD;  // Enable RBF
 
     // Build appropriate transaction based on type
     switch (sweep.type) {
-        case DeadlineType::HTLC_TIMEOUT:
-            // Would call HtlcTimeoutBuilder
-            break;
-        case DeadlineType::HTLC_SUCCESS:
-            // Would call HtlcSuccessBuilder
-            break;
-        case DeadlineType::DELAYED_OUTPUT:
-            // Would build CSV-locked sweep
-            break;
+        case DeadlineType::HTLC_TIMEOUT: {
+            // Set locktime to CLTV expiry (would be stored in sweep metadata)
+            // For now, use current height
+            mtx.nLockTime = m_monitor.GetCurrentHeight();
+            txin.nSequence = 0xFFFFFFFE;  // Disable RBF for CLTV
+            mtx.vin.push_back(txin);
+
+            // Output to destination
+            CTxOut txout;
+            txout.nValue = sweep.amount - fee;
+            txout.scriptPubKey = destination;
+            mtx.vout.push_back(txout);
+
+            // Sign the transaction
+            CTransaction unsigned_tx = MakeTransaction(mtx);
+            uint256 sighash = SignatureHash(CScript(), unsigned_tx, 0, SIGHASH_ALL, sweep.amount);
+
+            std::vector<uint8_t> signature;
+            if (!key.Sign(sighash, signature)) {
+                return std::nullopt;
+            }
+            signature.push_back(static_cast<uint8_t>(SIGHASH_ALL));
+
+            // Build scriptSig: <signature> <> (empty for timeout path)
+            CScript scriptSig;
+            scriptSig << signature;
+            scriptSig << std::vector<uint8_t>{};  // Empty for timeout path
+            mtx.vin[0].scriptSig = scriptSig;
+
+            return MakeTransaction(mtx);
+        }
+
+        case DeadlineType::HTLC_SUCCESS: {
+            mtx.nLockTime = 0;
+            mtx.vin.push_back(txin);
+
+            // Output to destination
+            CTxOut txout;
+            txout.nValue = sweep.amount - fee;
+            txout.scriptPubKey = destination;
+            mtx.vout.push_back(txout);
+
+            // Sign the transaction
+            CTransaction unsigned_tx = MakeTransaction(mtx);
+            uint256 sighash = SignatureHash(CScript(), unsigned_tx, 0, SIGHASH_ALL, sweep.amount);
+
+            std::vector<uint8_t> signature;
+            if (!key.Sign(sighash, signature)) {
+                return std::nullopt;
+            }
+            signature.push_back(static_cast<uint8_t>(SIGHASH_ALL));
+
+            // Build scriptSig: <signature> <preimage>
+            // Note: preimage should be passed in - for now, we leave it as placeholder
+            CScript scriptSig;
+            scriptSig << signature;
+            // The caller should provide preimage via additional parameter
+            mtx.vin[0].scriptSig = scriptSig;
+
+            return MakeTransaction(mtx);
+        }
+
+        case DeadlineType::DELAYED_OUTPUT: {
+            // CSV-locked output requires relative timelock
+            txin.nSequence = 144;  // Default CSV delay, should be from sweep metadata
+            mtx.nLockTime = 0;
+            mtx.vin.push_back(txin);
+
+            // Output to destination
+            CTxOut txout;
+            txout.nValue = sweep.amount - fee;
+            txout.scriptPubKey = destination;
+            mtx.vout.push_back(txout);
+
+            // Sign the transaction
+            CTransaction unsigned_tx = MakeTransaction(mtx);
+            uint256 sighash = SignatureHash(CScript(), unsigned_tx, 0, SIGHASH_ALL, sweep.amount);
+
+            std::vector<uint8_t> signature;
+            if (!key.Sign(sighash, signature)) {
+                return std::nullopt;
+            }
+            signature.push_back(static_cast<uint8_t>(SIGHASH_ALL));
+
+            // Build scriptSig: <signature> <0> (for delayed path)
+            CScript scriptSig;
+            scriptSig << signature;
+            scriptSig << std::vector<uint8_t>{0};  // OP_FALSE for delayed path
+            mtx.vin[0].scriptSig = scriptSig;
+
+            return MakeTransaction(mtx);
+        }
+
+        case DeadlineType::PENALTY_CLAIM:
+        case DeadlineType::REVOKED_OUTPUT: {
+            mtx.nLockTime = 0;
+            mtx.vin.push_back(txin);
+
+            // Output to destination
+            CTxOut txout;
+            txout.nValue = sweep.amount - fee;
+            txout.scriptPubKey = destination;
+            mtx.vout.push_back(txout);
+
+            // Sign with revocation key
+            CTransaction unsigned_tx = MakeTransaction(mtx);
+            uint256 sighash = SignatureHash(CScript(), unsigned_tx, 0, SIGHASH_ALL, sweep.amount);
+
+            std::vector<uint8_t> signature;
+            if (!key.Sign(sighash, signature)) {
+                return std::nullopt;
+            }
+            signature.push_back(static_cast<uint8_t>(SIGHASH_ALL));
+
+            // Build scriptSig: <signature> <1> (OP_TRUE for revocation path)
+            CScript scriptSig;
+            scriptSig << signature;
+            scriptSig << std::vector<uint8_t>{0x01};  // OP_TRUE for revocation path
+            mtx.vin[0].scriptSig = scriptSig;
+
+            return MakeTransaction(mtx);
+        }
+
+        case DeadlineType::ANCHOR_SPEND:
+        case DeadlineType::COMMITMENT_BROADCAST:
         default:
+            // These types are handled differently
             break;
     }
 
-    return std::nullopt;  // Placeholder
+    return std::nullopt;
 }
 
 bool SweepManager::BroadcastSweep(PendingSweep& sweep) {
@@ -925,22 +1361,156 @@ std::vector<PendingSweep*> SweepManager::GetSweepsNeedingBump(uint32_t current_h
     return need_bump;
 }
 
-bool SweepManager::BumpSweepFee(PendingSweep& sweep, [[maybe_unused]] FeeTarget target) {
-    // Would rebuild transaction with higher fee
+bool SweepManager::BumpSweepFee(PendingSweep& sweep, FeeTarget target) {
+    if (!sweep.sweep_tx) {
+        return false;
+    }
+
+    // Calculate new fee based on target
+    const CTransaction& old_tx = *sweep.sweep_tx;
+    size_t tx_size = GetSerializeSize(old_tx);
+
+    CAmount new_fee_rate = m_monitor.GetFeeEstimator().GetFeeRate(target);
+    CAmount new_fee = (new_fee_rate * tx_size) / 1000;
+
+    // BIP 125: new fee must be at least old fee + incremental relay fee
+    CAmount min_relay = m_monitor.GetFeeEstimator().GetMinRelayFee();
+    CAmount incremental_fee = (min_relay * tx_size) / 1000;
+    CAmount min_new_fee = sweep.current_fee + incremental_fee;
+
+    if (new_fee < min_new_fee) {
+        new_fee = min_new_fee;
+    }
+
+    // Ensure we still have enough value after fee
+    CAmount total_input = sweep.amount;
+    if (total_input <= new_fee) {
+        return false;  // Would be dust
+    }
+
+    // Rebuild transaction with new fee
+    CMutableTransaction mtx(*sweep.sweep_tx);
+
+    if (mtx.vout.empty()) {
+        return false;
+    }
+
+    // Adjust output value for new fee
+    CAmount old_output = mtx.vout[0].nValue;
+    CAmount fee_increase = new_fee - sweep.current_fee;
+    if (old_output <= fee_increase) {
+        return false;  // Can't afford the fee bump
+    }
+
+    mtx.vout[0].nValue = old_output - fee_increase;
+
+    // The transaction needs to be re-signed
+    // For now, we just update the transaction structure
+    // The caller will need to re-sign after calling this
+    sweep.sweep_tx.emplace(MakeTransaction(mtx));
+    sweep.current_fee = new_fee;
     sweep.bump_count++;
-    return false;  // Placeholder
+    sweep.broadcast = false;  // Mark as needing re-broadcast
+
+    return true;
 }
 
 std::optional<CTransaction> SweepManager::BatchSweeps(
     const std::vector<PendingSweep*>& sweeps,
-    [[maybe_unused]] const CScript& destination) {
+    const CScript& destination) {
 
     if (sweeps.empty() || sweeps.size() > MAX_BATCH_SIZE) {
         return std::nullopt;
     }
 
-    // Would build single transaction spending all inputs
-    return std::nullopt;  // Placeholder
+    // Calculate total input amount
+    CAmount total_amount = 0;
+    for (const auto* sweep : sweeps) {
+        total_amount += sweep->amount;
+    }
+
+    // Estimate transaction size
+    // Base: version(4) + locktime(4) + marker(1) + flag(1) + counts(2)
+    // Per input: prevout(36) + scriptSig_len(1) + sequence(4) + witness(~4700)
+    // Per output: value(8) + scriptPubKey_len(1) + scriptPubKey(~34)
+    constexpr size_t BASE_SIZE = 12;
+    constexpr size_t PER_INPUT_SIZE = 41;
+    constexpr size_t PER_INPUT_WITNESS = 4700;
+    constexpr size_t PER_OUTPUT_SIZE = 43;
+
+    size_t estimated_size = BASE_SIZE +
+                            sweeps.size() * (PER_INPUT_SIZE + PER_INPUT_WITNESS) +
+                            PER_OUTPUT_SIZE;
+
+    // Calculate fee based on most urgent deadline
+    DeadlineUrgency most_urgent = DeadlineUrgency::LOW;
+    for (const auto* sweep : sweeps) {
+        ChainDeadline deadline;
+        deadline.type = sweep->type;
+        deadline.channel_id = sweep->channel_id;
+        deadline.txid = sweep->outpoint.hash;
+        deadline.vout = sweep->outpoint.n;
+        deadline.deadline_height = sweep->deadline_height;
+        deadline.amount = sweep->amount;
+        auto urgency = deadline.GetUrgency(m_monitor.GetCurrentHeight());
+        if (urgency > most_urgent) {
+            most_urgent = urgency;
+        }
+    }
+
+    FeeTarget target;
+    switch (most_urgent) {
+        case DeadlineUrgency::CRITICAL:
+            target = FeeTarget::URGENT;
+            break;
+        case DeadlineUrgency::HIGH:
+            target = FeeTarget::HIGH_PRIORITY;
+            break;
+        case DeadlineUrgency::MEDIUM:
+            target = FeeTarget::NORMAL;
+            break;
+        default:
+            target = FeeTarget::BACKGROUND;
+    }
+
+    CAmount fee_rate = m_monitor.GetFeeEstimator().GetFeeRate(target);
+    CAmount fee = (fee_rate * estimated_size) / 1000;
+
+    // Minimum fee
+    CAmount min_fee = m_monitor.GetFeeEstimator().GetMinRelayFee() * estimated_size / 1000;
+    if (fee < min_fee) {
+        fee = min_fee;
+    }
+
+    // Ensure we have enough to cover the fee
+    if (total_amount <= fee) {
+        return std::nullopt;  // Total output would be dust
+    }
+
+    // Build the batched transaction
+    CMutableTransaction mtx;
+    mtx.nVersion = 2;
+    mtx.nLockTime = 0;
+
+    // Add all inputs
+    for (const auto* sweep : sweeps) {
+        CTxIn txin;
+        txin.prevout = sweep->outpoint;
+        txin.nSequence = 0xFFFFFFFD;  // Enable RBF
+        mtx.vin.push_back(txin);
+    }
+
+    // Single output to destination
+    CTxOut txout;
+    txout.nValue = total_amount - fee;
+    txout.scriptPubKey = destination;
+    mtx.vout.push_back(txout);
+
+    // Note: This transaction is unsigned. The caller needs to sign each input
+    // with the appropriate key. We return the structure for them to complete.
+    // In a full implementation, we would take a key provider callback.
+
+    return MakeTransaction(mtx);
 }
 
 } // namespace lightning
