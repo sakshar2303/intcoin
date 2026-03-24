@@ -42,7 +42,8 @@ jobs:
           libssl-dev \
           libboost-all-dev \
           libleveldb-dev \
-          libsnappy-dev
+          libsnappy-dev \
+          zlib1g-dev
 
     - name: Cache liboqs
       id: cache-liboqs
@@ -233,6 +234,7 @@ jobs:
           libboost-all-dev \
           libleveldb-dev \
           libsnappy-dev \
+          zlib1g-dev \
           libcurl4-openssl-dev \
           libsodium-dev \
           libjsoncpp-dev \

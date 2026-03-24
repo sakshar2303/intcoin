@@ -54,7 +54,8 @@ jobs:
             libssl-dev \
             libboost-all-dev \
             libleveldb-dev \
-            libsnappy-dev
+            libsnappy-dev \
+            zlib1g-dev
 
       - name: Cache liboqs
         id: cache-liboqs
