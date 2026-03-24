@@ -223,9 +223,10 @@ void PaymentServer::handleURIConnection()
     connect(socket, &QLocalSocket::disconnected,
             socket, &QLocalSocket::deleteLater);
 
-    // Wait for data
+    // Wait for data with timeout
     if (!socket->waitForReadyRead(2000)) {
-        socket->disconnectFromServer();
+        socket->abort();  // Force close without waiting
+        socket->deleteLater();  // Ensure cleanup even if disconnect signal doesn't fire
         return;
     }
 

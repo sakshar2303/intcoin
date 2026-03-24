@@ -76,9 +76,9 @@ public:
     static void Clear();
 
     /**
-     * Get all selected UTXOs.
+     * Get all selected UTXOs (returns copy for thread safety).
      */
-    static const std::set<COutPoint>& GetSelected();
+    static std::set<COutPoint> GetSelected();
 
     /**
      * Check if any UTXOs are selected.
@@ -125,9 +125,9 @@ public:
     static bool IsLocked(const COutPoint& outpoint);
 
     /**
-     * Get all locked UTXOs.
+     * Get all locked UTXOs (returns copy for thread safety).
      */
-    static const std::set<COutPoint>& GetLocked();
+    static std::set<COutPoint> GetLocked();
 
     /**
      * Get count of locked UTXOs.

@@ -26,7 +26,13 @@ PeerTableModel::PeerTableModel(ClientModel* clientModel, QObject* parent)
     startAutoRefresh();
 }
 
-PeerTableModel::~PeerTableModel() = default;
+PeerTableModel::~PeerTableModel()
+{
+    // Stop timer to prevent refresh during destruction
+    if (m_refreshTimer) {
+        m_refreshTimer->stop();
+    }
+}
 
 void PeerTableModel::startAutoRefresh()
 {

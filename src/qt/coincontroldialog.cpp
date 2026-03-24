@@ -75,11 +75,10 @@ void CoinControlState::Clear()
     s_selected.clear();
 }
 
-const std::set<COutPoint>& CoinControlState::GetSelected()
+std::set<COutPoint> CoinControlState::GetSelected()
 {
-    // Note: Caller must not hold reference across threads
     QMutexLocker locker(&s_mutex);
-    return s_selected;
+    return s_selected;  // Returns copy for thread safety
 }
 
 bool CoinControlState::HasSelected()
@@ -132,11 +131,10 @@ bool CoinControlState::IsLocked(const COutPoint& outpoint)
     return s_locked.count(outpoint) > 0;
 }
 
-const std::set<COutPoint>& CoinControlState::GetLocked()
+std::set<COutPoint> CoinControlState::GetLocked()
 {
-    // Note: Caller must not hold reference across threads
     QMutexLocker locker(&s_mutex);
-    return s_locked;
+    return s_locked;  // Returns copy for thread safety
 }
 
 size_t CoinControlState::GetLockedCount()
