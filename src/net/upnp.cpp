@@ -553,11 +553,12 @@ UpnpResult UpnpClient::HttpGet(const std::string& url, std::string& response) {
     addr.sin_port = htons(port);
 
     struct hostent* he = gethostbyname(host.c_str());
-    if (!he) {
+    if (!he || !he->h_addr || he->h_length != 4) {
+        // Validate h_length is exactly 4 bytes for IPv4 to prevent buffer overflow
         close_socket(sock);
         return UpnpResult::NETWORK_ERROR;
     }
-    std::memcpy(&addr.sin_addr, he->h_addr, he->h_length);
+    std::memcpy(&addr.sin_addr, he->h_addr, 4);
 
     if (connect(sock, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
         close_socket(sock);
@@ -632,11 +633,12 @@ UpnpResult UpnpClient::HttpPost(const std::string& url, const std::string& body,
     addr.sin_port = htons(port);
 
     struct hostent* he = gethostbyname(host.c_str());
-    if (!he) {
+    if (!he || !he->h_addr || he->h_length != 4) {
+        // Validate h_length is exactly 4 bytes for IPv4 to prevent buffer overflow
         close_socket(sock);
         return UpnpResult::NETWORK_ERROR;
     }
-    std::memcpy(&addr.sin_addr, he->h_addr, he->h_length);
+    std::memcpy(&addr.sin_addr, he->h_addr, 4);
 
     if (connect(sock, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
         close_socket(sock);

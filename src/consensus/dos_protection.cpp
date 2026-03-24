@@ -4,6 +4,7 @@
 
 #include <consensus/dos_protection.h>
 #include <util/logging.h>
+#include <util/overflow.h>
 
 namespace consensus {
 
@@ -140,10 +141,12 @@ bool ValidationCostTracker::StartValidation(const uint256& item_hash, size_t ite
         return false;
     }
 
-    // Check total size limit
+    // Check total size limit (with overflow protection)
     size_t total_size = item_size;
     for (const auto& [hash, entry] : m_in_progress) {
-        total_size += entry.size;
+        if (util::AddOverflow(total_size, entry.size, &total_size)) {
+            return false;  // Overflow - reject to prevent resource exhaustion
+        }
     }
     if (total_size > m_max_total_size) {
         return false;
@@ -189,7 +192,8 @@ ValidationCostTracker::Load ValidationCostTracker::GetLoad() const {
     load.items_in_progress = m_in_progress.size();
     load.total_size_in_progress = 0;
     for (const auto& [hash, entry] : m_in_progress) {
-        load.total_size_in_progress += entry.size;
+        // Use saturating add to prevent overflow in stats (safe to saturate)
+        load.total_size_in_progress = util::SaturatingAdd(load.total_size_in_progress, entry.size);
     }
     load.total_validated = m_total_validated.load();
     load.total_failed = m_total_failed.load();
