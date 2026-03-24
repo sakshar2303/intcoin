@@ -394,6 +394,14 @@ void PSTOperationsDialog::combinePST()
         return;
     }
 
+    // Check file size before reading to prevent memory exhaustion
+    constexpr qint64 MAX_PST_FILE_SIZE = 1048576;  // 1 MB
+    if (file.size() > MAX_PST_FILE_SIZE) {
+        showError(tr("PST file too large (max %1 KB)").arg(MAX_PST_FILE_SIZE / 1024));
+        file.close();
+        return;
+    }
+
     QString otherPST = QString::fromUtf8(file.readAll()).trimmed();
     file.close();
 

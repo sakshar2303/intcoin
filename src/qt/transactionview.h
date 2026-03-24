@@ -5,6 +5,7 @@
 #ifndef INTCOIN_QT_TRANSACTIONVIEW_H
 #define INTCOIN_QT_TRANSACTIONVIEW_H
 
+#include <QModelIndex>
 #include <QWidget>
 
 class QComboBox;
@@ -98,6 +99,7 @@ private:
     void SetupUI();
     void SetupContextMenu();
     QWidget* CreateDateRangeWidget();
+    QModelIndexList GetSelectedRows() const;
 
     // UI elements
     QTableView* m_transactionView;

@@ -238,6 +238,14 @@ void TransactionView::SetWalletModel(WalletModel* walletModel)
     m_walletModel = walletModel;
 }
 
+QModelIndexList TransactionView::GetSelectedRows() const
+{
+    if (!m_transactionView) return {};
+    auto* sm = m_transactionView->selectionModel();
+    if (!sm) return {};
+    return sm->selectedRows();
+}
+
 void TransactionView::OnContextMenu(const QPoint& point)
 {
     if (!m_filterProxy) return;
@@ -268,7 +276,7 @@ void TransactionView::OnContextMenu(const QPoint& point)
 
 void TransactionView::OnCopyAddress()
 {
-    QModelIndexList selection = m_transactionView->selectionModel()->selectedRows();
+    QModelIndexList selection = GetSelectedRows();
     if (selection.isEmpty()) return;
 
     QString address = selection.first().data(TransactionTableModel::AddressRole).toString();
@@ -277,7 +285,7 @@ void TransactionView::OnCopyAddress()
 
 void TransactionView::OnCopyLabel()
 {
-    QModelIndexList selection = m_transactionView->selectionModel()->selectedRows();
+    QModelIndexList selection = GetSelectedRows();
     if (selection.isEmpty()) return;
 
     QString label = selection.first().data(TransactionTableModel::LabelRole).toString();
@@ -286,7 +294,7 @@ void TransactionView::OnCopyLabel()
 
 void TransactionView::OnCopyAmount()
 {
-    QModelIndexList selection = m_transactionView->selectionModel()->selectedRows();
+    QModelIndexList selection = GetSelectedRows();
     if (selection.isEmpty()) return;
 
     QModelIndex idx = selection.first();
@@ -297,7 +305,7 @@ void TransactionView::OnCopyAmount()
 
 void TransactionView::OnCopyTxID()
 {
-    QModelIndexList selection = m_transactionView->selectionModel()->selectedRows();
+    QModelIndexList selection = GetSelectedRows();
     if (selection.isEmpty()) return;
 
     QString txid = selection.first().data(TransactionTableModel::TxHashRole).toString();
@@ -306,7 +314,7 @@ void TransactionView::OnCopyTxID()
 
 void TransactionView::OnCopyTxHex()
 {
-    QModelIndexList selection = m_transactionView->selectionModel()->selectedRows();
+    QModelIndexList selection = GetSelectedRows();
     if (selection.isEmpty()) return;
 
     QString txid = selection.first().data(TransactionTableModel::TxHashRole).toString();
@@ -338,7 +346,7 @@ void TransactionView::OnCopyTxHex()
 
 void TransactionView::OnShowDetails()
 {
-    QModelIndexList selection = m_transactionView->selectionModel()->selectedRows();
+    QModelIndexList selection = GetSelectedRows();
     if (selection.isEmpty()) return;
 
     QString txid = selection.first().data(TransactionTableModel::TxHashRole).toString();
@@ -347,7 +355,7 @@ void TransactionView::OnShowDetails()
 
 void TransactionView::OnAbandonTx()
 {
-    QModelIndexList selection = m_transactionView->selectionModel()->selectedRows();
+    QModelIndexList selection = GetSelectedRows();
     if (selection.isEmpty()) return;
 
     QString txid = selection.at(0).data(TransactionTableModel::TxHashRole).toString();
@@ -400,7 +408,7 @@ void TransactionView::OnAbandonTx()
 
 void TransactionView::OnBumpFee()
 {
-    QModelIndexList selection = m_transactionView->selectionModel()->selectedRows();
+    QModelIndexList selection = GetSelectedRows();
     if (selection.isEmpty()) return;
 
     if (!m_walletModel) {
@@ -461,7 +469,7 @@ void TransactionView::OnBumpFee()
 
 void TransactionView::OnEditLabel()
 {
-    QModelIndexList selection = m_transactionView->selectionModel()->selectedRows();
+    QModelIndexList selection = GetSelectedRows();
     if (selection.isEmpty()) return;
 
     QModelIndex index = selection.at(0);

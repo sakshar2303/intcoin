@@ -271,6 +271,21 @@ bool BackupWalletDialog::exportSeedPhrase()
 
 bool BackupWalletDialog::exportPrivateKeys()
 {
+    // Security warning before exporting sensitive data
+    auto reply = QMessageBox::warning(this, tr("Security Warning"),
+        tr("This will export ALL private keys to a plain text file!\n\n"
+           "Anyone with access to this file can steal your funds.\n"
+           "Make sure to:\n"
+           "- Store the file in a secure, encrypted location\n"
+           "- Delete the file after importing elsewhere\n"
+           "- Never share this file with anyone\n\n"
+           "Are you sure you want to continue?"),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+
+    if (reply != QMessageBox::Yes) {
+        return false;
+    }
+
     QString destPath = m_editPath->text();
     if (destPath.isEmpty()) {
         QMessageBox::warning(this, tr("Export Failed"),
