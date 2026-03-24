@@ -57,7 +57,7 @@ struct ChannelConfig {
     // Reserve we must maintain
     CAmount channel_reserve_mint{10000};
 
-    // Fee rate for commitment transactions (satoshi per 1000 weight units)
+    // Fee rate for commitment transactions (mint per 1000 weight units)
     uint32_t feerate_per_kw{1000};
 
     // Fee rate bounds for validation
@@ -104,7 +104,7 @@ struct ChannelConfig {
     // Large Channel Support
     // ========================================================================
 
-    // Allow channels larger than the original 2^24 satoshi limit
+    // Allow channels larger than the original 2^24 INT limit
     bool support_large_channels{true};
 
     // Maximum channel value (0 = no limit beyond consensus)

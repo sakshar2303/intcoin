@@ -653,9 +653,9 @@ constexpr size_t DILITHIUM_SIG_SIZE = 4627;
 
 bool LightningPeer::HandleOpenChannel(const std::vector<uint8_t>& payload) {
     // open_channel per BOLT #2:
-    // chain_hash (32) + temporary_channel_id (32) + funding_satoshis (8) + push_msat (8) +
-    // dust_limit_satoshis (8) + max_htlc_value_in_flight_msat (8) + channel_reserve_satoshis (8) +
-    // htlc_minimum_msat (8) + feerate_per_kw (4) + to_self_delay (2) + max_accepted_htlcs (2) +
+    // chain_hash (32) + temporary_channel_id (32) + funding_mint (8) + push_mint (8) +
+    // dust_limit_mint (8) + max_htlc_value_in_flight_mint (8) + channel_reserve_mint (8) +
+    // htlc_minimum_mint (8) + feerate_per_kw (4) + to_self_delay (2) + max_accepted_htlcs (2) +
     // funding_pubkey + revocation_basepoint + payment_basepoint + delayed_payment_basepoint +
     // htlc_basepoint + first_per_commitment_point (32) + channel_flags (1)
     // Minimum: 32 + 32 + 8*6 + 4 + 2 + 2 + 5*DILITHIUM_PUBKEY_SIZE + 32 + 1
@@ -678,11 +678,11 @@ bool LightningPeer::HandleOpenChannel(const std::vector<uint8_t>& payload) {
     ChannelId temp_channel_id(temp_id_hash);
     pos += 32;
 
-    // funding_satoshis (we use mints)
+    // funding_mint
     CAmount funding_mint = static_cast<CAmount>(ReadU64BE(payload.data() + pos));
     pos += 8;
 
-    // push_msat (we use mints)
+    // push_mint
     CAmount push_mint = static_cast<CAmount>(ReadU64BE(payload.data() + pos));
     pos += 8;
 
@@ -939,7 +939,7 @@ bool LightningPeer::HandleShutdown(const std::vector<uint8_t>& payload) {
 
 bool LightningPeer::HandleClosingSigned(const std::vector<uint8_t>& payload) {
     // closing_signed per BOLT #2:
-    // channel_id (32) + fee_satoshis (8) + signature
+    // channel_id (32) + fee_mint (8) + signature
 
     constexpr size_t MIN_SIZE = 32 + 8;
     if (payload.size() < MIN_SIZE) {
@@ -954,7 +954,7 @@ bool LightningPeer::HandleClosingSigned(const std::vector<uint8_t>& payload) {
     ChannelId channel_id(channel_id_hash);
     pos += 32;
 
-    // fee_satoshis (we use mints)
+    // fee_mint
     CAmount fee_mint = static_cast<CAmount>(ReadU64BE(payload.data() + pos));
     pos += 8;
 
@@ -975,7 +975,7 @@ bool LightningPeer::HandleClosingSigned(const std::vector<uint8_t>& payload) {
 
 bool LightningPeer::HandleUpdateAddHtlc(const std::vector<uint8_t>& payload) {
     // update_add_htlc per BOLT #2:
-    // channel_id (32) + id (8) + amount_msat (8) + payment_hash (32) +
+    // channel_id (32) + id (8) + amount_mint (8) + payment_hash (32) +
     // cltv_expiry (4) + onion_routing_packet (1366)
 
     constexpr size_t MIN_SIZE = 32 + 8 + 8 + 32 + 4;
@@ -995,7 +995,7 @@ bool LightningPeer::HandleUpdateAddHtlc(const std::vector<uint8_t>& payload) {
     uint64_t htlc_id = ReadU64BE(payload.data() + pos);
     pos += 8;
 
-    // amount_msat (we use mints)
+    // amount_mint
     CAmount amount_mint = static_cast<CAmount>(ReadU64BE(payload.data() + pos));
     pos += 8;
 
@@ -1620,7 +1620,7 @@ bool LightningPeer::HandleGossipTimestampFilter(const std::vector<uint8_t>& payl
 
 bool LightningPeer::HandleSpliceInit(const std::vector<uint8_t>& payload) {
     // splice_init per BOLT #2 proposal:
-    // channel_id (32) + funding_contribution_satoshis (8) + funding_feerate_per_kw (4) +
+    // channel_id (32) + funding_contribution_mint (8) + funding_feerate_per_kw (4) +
     // locktime (4) + funding_pubkey (DILITHIUM_PUBKEY_SIZE)
 
     constexpr size_t MIN_SIZE = 32 + 8 + 4 + 4 + DILITHIUM_PUBKEY_SIZE;
@@ -1638,7 +1638,7 @@ bool LightningPeer::HandleSpliceInit(const std::vector<uint8_t>& payload) {
     ChannelId channel_id(channel_id_hash);
     pos += 32;
 
-    // funding_contribution_satoshis (we use mints, 8 bytes)
+    // funding_contribution_mint (8 bytes)
     CAmount funding_contribution_mint = static_cast<CAmount>(ReadU64BE(payload.data() + pos));
     pos += 8;
 
@@ -1684,7 +1684,7 @@ bool LightningPeer::HandleSpliceInit(const std::vector<uint8_t>& payload) {
 
 bool LightningPeer::HandleSpliceAck(const std::vector<uint8_t>& payload) {
     // splice_ack per BOLT #2 proposal:
-    // channel_id (32) + funding_contribution_satoshis (8) + funding_pubkey (DILITHIUM_PUBKEY_SIZE)
+    // channel_id (32) + funding_contribution_mint (8) + funding_pubkey (DILITHIUM_PUBKEY_SIZE)
 
     constexpr size_t MIN_SIZE = 32 + 8 + DILITHIUM_PUBKEY_SIZE;
     if (payload.size() < MIN_SIZE) {
@@ -1701,7 +1701,7 @@ bool LightningPeer::HandleSpliceAck(const std::vector<uint8_t>& payload) {
     ChannelId channel_id(channel_id_hash);
     pos += 32;
 
-    // funding_contribution_satoshis (8 bytes)
+    // funding_contribution_mint (8 bytes)
     CAmount funding_contribution_mint = static_cast<CAmount>(ReadU64BE(payload.data() + pos));
     pos += 8;
 
@@ -1872,7 +1872,7 @@ bool LightningPeer::HandleTxAddInput(const std::vector<uint8_t>& payload) {
 
 bool LightningPeer::HandleTxAddOutput(const std::vector<uint8_t>& payload) {
     // tx_add_output per BOLT #2 (dual-funding):
-    // channel_id (32) + serial_id (8) + sats (8) + script_len (2) + script
+    // channel_id (32) + serial_id (8) + mint (8) + script_len (2) + script
 
     constexpr size_t MIN_SIZE = 32 + 8 + 8 + 2;
     if (payload.size() < MIN_SIZE) {
@@ -1891,7 +1891,7 @@ bool LightningPeer::HandleTxAddOutput(const std::vector<uint8_t>& payload) {
     uint64_t serial_id = ReadU64BE(payload.data() + pos);
     pos += 8;
 
-    // sats (8 bytes)
+    // mint (8 bytes)
     CAmount amount = static_cast<CAmount>(ReadU64BE(payload.data() + pos));
     pos += 8;
 
@@ -2838,7 +2838,7 @@ std::vector<uint8_t> GossipManager::CreateChannelUpdate(
     // Build update data
     // Would include: signature, chain_hash, short_channel_id, timestamp,
     //                message_flags, channel_flags, cltv_expiry_delta,
-    //                htlc_minimum_msat, fee_base_msat, fee_proportional_millionths
+    //                htlc_minimum_mint, fee_base_mint, fee_proportional_millionths
 
     return data;
 }

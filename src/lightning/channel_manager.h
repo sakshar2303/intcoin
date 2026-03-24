@@ -133,7 +133,7 @@ public:
         uint64_t peer_id,
         const ChannelId& channel_id,
         uint64_t htlc_id,
-        CAmount amount_msat,
+        CAmount amount_mint,
         const uint256& payment_hash,
         uint32_t cltv_expiry,
         const std::vector<uint8_t>& onion_routing_packet,
@@ -203,7 +203,7 @@ public:
     ChannelResult HandleClosingSigned(
         uint64_t peer_id,
         const ChannelId& channel_id,
-        CAmount fee_satoshis,
+        CAmount fee_mint,
         const std::vector<uint8_t>& signature,
         const std::optional<FeeRange>& fee_range,
         std::string& error);
@@ -270,7 +270,7 @@ public:
      */
     std::pair<ChannelResult, uint64_t> AddHtlc(
         const ChannelId& channel_id,
-        CAmount amount_msat,
+        CAmount amount_mint,
         const uint256& payment_hash,
         uint32_t cltv_expiry,
         const std::vector<uint8_t>& onion);
@@ -308,8 +308,18 @@ public:
     // Callbacks
     // ========================================================================
 
+    using ChainHeightCallback = std::function<int32_t()>;
+
     void SetBroadcastCallback(BroadcastCallback cb) { m_broadcast_callback = std::move(cb); }
     void SetSendMessageCallback(SendMessageCallback cb) { m_send_message = std::move(cb); }
+    void SetChainHeightCallback(ChainHeightCallback cb) { m_chain_height_callback = std::move(cb); }
+
+    /**
+     * Get current chain height via callback.
+     */
+    int32_t GetChainHeight() const {
+        return m_chain_height_callback ? m_chain_height_callback() : 0;
+    }
 
     // ========================================================================
     // Accessors
@@ -336,7 +346,6 @@ private:
 
     // Validation components
     ChannelStateMachine m_state_machine;
-    TLVValidator m_tlv_validator;
     ChannelTypeValidator m_type_validator;
 
     // Security components
@@ -346,7 +355,7 @@ private:
     // Per-channel state
     struct ChannelState {
         PerCommitmentPointValidator point_validator;
-        CommitmentSecretStore secret_store;
+        CommitmentSecretStorage secret_store;
         DataLossProtection dlp;
         CommitmentFeeConfig fee_config;
         std::map<uint256, uint256> expected_payment_secrets;  // payment_hash -> secret
@@ -356,6 +365,7 @@ private:
     // Callbacks
     BroadcastCallback m_broadcast_callback;
     SendMessageCallback m_send_message;
+    ChainHeightCallback m_chain_height_callback;
 
     // Helpers
     ChannelResult ValidateStateTransition(

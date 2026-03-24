@@ -969,12 +969,12 @@ uint32_t CalculateGossipChecksum(const ChannelPolicy& policy) {
     data.push_back((policy.cltv_expiry_delta >> 8) & 0xFF);
     data.push_back(policy.cltv_expiry_delta & 0xFF);
 
-    // htlc_minimum_msat
+    // htlc_minimum_mint
     for (int i = 7; i >= 0; --i) {
         data.push_back((policy.htlc_minimum_mint >> (i * 8)) & 0xFF);
     }
 
-    // fee_base_msat
+    // fee_base_mint
     for (int i = 3; i >= 0; --i) {
         data.push_back((policy.base_fee_mint >> (i * 8)) & 0xFF);
     }

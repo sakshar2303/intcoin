@@ -234,6 +234,187 @@ std::pair<wallet::CPubKey, std::vector<BlindedHopData>> CreateBlindedPath(
     const std::vector<wallet::CPubKey>& real_path,
     const std::vector<std::vector<uint8_t>>& payloads);
 
+// ============================================================================
+// Blinded Path Forwarding (BOLT #4 Route Blinding)
+// ============================================================================
+
+/**
+ * Error codes for blinded route failures per BOLT #4.
+ */
+enum class BlindedRouteErrorCode : uint16_t {
+    // Success (not an error)
+    OK = 0,
+
+    // Blinded route specific errors
+    INVALID_BLINDING_POINT = 0x8019,       // Invalid ephemeral blinding point
+    INVALID_BLINDED_PAYLOAD = 0x801A,      // Payload decryption failed
+    INVALID_PAYLOAD_FORMAT = 0x801B,       // Payload TLV parsing failed
+    MISSING_NEXT_BLINDING = 0x801C,        // No next blinding point for forward
+    INTRODUCTION_NODE_ERROR = 0x801D,      // Error at introduction node
+
+    // Standard onion errors that apply to blinded routes
+    INVALID_ONION_HMAC = 0x8007,           // HMAC verification failed
+    TEMPORARY_NODE_FAILURE = 0x2002,       // Temporary failure at this hop
+    PERMANENT_NODE_FAILURE = 0x2003,       // Permanent failure at this hop
+    UNKNOWN_NEXT_PEER = 0x100A,            // Cannot find next peer
+    FEE_INSUFFICIENT = 0x100C,             // Fee below minimum
+    INCORRECT_CLTV_EXPIRY = 0x100D,        // CLTV too low
+};
+
+/**
+ * Decrypted blinded hop payload with routing information.
+ */
+struct BlindedHopPayload {
+    // TLV type 2: Short channel ID for next hop (8 bytes)
+    std::optional<uint64_t> short_channel_id;
+
+    // TLV type 10: Next blinding point override (optional)
+    std::optional<wallet::CPubKey> next_blinding_override;
+
+    // TLV type 12: Path ID for receiver identification (variable)
+    std::vector<uint8_t> path_id;
+
+    // TLV type 14: Total amount in milli-INT (for final hop)
+    std::optional<uint64_t> total_amount_mint;
+
+    // Raw TLV data for extension fields
+    std::vector<uint8_t> raw_tlv;
+
+    /**
+     * Check if this is an intermediate hop (has next channel).
+     */
+    bool IsIntermediateHop() const { return short_channel_id.has_value(); }
+
+    /**
+     * Check if this is the final hop (has path_id, no next channel).
+     */
+    bool IsFinalHop() const { return !short_channel_id.has_value(); }
+
+    /**
+     * Serialize to TLV format.
+     */
+    std::vector<uint8_t> Serialize() const;
+
+    /**
+     * Deserialize from TLV format.
+     */
+    static std::optional<BlindedHopPayload> Deserialize(const std::vector<uint8_t>& data);
+};
+
+/**
+ * Result of processing a blinded hop.
+ */
+struct BlindedHopResult {
+    // Whether processing succeeded
+    bool success{false};
+
+    // Error code if failed
+    BlindedRouteErrorCode error_code{BlindedRouteErrorCode::OK};
+
+    // Decrypted payload
+    BlindedHopPayload payload;
+
+    // Next blinding point to forward (derived or from payload)
+    wallet::CPubKey next_blinding_point;
+
+    // Next shared secret for downstream hops
+    uint256 next_shared_secret;
+
+    /**
+     * Create a success result.
+     */
+    static BlindedHopResult Success(
+        BlindedHopPayload&& payload,
+        const wallet::CPubKey& next_blinding,
+        const uint256& next_ss);
+
+    /**
+     * Create an error result.
+     */
+    static BlindedHopResult Error(BlindedRouteErrorCode code);
+};
+
+/**
+ * Blinded route error for returning to sender.
+ */
+struct BlindedRouteError {
+    BlindedRouteErrorCode code;
+    std::vector<uint8_t> padding;  // Random padding to hide error position
+
+    /**
+     * Serialize the error.
+     */
+    std::vector<uint8_t> Serialize() const;
+
+    /**
+     * Encrypt error for return path using shared secret.
+     */
+    std::vector<uint8_t> Encrypt(const uint256& shared_secret) const;
+};
+
+/**
+ * Forward a blinded hop: decrypt payload and extract routing info.
+ *
+ * This is the main entry point for processing blinded route data at each hop.
+ * The function:
+ * 1. Derives the shared secret using our node key and the blinding point
+ * 2. Decrypts the encrypted payload using ChaCha20-Poly1305
+ * 3. Parses the TLV payload to extract routing information
+ * 4. Computes the next blinding point for forwarding
+ *
+ * @param blinding_point Ephemeral blinding point from sender/previous hop
+ * @param encrypted_data Encrypted payload data for this hop
+ * @param node_key Our node's private key
+ * @param hop_index Index of this hop (for nonce derivation)
+ * @return BlindedHopResult with decrypted payload or error
+ */
+BlindedHopResult ForwardBlindedHop(
+    const wallet::CPubKey& blinding_point,
+    const std::vector<uint8_t>& encrypted_data,
+    const wallet::CKey& node_key,
+    size_t hop_index = 0);
+
+/**
+ * Decrypt and validate a blinded payload.
+ *
+ * Uses ChaCha20-Poly1305 authenticated encryption with:
+ * - Key derived from shared secret
+ * - Nonce derived from hop index
+ * - No additional authenticated data
+ *
+ * @param encrypted_data Ciphertext with Poly1305 tag
+ * @param shared_secret Shared secret for this hop
+ * @param hop_index Index of this hop
+ * @return Parsed payload or nullopt on failure
+ */
+std::optional<BlindedHopPayload> DecryptBlindedPayload(
+    const std::vector<uint8_t>& encrypted_data,
+    const uint256& shared_secret,
+    size_t hop_index = 0);
+
+/**
+ * Create an encrypted error for blinded route failure.
+ *
+ * Per BOLT #4, blinded route errors must not reveal:
+ * - Which hop failed
+ * - The nature of the failure beyond generic codes
+ * - Timing information
+ *
+ * The error is padded to fixed size and encrypted.
+ *
+ * @param code Error code
+ * @param shared_secret Shared secret for encryption
+ * @return Encrypted error blob
+ */
+std::vector<uint8_t> CreateBlindedRouteError(
+    BlindedRouteErrorCode code,
+    const uint256& shared_secret);
+
+/**
+ * Get human-readable name for error code.
+ */
+const char* BlindedRouteErrorCodeName(BlindedRouteErrorCode code);
+
 }  // namespace RouteBlinding
 }  // namespace lightning
 

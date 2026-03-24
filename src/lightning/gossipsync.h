@@ -577,8 +577,8 @@ std::vector<uint8_t> ZlibDecompress(const std::vector<uint8_t>& data,
  *
  * CRC32 of: [signature | chain_hash | short_channel_id | timestamp |
  *            message_flags | channel_flags | cltv_expiry_delta |
- *            htlc_minimum_msat | fee_base_msat | fee_proportional_millionths |
- *            htlc_maximum_msat]
+ *            htlc_minimum_mint | fee_base_mint | fee_proportional_millionths |
+ *            htlc_maximum_mint]
  */
 uint32_t CalculateGossipChecksum(const ChannelPolicy& policy);
 

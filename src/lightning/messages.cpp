@@ -1150,7 +1150,7 @@ std::vector<uint8_t> SpliceInitMessage::Serialize() const {
     std::vector<uint8_t> out;
     WriteU16BE(out, static_cast<uint16_t>(MessageType::SPLICE_INIT));
     out.insert(out.end(), channel_id.id.begin(), channel_id.id.end());
-    WriteU64BE(out, static_cast<uint64_t>(relative_satoshis));
+    WriteU64BE(out, static_cast<uint64_t>(relative_mint));
     WriteU32BE(out, funding_feerate_perkw);
     WriteU32BE(out, locktime);
 
@@ -1177,7 +1177,7 @@ bool SpliceInitMessage::Deserialize(const std::vector<uint8_t>& data) {
     std::memcpy(channel_id.id.data(), data.data() + pos, 32);
     pos += 32;
 
-    relative_satoshis = static_cast<int64_t>(ReadU64BE(data.data() + pos));
+    relative_mint = static_cast<int64_t>(ReadU64BE(data.data() + pos));
     pos += 8;
 
     funding_feerate_perkw = ReadU32BE(data.data() + pos);
@@ -1213,7 +1213,7 @@ std::vector<uint8_t> SpliceAckMessage::Serialize() const {
     std::vector<uint8_t> out;
     WriteU16BE(out, static_cast<uint16_t>(MessageType::SPLICE_ACK));
     out.insert(out.end(), channel_id.id.begin(), channel_id.id.end());
-    WriteU64BE(out, static_cast<uint64_t>(relative_satoshis));
+    WriteU64BE(out, static_cast<uint64_t>(relative_mint));
 
     if (funding_pubkey.IsValid()) {
         out.insert(out.end(), funding_pubkey.begin(), funding_pubkey.end());
@@ -1236,7 +1236,7 @@ bool SpliceAckMessage::Deserialize(const std::vector<uint8_t>& data) {
     std::memcpy(channel_id.id.data(), data.data() + pos, 32);
     pos += 32;
 
-    relative_satoshis = static_cast<int64_t>(ReadU64BE(data.data() + pos));
+    relative_mint = static_cast<int64_t>(ReadU64BE(data.data() + pos));
     pos += 8;
 
     funding_pubkey = wallet::CPubKey(data.data() + pos, DILITHIUM_PUBKEY_SIZE);
@@ -1317,7 +1317,7 @@ std::vector<uint8_t> TxAddOutputMessage::Serialize() const {
     WriteU16BE(out, static_cast<uint16_t>(MessageType::TX_ADD_OUTPUT));
     out.insert(out.end(), channel_id.id.begin(), channel_id.id.end());
     WriteU64BE(out, serial_id);
-    WriteU64BE(out, sats);
+    WriteU64BE(out, mint);
     WriteU16BE(out, static_cast<uint16_t>(script.size()));
     out.insert(out.end(), script.begin(), script.end());
     return out;
@@ -1333,7 +1333,7 @@ bool TxAddOutputMessage::Deserialize(const std::vector<uint8_t>& data) {
     serial_id = ReadU64BE(data.data() + pos);
     pos += 8;
 
-    sats = ReadU64BE(data.data() + pos);
+    mint = ReadU64BE(data.data() + pos);
     pos += 8;
 
     uint16_t script_len = ReadU16BE(data.data() + pos);

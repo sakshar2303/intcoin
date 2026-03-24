@@ -823,4 +823,430 @@ std::optional<std::pair<OnionErrorCode, size_t>> PaymentPath::DecodeError(
     return std::make_pair(result->first.code, result->second);
 }
 
+// ============================================================================
+// TrampolineHopPayload
+// ============================================================================
+
+// TLV types for trampoline hop payload
+constexpr uint64_t TLV_TRAMPOLINE_NEXT_NODE = 14;
+constexpr uint64_t TLV_TRAMPOLINE_AMT = 16;
+constexpr uint64_t TLV_TRAMPOLINE_CLTV = 18;
+constexpr uint64_t TLV_TRAMPOLINE_PAYMENT_SECRET = 20;
+constexpr uint64_t TLV_TRAMPOLINE_TOTAL_MINT = 22;
+
+std::vector<uint8_t> TrampolineHopPayload::Serialize() const {
+    std::vector<uint8_t> tlv;
+
+    // next_trampoline (type 14) - only for non-final hops
+    if (next_trampoline.IsValid()) {
+        WriteBigSize(tlv, TLV_TRAMPOLINE_NEXT_NODE);
+        WriteBigSize(tlv, next_trampoline.size());
+        tlv.insert(tlv.end(), next_trampoline.begin(), next_trampoline.end());
+    }
+
+    // amount_mint (type 16)
+    {
+        std::vector<uint8_t> value;
+        WriteTU64(value, static_cast<uint64_t>(amount_mint));
+        WriteBigSize(tlv, TLV_TRAMPOLINE_AMT);
+        WriteBigSize(tlv, value.size());
+        tlv.insert(tlv.end(), value.begin(), value.end());
+    }
+
+    // outgoing_cltv (type 18)
+    {
+        std::vector<uint8_t> value;
+        WriteTU64(value, outgoing_cltv);
+        WriteBigSize(tlv, TLV_TRAMPOLINE_CLTV);
+        WriteBigSize(tlv, value.size());
+        tlv.insert(tlv.end(), value.begin(), value.end());
+    }
+
+    // payment_secret (type 20) - for final hop
+    if (payment_secret.has_value()) {
+        WriteBigSize(tlv, TLV_TRAMPOLINE_PAYMENT_SECRET);
+        WriteBigSize(tlv, 32);
+        tlv.insert(tlv.end(), payment_secret->begin(), payment_secret->end());
+    }
+
+    // total_mint (type 22) - for final hop with MPP
+    if (total_mint.has_value()) {
+        std::vector<uint8_t> value;
+        WriteTU64(value, static_cast<uint64_t>(*total_mint));
+        WriteBigSize(tlv, TLV_TRAMPOLINE_TOTAL_MINT);
+        WriteBigSize(tlv, value.size());
+        tlv.insert(tlv.end(), value.begin(), value.end());
+    }
+
+    return tlv;
+}
+
+std::optional<TrampolineHopPayload> TrampolineHopPayload::Deserialize(
+    const std::vector<uint8_t>& data)
+{
+    if (data.empty()) return std::nullopt;
+
+    const uint8_t* ptr = data.data();
+    const uint8_t* end = ptr + data.size();
+
+    TrampolineHopPayload payload;
+
+    while (ptr < end) {
+        uint64_t type, len;
+        if (!ReadBigSize(ptr, end, type)) return std::nullopt;
+        if (!ReadBigSize(ptr, end, len)) return std::nullopt;
+        if (ptr + len > end) return std::nullopt;
+
+        switch (type) {
+            case TLV_TRAMPOLINE_NEXT_NODE: {
+                // Dilithium5 public key (2592 bytes)
+                if (len != wallet::CPubKey::SIZE) {
+                    return std::nullopt;
+                }
+                payload.next_trampoline = wallet::CPubKey(ptr, len);
+                ptr += len;
+                break;
+            }
+            case TLV_TRAMPOLINE_AMT: {
+                uint64_t amt;
+                if (!ReadTU64(ptr, len, amt)) return std::nullopt;
+                payload.amount_mint = static_cast<CAmount>(amt);
+                break;
+            }
+            case TLV_TRAMPOLINE_CLTV: {
+                uint64_t cltv;
+                if (!ReadTU64(ptr, len, cltv)) return std::nullopt;
+                payload.outgoing_cltv = static_cast<uint32_t>(cltv);
+                break;
+            }
+            case TLV_TRAMPOLINE_PAYMENT_SECRET: {
+                if (len != 32) return std::nullopt;
+                uint256 secret;
+                std::memcpy(secret.begin(), ptr, 32);
+                payload.payment_secret = secret;
+                ptr += 32;
+                break;
+            }
+            case TLV_TRAMPOLINE_TOTAL_MINT: {
+                uint64_t total;
+                if (!ReadTU64(ptr, len, total)) return std::nullopt;
+                payload.total_mint = static_cast<CAmount>(total);
+                break;
+            }
+            default:
+                // Unknown TLV
+                if (type % 2 == 0) {
+                    // Even types are required - fail if unknown
+                    return std::nullopt;
+                }
+                // Odd types are optional - skip
+                ptr += len;
+                break;
+        }
+    }
+
+    return payload;
+}
+
+// ============================================================================
+// TrampolineOnion
+// ============================================================================
+
+std::vector<uint8_t> TrampolineOnion::Serialize() const {
+    std::vector<uint8_t> result;
+
+    // Version
+    result.push_back(version);
+
+    // Ephemeral public key (with length prefix)
+    WriteBigSize(result, public_key.size());
+    result.insert(result.end(), public_key.begin(), public_key.end());
+
+    // Encrypted hop payloads (with length prefix)
+    WriteBigSize(result, hop_payloads.size());
+    result.insert(result.end(), hop_payloads.begin(), hop_payloads.end());
+
+    // HMAC
+    result.insert(result.end(), hmac.begin(), hmac.end());
+
+    return result;
+}
+
+std::optional<TrampolineOnion> TrampolineOnion::Deserialize(
+    const std::vector<uint8_t>& data)
+{
+    if (data.empty()) return std::nullopt;
+
+    const uint8_t* ptr = data.data();
+    const uint8_t* end = ptr + data.size();
+
+    TrampolineOnion onion;
+
+    // Version
+    onion.version = *ptr++;
+    if (onion.version != ONION_VERSION) return std::nullopt;
+
+    // Public key
+    uint64_t keyLen;
+    if (!ReadBigSize(ptr, end, keyLen)) return std::nullopt;
+    if (ptr + keyLen > end) return std::nullopt;
+    onion.public_key.assign(ptr, ptr + keyLen);
+    ptr += keyLen;
+
+    // Hop payloads
+    uint64_t payloadLen;
+    if (!ReadBigSize(ptr, end, payloadLen)) return std::nullopt;
+    if (ptr + payloadLen > end) return std::nullopt;
+    onion.hop_payloads.assign(ptr, ptr + payloadLen);
+    ptr += payloadLen;
+
+    // HMAC
+    if (ptr + HMAC_SIZE > end) return std::nullopt;
+    std::memcpy(onion.hmac.data(), ptr, HMAC_SIZE);
+
+    return onion;
+}
+
+// ============================================================================
+// TrampolineBuilder
+// ============================================================================
+
+std::pair<TrampolineOnion, std::vector<uint256>> TrampolineBuilder::BuildTrampolineOnion(
+    const std::vector<TrampolineHop>& hops,
+    const uint256& payment_hash,
+    const std::vector<uint8_t>& session_key)
+{
+    if (hops.empty() || hops.size() > MAX_TRAMPOLINE_HOPS) {
+        return {{}, {}};
+    }
+
+    std::vector<uint256> shared_secrets;
+    shared_secrets.reserve(hops.size());
+
+    // Derive shared secrets for all trampoline hops
+    std::vector<uint8_t> ephemeral_key = session_key;
+    for (const auto& hop : hops) {
+        auto secret = OnionBuilder::DeriveSharedSecret(ephemeral_key, hop.node_pubkey);
+        shared_secrets.push_back(secret);
+        ephemeral_key = OnionBuilder::BlindKey(ephemeral_key, secret);
+    }
+
+    // Build trampoline payloads (smaller than regular onion)
+    constexpr size_t TRAMPOLINE_PAYLOAD_SIZE = 400;  // Smaller than regular hop
+    std::vector<uint8_t> payloads(MAX_TRAMPOLINE_HOPS * TRAMPOLINE_PAYLOAD_SIZE, 0);
+    std::array<uint8_t, HMAC_SIZE> hmac{};
+
+    // Build from last hop to first
+    CAmount currentAmount = 0;
+    uint32_t currentCLTV = 0;
+
+    // Calculate totals from final hop
+    for (const auto& hop : hops) {
+        currentAmount += hop.fee_mint;
+    }
+    if (!hops.empty()) {
+        currentAmount = hops.back().amount_mint;
+        currentCLTV = hops.back().cltv_expiry;
+    }
+
+    for (size_t i = hops.size(); i > 0; i--) {
+        size_t hopIndex = i - 1;
+        const auto& hop = hops[hopIndex];
+
+        // Create trampoline hop payload
+        TrampolineHopPayload payload;
+        payload.amount_mint = currentAmount;
+        payload.outgoing_cltv = currentCLTV;
+
+        if (hopIndex < hops.size() - 1) {
+            // Intermediate trampoline - include next trampoline node
+            payload.next_trampoline = hops[hopIndex + 1].node_pubkey;
+        } else {
+            // Final trampoline - include payment details
+            payload.payment_secret = hop.payment_secret;
+            payload.total_mint = hop.total_mint;
+        }
+
+        auto serializedPayload = payload.Serialize();
+
+        // Shift payloads right
+        std::vector<uint8_t> newPayloads(payloads.size());
+        size_t shiftSize = serializedPayload.size() + HMAC_SIZE;
+
+        if (shiftSize < payloads.size()) {
+            std::memcpy(newPayloads.data() + shiftSize,
+                       payloads.data(),
+                       payloads.size() - shiftSize);
+        }
+
+        // Insert new payload and HMAC
+        std::memcpy(newPayloads.data(), serializedPayload.data(), serializedPayload.size());
+        std::memcpy(newPayloads.data() + serializedPayload.size(), hmac.data(), HMAC_SIZE);
+
+        payloads = std::move(newPayloads);
+
+        // XOR with stream
+        auto stream = OnionBuilder::GenerateStream(shared_secrets[hopIndex], payloads.size());
+        for (size_t j = 0; j < payloads.size(); j++) {
+            payloads[j] ^= stream[j];
+        }
+
+        // Compute HMAC
+        std::vector<uint8_t> hmacData;
+        hmacData.insert(hmacData.end(), payloads.begin(), payloads.end());
+        hmacData.insert(hmacData.end(), payment_hash.begin(), payment_hash.end());
+        hmac = OnionBuilder::ComputeHMAC(shared_secrets[hopIndex], hmacData);
+
+        // Update for next iteration
+        if (hopIndex > 0) {
+            currentAmount += hop.fee_mint;
+            currentCLTV += hop.cltv_delta;
+        }
+    }
+
+    // Build final trampoline onion
+    TrampolineOnion onion;
+    onion.version = ONION_VERSION;
+    onion.public_key = session_key;
+    onion.hop_payloads = payloads;
+    onion.hmac = hmac;
+
+    return {onion, shared_secrets};
+}
+
+void TrampolineBuilder::EmbedInPayload(
+    const TrampolineOnion& trampoline_onion,
+    HopPayload& regular_payload)
+{
+    // TLV type for trampoline onion in regular hop payload
+    constexpr uint64_t TLV_TRAMPOLINE_ONION = 66097;
+
+    std::vector<uint8_t> serialized = trampoline_onion.Serialize();
+
+    // Append TLV record to hop payload's tlv_records
+    WriteBigSize(regular_payload.tlv_records, TLV_TRAMPOLINE_ONION);
+    WriteBigSize(regular_payload.tlv_records, serialized.size());
+    regular_payload.tlv_records.insert(
+        regular_payload.tlv_records.end(),
+        serialized.begin(), serialized.end());
+}
+
+std::optional<TrampolineOnion> TrampolineBuilder::ExtractFromPayload(
+    const HopPayload& payload)
+{
+    constexpr uint64_t TLV_TRAMPOLINE_ONION = 66097;
+
+    const uint8_t* ptr = payload.tlv_records.data();
+    const uint8_t* end = ptr + payload.tlv_records.size();
+
+    while (ptr < end) {
+        uint64_t type, len;
+        if (!ReadBigSize(ptr, end, type)) return std::nullopt;
+        if (!ReadBigSize(ptr, end, len)) return std::nullopt;
+        if (ptr + len > end) return std::nullopt;
+
+        if (type == TLV_TRAMPOLINE_ONION) {
+            std::vector<uint8_t> data(ptr, ptr + len);
+            return TrampolineOnion::Deserialize(data);
+        }
+
+        ptr += len;
+    }
+
+    return std::nullopt;
+}
+
+// ============================================================================
+// TrampolineProcessor
+// ============================================================================
+
+TrampolineProcessor::TrampolineProcessor(const wallet::CKey& node_key)
+    : m_node_pubkey(node_key.GetPubKey()) {}
+
+TrampolineProcessor::ProcessResult TrampolineProcessor::Process(
+    const TrampolineOnion& onion,
+    CAmount incoming_amount,
+    uint32_t incoming_cltv)
+{
+    ProcessResult result;
+    (void)incoming_amount;  // May be used for amount validation
+    (void)incoming_cltv;    // May be used for CLTV validation
+
+    // Verify version
+    if (onion.version != ONION_VERSION) {
+        result.success = false;
+        result.error = "Invalid trampoline onion version";
+        return result;
+    }
+
+    // Derive shared secret
+    auto shared_secret = OnionBuilder::DeriveSharedSecret(
+        onion.public_key, m_node_pubkey);
+
+    // Verify HMAC (using empty payment hash for now - would be passed in real impl)
+    uint256 payment_hash;  // Zero for now
+    std::vector<uint8_t> hmacData;
+    hmacData.insert(hmacData.end(), onion.hop_payloads.begin(), onion.hop_payloads.end());
+    hmacData.insert(hmacData.end(), payment_hash.begin(), payment_hash.end());
+    auto expectedHmac = OnionBuilder::ComputeHMAC(shared_secret, hmacData);
+
+    if (std::memcmp(onion.hmac.data(), expectedHmac.data(), HMAC_SIZE) != 0) {
+        result.success = false;
+        result.error = "Invalid trampoline HMAC";
+        return result;
+    }
+
+    // Decrypt payloads
+    auto stream = OnionBuilder::GenerateStream(shared_secret, onion.hop_payloads.size());
+    std::vector<uint8_t> decrypted(onion.hop_payloads.size());
+    for (size_t i = 0; i < onion.hop_payloads.size(); i++) {
+        decrypted[i] = onion.hop_payloads[i] ^ stream[i];
+    }
+
+    // Parse trampoline hop payload
+    auto payloadOpt = TrampolineHopPayload::Deserialize(decrypted);
+    if (!payloadOpt) {
+        result.success = false;
+        result.error = "Failed to parse trampoline payload";
+        return result;
+    }
+
+    result.next_hop = *payloadOpt;
+    result.success = true;
+
+    // Check if final trampoline or need to forward
+    if (!result.next_hop.next_trampoline.IsValid()) {
+        // We are the final trampoline - deliver to final destination
+        result.is_final = true;
+    } else {
+        // Forward to next trampoline
+        result.is_final = false;
+
+        // Build next trampoline onion
+        result.next_onion.version = ONION_VERSION;
+        result.next_onion.public_key = OnionBuilder::BlindKey(onion.public_key, shared_secret);
+
+        // Shift payloads left
+        size_t payloadSize = result.next_hop.Serialize().size();
+        size_t shiftSize = payloadSize + HMAC_SIZE;
+
+        if (shiftSize < decrypted.size()) {
+            result.next_onion.hop_payloads.assign(
+                decrypted.begin() + shiftSize, decrypted.end());
+            result.next_onion.hop_payloads.resize(onion.hop_payloads.size(), 0);
+        } else {
+            result.next_onion.hop_payloads.resize(onion.hop_payloads.size(), 0);
+        }
+
+        // Extract HMAC for next hop
+        if (payloadSize + HMAC_SIZE <= decrypted.size()) {
+            std::memcpy(result.next_onion.hmac.data(),
+                       decrypted.data() + payloadSize,
+                       HMAC_SIZE);
+        }
+    }
+
+    return result;
+}
+
 } // namespace lightning

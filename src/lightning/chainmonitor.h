@@ -725,6 +725,13 @@ struct PendingSweep {
     // For fee bumping
     CAmount current_fee{0};
     size_t bump_count{0};
+
+    // HTLC-specific data
+    std::optional<uint256> preimage;              // For HTLC success claims
+    std::optional<uint256> payment_hash;          // Payment hash for this HTLC
+    std::optional<CScript> witness_script;        // Script to satisfy
+    uint16_t csv_delay{0};                        // CSV delay for delayed outputs
+    std::optional<uint256> per_commitment_secret; // For penalty claims
 };
 
 /**

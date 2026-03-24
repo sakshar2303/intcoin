@@ -126,6 +126,15 @@ ChannelResult Channel::InitializeAsOpener(
         config.max_accepted_htlcs,
         config.htlc_minimum_mint);
 
+    // Set zero-conf mode based on config
+    // For opener, zero-conf requires explicit trust from peer
+    m_is_zero_conf = (config.minimum_depth == 0 || config.accept_zero_conf);
+
+    // Generate SCID alias early if we might use zero-conf or for privacy
+    if (m_is_zero_conf || config.use_scid_alias) {
+        GenerateScidAlias();
+    }
+
     m_state = ChannelState::INIT_SENT;
     EmitEvent(ChannelEvent::Type::STATE_CHANGED, "Channel opening initiated");
 
@@ -153,6 +162,15 @@ ChannelResult Channel::InitializeAsAcceptor(
         config.max_htlc_value_in_flight_mint,
         config.max_accepted_htlcs,
         config.htlc_minimum_mint);
+
+    // Set zero-conf mode based on config
+    // For acceptor (fundee), zero-conf is safe by default since opener has funds at risk
+    m_is_zero_conf = (config.minimum_depth == 0 || config.accept_zero_conf);
+
+    // Generate SCID alias early if we might use zero-conf or for privacy
+    if (m_is_zero_conf || config.use_scid_alias) {
+        GenerateScidAlias();
+    }
 
     return ChannelResult::OK;
 }
@@ -273,23 +291,69 @@ ChannelResult Channel::ReceiveFundingSigned(const std::vector<uint8_t>& signatur
     }
 
     m_current_local_commitment.remote_sig = signature;
-    m_state = ChannelState::AWAITING_FUNDING_DEPTH;
 
-    EmitEvent(ChannelEvent::Type::STATE_CHANGED, "Awaiting funding confirmation");
+    // Generate SCID alias at channel creation time
+    // This allows routing before funding confirmation and provides privacy
+    if (m_scid_alias == 0) {
+        GenerateScidAlias();
+    }
+
+    // Determine initial state based on zero-conf configuration
+    if (CanOperateBeforeConfirmation()) {
+        // Zero-conf channel: go directly to NORMAL state
+        // Validate zero-conf eligibility first
+        std::string error;
+        if (!ValidateZeroConfEligibility(error)) {
+            // Fall back to waiting for confirmation
+            m_state = ChannelState::AWAITING_FUNDING_DEPTH;
+            EmitEvent(ChannelEvent::Type::STATE_CHANGED,
+                "Zero-conf validation failed (" + error + "), awaiting funding confirmation");
+        } else {
+            m_state = ChannelState::NORMAL;
+            EmitEvent(ChannelEvent::Type::CHANNEL_READY,
+                "Zero-conf channel operational (awaiting confirmation in background)");
+        }
+    } else {
+        // Standard channel: wait for funding confirmation
+        m_state = ChannelState::AWAITING_FUNDING_DEPTH;
+        EmitEvent(ChannelEvent::Type::STATE_CHANGED, "Awaiting funding confirmation");
+    }
 
     return ChannelResult::OK;
 }
 
 ChannelResult Channel::OnFundingConfirmed(int confirmations)
 {
+    // For zero-conf channels already in NORMAL state, just update confirmation status
+    if (m_state == ChannelState::NORMAL && IsZeroConf()) {
+        if (!m_funding_confirmed && confirmations > 0) {
+            m_funding_confirmed = true;
+
+            // Compute the real short_channel_id now that we have confirmation
+            // Format: block_height (3 bytes) | tx_index (3 bytes) | output_index (2 bytes)
+            // Note: The actual block height and tx index should be provided by the caller
+            // For now we just mark as confirmed; short_channel_id will be set separately
+
+            EmitEvent(ChannelEvent::Type::FUNDING_CONFIRMED,
+                "Zero-conf channel funding confirmed with " +
+                std::to_string(confirmations) + " confirmations");
+        }
+        return ChannelResult::OK;
+    }
+
+    // Standard path for non-zero-conf channels
     if (m_state != ChannelState::AWAITING_FUNDING_DEPTH) {
         // Already confirmed or wrong state
         return ChannelResult::OK;
     }
 
+    // Check minimum depth for non-zero-conf channels
     if (confirmations < m_local_config.minimum_depth) {
         return ChannelResult::FUNDING_NOT_CONFIRMED;
     }
+
+    // Mark funding as confirmed
+    m_funding_confirmed = true;
 
     EmitEvent(ChannelEvent::Type::FUNDING_CONFIRMED,
               "Funding confirmed with " + std::to_string(confirmations) + " confirmations");
@@ -315,11 +379,23 @@ ChannelResult Channel::OnFundingUnconfirmed()
 
 ChannelResult Channel::ReceiveChannelReady(const uint256& second_per_commitment_point)
 {
+    // For zero-conf channels already in NORMAL state, just update the point
+    if (m_state == ChannelState::NORMAL && IsZeroConf()) {
+        m_remote_next_per_commitment_point = second_per_commitment_point;
+        return ChannelResult::OK;
+    }
+
     if (m_state != ChannelState::AWAITING_FUNDING_DEPTH) {
         return ChannelResult::INVALID_STATE;
     }
 
     m_remote_next_per_commitment_point = second_per_commitment_point;
+
+    // Generate SCID alias if not already set
+    if (m_scid_alias == 0) {
+        GenerateScidAlias();
+    }
+
     m_state = ChannelState::NORMAL;
 
     EmitEvent(ChannelEvent::Type::CHANNEL_READY, "Channel is now operational");
@@ -962,7 +1038,7 @@ ChannelResult Channel::ValidateHtlc(CAmount amount_mint, uint32_t cltv_expiry) c
 
     // Check if HTLC would be dust on commitment transaction
     // HTLC outputs must be above the dust limit to appear on chain
-    CAmount htlc_value_base = amount_mint / 1000;  // Convert milli-satoshis to base units
+    CAmount htlc_value_base = amount_mint / 1000;  // Convert milli-INT to base units
     if (htlc_value_base < m_remote_config.dust_limit_mint) {
         return ChannelResult::DUST_HTLC;
     }
@@ -998,7 +1074,7 @@ bool Channel::ValidateReserve(CAmount amount_mint, bool is_outgoing) const
     // Calculate fee impact (fees come from channel opener's balance)
     CAmount fee_for_htlc = CommitmentTxBuilder::CalculateCommitmentFee(
         m_feerate_per_kw, m_htlc_manager.GetPendingCount() + 1, true, true);
-    CAmount total_fees_mint = fee_for_htlc * 1000;  // Convert to milli-satoshis
+    CAmount total_fees_mint = fee_for_htlc * 1000;  // Convert to milli-INT
 
     // The opener pays fees
     if (m_is_opener) {
@@ -1335,6 +1411,94 @@ ChannelResult Channel::HandleFundingReorg() {
     return ChannelResult::OK;
 }
 
+bool Channel::ValidateZeroConfEligibility(std::string& error) const {
+    // Check minimum channel size for zero-conf
+    if (m_funding_mint < MIN_ZERO_CONF_CHANNEL_SIZE) {
+        error = "Channel size " + std::to_string(m_funding_mint) +
+                " is below minimum " + std::to_string(MIN_ZERO_CONF_CHANNEL_SIZE) +
+                " for zero-conf";
+        return false;
+    }
+
+    // Check trust relationship
+    if (m_is_opener && !m_trust_zero_conf) {
+        error = "Zero-conf not safe: we are opener and peer is not trusted";
+        return false;
+    }
+
+    return true;
+}
+
+ShortChannelId Channel::GenerateScidAlias() {
+    // Generate a random 64-bit SCID alias
+    // The alias should look like a valid SCID but with high block height
+    // to indicate it's an alias (block heights > 0x800000 are reserved for aliases)
+
+    uint64_t alias = 0;
+
+    // Generate random bytes for the alias
+    std::vector<uint8_t> random_bytes(8);
+    crypto::GetStrongRandomBytes(crypto::MutableByteSpan{random_bytes.data(), 8});
+
+    // Assemble the alias from random bytes
+    for (size_t i = 0; i < 8; ++i) {
+        alias |= static_cast<uint64_t>(random_bytes[i]) << (i * 8);
+    }
+
+    // Set high bit of block height to indicate alias (block >= 0x800000)
+    // SCID format: block (3 bytes) | tx_index (3 bytes) | output_index (2 bytes)
+    // We set block height to >= 0x800000 by setting bit 55 (MSB of block height)
+    alias |= 0x80ULL << 56;
+
+    // Ensure it's not zero
+    if (alias == 0) {
+        alias = 0x80ULL << 56 | 1;
+    }
+
+    m_scid_alias = alias;
+    return ShortChannelId(alias);
+}
+
+bool Channel::MatchesScid(ShortChannelId scid) const {
+    // Check against real short_channel_id (if confirmed)
+    if (m_funding_confirmed && !m_short_channel_id.IsNull()) {
+        if (m_short_channel_id == scid) {
+            return true;
+        }
+    }
+
+    // Check against our local SCID alias
+    if (m_scid_alias != 0 && m_scid_alias == scid.id) {
+        return true;
+    }
+
+    // Check against remote's SCID alias (they may route via their alias)
+    if (m_remote_scid_alias != 0 && m_remote_scid_alias == scid.id) {
+        return true;
+    }
+
+    return false;
+}
+
+ShortChannelId Channel::GetEffectiveScid() const {
+    // For unconfirmed zero-conf channels, only alias is valid
+    if (!m_funding_confirmed || m_short_channel_id.IsNull()) {
+        if (m_scid_alias != 0) {
+            return ShortChannelId(m_scid_alias);
+        }
+        // No valid SCID available
+        return ShortChannelId();
+    }
+
+    // For confirmed channels, prefer the real SCID
+    // But return alias if configured to use it (for privacy)
+    if (m_local_config.use_scid_alias && m_scid_alias != 0) {
+        return ShortChannelId(m_scid_alias);
+    }
+
+    return m_short_channel_id;
+}
+
 // ============================================================================
 // Splicing Support (IIP-415)
 // ============================================================================
@@ -1352,8 +1516,27 @@ ChannelResult Channel::InitiateSpliceIn(CAmount additional_mint, uint32_t feerat
         return ChannelResult::INSUFFICIENT_FUNDS;
     }
 
+    // Initialize splice state as initiator
     m_splice_in_progress = true;
     m_splice_contribution = additional_mint;
+    m_splice_feerate = feerate;
+    m_their_splice_contribution = 0;
+    m_splice_local_locked = false;
+    m_splice_remote_locked = false;
+
+    // Create the splice state with interactive tx session
+    m_splice_state = std::make_unique<SpliceState>(m_channel_id, true /* is_initiator */);
+    m_splice_state->InitiateIn(additional_mint, feerate);
+
+    // Set up the interactive tx state
+    auto& tx_state = m_splice_state->GetTxState();
+    tx_state.SetLocktime(0);  // No locktime for splice
+    tx_state.SetFeerate(feerate);
+
+    // Add the current funding output as an input to the splice tx
+    uint64_t funding_serial_id = tx_state.GetNextSerialId();
+    tx_state.AddInput(funding_serial_id, m_funding.funding_outpoint,
+                      0xFFFFFFFD, m_funding.funding_mint, true);
 
     EmitEvent(ChannelEvent::Type::STATE_CHANGED,
         "Initiating splice-in for " + std::to_string(additional_mint) + " mint");
@@ -1372,18 +1555,38 @@ ChannelResult Channel::InitiateSpliceOut(CAmount withdrawal_mint,
         return ChannelResult::INVALID_STATE;
     }
 
-    // Check we have enough balance to withdraw
-    if (withdrawal_mint > m_local_balance_mint) {
-        return ChannelResult::INSUFFICIENT_FUNDS;
+    // Validate the splice-out
+    auto result = ValidateSpliceOut(withdrawal_mint);
+    if (result != ChannelResult::OK) {
+        return result;
     }
 
-    // Check channel reserve is maintained
-    if (m_local_balance_mint - withdrawal_mint < m_remote_config.channel_reserve_mint * 1000) {
-        return ChannelResult::RESERVE_VIOLATION;
-    }
-
+    // Initialize splice state as initiator
     m_splice_in_progress = true;
     m_splice_contribution = -withdrawal_mint;  // Negative = out
+    m_splice_feerate = feerate;
+    m_splice_withdrawal_script = withdrawal_script;
+    m_their_splice_contribution = 0;
+    m_splice_local_locked = false;
+    m_splice_remote_locked = false;
+
+    // Create the splice state
+    m_splice_state = std::make_unique<SpliceState>(m_channel_id, true /* is_initiator */);
+    m_splice_state->InitiateIn(-withdrawal_mint, feerate);  // Negative for out
+
+    // Set up the interactive tx state
+    auto& tx_state = m_splice_state->GetTxState();
+    tx_state.SetLocktime(0);
+    tx_state.SetFeerate(feerate);
+
+    // Add the current funding output as an input to the splice tx
+    uint64_t funding_serial_id = tx_state.GetNextSerialId();
+    tx_state.AddInput(funding_serial_id, m_funding.funding_outpoint,
+                      0xFFFFFFFD, m_funding.funding_mint, true);
+
+    // Add the withdrawal output
+    uint64_t withdrawal_serial_id = tx_state.GetNextSerialId();
+    tx_state.AddOutput(withdrawal_serial_id, withdrawal_mint, withdrawal_script, true);
 
     EmitEvent(ChannelEvent::Type::STATE_CHANGED,
         "Initiating splice-out for " + std::to_string(withdrawal_mint) + " mint");
@@ -1404,13 +1607,35 @@ ChannelResult Channel::ReceiveSpliceInit(CAmount their_contribution, uint32_t fe
     // Validate their contribution makes sense
     if (their_contribution < 0) {
         // Splice-out: check they have enough balance
-        if (-their_contribution > m_remote_balance_mint) {
+        CAmount withdrawal = -their_contribution;
+        if (withdrawal > m_remote_balance_mint) {
             return ChannelResult::INSUFFICIENT_FUNDS;
+        }
+
+        // Check minimum channel capacity post-splice
+        CAmount new_capacity = m_funding_mint - withdrawal;
+        if (new_capacity < MIN_CHANNEL_CAPACITY_AFTER_SPLICE) {
+            return ChannelResult::RESERVE_VIOLATION;
         }
     }
 
+    // Initialize splice state as responder
     m_splice_in_progress = true;
     m_splice_funding_pubkey = funding_pubkey;
+    m_their_splice_contribution = their_contribution;
+    m_splice_contribution = 0;  // We haven't decided our contribution yet
+    m_splice_feerate = feerate;
+    m_splice_local_locked = false;
+    m_splice_remote_locked = false;
+
+    // Create the splice state as responder
+    m_splice_state = std::make_unique<SpliceState>(m_channel_id, false /* not initiator */);
+
+    auto& tx_state = m_splice_state->GetTxState();
+    tx_state.SetLocktime(locktime);
+    tx_state.SetFeerate(feerate);
+
+    // The funding input will be added by the initiator via tx_add_input
 
     EmitEvent(ChannelEvent::Type::STATE_CHANGED,
         "Received splice_init, contribution=" + std::to_string(their_contribution));
@@ -1420,16 +1645,20 @@ ChannelResult Channel::ReceiveSpliceInit(CAmount their_contribution, uint32_t fe
 
 ChannelResult Channel::ReceiveSpliceAck(CAmount their_contribution,
                                          const wallet::CPubKey& funding_pubkey) {
-    if (!m_splice_in_progress) {
+    if (!m_splice_in_progress || !m_splice_state) {
         return ChannelResult::INVALID_STATE;
     }
 
     m_splice_funding_pubkey = funding_pubkey;
+    m_their_splice_contribution = their_contribution;
+    m_splice_state->SetTheirContribution(their_contribution);
+
+    // Advance to constructing phase
+    m_splice_state->AdvancePhase(SpliceState::Phase::CONSTRUCTING);
 
     EmitEvent(ChannelEvent::Type::STATE_CHANGED,
         "Received splice_ack, their contribution=" + std::to_string(their_contribution));
 
-    // Now proceed to interactive transaction construction
     return ChannelResult::OK;
 }
 
@@ -1439,28 +1668,552 @@ ChannelResult Channel::ReceiveSpliceLocked(const uint256& splice_txid) {
     }
 
     // Verify this is the splice tx we're expecting
-    if (m_pending_splice_txid != splice_txid && !m_pending_splice_txid.IsNull()) {
+    if (!m_pending_splice_txid.IsNull() && m_pending_splice_txid != splice_txid) {
         return ChannelResult::INVALID_COMMITMENT;
     }
 
-    // Update channel capacity
-    m_funding_mint += m_splice_contribution;
+    m_splice_remote_locked = true;
 
-    // Update balances based on contribution
-    if (m_splice_contribution > 0) {
+    // If both sides have sent splice_locked, finalize the splice
+    if (m_splice_local_locked && m_splice_remote_locked) {
+        // Update the funding info to the new splice funding
+        m_funding = m_pending_splice_funding;
+        m_funding_mint = m_pending_splice_funding.funding_mint;
+
+        // Update channel ID based on new funding outpoint
+        m_channel_id = ChannelId::FromFundingOutpoint(m_funding.funding_outpoint);
+
+        // Update balances
+        // Our contribution is added to our balance (splice-in) or subtracted (splice-out)
         m_local_balance_mint += m_splice_contribution * 1000;
+        m_remote_balance_mint += m_their_splice_contribution * 1000;
+
+        // Clean up splice state
+        m_splice_in_progress = false;
+        m_splice_contribution = 0;
+        m_their_splice_contribution = 0;
+        m_pending_splice_txid = uint256();
+        m_splice_state.reset();
+        m_splice_local_locked = false;
+        m_splice_remote_locked = false;
+
+        EmitEvent(ChannelEvent::Type::STATE_CHANGED,
+            "Splice completed, new capacity=" + std::to_string(m_funding_mint));
     } else {
-        m_local_balance_mint += m_splice_contribution * 1000;  // Negative, reduces balance
+        EmitEvent(ChannelEvent::Type::STATE_CHANGED,
+            "Received splice_locked, waiting for our splice_locked");
     }
 
-    m_splice_in_progress = false;
-    m_splice_contribution = 0;
-    m_pending_splice_txid = uint256();
+    return ChannelResult::OK;
+}
 
-    EmitEvent(ChannelEvent::Type::STATE_CHANGED,
-        "Splice completed, new capacity=" + std::to_string(m_funding_mint));
+// ============================================================================
+// Splice Interactive Transaction Handling
+// ============================================================================
+
+ChannelResult Channel::HandleSpliceAddInput(uint64_t serial_id, const COutPoint& prevout,
+                                             uint32_t sequence, CAmount value) {
+    if (!m_splice_in_progress || !m_splice_state) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    auto& tx_state = m_splice_state->GetTxState();
+
+    // Validate serial ID parity (remote inputs should have opposite parity)
+    if (!tx_state.ValidateSerialIdParity(serial_id, true /* from_remote */)) {
+        return ChannelResult::INVALID_HTLC;  // Reusing error code for protocol violation
+    }
+
+    // If we have a UTXO lookup callback, validate the input
+    if (m_splice_utxo_lookup) {
+        auto result = tx_state.AddInputWithValidation(
+            serial_id, prevout, sequence, value, false /* not local */, m_splice_utxo_lookup);
+        if (result != InputValidationResult::VALID) {
+            EmitEvent(ChannelEvent::Type::ERROR,
+                "Splice input validation failed: " + std::string(InputValidationResultToString(result)));
+            return ChannelResult::INVALID_HTLC;
+        }
+    } else {
+        // No validation callback, just add the input
+        if (!tx_state.AddInput(serial_id, prevout, sequence, value, false /* not local */)) {
+            return ChannelResult::INVALID_HTLC;
+        }
+    }
 
     return ChannelResult::OK;
+}
+
+ChannelResult Channel::HandleSpliceAddOutput(uint64_t serial_id, CAmount amount,
+                                              const CScript& script) {
+    if (!m_splice_in_progress || !m_splice_state) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    auto& tx_state = m_splice_state->GetTxState();
+
+    // Validate serial ID parity
+    if (!tx_state.ValidateSerialIdParity(serial_id, true /* from_remote */)) {
+        return ChannelResult::INVALID_HTLC;
+    }
+
+    // Add the output
+    if (!tx_state.AddOutput(serial_id, amount, script, false /* not local */)) {
+        return ChannelResult::INVALID_HTLC;
+    }
+
+    return ChannelResult::OK;
+}
+
+ChannelResult Channel::HandleSpliceRemoveInput(uint64_t serial_id) {
+    if (!m_splice_in_progress || !m_splice_state) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    auto& tx_state = m_splice_state->GetTxState();
+
+    if (!tx_state.RemoveInput(serial_id)) {
+        return ChannelResult::UNKNOWN_HTLC;  // Input not found
+    }
+
+    return ChannelResult::OK;
+}
+
+ChannelResult Channel::HandleSpliceRemoveOutput(uint64_t serial_id) {
+    if (!m_splice_in_progress || !m_splice_state) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    auto& tx_state = m_splice_state->GetTxState();
+
+    if (!tx_state.RemoveOutput(serial_id)) {
+        return ChannelResult::UNKNOWN_HTLC;  // Output not found
+    }
+
+    return ChannelResult::OK;
+}
+
+ChannelResult Channel::HandleSpliceComplete() {
+    if (!m_splice_in_progress || !m_splice_state) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    auto& tx_state = m_splice_state->GetTxState();
+    tx_state.SetRemoteComplete();
+
+    if (tx_state.BothComplete()) {
+        // Validate the constructed transaction
+        std::string error;
+        if (!tx_state.Validate(error)) {
+            EmitEvent(ChannelEvent::Type::ERROR, "Splice tx validation failed: " + error);
+            return ChannelResult::INVALID_COMMITMENT;
+        }
+
+        // Validate remote inputs if we have a UTXO callback
+        if (m_splice_utxo_lookup) {
+            if (!tx_state.ValidateRemoteInputs(m_splice_utxo_lookup, error)) {
+                EmitEvent(ChannelEvent::Type::ERROR, "Splice input validation failed: " + error);
+                return ChannelResult::INVALID_COMMITMENT;
+            }
+        }
+
+        // Calculate the new funding output
+        CAmount new_capacity = m_funding_mint + m_splice_contribution + m_their_splice_contribution;
+
+        // Find the funding output in the transaction
+        bool funding_output_found = false;
+        for (const auto& [serial_id, output] : tx_state.GetOutputs()) {
+            if (output.is_funding_output) {
+                if (output.amount != new_capacity) {
+                    return ChannelResult::INVALID_COMMITMENT;  // Funding amount mismatch
+                }
+                funding_output_found = true;
+                break;
+            }
+        }
+
+        if (!funding_output_found) {
+            // The funding output should have been added
+            return ChannelResult::INVALID_COMMITMENT;
+        }
+
+        m_splice_state->AdvancePhase(SpliceState::Phase::SIGNED);
+
+        EmitEvent(ChannelEvent::Type::STATE_CHANGED, "Splice tx construction complete");
+    }
+
+    return ChannelResult::OK;
+}
+
+ChannelResult Channel::HandleSpliceSignatures(const std::vector<std::vector<uint8_t>>& witnesses) {
+    if (!m_splice_in_progress || !m_splice_state) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    auto& tx_state = m_splice_state->GetTxState();
+
+    if (!tx_state.BothComplete()) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    // Add the received witnesses to the corresponding inputs
+    const auto& inputs = tx_state.GetInputs();
+    size_t witness_idx = 0;
+
+    // Add witnesses in serial_id order for remote inputs
+    std::vector<uint64_t> remote_input_ids;
+    for (const auto& [serial_id, input] : inputs) {
+        if (!input.is_local) {
+            remote_input_ids.push_back(serial_id);
+        }
+    }
+    std::sort(remote_input_ids.begin(), remote_input_ids.end());
+
+    for (uint64_t serial_id : remote_input_ids) {
+        if (witness_idx >= witnesses.size()) {
+            return ChannelResult::INVALID_SIGNATURE;  // Not enough witnesses
+        }
+        tx_state.AddWitness(serial_id, witnesses[witness_idx++]);
+    }
+
+    // Build the splice transaction
+    CMutableTransaction splice_tx = tx_state.BuildTransaction();
+    m_pending_splice_txid = splice_tx.GetHash();
+
+    // Set up pending funding info
+    // Find the funding output index
+    uint32_t funding_output_idx = 0;
+    for (const auto& [serial_id, output] : tx_state.GetOutputs()) {
+        if (output.is_funding_output) {
+            // Count outputs with lower serial IDs to get index
+            for (const auto& [other_id, other_output] : tx_state.GetOutputs()) {
+                if (other_id < serial_id) {
+                    funding_output_idx++;
+                }
+            }
+            break;
+        }
+    }
+
+    m_pending_splice_funding.funding_outpoint = COutPoint(m_pending_splice_txid, funding_output_idx);
+    m_pending_splice_funding.funding_mint = m_funding_mint + m_splice_contribution + m_their_splice_contribution;
+    m_pending_splice_funding.local_funding_pubkey = m_key_manager.GetBasepoints().funding;
+    m_pending_splice_funding.remote_funding_pubkey = m_splice_funding_pubkey.IsValid() ?
+        m_splice_funding_pubkey : m_funding.remote_funding_pubkey;
+    m_pending_splice_funding.funding_script = BuildSpliceFundingScript();
+
+    m_splice_state->SetBroadcast(m_pending_splice_txid);
+
+    EmitEvent(ChannelEvent::Type::STATE_CHANGED,
+        "Splice signatures received, txid=" + m_pending_splice_txid.ToString());
+
+    return ChannelResult::OK;
+}
+
+std::pair<ChannelResult, uint64_t> Channel::AddSpliceInput(const COutPoint& prevout,
+                                                            uint32_t sequence, CAmount value) {
+    if (!m_splice_in_progress || !m_splice_state) {
+        return {ChannelResult::INVALID_STATE, 0};
+    }
+
+    auto& tx_state = m_splice_state->GetTxState();
+    uint64_t serial_id = tx_state.GetNextSerialId();
+
+    if (!tx_state.AddInput(serial_id, prevout, sequence, value, true /* is_local */)) {
+        return {ChannelResult::INTERNAL_ERROR, 0};
+    }
+
+    return {ChannelResult::OK, serial_id};
+}
+
+std::pair<ChannelResult, uint64_t> Channel::AddSpliceOutput(CAmount amount, const CScript& script) {
+    if (!m_splice_in_progress || !m_splice_state) {
+        return {ChannelResult::INVALID_STATE, 0};
+    }
+
+    auto& tx_state = m_splice_state->GetTxState();
+    uint64_t serial_id = tx_state.GetNextSerialId();
+
+    if (!tx_state.AddOutput(serial_id, amount, script, true /* is_local */)) {
+        return {ChannelResult::INTERNAL_ERROR, 0};
+    }
+
+    return {ChannelResult::OK, serial_id};
+}
+
+ChannelResult Channel::SendSpliceComplete() {
+    if (!m_splice_in_progress || !m_splice_state) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    auto& tx_state = m_splice_state->GetTxState();
+
+    // Before completing, ensure the funding output is set
+    CAmount new_capacity = m_funding_mint + m_splice_contribution + m_their_splice_contribution;
+    CScript funding_script = BuildSpliceFundingScript();
+
+    // Check if funding output already exists, if not add it
+    bool has_funding = false;
+    for (const auto& [serial_id, output] : tx_state.GetOutputs()) {
+        if (output.is_funding_output) {
+            has_funding = true;
+            break;
+        }
+    }
+
+    if (!has_funding) {
+        uint64_t funding_serial_id = tx_state.GetNextSerialId();
+        tx_state.SetFundingOutput(funding_serial_id, new_capacity, funding_script);
+    }
+
+    tx_state.SetLocalComplete();
+
+    if (tx_state.BothComplete()) {
+        std::string error;
+        if (!tx_state.Validate(error)) {
+            EmitEvent(ChannelEvent::Type::ERROR, "Splice tx validation failed: " + error);
+            return ChannelResult::INVALID_COMMITMENT;
+        }
+
+        m_splice_state->AdvancePhase(SpliceState::Phase::SIGNED);
+    }
+
+    return ChannelResult::OK;
+}
+
+std::pair<ChannelResult, std::vector<std::vector<uint8_t>>> Channel::SignSpliceTx() {
+    if (!m_splice_in_progress || !m_splice_state) {
+        return {ChannelResult::INVALID_STATE, {}};
+    }
+
+    auto& tx_state = m_splice_state->GetTxState();
+
+    if (!tx_state.BothComplete()) {
+        return {ChannelResult::INVALID_STATE, {}};
+    }
+
+    std::vector<std::vector<uint8_t>> signatures;
+
+    // Build the transaction
+    CMutableTransaction splice_tx = tx_state.BuildTransaction();
+
+    // Sign our local inputs
+    const auto& inputs = tx_state.GetInputs();
+
+    // Collect local input serial IDs and sort them
+    std::vector<uint64_t> local_input_ids;
+    for (const auto& [serial_id, input] : inputs) {
+        if (input.is_local) {
+            local_input_ids.push_back(serial_id);
+        }
+    }
+    std::sort(local_input_ids.begin(), local_input_ids.end());
+
+    for (uint64_t serial_id : local_input_ids) {
+        const auto& input = inputs.at(serial_id);
+
+        // Special handling for the funding input
+        if (input.prevout == m_funding.funding_outpoint) {
+            // Sign with our funding key
+            CTransaction tx_for_sign(splice_tx.vin, splice_tx.vout, splice_tx.nVersion, splice_tx.nLockTime);
+            uint256 sighash = CommitmentTxBuilder::ComputeCommitmentSighash(
+                tx_for_sign, m_funding.funding_script, m_funding.funding_mint);
+
+            std::vector<uint8_t> sig;
+            const wallet::CKey& funding_key = m_key_manager.GetSecrets().funding;
+            if (!funding_key.Sign(sighash, sig)) {
+                return {ChannelResult::INTERNAL_ERROR, {}};
+            }
+
+            signatures.push_back(sig);
+            tx_state.AddWitness(serial_id, sig);
+        } else {
+            // For other inputs, we would need the corresponding private key
+            // This is a placeholder - in a real implementation, the wallet
+            // would provide the signing capability
+            std::vector<uint8_t> placeholder_sig;
+            signatures.push_back(placeholder_sig);
+        }
+    }
+
+    return {ChannelResult::OK, signatures};
+}
+
+std::optional<CTransaction> Channel::GetSpliceTx() const {
+    if (!m_splice_in_progress || !m_splice_state) {
+        return std::nullopt;
+    }
+
+    const auto& tx_state = m_splice_state->GetTxState();
+
+    if (!tx_state.BothComplete()) {
+        return std::nullopt;
+    }
+
+    CMutableTransaction mtx = tx_state.BuildTransaction();
+    return CTransaction(std::move(mtx.vin), std::move(mtx.vout), mtx.nVersion, mtx.nLockTime);
+}
+
+ChannelResult Channel::OnSpliceConfirmed(int confirmations) {
+    if (!m_splice_in_progress) {
+        return ChannelResult::INVALID_STATE;
+    }
+
+    // Check if we have enough confirmations
+    if (confirmations < m_local_config.minimum_depth) {
+        return ChannelResult::FUNDING_NOT_CONFIRMED;
+    }
+
+    // Send splice_locked
+    if (!m_splice_local_locked) {
+        m_splice_local_locked = true;
+
+        EmitEvent(ChannelEvent::Type::STATE_CHANGED,
+            "Splice confirmed with " + std::to_string(confirmations) + " confirmations, sending splice_locked");
+
+        // If remote already sent splice_locked, finalize
+        if (m_splice_remote_locked) {
+            return ReceiveSpliceLocked(m_pending_splice_txid);
+        }
+    }
+
+    return ChannelResult::OK;
+}
+
+ChannelResult Channel::AbortSplice(const std::string& reason) {
+    if (!m_splice_in_progress) {
+        return ChannelResult::OK;  // Nothing to abort
+    }
+
+    if (m_splice_state) {
+        m_splice_state->GetTxState().Abort(reason);
+    }
+
+    // Reset splice state
+    m_splice_in_progress = false;
+    m_splice_contribution = 0;
+    m_their_splice_contribution = 0;
+    m_pending_splice_txid = uint256();
+    m_splice_state.reset();
+    m_splice_local_locked = false;
+    m_splice_remote_locked = false;
+
+    EmitEvent(ChannelEvent::Type::STATE_CHANGED, "Splice aborted: " + reason);
+
+    return ChannelResult::OK;
+}
+
+void Channel::SetSpliceUTXOLookup(UTXOLookupCallback callback) {
+    m_splice_utxo_lookup = std::move(callback);
+
+    if (m_splice_state) {
+        m_splice_state->GetTxState().SetUTXOLookup(m_splice_utxo_lookup);
+    }
+}
+
+// ============================================================================
+// Splice Helper Methods
+// ============================================================================
+
+ChannelResult Channel::ValidateSpliceOut(CAmount withdrawal_mint) const {
+    // Check we have enough balance to withdraw
+    if (withdrawal_mint > m_local_balance_mint) {
+        return ChannelResult::INSUFFICIENT_FUNDS;
+    }
+
+    // Check channel reserve is maintained
+    CAmount new_local_balance = m_local_balance_mint - withdrawal_mint;
+    if (new_local_balance < m_remote_config.channel_reserve_mint * 1000) {
+        return ChannelResult::RESERVE_VIOLATION;
+    }
+
+    // Check minimum channel capacity after splice
+    CAmount new_capacity = m_funding_mint - (withdrawal_mint / 1000);  // Convert to base units
+    if (new_capacity < MIN_CHANNEL_CAPACITY_AFTER_SPLICE) {
+        return ChannelResult::RESERVE_VIOLATION;
+    }
+
+    // Ensure there are no pending HTLCs that would be affected
+    // During splice, HTLCs continue to operate normally, but we need to ensure
+    // the new channel capacity can still accommodate existing HTLCs
+    CAmount pending_htlc_value = m_htlc_manager.GetTotalPendingMint();
+    if (new_capacity * 1000 < pending_htlc_value + m_remote_balance_mint + new_local_balance) {
+        return ChannelResult::INSUFFICIENT_FUNDS;
+    }
+
+    return ChannelResult::OK;
+}
+
+CScript Channel::BuildSpliceFundingScript() const {
+    // Build the new 2-of-2 multisig funding script
+    wallet::CPubKey local_funding = m_key_manager.GetBasepoints().funding;
+    wallet::CPubKey remote_funding = m_splice_funding_pubkey.IsValid() ?
+        m_splice_funding_pubkey : m_funding.remote_funding_pubkey;
+
+    return LightningKeyDerivation::DeriveFundingScript(local_funding, remote_funding);
+}
+
+CommitmentTx Channel::BuildSpliceCommitment(bool is_local) const {
+    // Build a commitment transaction for the post-splice channel state
+    // This uses the pending splice funding info
+
+    if (!m_splice_in_progress) {
+        // Return the regular commitment
+        return is_local ? BuildLocalCommitment() : BuildRemoteCommitment();
+    }
+
+    // Calculate new balances after splice
+    CAmount new_local_balance = m_local_balance_mint + (m_splice_contribution * 1000);
+    CAmount new_remote_balance = m_remote_balance_mint + (m_their_splice_contribution * 1000);
+
+    // Get the current HTLCs - they continue through the splice
+    auto htlcs = is_local ?
+        m_htlc_manager.GetHtlcsForCommitment(m_local_commitment_number, true) :
+        m_htlc_manager.GetHtlcsForCommitment(m_remote_commitment_number, false);
+
+    auto keys = is_local ?
+        m_key_manager.DeriveLocalCommitmentKeys(m_local_commitment_number) :
+        m_key_manager.DeriveRemoteCommitmentKeys(m_remote_commitment_number,
+                                                   m_remote_current_per_commitment_point);
+
+    // Use the pending splice funding info
+    FundingInfo splice_funding = m_pending_splice_funding;
+    if (!splice_funding.IsValid()) {
+        // Fall back to current funding if pending isn't set yet
+        splice_funding = m_funding;
+    }
+
+    return CommitmentTxBuilder::Build(
+        splice_funding,
+        is_local ? m_local_config : m_remote_config,
+        keys,
+        is_local ? m_local_commitment_number : m_remote_commitment_number,
+        is_local ? new_local_balance : new_remote_balance,
+        is_local ? new_remote_balance : new_local_balance,
+        htlcs,
+        m_feerate_per_kw,
+        is_local,
+        m_key_manager.GetObscuringFactor());
+}
+
+void Channel::UpdateFundingForSplice() {
+    // Called when splice is fully confirmed and both sides have sent splice_locked
+    // This updates the channel to use the new funding output
+
+    if (!m_pending_splice_funding.IsValid()) {
+        return;
+    }
+
+    // Update funding info
+    m_funding = m_pending_splice_funding;
+
+    // Update channel ID (derived from new funding outpoint)
+    m_channel_id = ChannelId::FromFundingOutpoint(m_funding.funding_outpoint);
+
+    // Update capacity
+    m_funding_mint = m_pending_splice_funding.funding_mint;
+
+    // Clear pending splice funding
+    m_pending_splice_funding = FundingInfo();
 }
 
 } // namespace lightning

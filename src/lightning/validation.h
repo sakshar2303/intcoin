@@ -128,7 +128,7 @@ bool ValidateMppSecrets(
 struct CommitmentFeeConfig {
     CAmount max_commitment_tx_fee{0};  // Maximum fee (0 = no limit)
     uint32_t feerate_per_kw{0};        // Current fee rate
-    uint32_t dust_limit{354};          // Dust limit in satoshis
+    uint32_t dust_limit{354};          // Dust limit in mint
 };
 
 /**

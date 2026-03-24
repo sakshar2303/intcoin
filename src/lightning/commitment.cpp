@@ -131,13 +131,13 @@ bool ChannelConfig::ValidatePeerConfig(const ChannelConfig& peer_config,
     }
 
     // Validate channel reserve relative to capacity
-    // BOLT #2: channel_reserve_satoshis is less than dust_limit_satoshis
+    // BOLT #2: channel_reserve_mint is less than dust_limit_mint
     if (peer_config.channel_reserve_mint < peer_config.dust_limit_mint) {
         error = "Peer channel_reserve less than dust_limit";
         return false;
     }
 
-    // BOLT #2: channel_reserve_satoshis is greater than or equal to 1% of funding
+    // BOLT #2: channel_reserve_mint is greater than or equal to 1% of funding
     CAmount min_reserve = channel_capacity / 100;  // 1%
     if (peer_config.channel_reserve_mint < min_reserve) {
         // This is a warning but not necessarily an error

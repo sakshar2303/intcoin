@@ -169,8 +169,8 @@ std::vector<uint64_t> GetKnownTypes(uint16_t message_type);
  * Fee range for closing_signed TLV.
  */
 struct FeeRange {
-    uint64_t min_fee_satoshis{0};
-    uint64_t max_fee_satoshis{0};
+    uint64_t min_fee_mint{0};
+    uint64_t max_fee_mint{0};
 
     std::vector<uint8_t> Serialize() const;
     static std::optional<FeeRange> Deserialize(const std::vector<uint8_t>& data);

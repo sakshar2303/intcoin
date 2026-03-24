@@ -290,7 +290,7 @@ wallet::CKey BreachDetector::DeriveRevocationKey(
     std::vector<uint8_t> input;
 
     // Append revocation basepoint
-    auto revocation_bp = channel.local_basepoints.revocation.GetBytes();
+    auto revocation_bp = channel.local_basepoints.revocation.GetVch();
     input.insert(input.end(), revocation_bp.begin(), revocation_bp.end());
 
     // Append per-commitment secret
@@ -374,8 +374,8 @@ uint256 CommitmentIdentifier::ComputeObscuringFactor(
     crypto::SHA3_256 hasher;
     std::vector<uint8_t> input;
 
-    auto opener_bytes = opener_payment_basepoint.GetBytes();
-    auto accepter_bytes = accepter_payment_basepoint.GetBytes();
+    auto opener_bytes = opener_payment_basepoint.GetVch();
+    auto accepter_bytes = accepter_payment_basepoint.GetVch();
 
     input.insert(input.end(), opener_bytes.begin(), opener_bytes.end());
     input.insert(input.end(), accepter_bytes.begin(), accepter_bytes.end());

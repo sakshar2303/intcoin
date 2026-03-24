@@ -375,7 +375,7 @@ struct ClosingSignedMessage : Message {
  */
 struct SpliceInitMessage : Message {
     ChannelId channel_id;
-    int64_t relative_satoshis{0};  // Positive = splice-in, negative = splice-out
+    int64_t relative_mint{0};  // Positive = splice-in, negative = splice-out
     uint32_t funding_feerate_perkw{0};
     uint32_t locktime{0};
     wallet::CPubKey funding_pubkey;
@@ -393,7 +393,7 @@ struct SpliceInitMessage : Message {
  */
 struct SpliceAckMessage : Message {
     ChannelId channel_id;
-    int64_t relative_satoshis{0};  // Their contribution
+    int64_t relative_mint{0};  // Their contribution
     wallet::CPubKey funding_pubkey;
 
     bool require_confirmed_inputs{false};
@@ -446,7 +446,7 @@ struct TxAddInputMessage : Message {
 struct TxAddOutputMessage : Message {
     ChannelId channel_id;
     SerialId serial_id{0};
-    CAmount sats{0};
+    CAmount mint{0};
     CScript script;
 
     MessageType GetType() const override { return MessageType::TX_ADD_OUTPUT; }

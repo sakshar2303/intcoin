@@ -427,18 +427,18 @@ static JSONValue ln_decodeinvoice(const JSONRPCRequest& request)
     result.emplace_back("payment_hash", JSONValue{invoice->GetPaymentHash().ToString()});
     result.emplace_back("description", JSONValue{invoice->GetDescription()});
 
-    if (invoice->GetAmount()) {
-        result.emplace_back("amount_mint", JSONValue{static_cast<int64_t>(*invoice->GetAmount())});
+    if (invoice->GetAmountMint()) {
+        result.emplace_back("amount_mint", JSONValue{static_cast<int64_t>(*invoice->GetAmountMint())});
     }
 
     result.emplace_back("payee", JSONValue{HexStr(invoice->GetPayeePubKey().GetVch())});
-    result.emplace_back("expiry_seconds", JSONValue{static_cast<int64_t>(invoice->GetExpiry().value)});
+    result.emplace_back("expiry_seconds", JSONValue{static_cast<int64_t>(invoice->GetExpiry())});
 
     // Check if expired
     int64_t timestamp = invoice->GetTimestamp();
     int64_t now = static_cast<int64_t>(std::time(nullptr));
     result.emplace_back("timestamp", JSONValue{timestamp});
-    result.emplace_back("expired", JSONValue{now > timestamp + static_cast<int64_t>(invoice->GetExpiry().value)});
+    result.emplace_back("expired", JSONValue{now > timestamp + static_cast<int64_t>(invoice->GetExpiry())});
 
     return JSONValue{std::move(result)};
 }

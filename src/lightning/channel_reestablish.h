@@ -7,8 +7,10 @@
 
 #include <lightning/channel.h>
 #include <lightning/commitment.h>
+#include <lightning/keys.h>
 #include <primitives/uint256.h>
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -80,6 +82,17 @@ public:
      * @return ReestablishData to send
      */
     static ReestablishData GenerateReestablishData(const Channel& channel);
+
+    /**
+     * Generate our reestablish data with secret store access.
+     *
+     * @param channel The channel to reestablish
+     * @param secret_store The commitment secret store for this channel
+     * @return ReestablishData to send
+     */
+    static ReestablishData GenerateReestablishData(
+        const Channel& channel,
+        const CommitmentSecretStorage& secret_store);
 
     /**
      * Process received reestablish data from peer.
@@ -159,8 +172,8 @@ struct DataLossProtection {
     // The per-commitment point from our first commitment
     uint256 first_per_commitment_point;
 
-    // Per-commitment secret storage (shachain)
-    CommitmentSecretStore secret_store;
+    // Per-commitment secret storage (shachain) - uses CommitmentSecretStorage from keys.h
+    CommitmentSecretStorage secret_store;
 
     // Last known commitment number (for detecting data loss)
     uint64_t last_known_commitment{0};
@@ -179,7 +192,7 @@ struct DataLossProtection {
      * Update after each successful revocation.
      */
     void OnRevocationReceived(uint64_t commitment_number, const uint256& secret) {
-        secret_store.InsertSecret(secret, commitment_number);
+        secret_store.InsertSecret(commitment_number, secret);
         last_known_commitment = commitment_number + 1;
     }
 
@@ -187,79 +200,12 @@ struct DataLossProtection {
      * Get secret for a given commitment number (if we have it).
      */
     std::optional<uint256> GetSecret(uint64_t commitment_number) const {
-        return secret_store.GetSecret(commitment_number);
+        uint256 out;
+        if (secret_store.DeriveSecret(commitment_number, out)) {
+            return out;
+        }
+        return std::nullopt;
     }
-};
-
-/**
- * Commitment secret store using shachain per BOLT #3.
- *
- * Stores up to 2^48 secrets using only O(48) storage via
- * the shachain derivation mechanism.
- */
-class CommitmentSecretStore {
-public:
-    CommitmentSecretStore() = default;
-
-    /**
-     * Insert a new secret at the given index.
-     *
-     * @param secret The per-commitment secret
-     * @param index The commitment number (index in sequence)
-     * @return True if successfully inserted
-     */
-    bool InsertSecret(const uint256& secret, uint64_t index);
-
-    /**
-     * Get a previously stored secret.
-     *
-     * @param index The commitment number
-     * @return The secret if available
-     */
-    std::optional<uint256> GetSecret(uint64_t index) const;
-
-    /**
-     * Derive a secret from stored state.
-     *
-     * Uses shachain derivation to compute any secret from
-     * the minimal stored state.
-     *
-     * @param index The commitment number to derive
-     * @return The derived secret
-     */
-    uint256 DeriveSecret(uint64_t index) const;
-
-    /**
-     * Verify that a secret matches the expected derivation.
-     *
-     * @param secret The secret to verify
-     * @param index The expected index
-     * @return True if secret is valid for index
-     */
-    bool VerifySecret(const uint256& secret, uint64_t index) const;
-
-    /**
-     * Get the number of stored secrets.
-     */
-    size_t GetSecretCount() const { return m_secret_count; }
-
-    /**
-     * Get the lowest index we have a secret for.
-     */
-    uint64_t GetLowestIndex() const { return m_lowest_index; }
-
-private:
-    // Shachain storage: O(48) secrets for 2^48 possible indices
-    static constexpr size_t MAX_STORED = 49;
-    std::array<uint256, MAX_STORED> m_secrets;
-    std::array<uint64_t, MAX_STORED> m_indices;
-    std::array<bool, MAX_STORED> m_valid;
-    size_t m_secret_count{0};
-    uint64_t m_lowest_index{UINT64_MAX};
-
-    // Shachain derivation helper
-    static uint256 DeriveFromSeed(const uint256& seed, uint64_t index);
-    static int CountTrailingZeros(uint64_t index);
 };
 
 } // namespace lightning

@@ -11,6 +11,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -54,6 +55,9 @@ constexpr size_t ONION_PACKET_SIZE = 4096;           // Post-quantum size (align
 // Keysend TLV type (spontaneous payments)
 // Using odd type so it can be skipped by receivers that don't support keysend
 constexpr uint64_t TLV_KEYSEND_PREIMAGE = 5482373485;
+
+// Trampoline routing constants
+constexpr size_t MAX_TRAMPOLINE_HOPS = 4;
 
 /**
  * Short channel ID encoding.
@@ -401,6 +405,169 @@ private:
     OnionPacket m_onion;
     std::vector<uint256> m_shared_secrets;
 };
+
+// ============================================================================
+// Trampoline Routing (BOLT #4 Extension)
+// ============================================================================
+
+/**
+ * Trampoline hop payload.
+ *
+ * Contains partial route information for a trampoline node to complete.
+ */
+struct TrampolineHopPayload {
+    wallet::CPubKey next_trampoline;  // Next trampoline or final destination
+    CAmount amount_mint{0};           // Amount for this hop
+    uint32_t outgoing_cltv{0};        // Outgoing CLTV
+    std::optional<uint256> payment_secret;  // For final destination
+    std::optional<CAmount> total_mint;      // For MPP at final
+
+    std::vector<uint8_t> Serialize() const;
+    static std::optional<TrampolineHopPayload> Deserialize(const std::vector<uint8_t>& data);
+};
+
+/**
+ * Trampoline onion packet.
+ *
+ * Smaller onion that fits inside regular onion's payload.
+ * Contains instructions for trampoline nodes to route payment.
+ */
+struct TrampolineOnion {
+    uint8_t version{0};
+    std::vector<uint8_t> public_key;    // Ephemeral key (1568 bytes for Kyber)
+    std::vector<uint8_t> hop_payloads;  // Encrypted trampoline payloads
+    std::array<uint8_t, HMAC_SIZE> hmac;
+
+    std::vector<uint8_t> Serialize() const;
+    static std::optional<TrampolineOnion> Deserialize(const std::vector<uint8_t>& data);
+};
+
+/**
+ * Trampoline hop information for building trampoline onions.
+ */
+struct TrampolineHop {
+    wallet::CPubKey node_pubkey;       // Node public key
+    CAmount amount_mint{0};            // Amount for this hop
+    CAmount fee_mint{0};               // Fee to charge for this hop
+    uint32_t cltv_expiry{0};           // CLTV expiry value
+    uint32_t cltv_delta{0};            // CLTV delta to add
+    std::optional<uint256> payment_secret;  // Payment secret (final hop only)
+    std::optional<CAmount> total_mint;      // Total amount for MPP (final hop only)
+};
+
+/**
+ * Trampoline routing builder.
+ *
+ * Constructs trampoline onions for nodes that can't compute full routes.
+ */
+class TrampolineBuilder {
+public:
+    /**
+     * Build a trampoline onion (simple interface).
+     *
+     * @param trampoline_hops Trampoline nodes to use
+     * @param final_destination Final payment destination
+     * @param payment_hash Payment hash
+     * @param amount_mint Payment amount
+     * @param final_cltv Final CLTV expiry
+     * @param payment_secret Payment secret for final
+     * @return Trampoline onion and shared secrets
+     */
+    static std::pair<TrampolineOnion, std::vector<uint256>> BuildTrampolineOnion(
+        const std::vector<wallet::CPubKey>& trampoline_hops,
+        const wallet::CPubKey& final_destination,
+        const uint256& payment_hash,
+        CAmount amount_mint,
+        uint32_t final_cltv,
+        const uint256& payment_secret);
+
+    /**
+     * Build a trampoline onion (advanced interface with per-hop fees).
+     *
+     * @param hops Trampoline hop information including fees
+     * @param payment_hash Payment hash
+     * @param session_key Ephemeral session key
+     * @return Trampoline onion and shared secrets
+     */
+    static std::pair<TrampolineOnion, std::vector<uint256>> BuildTrampolineOnion(
+        const std::vector<TrampolineHop>& hops,
+        const uint256& payment_hash,
+        const std::vector<uint8_t>& session_key);
+
+    /**
+     * Embed trampoline onion in regular hop payload.
+     *
+     * @param trampoline_onion The trampoline onion to embed
+     * @param regular_payload The payload to add it to
+     */
+    static void EmbedInPayload(
+        const TrampolineOnion& trampoline_onion,
+        HopPayload& regular_payload);
+
+    /**
+     * Extract trampoline onion from hop payload.
+     *
+     * @param payload Hop payload containing trampoline data
+     * @return Trampoline onion if present
+     */
+    static std::optional<TrampolineOnion> ExtractFromPayload(
+        const HopPayload& payload);
+};
+
+/**
+ * Trampoline node processor.
+ *
+ * Processes trampoline onions and computes routes to next hop.
+ */
+class TrampolineProcessor {
+public:
+    explicit TrampolineProcessor(const wallet::CKey& node_key);
+
+    /**
+     * Process a trampoline onion.
+     *
+     * @param onion The trampoline onion
+     * @param incoming_amount Amount received
+     * @param incoming_cltv CLTV of incoming HTLC
+     * @return Next hop info or error
+     */
+    struct ProcessResult {
+        bool success{false};
+        bool is_final{false};
+        TrampolineHopPayload next_hop;
+        TrampolineOnion next_onion;
+        std::string error;
+    };
+
+    ProcessResult Process(
+        const TrampolineOnion& onion,
+        CAmount incoming_amount,
+        uint32_t incoming_cltv);
+
+    /**
+     * Complete routing for trampoline hop.
+     *
+     * Uses local routing table to find path to next trampoline/destination.
+     *
+     * @param next_node Target node
+     * @param amount Amount to route
+     * @param cltv_delta CLTV delta required
+     * @return Route to target or nullopt if no route
+     */
+    using RouteCallback = std::function<std::optional<PaymentRoute>(
+        const wallet::CPubKey& next_node,
+        CAmount amount,
+        uint32_t cltv_delta)>;
+
+    void SetRouteCallback(RouteCallback cb) { m_route_callback = std::move(cb); }
+
+private:
+    wallet::CPubKey m_node_pubkey;
+    RouteCallback m_route_callback;
+};
+
+// Type alias for convenience
+using TrampolineProcessResult = TrampolineProcessor::ProcessResult;
 
 } // namespace lightning
 

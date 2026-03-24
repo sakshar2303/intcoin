@@ -101,7 +101,7 @@ bool LightningNode::Initialize(const LightningNodeConfig& config,
     auto node_key_data = std::vector<uint8_t>(m_node_key.begin(), m_node_key.end());
     icm_config.master_seed = node_key_data;
     icm_config.default_config.to_self_delay = m_config.to_self_delay;
-    icm_config.default_config.min_htlc_mint = m_config.min_htlc_mint;
+    icm_config.default_config.htlc_minimum_mint = m_config.min_htlc_mint;
     icm_config.default_config.max_htlc_value_in_flight_mint = m_config.max_htlc_value_in_flight_mint;
     icm_config.default_config.max_accepted_htlcs = m_config.max_accepted_htlcs;
     icm_config.auto_accept_channels = false;
@@ -115,6 +115,11 @@ bool LightningNode::Initialize(const LightningNodeConfig& config,
     // Set broadcast callback for integrated manager
     m_integrated_manager->SetBroadcastCallback([this](const CTransaction& tx) {
         return BroadcastTransaction(tx);
+    });
+
+    // Set chain height callback for integrated manager
+    m_integrated_manager->SetChainHeightCallback([this]() -> int32_t {
+        return m_chain_height.load();
     });
 
     // Initialize mission control for payment routing
@@ -214,7 +219,10 @@ bool LightningNode::Initialize(const LightningNodeConfig& config,
     m_integrated_manager->SetSendMessageCallback(
         [this](uint64_t peer_id, MessageType type, const std::vector<uint8_t>& payload) {
             if (m_peer_manager) {
-                m_peer_manager->SendMessage(peer_id, type, payload);
+                auto peer = m_peer_manager->GetPeer(peer_id);
+                if (peer) {
+                    peer->QueueMessage(type, payload);
+                }
             }
         });
 

@@ -24,10 +24,9 @@ bool IntegratedChannelManager::Initialize(const ChannelManagerConfig& config)
 
     m_config = config;
 
-    // Initialize breach detector
+    // Initialize breach detector with chain height callback
     m_breach_detector.Initialize([this]() -> int32_t {
-        // Get current block height callback
-        return 0;  // Placeholder - integrate with chain state
+        return m_chain_height_callback ? m_chain_height_callback() : 0;
     });
 
     // Initialize watchtower
@@ -68,18 +67,18 @@ ChannelResult IntegratedChannelManager::HandleOpenChannel(
 {
     std::lock_guard<std::mutex> lock(m_mutex);
 
-    // Validate TLV extensions if present
-    if (!msg.tlv_data.empty()) {
-        auto known_types = TLVTypes::GetKnownTypes(
-            static_cast<uint16_t>(MessageType::OPEN_CHANNEL));
-        auto result = m_tlv_validator.Validate(msg.tlv_data, known_types, error);
-        if (result != TLVValidationResult::VALID) {
-            return ChannelResult::INVALID_STATE;
-        }
-    }
+    // Construct ChannelConfig from message fields
+    ChannelConfig remote_config;
+    remote_config.dust_limit_mint = msg.dust_limit_mint;
+    remote_config.max_accepted_htlcs = msg.max_accepted_htlcs;
+    remote_config.max_htlc_value_in_flight_mint = msg.max_htlc_value_in_flight_mint;
+    remote_config.htlc_minimum_mint = msg.htlc_minimum_mint;
+    remote_config.to_self_delay = msg.to_self_delay;
+    remote_config.channel_reserve_mint = msg.channel_reserve_mint;
+    remote_config.feerate_per_kw = msg.feerate_per_kw;
 
     // Validate channel configuration
-    if (!ChannelConfig::ValidatePeerConfig(msg.config, msg.funding_satoshis, error)) {
+    if (!ChannelConfig::ValidatePeerConfig(remote_config, msg.funding_mint, error)) {
         return ChannelResult::INVALID_STATE;
     }
 
@@ -101,12 +100,20 @@ ChannelResult IntegratedChannelManager::HandleOpenChannel(
         return result;
     }
 
+    // Construct ChannelBasepoints from message fields
+    ChannelBasepoints remote_basepoints;
+    remote_basepoints.funding = msg.funding_pubkey;
+    remote_basepoints.revocation = msg.revocation_basepoint;
+    remote_basepoints.payment = msg.payment_basepoint;
+    remote_basepoints.delayed_payment = msg.delayed_payment_basepoint;
+    remote_basepoints.htlc = msg.htlc_basepoint;
+
     // Process open_channel
     result = channel->ReceiveOpenChannel(
-        msg.config,
-        msg.basepoints,
-        msg.funding_satoshis,
-        msg.push_msat / 1000,
+        remote_config,
+        remote_basepoints,
+        msg.funding_mint,
+        msg.push_mint,
         msg.temporary_channel_id);
 
     if (result != ChannelResult::OK) {
@@ -148,15 +155,32 @@ ChannelResult IntegratedChannelManager::HandleAcceptChannel(
         return trans_result;
     }
 
+    // Construct ChannelConfig from message fields
+    ChannelConfig remote_config;
+    remote_config.dust_limit_mint = msg.dust_limit_mint;
+    remote_config.max_accepted_htlcs = msg.max_accepted_htlcs;
+    remote_config.max_htlc_value_in_flight_mint = msg.max_htlc_value_in_flight_mint;
+    remote_config.htlc_minimum_mint = msg.htlc_minimum_mint;
+    remote_config.to_self_delay = msg.to_self_delay;
+    remote_config.channel_reserve_mint = msg.channel_reserve_mint;
+
     // Validate peer configuration
-    if (!ChannelConfig::ValidatePeerConfig(msg.config, channel->GetCapacity(), error)) {
+    if (!ChannelConfig::ValidatePeerConfig(remote_config, channel->GetCapacity(), error)) {
         return ChannelResult::INVALID_STATE;
     }
 
+    // Construct ChannelBasepoints from message fields
+    ChannelBasepoints remote_basepoints;
+    remote_basepoints.funding = msg.funding_pubkey;
+    remote_basepoints.revocation = msg.revocation_basepoint;
+    remote_basepoints.payment = msg.payment_basepoint;
+    remote_basepoints.delayed_payment = msg.delayed_payment_basepoint;
+    remote_basepoints.htlc = msg.htlc_basepoint;
+
     // Process accept_channel
     auto result = channel->ReceiveAcceptChannel(
-        msg.config,
-        msg.basepoints,
+        remote_config,
+        remote_basepoints,
         msg.first_per_commitment_point);
 
     if (result != ChannelResult::OK) {
@@ -256,7 +280,7 @@ ChannelResult IntegratedChannelManager::HandleRevokeAndAck(
     }
 
     // Store secret for breach detection
-    state.secret_store.InsertSecret(per_commitment_secret, commitment_number);
+    state.secret_store.InsertSecret(commitment_number, per_commitment_secret);
     state.dlp.OnRevocationReceived(commitment_number, per_commitment_secret);
 
     // Register with breach detector
@@ -307,7 +331,7 @@ ChannelResult IntegratedChannelManager::HandleUpdateAddHtlc(
     uint64_t peer_id,
     const ChannelId& channel_id,
     uint64_t htlc_id,
-    CAmount amount_msat,
+    CAmount amount_mint,
     const uint256& payment_hash,
     uint32_t cltv_expiry,
     const std::vector<uint8_t>& onion_routing_packet,
@@ -338,7 +362,7 @@ ChannelResult IntegratedChannelManager::HandleUpdateAddHtlc(
     }
 
     // Process update_add_htlc
-    return channel->ReceiveHtlc(htlc_id, amount_msat, payment_hash, cltv_expiry, onion_routing_packet);
+    return channel->ReceiveHtlc(htlc_id, amount_mint, payment_hash, cltv_expiry, onion_routing_packet);
 }
 
 ChannelResult IntegratedChannelManager::HandleChannelReestablish(
@@ -460,16 +484,19 @@ void IntegratedChannelManager::ProcessBlock(
                 10000);  // Fee rate
 
             if (m_broadcast_callback) {
-                m_broadcast_callback(CTransaction(penalty_tx));
+                CTransaction signed_tx(std::move(penalty_tx.vin), std::move(penalty_tx.vout),
+                                       penalty_tx.nVersion, penalty_tx.nLockTime);
+                m_broadcast_callback(signed_tx);
             }
         }
     }
 
     // Check for funding confirmations
     for (const auto& tx : transactions) {
+        (void)tx;  // TODO: Use tx to check funding confirmation
         for (auto& [channel_id, channel] : m_channels) {
-            if (channel->GetState() == ChannelState::FUNDING_SIGNED ||
-                channel->GetState() == ChannelState::AWAITING_FUNDING_DEPTH) {
+            if (channel->GetState() == lightning::ChannelState::FUNDING_SIGNED ||
+                channel->GetState() == lightning::ChannelState::AWAITING_FUNDING_DEPTH) {
                 // Check if this confirms our funding
                 // (Would compare tx hash to funding outpoint)
             }
@@ -671,7 +698,7 @@ ChannelResult IntegratedChannelManager::HandleShutdown(
 ChannelResult IntegratedChannelManager::HandleClosingSigned(
     uint64_t peer_id,
     const ChannelId& channel_id,
-    CAmount fee_satoshis,
+    CAmount fee_mint,
     const std::vector<uint8_t>& signature,
     const std::optional<FeeRange>& fee_range,
     std::string& error)
@@ -694,15 +721,15 @@ ChannelResult IntegratedChannelManager::HandleClosingSigned(
 
     // Validate fee range if provided
     if (fee_range) {
+        const auto& local_config = channel->GetLocalConfig();
         ClosingFeeRange our_range = CalculateClosingFeeRange(
             channel->GetCapacity(),
-            channel->GetLocalBalance(),
-            channel->GetRemoteBalance());
-        // Convert FeeRange (TLV) to ClosingFeeRange (validation)
-        ClosingFeeRange their_range;
-        their_range.min_fee = static_cast<CAmount>(fee_range->min_fee_satoshis);
-        their_range.max_fee = static_cast<CAmount>(fee_range->max_fee_satoshis);
-        if (!ValidateClosingFee(our_range, their_range, fee_satoshis, error)) {
+            ChannelConfig::MIN_FEERATE_PER_KW,
+            ChannelConfig::MAX_FEERATE_PER_KW,
+            local_config.dust_limit_mint);
+        // Validate the proposed fee against our acceptable range and balances
+        if (!ValidateClosingFee(our_range, fee_mint,
+                                channel->GetLocalBalance(), channel->GetRemoteBalance(), error)) {
             return ChannelResult::FEE_TOO_HIGH;
         }
     }
@@ -713,7 +740,11 @@ ChannelResult IntegratedChannelManager::HandleClosingSigned(
     }
 
     // Process closing_signed
-    return channel->ReceiveClosingSigned(fee_satoshis, signature);
+    auto [result, closing_tx] = channel->ReceiveClosingSigned(fee_mint, signature);
+    if (result == ChannelResult::OK && closing_tx && m_broadcast_callback) {
+        m_broadcast_callback(*closing_tx);
+    }
+    return result;
 }
 
 // ============================================================================
@@ -758,7 +789,7 @@ std::pair<ChannelResult, ChannelId> IntegratedChannelManager::OpenChannel(
 
 std::pair<ChannelResult, uint64_t> IntegratedChannelManager::AddHtlc(
     const ChannelId& channel_id,
-    CAmount amount_msat,
+    CAmount amount_mint,
     const uint256& payment_hash,
     uint32_t cltv_expiry,
     const std::vector<uint8_t>& onion)
@@ -770,7 +801,8 @@ std::pair<ChannelResult, uint64_t> IntegratedChannelManager::AddHtlc(
         return {ChannelResult::INVALID_STATE, 0};
     }
 
-    return it->second->AddHtlc(amount_msat, payment_hash, cltv_expiry, onion);
+    auto [result, htlc_id_opt] = it->second->AddHtlc(amount_mint, payment_hash, cltv_expiry, onion);
+    return {result, htlc_id_opt.value_or(0)};
 }
 
 ChannelResult IntegratedChannelManager::FulfillHtlc(
@@ -964,19 +996,29 @@ PeerCallbacks CreateIntegratedCallbacks(IntegratedChannelManager& manager)
     callbacks.on_open_channel = [&manager](
         uint64_t peer_id,
         const ChannelId& temp_id,
-        CAmount funding,
-        CAmount push,
         const ChannelConfig& config,
         const ChannelBasepoints& basepoints,
-        const uint256& first_point) {
+        CAmount funding_mint,
+        CAmount push_mint) {
 
         OpenChannelMessage msg;
         msg.temporary_channel_id = temp_id;
-        msg.funding_satoshis = funding;
-        msg.push_msat = push * 1000;
-        msg.config = config;
-        msg.basepoints = basepoints;
-        msg.first_per_commitment_point = first_point;
+        msg.funding_mint = funding_mint;
+        msg.push_mint = push_mint;
+        // Set config fields
+        msg.dust_limit_mint = config.dust_limit_mint;
+        msg.max_accepted_htlcs = config.max_accepted_htlcs;
+        msg.max_htlc_value_in_flight_mint = config.max_htlc_value_in_flight_mint;
+        msg.htlc_minimum_mint = config.htlc_minimum_mint;
+        msg.to_self_delay = config.to_self_delay;
+        msg.channel_reserve_mint = config.channel_reserve_mint;
+        msg.feerate_per_kw = config.feerate_per_kw;
+        // Set basepoints
+        msg.funding_pubkey = basepoints.funding;
+        msg.revocation_basepoint = basepoints.revocation;
+        msg.payment_basepoint = basepoints.payment;
+        msg.delayed_payment_basepoint = basepoints.delayed_payment;
+        msg.htlc_basepoint = basepoints.htlc;
 
         std::string error;
         manager.HandleOpenChannel(peer_id, msg, error);
@@ -1023,15 +1065,6 @@ PeerCallbacks CreateIntegratedCallbacks(IntegratedChannelManager& manager)
 
         std::string error;
         manager.HandleUpdateFee(peer_id, channel_id, feerate_per_kw, error);
-    };
-
-    callbacks.on_error = [&manager](
-        uint64_t peer_id,
-        const ChannelId& channel_id,
-        const std::string& message) {
-
-        std::vector<uint8_t> data(message.begin(), message.end());
-        manager.HandleError(peer_id, channel_id, data);
     };
 
     return callbacks;

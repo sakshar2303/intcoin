@@ -267,14 +267,14 @@ std::vector<uint8_t> FeeRange::Serialize() const
 {
     std::vector<uint8_t> result;
 
-    // min_fee_satoshis (8 bytes)
+    // min_fee_mint (8 bytes)
     for (int i = 7; i >= 0; --i) {
-        result.push_back(static_cast<uint8_t>(min_fee_satoshis >> (i * 8)));
+        result.push_back(static_cast<uint8_t>(min_fee_mint >> (i * 8)));
     }
 
-    // max_fee_satoshis (8 bytes)
+    // max_fee_mint (8 bytes)
     for (int i = 7; i >= 0; --i) {
-        result.push_back(static_cast<uint8_t>(max_fee_satoshis >> (i * 8)));
+        result.push_back(static_cast<uint8_t>(max_fee_mint >> (i * 8)));
     }
 
     return result;
@@ -288,16 +288,16 @@ std::optional<FeeRange> FeeRange::Deserialize(const std::vector<uint8_t>& data)
 
     FeeRange range;
 
-    // min_fee_satoshis
-    range.min_fee_satoshis = 0;
+    // min_fee_mint
+    range.min_fee_mint = 0;
     for (int i = 0; i < 8; ++i) {
-        range.min_fee_satoshis = (range.min_fee_satoshis << 8) | data[i];
+        range.min_fee_mint = (range.min_fee_mint << 8) | data[i];
     }
 
-    // max_fee_satoshis
-    range.max_fee_satoshis = 0;
+    // max_fee_mint
+    range.max_fee_mint = 0;
     for (int i = 0; i < 8; ++i) {
-        range.max_fee_satoshis = (range.max_fee_satoshis << 8) | data[8 + i];
+        range.max_fee_mint = (range.max_fee_mint << 8) | data[8 + i];
     }
 
     return range;

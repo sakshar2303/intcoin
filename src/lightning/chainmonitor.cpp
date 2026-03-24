@@ -1233,10 +1233,15 @@ std::optional<CTransaction> SweepManager::BuildSweep(
             signature.push_back(static_cast<uint8_t>(SIGHASH_ALL));
 
             // Build scriptSig: <signature> <preimage>
-            // Note: preimage should be passed in - for now, we leave it as placeholder
             CScript scriptSig;
             scriptSig << signature;
-            // The caller should provide preimage via additional parameter
+            if (sweep.preimage) {
+                // Add preimage for HTLC success path
+                scriptSig << std::vector<uint8_t>(sweep.preimage->begin(), sweep.preimage->end());
+            } else {
+                // Fallback: empty preimage (will fail validation - caller must provide)
+                scriptSig << std::vector<uint8_t>{};
+            }
             mtx.vin[0].scriptSig = scriptSig;
 
             return MakeTransaction(mtx);
@@ -1244,7 +1249,7 @@ std::optional<CTransaction> SweepManager::BuildSweep(
 
         case DeadlineType::DELAYED_OUTPUT: {
             // CSV-locked output requires relative timelock
-            txin.nSequence = 144;  // Default CSV delay, should be from sweep metadata
+            txin.nSequence = sweep.csv_delay > 0 ? sweep.csv_delay : 144;
             mtx.nLockTime = 0;
             mtx.vin.push_back(txin);
 

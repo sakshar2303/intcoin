@@ -304,7 +304,7 @@ uint256 ComputeHtlcSighash(
     preimage.push_back((n >> 24) & 0xFF);
 
     // 5. scriptCode (varlen)
-    auto script_bytes = htlc_script.GetBytes();
+    const auto& script_bytes = htlc_script;  // CScript is already a vector
     // VarInt length
     if (script_bytes.size() < 0xFD) {
         preimage.push_back(static_cast<uint8_t>(script_bytes.size()));
@@ -333,7 +333,7 @@ uint256 ComputeHtlcSighash(
         for (int i = 0; i < 8; ++i) {
             outputs.push_back((vout.nValue >> (i * 8)) & 0xFF);
         }
-        auto spk = vout.scriptPubKey.GetBytes();
+        const auto& spk = vout.scriptPubKey;  // CScript is already a vector
         if (spk.size() < 0xFD) {
             outputs.push_back(static_cast<uint8_t>(spk.size()));
         } else {

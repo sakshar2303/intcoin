@@ -5,7 +5,7 @@
 #ifndef INTCOIN_LIGHTNING_INTERACTIVE_TX_H
 #define INTCOIN_LIGHTNING_INTERACTIVE_TX_H
 
-#include <lightning/channel.h>
+#include <lightning/channel_id.h>
 #include <consensus/amount.h>
 #include <primitives/transaction.h>
 #include <primitives/uint256.h>
@@ -434,6 +434,206 @@ private:
     bool m_local_locked{false};
     bool m_remote_locked{false};
 };
+
+// ============================================================================
+// Fee Validation and Adjustment
+// ============================================================================
+
+/**
+ * Fee validation result codes.
+ */
+enum class FeeValidationResult {
+    VALID,
+    INSUFFICIENT_INPUTS,      // Total inputs < total outputs
+    FEE_TOO_LOW,              // Fee below minimum feerate
+    FEE_TOO_HIGH,             // Fee unreasonably high
+    UNFAIR_CONTRIBUTION,      // One party paying disproportionate fee
+    INVALID_CHANGE_OUTPUT,    // Change output value is incorrect
+    OVERFLOW_ERROR            // Arithmetic overflow detected
+};
+
+/**
+ * Convert FeeValidationResult to string.
+ */
+const char* FeeValidationResultToString(FeeValidationResult result);
+
+/**
+ * Configuration for fee validation.
+ */
+struct FeeValidationConfig {
+    uint32_t min_feerate_per_kw{253};      // Minimum ~1 sat/vB
+    uint32_t max_feerate_per_kw{500000};   // Maximum ~2000 sat/vB
+    CAmount dust_limit{354};               // Dust threshold
+    double max_fee_proportion{0.70};       // Max fee one party can pay (70%)
+    bool require_fair_split{true};         // Enforce proportional fee split
+};
+
+/**
+ * Fee adjustment proposal for negotiation.
+ */
+struct FeeAdjustmentProposal {
+    CAmount required_fee{0};               // Total fee required
+    CAmount current_fee{0};                // Current total fee
+    CAmount fee_delta{0};                  // Amount fee needs to change
+    CAmount local_adjustment{0};           // How much we adjust
+    CAmount remote_adjustment{0};          // How much peer should adjust
+    bool requires_new_inputs{false};       // Need to add more inputs
+    bool can_reduce_change{false};         // Can reduce change output instead
+    std::string reason;                    // Explanation
+};
+
+/**
+ * Input value validation result.
+ */
+struct InputValueValidation {
+    bool valid{false};
+    CAmount total_claimed{0};              // Sum of claimed values
+    CAmount total_actual{0};               // Sum of actual UTXO values
+    CAmount inflation_amount{0};           // total_claimed - total_actual (if positive = inflation attack)
+    std::vector<uint64_t> mismatched_inputs;  // Serial IDs with value mismatches
+    std::string error;
+};
+
+/**
+ * Validate transaction fees meet requirements.
+ *
+ * Checks:
+ * 1. Total inputs >= total outputs (fee must be positive)
+ * 2. Fee rate meets minimum feerate_per_kw
+ * 3. Fee is not unreasonably high (DoS protection)
+ * 4. Each party's contribution is fair (proportional to their inputs)
+ *
+ * @param state Interactive transaction state
+ * @param config Fee validation configuration
+ * @param error Output error description
+ * @return Validation result
+ */
+FeeValidationResult ValidateTxFees(
+    const InteractiveTxState& state,
+    const FeeValidationConfig& config,
+    std::string& error);
+
+/**
+ * Propose fee adjustment when current fee is insufficient or disagreed upon.
+ *
+ * Per BOLT #2, when fee negotiation fails, parties can:
+ * 1. Add more inputs to cover fee delta
+ * 2. Reduce change outputs
+ * 3. Send tx_abort and restart with new parameters
+ *
+ * @param state Current interactive transaction state
+ * @param target_feerate_per_kw Target fee rate
+ * @param local_can_add_inputs Whether we can add more inputs
+ * @param remote_can_add_inputs Whether remote indicated they can add inputs
+ * @return Fee adjustment proposal
+ */
+FeeAdjustmentProposal ProposeFeeAdjustment(
+    const InteractiveTxState& state,
+    uint32_t target_feerate_per_kw,
+    bool local_can_add_inputs,
+    bool remote_can_add_inputs);
+
+/**
+ * Validate input values against UTXO database.
+ *
+ * Detects value inflation attacks where a party claims higher input values
+ * than what the UTXOs actually contain, which would let them extract value.
+ *
+ * @param state Interactive transaction state
+ * @param utxo_lookup Callback to lookup actual UTXO values
+ * @return Validation result with details
+ */
+InputValueValidation ValidateInputValues(
+    const InteractiveTxState& state,
+    const UTXOLookupCallback& utxo_lookup);
+
+/**
+ * Validate change outputs are correctly calculated.
+ *
+ * Ensures that change outputs match expected values based on inputs,
+ * funding contribution, and fee.
+ *
+ * @param state Interactive transaction state
+ * @param expected_local_change Expected local change amount
+ * @param expected_remote_change Expected remote change amount (0 if unknown)
+ * @param dust_limit Minimum output value
+ * @param error Output error description
+ * @return True if change outputs are valid
+ */
+bool ValidateChangeOutputs(
+    const InteractiveTxState& state,
+    CAmount expected_local_change,
+    CAmount expected_remote_change,
+    CAmount dust_limit,
+    std::string& error);
+
+/**
+ * Complete the final transaction after both parties signal tx_complete.
+ *
+ * This function:
+ * 1. Validates all inputs against UTXO set
+ * 2. Validates fee meets requirements
+ * 3. Validates change outputs
+ * 4. Builds the final unsigned transaction
+ * 5. Returns the transaction ready for signing
+ *
+ * @param state Interactive transaction state (must be BOTH_COMPLETE)
+ * @param utxo_lookup Callback to verify UTXOs
+ * @param config Fee validation configuration
+ * @param final_tx Output: the completed transaction
+ * @param error Output error description
+ * @return True if transaction is valid and ready for signing
+ */
+bool CompleteFinalTx(
+    InteractiveTxState& state,
+    const UTXOLookupCallback& utxo_lookup,
+    const FeeValidationConfig& config,
+    CMutableTransaction& final_tx,
+    std::string& error);
+
+/**
+ * Generate a fee disagreement response per BOLT #2.
+ *
+ * When fee negotiation fails, this generates the appropriate response:
+ * - tx_abort with reason if we cannot/will not meet the fee requirements
+ * - Updated contribution if we're willing to pay more
+ *
+ * @param state Interactive transaction state
+ * @param their_proposed_feerate Remote party's proposed feerate
+ * @param our_min_acceptable Minimum feerate we'll accept
+ * @param our_max_acceptable Maximum feerate we'll accept
+ * @param should_abort Output: whether to send tx_abort
+ * @param abort_reason Output: reason for abort (if applicable)
+ * @param counter_feerate Output: our counter-proposed feerate (if not aborting)
+ * @return True if we generated a response
+ */
+bool HandleFeeDisagreement(
+    const InteractiveTxState& state,
+    uint32_t their_proposed_feerate,
+    uint32_t our_min_acceptable,
+    uint32_t our_max_acceptable,
+    bool& should_abort,
+    std::string& abort_reason,
+    uint32_t& counter_feerate);
+
+/**
+ * Calculate RBF fee requirements for interactive transaction.
+ *
+ * Per BOLT #2, RBF transactions must pay higher fees than the original.
+ *
+ * @param original_fee Fee of the original transaction
+ * @param original_weight Weight of the original transaction
+ * @param new_weight Weight of the new transaction (may differ due to inputs/outputs)
+ * @param min_fee_increase Minimum absolute fee increase
+ * @param required_feerate Minimum required feerate for new tx
+ * @return Minimum fee for the RBF transaction
+ */
+CAmount CalculateRbfMinFee(
+    CAmount original_fee,
+    size_t original_weight,
+    size_t new_weight,
+    CAmount min_fee_increase,
+    uint32_t required_feerate);
 
 } // namespace lightning
 
