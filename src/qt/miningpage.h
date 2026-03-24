@@ -42,7 +42,7 @@ class MiningPage : public QWidget {
 
 public:
     explicit MiningPage(QWidget* parent = nullptr);
-    ~MiningPage() override = default;
+    ~MiningPage() override;
 
     /**
      * Set the address model for wallet address iteration.

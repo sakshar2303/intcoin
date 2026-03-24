@@ -39,6 +39,14 @@ MiningPage::MiningPage(QWidget* parent)
     connect(tipCheckTimer_, &QTimer::timeout, this, &MiningPage::OnTipCheckTimer);
 }
 
+MiningPage::~MiningPage()
+{
+    // Stop timer to prevent callbacks during destruction
+    if (tipCheckTimer_) {
+        tipCheckTimer_->stop();
+    }
+}
+
 void MiningPage::SetupUI()
 {
     mainLayout_ = new QVBoxLayout(this);

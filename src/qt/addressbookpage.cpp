@@ -155,7 +155,7 @@ void AddressBookPage::createActions()
 
     auto* editAction = m_contextMenu->addAction(tr("&Edit"));
     connect(editAction, &QAction::triggered, [this]() {
-        auto selection = m_tableView->selectionModel()->selectedRows();
+        auto selection = getSelectedRows();
         if (!selection.isEmpty()) {
             onDoubleClicked(selection.first());
         }
@@ -202,8 +202,10 @@ void AddressBookPage::setModel(WalletModel* model)
         gui::AddressTableModel::Address, QHeaderView::ResizeToContents);
 
     // Connect selection changed
-    connect(m_tableView->selectionModel(), &QItemSelectionModel::selectionChanged,
-            this, &AddressBookPage::onSelectionChanged);
+    if (auto* sm = m_tableView->selectionModel()) {
+        connect(sm, &QItemSelectionModel::selectionChanged,
+                this, &AddressBookPage::onSelectionChanged);
+    }
 
     // Select new addresses automatically
     connect(m_addressModel, &gui::AddressTableModel::rowsInserted,
@@ -228,7 +230,10 @@ void AddressBookPage::on_newAddress_clicked()
 
 void AddressBookPage::on_copyAddress_clicked()
 {
-    auto selection = m_tableView->selectionModel()->selectedRows(gui::AddressTableModel::Address);
+    auto* sm = m_tableView ? m_tableView->selectionModel() : nullptr;
+    if (!sm) return;
+
+    auto selection = sm->selectedRows(gui::AddressTableModel::Address);
     if (!selection.isEmpty()) {
         QString address = selection.first().data(Qt::EditRole).toString();
         gui::CopyToClipboardWithAutoClear(address, 30000, this);
@@ -239,7 +244,7 @@ void AddressBookPage::on_deleteAddress_clicked()
 {
     if (!m_model || m_tab != SendingTab) return;
 
-    auto selection = m_tableView->selectionModel()->selectedRows();
+    auto selection = getSelectedRows();
     if (selection.isEmpty()) return;
 
     QString address = selection.first().data(gui::AddressTableModel::Address).toString();
@@ -253,10 +258,13 @@ void AddressBookPage::on_deleteAddress_clicked()
 
 void AddressBookPage::on_showQRCode_clicked()
 {
-    auto selection = m_tableView->selectionModel()->selectedRows(gui::AddressTableModel::Address);
+    auto* sm = m_tableView ? m_tableView->selectionModel() : nullptr;
+    if (!sm) return;
+
+    auto selection = sm->selectedRows(gui::AddressTableModel::Address);
     if (!selection.isEmpty()) {
         QString address = selection.first().data(Qt::EditRole).toString();
-        QString label = m_tableView->selectionModel()->selectedRows(gui::AddressTableModel::Label)
+        QString label = sm->selectedRows(gui::AddressTableModel::Label)
                             .first().data(Qt::EditRole).toString();
 
         QRCodeDialog dlg(this);
@@ -362,10 +370,19 @@ void AddressBookPage::selectNewAddress(const QModelIndex& parent, int start, int
 
 void AddressBookPage::updateButtons()
 {
-    bool hasSelection = m_tableView->selectionModel()->hasSelection();
+    auto* sm = m_tableView ? m_tableView->selectionModel() : nullptr;
+    bool hasSelection = sm && sm->hasSelection();
     m_copyAddressButton->setEnabled(hasSelection);
     m_showQRCodeButton->setEnabled(hasSelection);
     if (m_deleteAddressButton) {
         m_deleteAddressButton->setEnabled(hasSelection);
     }
+}
+
+QModelIndexList AddressBookPage::getSelectedRows() const
+{
+    if (!m_tableView) return {};
+    auto* sm = m_tableView->selectionModel();
+    if (!sm) return {};
+    return sm->selectedRows();
 }

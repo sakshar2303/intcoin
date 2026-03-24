@@ -6,6 +6,7 @@
 #define INTCOIN_QT_ADDRESSBOOKPAGE_H
 
 #include <QDialog>
+#include <QModelIndex>
 
 namespace gui {
 class AddressTableModel;
@@ -119,6 +120,7 @@ private:
     void createUI();
     void createActions();
     void updateButtons();
+    QModelIndexList getSelectedRows() const;
 };
 
 #endif // INTCOIN_QT_ADDRESSBOOKPAGE_H
