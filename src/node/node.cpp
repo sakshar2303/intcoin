@@ -644,7 +644,11 @@ bool Node::WriteCookieFile() {
 
     // Set restrictive permissions (owner read/write only)
 #ifndef _WIN32
-    chmod(m_cookiePath.c_str(), 0600);
+    if (chmod(m_cookiePath.c_str(), 0600) != 0) {
+        // Failed to set secure permissions - remove cookie file and fail
+        std::filesystem::remove(m_cookiePath);
+        return false;
+    }
 #endif
 
     return true;
