@@ -149,6 +149,11 @@ public Q_SLOTS:
     void UpdateMiningStatus(bool mining, double hashRate, int blocksFound);
 
     /**
+     * Update network hashrate for mining page.
+     */
+    void UpdateNetworkHashRate(double networkHashRate);
+
+    /**
      * Update chain tip (for mining page tip change detection).
      */
     void UpdateChainTip(int height, const uint256& hash, int64_t time);

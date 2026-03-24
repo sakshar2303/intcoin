@@ -338,8 +338,9 @@ bool AskPassphraseDialog::event(QEvent* event)
             CheckCapsLock();
         }
         // Detect caps lock from shift state
-        if (keyEvent->text().length() == 1) {
-            QChar ch = keyEvent->text().at(0);
+        QString text = keyEvent->text();
+        if (text.length() == 1) {
+            QChar ch = text.front();
             if (ch.isLetter()) {
                 bool isUpper = ch.isUpper();
                 bool shiftPressed = (keyEvent->modifiers() & Qt::ShiftModifier);
@@ -352,18 +353,32 @@ bool AskPassphraseDialog::event(QEvent* event)
 
 void AskPassphraseDialog::SecureClearFields()
 {
-    // Securely clear passphrase memory
-    QString empty;
-    empty.fill('\0', MAX_PASSPHRASE_SIZE);
+    // Securely clear passphrase memory by overwriting with multiple patterns
+    // Note: This is best-effort as Qt's internal QString memory management
+    // may retain copies. For production use, consider a dedicated secure widget.
 
-    m_currentPassEdit->setText(empty);
-    m_currentPassEdit->clear();
+    // Pattern 1: Overwrite with 0xFF bytes
+    QString overwrite1;
+    overwrite1.fill(QChar(0xFFFF), MAX_PASSPHRASE_SIZE);
 
-    m_newPassEdit->setText(empty);
-    m_newPassEdit->clear();
+    // Pattern 2: Overwrite with 0x00 bytes
+    QString overwrite2;
+    overwrite2.fill(QChar(0), MAX_PASSPHRASE_SIZE);
 
-    m_confirmPassEdit->setText(empty);
-    m_confirmPassEdit->clear();
+    // Pattern 3: Random-looking pattern
+    QString overwrite3;
+    overwrite3.fill(QChar(0xAA55), MAX_PASSPHRASE_SIZE);
+
+    // Apply patterns to each field to overwrite memory
+    for (QLineEdit* edit : {m_currentPassEdit, m_newPassEdit, m_confirmPassEdit}) {
+        if (edit) {
+            edit->setText(overwrite1);
+            edit->setText(overwrite2);
+            edit->setText(overwrite3);
+            edit->setText(overwrite2);
+            edit->clear();
+        }
+    }
 }
 
 } // namespace gui

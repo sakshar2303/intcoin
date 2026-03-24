@@ -12,6 +12,7 @@
 #include <QHostAddress>
 #include <QList>
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -233,8 +234,8 @@ private:
     static NetworkType ParseNetworkType(const QString& chain);
 
     DetectionConfig m_config;
-    bool m_detecting{false};
-    bool m_cancelRequested{false};
+    std::atomic<bool> m_detecting{false};
+    std::atomic<bool> m_cancelRequested{false};
 };
 
 } // namespace gui

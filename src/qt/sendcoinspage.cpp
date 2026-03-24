@@ -273,8 +273,33 @@ bool SendCoinsPage::PrepareTransaction()
         return false;
     }
 
+    // Check for dust outputs
+    for (const auto* entry : entries_) {
+        if (!entry->IsEmpty()) {
+            CAmount amount = entry->GetRecipient().amount;
+            if (amount > 0 && amount < gui::DUST_THRESHOLD) {
+                ShowError(this, tr("Dust Output"),
+                         tr("One or more outputs are too small to be economically spendable.\n"
+                            "Minimum amount: %1")
+                             .arg(INTcoinAmount::FormatWithUnit(gui::DUST_THRESHOLD, displayUnit_)));
+                return false;
+            }
+        }
+    }
+
+    // Check fee is not excessive
+    CAmount fee = CalculateFee();
+    if (fee > gui::MAX_FEE) {
+        ShowError(this, tr("Excessive Fee"),
+                 tr("The transaction fee is unusually high (%1).\n"
+                    "This may indicate an error. Maximum allowed: %2")
+                     .arg(INTcoinAmount::FormatWithUnit(fee, displayUnit_))
+                     .arg(INTcoinAmount::FormatWithUnit(gui::MAX_FEE, displayUnit_)));
+        return false;
+    }
+
     // Check total amount
-    CAmount total = CalculateTotalAmount() + CalculateFee();
+    CAmount total = CalculateTotalAmount() + fee;
     if (total > balance_) {
         ShowError(this, tr("Insufficient Funds"),
                  tr("The total amount exceeds your available balance."));
@@ -338,6 +363,11 @@ void SendCoinsPage::OnClearAllClicked()
 
 void SendCoinsPage::OnSendClicked()
 {
+    // Prevent double-click during send
+    if (isSending_) {
+        return;
+    }
+
     if (!PrepareTransaction()) {
         return;
     }
@@ -358,7 +388,32 @@ void SendCoinsPage::OnSendClicked()
         .arg(INTcoinAmount::FormatWithUnit(fee, displayUnit_));
 
     if (AskConfirmation(this, tr("Confirm Send"), message)) {
+        // Disable UI during send to prevent double-click
+        isSending_ = true;
+        sendButton_->setEnabled(false);
+        sendButton_->setText(tr("Sending..."));
+        addRecipientButton_->setEnabled(false);
+        clearAllButton_->setEnabled(false);
+
         Q_EMIT sendCoins(recipients, fee);
+    }
+}
+
+void SendCoinsPage::OnSendResult(bool success, const QString& message)
+{
+    // Re-enable UI
+    isSending_ = false;
+    sendButton_->setEnabled(true);
+    sendButton_->setText(tr("Send"));
+    addRecipientButton_->setEnabled(true);
+    clearAllButton_->setEnabled(true);
+
+    if (success) {
+        // Clear form on successful send
+        Clear();
+        ShowInfo(this, tr("Transaction Sent"), message);
+    } else {
+        ShowError(this, tr("Send Failed"), message);
     }
 }
 

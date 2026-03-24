@@ -95,9 +95,22 @@ namespace icons {
 static constexpr int RECOMMENDED_CONFIRMATIONS = 6;
 static constexpr int MIN_CONFIRMATIONS_SECURE = 3;
 
-// Fee display
+// Monetary constants
+static constexpr int64_t COIN = 10000;                    // 4 decimal places
+static constexpr int64_t MAX_MONEY = 2210000000000000000LL; // 221 trillion INT in base units
+
+// Fee constants
 static constexpr int FEE_SLIDER_STEPS = 10;
 static constexpr int DEFAULT_FEE_LEVEL = 5;
+static constexpr int64_t DEFAULT_FEE_PER_KB = 10000;      // 0.0001 INT/KB minimum relay fee
+static constexpr int64_t MIN_RELAY_FEE_PER_KB = 10000;    // 0.0001 INT/KB
+static constexpr int64_t MAX_FEE = 10000000;              // 1000 INT max fee (protection against fee bombs)
+static constexpr int64_t DUST_THRESHOLD = 546;            // Minimum economically spendable output
+
+// Confirmation targets for fee estimation
+static constexpr int FEE_TARGET_FAST = 2;                 // 2 blocks (~60 min)
+static constexpr int FEE_TARGET_NORMAL = 6;               // 6 blocks (~3 hours)
+static constexpr int FEE_TARGET_SLOW = 25;                // 25 blocks (~12 hours)
 
 } // namespace gui
 

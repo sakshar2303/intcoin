@@ -143,6 +143,8 @@ set(DIALOG_SOURCES
     rpcconsole.cpp
     settingsdialog.h
     settingsdialog.cpp
+    seedphrasedialog.h
+    seedphrasedialog.cpp
     signverifymessagedialog.h
     signverifymessagedialog.cpp
     startupdialog.h

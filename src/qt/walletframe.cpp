@@ -60,14 +60,17 @@ void WalletFrame::setClientModel(ClientModel* clientModel)
 
 void WalletFrame::setWalletController(WalletController* controller)
 {
+    if (!controller) {
+        return;
+    }
+
     m_walletController = controller;
 
-    if (controller) {
-        connect(controller, SIGNAL(walletAdded(WalletModel*)),
-                this, SLOT(onWalletAdded(WalletModel*)));
-        connect(controller, SIGNAL(walletRemoved(WalletModel*)),
-                this, SLOT(removeWallet(WalletModel*)));
-    }
+    // Use new-style signal/slot connections for type safety
+    connect(controller, &WalletController::walletAdded,
+            this, &WalletFrame::onWalletAdded);
+    connect(controller, &WalletController::walletRemoved,
+            this, &WalletFrame::removeWallet);
 }
 
 bool WalletFrame::addView(WalletView* view)

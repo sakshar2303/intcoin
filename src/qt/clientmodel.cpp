@@ -35,45 +35,52 @@ ClientModel::ClientModel(gui::INodeInterface* node, QObject* parent)
 ClientModel::~ClientModel() = default;
 
 // ============================================================================
-// Blockchain State
+// Blockchain State (thread-safe accessors)
 // ============================================================================
 
 int ClientModel::getNumBlocks() const
 {
+    QMutexLocker locker(&m_cacheMutex);
     return m_cachedNumBlocks;
 }
 
 int ClientModel::getNumHeaders() const
 {
+    QMutexLocker locker(&m_cacheMutex);
     return m_cachedNumHeaders;
 }
 
 QString ClientModel::getBestBlockHash() const
 {
+    QMutexLocker locker(&m_cacheMutex);
     return m_cachedBestBlockHash;
 }
 
 QDateTime ClientModel::getLastBlockDate() const
 {
+    QMutexLocker locker(&m_cacheMutex);
     return m_cachedBlockDate;
 }
 
 double ClientModel::getVerificationProgress() const
 {
+    QMutexLocker locker(&m_cacheMutex);
     return m_cachedProgress;
 }
 
 bool ClientModel::isInInitialBlockDownload() const
 {
+    QMutexLocker locker(&m_cacheMutex);
     return m_cachedInIBD;
 }
 
 // ============================================================================
-// Network State
+// Network State (thread-safe accessors)
 // ============================================================================
 
 int ClientModel::getNumConnections() const
 {
+    QMutexLocker locker(&m_cacheMutex);
     return m_cachedNumConnections;
 }
 
@@ -121,16 +128,18 @@ QString ClientModel::getNetworkName() const
 }
 
 // ============================================================================
-// Mempool State
+// Mempool State (thread-safe accessors)
 // ============================================================================
 
 size_t ClientModel::getMempoolSize() const
 {
+    QMutexLocker locker(&m_cacheMutex);
     return m_cachedMempoolSize;
 }
 
 size_t ClientModel::getMempoolBytes() const
 {
+    QMutexLocker locker(&m_cacheMutex);
     return m_cachedMempoolBytes;
 }
 
@@ -169,66 +178,124 @@ void ClientModel::updateTimer()
     // Update blockchain info
     auto bcInfo = m_node->GetBlockchainInfo();
     if (bcInfo) {
-        bool blocksChanged = (bcInfo->blocks != m_cachedNumBlocks);
-        bool ibdChanged = (bcInfo->initialBlockDownload != m_cachedInIBD);
+        bool blocksChanged = false;
+        bool ibdChanged = false;
+        int numBlocks;
+        QDateTime blockDate;
+        double progress;
+        bool inIBD;
 
-        m_cachedNumBlocks = bcInfo->blocks;
-        m_cachedNumHeaders = bcInfo->headers;
-        m_cachedBestBlockHash = bcInfo->bestBlockHash;
-        m_cachedProgress = bcInfo->verificationProgress;
-        m_cachedInIBD = bcInfo->initialBlockDownload;
+        {
+            QMutexLocker locker(&m_cacheMutex);
+            blocksChanged = (bcInfo->blocks != m_cachedNumBlocks);
+            ibdChanged = (bcInfo->initialBlockDownload != m_cachedInIBD);
+
+            m_cachedNumBlocks = bcInfo->blocks;
+            m_cachedNumHeaders = bcInfo->headers;
+            m_cachedBestBlockHash = bcInfo->bestBlockHash;
+            m_cachedProgress = bcInfo->verificationProgress;
+            m_cachedInIBD = bcInfo->initialBlockDownload;
+
+            numBlocks = m_cachedNumBlocks;
+            blockDate = m_cachedBlockDate;
+            progress = m_cachedProgress;
+            inIBD = m_cachedInIBD;
+        }
 
         if (blocksChanged) {
-            Q_EMIT numBlocksChanged(m_cachedNumBlocks, m_cachedBlockDate,
-                                    m_cachedProgress, m_cachedInIBD);
+            Q_EMIT numBlocksChanged(numBlocks, blockDate, progress, inIBD);
         }
 
         if (ibdChanged) {
-            Q_EMIT ibdStateChanged(m_cachedInIBD);
+            Q_EMIT ibdStateChanged(inIBD);
         }
     }
 
     // Update connection count
     auto connResult = m_node->GetConnectionCount();
-    if (connResult && *connResult != m_cachedNumConnections) {
-        m_cachedNumConnections = *connResult;
-        Q_EMIT numConnectionsChanged(m_cachedNumConnections);
+    if (connResult) {
+        int newCount = *connResult;
+        bool changed = false;
+
+        {
+            QMutexLocker locker(&m_cacheMutex);
+            if (newCount != m_cachedNumConnections) {
+                m_cachedNumConnections = newCount;
+                changed = true;
+            }
+        }
+
+        if (changed) {
+            Q_EMIT numConnectionsChanged(newCount);
+        }
     }
 
     // Update mempool info
     auto mpInfo = m_node->GetMempoolInfo();
     if (mpInfo) {
-        bool mpChanged = (mpInfo->size != m_cachedMempoolSize ||
-                          mpInfo->bytes != m_cachedMempoolBytes);
+        bool mpChanged = false;
+        size_t size, bytes;
 
-        m_cachedMempoolSize = mpInfo->size;
-        m_cachedMempoolBytes = mpInfo->bytes;
+        {
+            QMutexLocker locker(&m_cacheMutex);
+            mpChanged = (mpInfo->size != m_cachedMempoolSize ||
+                              mpInfo->bytes != m_cachedMempoolBytes);
+
+            m_cachedMempoolSize = mpInfo->size;
+            m_cachedMempoolBytes = mpInfo->bytes;
+
+            size = m_cachedMempoolSize;
+            bytes = m_cachedMempoolBytes;
+        }
 
         if (mpChanged) {
-            Q_EMIT mempoolSizeChanged(m_cachedMempoolSize, m_cachedMempoolBytes);
+            Q_EMIT mempoolSizeChanged(size, bytes);
         }
     }
 }
 
 void ClientModel::onBlockConnected(int height, const QString& hash)
 {
-    m_cachedNumBlocks = height;
-    m_cachedBestBlockHash = hash;
-    m_cachedBlockDate = QDateTime::currentDateTime();
+    QDateTime blockDate;
+    double progress;
+    bool inIBD;
 
-    Q_EMIT numBlocksChanged(height, m_cachedBlockDate, m_cachedProgress, m_cachedInIBD);
+    {
+        QMutexLocker locker(&m_cacheMutex);
+        m_cachedNumBlocks = height;
+        m_cachedBestBlockHash = hash;
+        m_cachedBlockDate = QDateTime::currentDateTime();
+
+        blockDate = m_cachedBlockDate;
+        progress = m_cachedProgress;
+        inIBD = m_cachedInIBD;
+    }
+
+    Q_EMIT numBlocksChanged(height, blockDate, progress, inIBD);
 }
 
 void ClientModel::onPeersChanged(int count)
 {
-    m_cachedNumConnections = count;
+    {
+        QMutexLocker locker(&m_cacheMutex);
+        m_cachedNumConnections = count;
+    }
     Q_EMIT numConnectionsChanged(count);
 }
 
 void ClientModel::onIBDStateChanged(bool inIBD)
 {
-    if (m_cachedInIBD != inIBD) {
-        m_cachedInIBD = inIBD;
+    bool changed = false;
+
+    {
+        QMutexLocker locker(&m_cacheMutex);
+        if (m_cachedInIBD != inIBD) {
+            m_cachedInIBD = inIBD;
+            changed = true;
+        }
+    }
+
+    if (changed) {
         Q_EMIT ibdStateChanged(inIBD);
     }
 }

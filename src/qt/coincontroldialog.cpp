@@ -26,79 +26,95 @@
 #include <QMenu>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QMutexLocker>
+#include <QSettings>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
 // Static members
+QMutex CoinControlState::s_mutex;
 std::set<COutPoint> CoinControlState::s_selected;
 std::set<COutPoint> CoinControlState::s_locked;
 QString CoinControlState::s_changeAddress;
 
 // ============================================================================
-// CoinControlState
+// CoinControlState - Thread-safe static state management
 // ============================================================================
 
 bool CoinControlState::IsSelected(const COutPoint& outpoint)
 {
+    QMutexLocker locker(&s_mutex);
     return s_selected.count(outpoint) > 0;
 }
 
 void CoinControlState::Select(const COutPoint& outpoint)
 {
+    QMutexLocker locker(&s_mutex);
     s_selected.insert(outpoint);
 }
 
 void CoinControlState::Unselect(const COutPoint& outpoint)
 {
+    QMutexLocker locker(&s_mutex);
     s_selected.erase(outpoint);
 }
 
 void CoinControlState::Toggle(const COutPoint& outpoint)
 {
-    if (IsSelected(outpoint)) {
-        Unselect(outpoint);
+    QMutexLocker locker(&s_mutex);
+    if (s_selected.count(outpoint) > 0) {
+        s_selected.erase(outpoint);
     } else {
-        Select(outpoint);
+        s_selected.insert(outpoint);
     }
 }
 
 void CoinControlState::Clear()
 {
+    QMutexLocker locker(&s_mutex);
     s_selected.clear();
 }
 
 const std::set<COutPoint>& CoinControlState::GetSelected()
 {
+    // Note: Caller must not hold reference across threads
+    QMutexLocker locker(&s_mutex);
     return s_selected;
 }
 
 bool CoinControlState::HasSelected()
 {
+    QMutexLocker locker(&s_mutex);
     return !s_selected.empty();
 }
 
 void CoinControlState::SetChangeAddress(const QString& address)
 {
+    QMutexLocker locker(&s_mutex);
     s_changeAddress = address;
 }
 
 QString CoinControlState::GetChangeAddress()
 {
+    QMutexLocker locker(&s_mutex);
     return s_changeAddress;
 }
 
 bool CoinControlState::HasChangeAddress()
 {
+    QMutexLocker locker(&s_mutex);
     return !s_changeAddress.isEmpty();
 }
 
 void CoinControlState::ClearChangeAddress()
 {
+    QMutexLocker locker(&s_mutex);
     s_changeAddress.clear();
 }
 
 void CoinControlState::Lock(const COutPoint& outpoint)
 {
+    QMutexLocker locker(&s_mutex);
     s_locked.insert(outpoint);
     // Also unselect if it was selected
     s_selected.erase(outpoint);
@@ -106,27 +122,83 @@ void CoinControlState::Lock(const COutPoint& outpoint)
 
 void CoinControlState::Unlock(const COutPoint& outpoint)
 {
+    QMutexLocker locker(&s_mutex);
     s_locked.erase(outpoint);
 }
 
 bool CoinControlState::IsLocked(const COutPoint& outpoint)
 {
+    QMutexLocker locker(&s_mutex);
     return s_locked.count(outpoint) > 0;
 }
 
 const std::set<COutPoint>& CoinControlState::GetLocked()
 {
+    // Note: Caller must not hold reference across threads
+    QMutexLocker locker(&s_mutex);
     return s_locked;
 }
 
 size_t CoinControlState::GetLockedCount()
 {
+    QMutexLocker locker(&s_mutex);
     return s_locked.size();
 }
 
 void CoinControlState::ClearLocked()
 {
+    QMutexLocker locker(&s_mutex);
     s_locked.clear();
+}
+
+void CoinControlState::SaveLocked()
+{
+    QMutexLocker locker(&s_mutex);
+    QSettings settings;
+    settings.beginGroup("CoinControl");
+
+    // Clear existing locked coins
+    settings.remove("LockedCoins");
+
+    settings.beginWriteArray("LockedCoins");
+    int index = 0;
+    for (const auto& outpoint : s_locked) {
+        settings.setArrayIndex(index++);
+        settings.setValue("txid", QString::fromStdString(outpoint.hash.ToString()));
+        settings.setValue("vout", static_cast<int>(outpoint.n));
+    }
+    settings.endArray();
+    settings.endGroup();
+}
+
+void CoinControlState::LoadLocked()
+{
+    QMutexLocker locker(&s_mutex);
+    QSettings settings;
+    settings.beginGroup("CoinControl");
+
+    int count = settings.beginReadArray("LockedCoins");
+    for (int i = 0; i < count; ++i) {
+        settings.setArrayIndex(i);
+        QString txidStr = settings.value("txid").toString();
+        uint32_t vout = static_cast<uint32_t>(settings.value("vout").toInt());
+
+        // Skip invalid txid strings
+        if (txidStr.isEmpty() || txidStr.size() != 64) {
+            continue;
+        }
+
+        uint256 txid;
+        txid.SetHex(txidStr.toStdString());
+
+        // Only add if txid is non-zero (valid)
+        if (!txid.IsNull()) {
+            COutPoint outpoint(txid, vout);
+            s_locked.insert(outpoint);
+        }
+    }
+    settings.endArray();
+    settings.endGroup();
 }
 
 // ============================================================================
@@ -503,7 +575,7 @@ void CoinControlDialog::copyAddress()
 {
     auto* item = m_treeWidget->currentItem();
     if (item) {
-        QApplication::clipboard()->setText(item->text(COLUMN_ADDRESS));
+        gui::CopyToClipboardWithAutoClear(item->text(COLUMN_ADDRESS), 30000, this);
     }
 }
 

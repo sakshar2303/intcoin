@@ -231,7 +231,7 @@ void AddressBookPage::on_copyAddress_clicked()
     auto selection = m_tableView->selectionModel()->selectedRows(gui::AddressTableModel::Address);
     if (!selection.isEmpty()) {
         QString address = selection.first().data(Qt::EditRole).toString();
-        QApplication::clipboard()->setText(address);
+        gui::CopyToClipboardWithAutoClear(address, 30000, this);
     }
 }
 

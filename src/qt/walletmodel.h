@@ -7,6 +7,8 @@
 
 #include <qt/nodeinterface.h>
 
+#include <QMutex>
+#include <QMutexLocker>
 #include <QObject>
 #include <QString>
 
@@ -37,7 +39,12 @@ enum class WalletModelStatus {
     AbsurdFee,
     PaymentRequestExpired,
     WalletLocked,
-    WalletNotAvailable
+    WalletNotAvailable,
+    // Abandonment-specific statuses
+    TransactionNotFound,
+    TransactionConfirmed,
+    TransactionAlreadyAbandoned,
+    TransactionInMempool
 };
 
 /**
@@ -117,33 +124,48 @@ public:
     OptionsModel* getOptionsModel() const { return m_optionsModel; }
 
     // =========================================================================
-    // Balance
+    // Balance (thread-safe access)
     // =========================================================================
 
     /**
-     * Get cached balance.
+     * Get cached balance (thread-safe).
      */
-    gui::WalletBalance getBalance() const { return m_cachedBalance; }
+    gui::WalletBalance getBalance() const {
+        QMutexLocker locker(&m_balanceMutex);
+        return m_cachedBalance;
+    }
 
     /**
-     * Get confirmed balance.
+     * Get confirmed balance (thread-safe).
      */
-    int64_t getConfirmedBalance() const { return m_cachedBalance.confirmed; }
+    int64_t getConfirmedBalance() const {
+        QMutexLocker locker(&m_balanceMutex);
+        return m_cachedBalance.confirmed;
+    }
 
     /**
-     * Get unconfirmed balance.
+     * Get unconfirmed balance (thread-safe).
      */
-    int64_t getUnconfirmedBalance() const { return m_cachedBalance.unconfirmed; }
+    int64_t getUnconfirmedBalance() const {
+        QMutexLocker locker(&m_balanceMutex);
+        return m_cachedBalance.unconfirmed;
+    }
 
     /**
-     * Get immature balance (coinbase not yet mature).
+     * Get immature balance (coinbase not yet mature, thread-safe).
      */
-    int64_t getImmatureBalance() const { return m_cachedBalance.immature; }
+    int64_t getImmatureBalance() const {
+        QMutexLocker locker(&m_balanceMutex);
+        return m_cachedBalance.immature;
+    }
 
     /**
-     * Get total balance.
+     * Get total balance (thread-safe).
      */
-    int64_t getTotalBalance() const { return m_cachedBalance.total; }
+    int64_t getTotalBalance() const {
+        QMutexLocker locker(&m_balanceMutex);
+        return m_cachedBalance.total;
+    }
 
     // =========================================================================
     // Encryption
@@ -283,9 +305,9 @@ public:
      *
      * @param txid Transaction ID to abandon
      * @param error Output: error message if failed
-     * @return true if abandoned successfully
+     * @return Status code indicating success or specific failure reason
      */
-    bool abandonTransaction(const QString& txid, QString& error);
+    WalletModelStatus abandonTransaction(const QString& txid, QString& error);
 
     // =========================================================================
     // Fee Bumping (RBF)
@@ -538,8 +560,10 @@ private:
     gui::TransactionTableModel* m_transactionTableModel{nullptr};
     gui::RecentRequestsTableModel* m_recentRequestsTableModel{nullptr};
 
-    // Cached state
+    // Cached state (protected by m_balanceMutex)
     gui::WalletBalance m_cachedBalance;
+    mutable QMutex m_balanceMutex;
+
     EncryptionStatus m_cachedEncryptionStatus{Unencrypted};
 
     // Wallet name
@@ -547,6 +571,12 @@ private:
 
     void subscribeToCoreSignals();
     void unsubscribeFromCoreSignals();
+
+    // Helper to set balance thread-safely
+    void setBalance(const gui::WalletBalance& balance) {
+        QMutexLocker locker(&m_balanceMutex);
+        m_cachedBalance = balance;
+    }
 };
 
 #endif // INTCOIN_QT_WALLETMODEL_H

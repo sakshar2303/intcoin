@@ -5,6 +5,7 @@
 #include <qt/embeddednode.h>
 
 #include <consensus/validation.h>
+#include <lightning/node.h>
 #include <net/banman.h>
 #include <net/connman.h>
 #include <script/address.h>
@@ -149,15 +150,18 @@ void EmbeddedNode::Shutdown()
         m_walletContext.reset();
     }
 
-    // Close all wallets
-    m_wallet = nullptr;
-    m_activeWalletName.clear();
-    for (auto& [name, wallet] : m_wallets) {
-        if (wallet) {
-            wallet->Close();
+    // Close all wallets (with mutex protection)
+    {
+        std::lock_guard<std::mutex> lock(m_walletMutex);
+        m_wallet = nullptr;
+        m_activeWalletName.clear();
+        for (auto& [name, wallet] : m_wallets) {
+            if (wallet) {
+                wallet->Close();
+            }
         }
+        m_wallets.clear();
     }
-    m_wallets.clear();
 
     if (m_node) {
         m_node->Stop();
@@ -172,8 +176,11 @@ void EmbeddedNode::Shutdown()
 
     m_initialized = false;
 
-    Q_EMIT connectionStateChanged(false);
-    Q_EMIT logMessage(0, "Embedded node shut down");
+    // Only emit signals if not being destroyed (check QObject state)
+    if (!m_shutdownRequested.load()) {
+        Q_EMIT connectionStateChanged(false);
+        Q_EMIT logMessage(0, "Embedded node shut down");
+    }
 }
 
 void EmbeddedNode::NodeThread()
@@ -250,8 +257,12 @@ bool EmbeddedNode::InitializeNode()
         Q_EMIT blockConnected(height, hash);
 
         // Notify wallet of new block - pass full block for transaction scanning
-        if (m_wallet) {
-            m_wallet->BlockConnected(block, height);
+        // Use mutex to protect against concurrent wallet unload
+        {
+            std::lock_guard<std::mutex> lock(m_walletMutex);
+            if (m_wallet && m_wallet->IsOpen()) {
+                m_wallet->BlockConnected(block, height);
+            }
         }
     });
 
@@ -272,7 +283,13 @@ bool EmbeddedNode::InitializeNode()
         }
 
         // Ensure wallets directory exists
-        std::filesystem::create_directories(walletPath.parent_path());
+        std::error_code ec;
+        std::filesystem::create_directories(walletPath.parent_path(), ec);
+        if (ec) {
+            Q_EMIT logMessage(1, tr("Failed to create wallet directory: %1")
+                .arg(QString::fromStdString(ec.message())));
+            return false;
+        }
 
         // Try to open existing wallet, or create new one
         auto err = walletPtr->Open(walletPath.string());
@@ -297,18 +314,22 @@ bool EmbeddedNode::InitializeNode()
             m_wallets[walletName] = std::move(walletPtr);
         }
 
-        // Set up wallet callbacks
+        // Set up wallet callbacks with QPointer for safe destruction detection
         if (m_wallet) {
-            m_wallet->SetBalanceChangedCallback([this](const wallet::Balance& balance) {
+            QPointer<EmbeddedNode> safeThis = this;
+
+            m_wallet->SetBalanceChangedCallback([safeThis](const wallet::Balance& balance) {
+                if (!safeThis) return;  // Object destroyed, skip callback
                 WalletBalance wb;
                 wb.confirmed = balance.confirmed;
                 wb.unconfirmed = balance.unconfirmed;
                 wb.immature = balance.immature;
                 wb.total = balance.total;
-                Q_EMIT balanceChanged(wb);
+                Q_EMIT safeThis->balanceChanged(wb);
             });
 
-            m_wallet->SetTransactionCallback([this](const wallet::TransactionInfo& info) {
+            m_wallet->SetTransactionCallback([safeThis](const wallet::TransactionInfo& info) {
+                if (!safeThis) return;  // Object destroyed, skip callback
                 WalletTransaction tx;
                 tx.txid = QString::fromStdString(info.txid.ToString());
                 tx.time = info.time;
@@ -318,7 +339,7 @@ bool EmbeddedNode::InitializeNode()
                 tx.address = QString::fromStdString(info.address);
                 tx.label = QString::fromStdString(info.label);
                 tx.category = QString::fromStdString(info.category);
-                Q_EMIT transactionReceived(tx);
+                Q_EMIT safeThis->transactionReceived(tx);
             });
 
             // Rescan blockchain for wallet transactions
@@ -396,18 +417,21 @@ void EmbeddedNode::PollUpdates()
         Q_EMIT miningStatusChanged(true, m_hashRate.load(), m_blocksFound.load());
     }
 
-    // Check wallet balance changes
-    if (m_wallet && m_wallet->IsOpen()) {
-        int64_t currentBalance = m_wallet->GetTotalBalance(stats.chainHeight);
-        if (currentBalance != m_lastBalance) {
-            m_lastBalance = currentBalance;
-            auto balance = m_wallet->GetBalance(stats.chainHeight, 1);
-            WalletBalance wb;
-            wb.confirmed = balance.confirmed;
-            wb.unconfirmed = balance.unconfirmed;
-            wb.immature = balance.immature;
-            wb.total = balance.total;
-            Q_EMIT balanceChanged(wb);
+    // Check wallet balance changes (with mutex protection)
+    {
+        std::lock_guard<std::mutex> lock(m_walletMutex);
+        if (m_wallet && m_wallet->IsOpen()) {
+            int64_t currentBalance = m_wallet->GetTotalBalance(stats.chainHeight);
+            if (currentBalance != m_lastBalance) {
+                m_lastBalance = currentBalance;
+                auto balance = m_wallet->GetBalance(stats.chainHeight, 1);
+                WalletBalance wb;
+                wb.confirmed = balance.confirmed;
+                wb.unconfirmed = balance.unconfirmed;
+                wb.immature = balance.immature;
+                wb.total = balance.total;
+                Q_EMIT balanceChanged(wb);
+            }
         }
     }
 }
@@ -866,6 +890,66 @@ util::Result<QStringList> EmbeddedNode::GetRawMempool()
     return result;
 }
 
+util::Result<int64_t> EmbeddedNode::EstimateSmartFee(int confTarget, bool conservative)
+{
+    if (!m_node || !m_node->IsRunning()) {
+        return util::Error<int64_t>("Node not running");
+    }
+
+    // Get mempool for fee estimation
+    auto& mempool = m_node->GetMempool();
+
+    // Use mempool fee estimator if available
+    // For now, use a simplified estimation based on mempool state
+    auto stats = mempool.GetStats();
+
+    // Base minimum fee rate (0.0001 INT/KB = 10000 base units/KB)
+    int64_t minFeeRate = 10000;
+
+    if (stats.tx_count == 0) {
+        // Empty mempool, use minimum fee
+        return minFeeRate;
+    }
+
+    // Calculate average fee rate from mempool
+    // This is a simplified estimator - a full implementation would use
+    // historical confirmation data
+    int64_t avgFeeRate = minFeeRate;
+    if (stats.bytes > 0 && stats.total_fee > 0) {
+        // fees are in base units, convert to per-KB rate
+        avgFeeRate = (stats.total_fee * 1000) / static_cast<int64_t>(stats.bytes);
+    }
+
+    // Adjust based on confirmation target
+    // Lower target = higher fee needed
+    double multiplier = 1.0;
+    if (confTarget <= 1) {
+        multiplier = 2.0;
+    } else if (confTarget <= 3) {
+        multiplier = 1.5;
+    } else if (confTarget <= 6) {
+        multiplier = 1.2;
+    } else if (confTarget <= 12) {
+        multiplier = 1.0;
+    } else {
+        multiplier = 0.8;
+    }
+
+    // Apply conservative mode adjustment
+    if (conservative) {
+        multiplier *= 1.25;
+    }
+
+    int64_t estimatedFee = static_cast<int64_t>(avgFeeRate * multiplier);
+
+    // Ensure minimum fee
+    if (estimatedFee < minFeeRate) {
+        estimatedFee = minFeeRate;
+    }
+
+    return estimatedFee;
+}
+
 // =========================================================================
 // Wallet
 // =========================================================================
@@ -877,6 +961,8 @@ bool EmbeddedNode::HasWallet() const
 
 util::Result<WalletBalance> EmbeddedNode::GetBalance()
 {
+    std::lock_guard<std::mutex> lock(m_walletMutex);
+
     if (!m_wallet || !m_wallet->IsOpen()) {
         return util::Error<WalletBalance>("Wallet not available");
     }
@@ -895,6 +981,8 @@ util::Result<WalletBalance> EmbeddedNode::GetBalance()
 
 util::Result<QString> EmbeddedNode::GetNewAddress(const QString& label)
 {
+    std::lock_guard<std::mutex> lock(m_walletMutex);
+
     if (!m_wallet || !m_wallet->IsOpen()) {
         return util::Error<QString>("Wallet not available");
     }
@@ -909,6 +997,8 @@ util::Result<QString> EmbeddedNode::GetNewAddress(const QString& label)
 
 util::Result<QJsonArray> EmbeddedNode::ListAddresses()
 {
+    std::lock_guard<std::mutex> lock(m_walletMutex);
+
     if (!m_wallet || !m_wallet->IsOpen()) {
         return util::Error<QJsonArray>("Wallet not available");
     }
@@ -930,6 +1020,8 @@ util::Result<QJsonArray> EmbeddedNode::ListAddresses()
 
 bool EmbeddedNode::SetAddressLabel(const QString& address, const QString& label)
 {
+    std::lock_guard<std::mutex> lock(m_walletMutex);
+
     if (!m_wallet || !m_wallet->IsOpen()) {
         return false;
     }
@@ -940,6 +1032,8 @@ bool EmbeddedNode::SetAddressLabel(const QString& address, const QString& label)
 
 util::Result<std::vector<UnspentOutput>> EmbeddedNode::ListUnspent(int minConf, int maxConf)
 {
+    std::lock_guard<std::mutex> lock(m_walletMutex);
+
     if (!m_wallet || !m_wallet->IsOpen()) {
         return util::Error<std::vector<UnspentOutput>>("Wallet not available");
     }
@@ -968,6 +1062,8 @@ util::Result<std::vector<UnspentOutput>> EmbeddedNode::ListUnspent(int minConf, 
 
 util::Result<std::vector<WalletTransaction>> EmbeddedNode::ListTransactions(int count, int skip)
 {
+    std::lock_guard<std::mutex> lock(m_walletMutex);
+
     if (!m_wallet || !m_wallet->IsOpen()) {
         return util::Error<std::vector<WalletTransaction>>("Wallet not available");
     }
@@ -996,30 +1092,39 @@ util::Result<std::vector<WalletTransaction>> EmbeddedNode::ListTransactions(int 
 util::Result<QString> EmbeddedNode::SendToAddress(const QString& address, int64_t amount,
                                                    const QString& comment)
 {
-    if (!m_wallet || !m_wallet->IsOpen()) {
-        return util::Error<QString>("Wallet not available");
-    }
-
     if (IsInIBD()) {
         return util::Error<QString>("Cannot send during Initial Block Download");
     }
 
-    int currentHeight = m_node ? m_node->GetStats().chainHeight : 0;
-    auto result = m_wallet->SendToAddress(
-        address.toStdString(),
-        amount,
-        comment.toStdString(),
-        false,  // subtractFee
-        currentHeight);
+    // Create transaction with wallet mutex held
+    wallet::SendResult result;
+    std::shared_ptr<const CTransaction> txToRelay;
+    {
+        std::lock_guard<std::mutex> lock(m_walletMutex);
 
-    if (!result.success) {
-        return util::Error<QString>(result.error);
+        if (!m_wallet || !m_wallet->IsOpen()) {
+            return util::Error<QString>("Wallet not available");
+        }
+
+        int currentHeight = m_node ? m_node->GetStats().chainHeight : 0;
+        result = m_wallet->SendToAddress(
+            address.toStdString(),
+            amount,
+            comment.toStdString(),
+            false,  // subtractFee
+            currentHeight);
+
+        if (!result.success) {
+            return util::Error<QString>(result.error);
+        }
+
+        txToRelay = result.tx;
     }
 
-    // Broadcast transaction to network
-    if (m_node && result.tx) {
+    // Broadcast transaction to network (outside wallet lock)
+    if (m_node && txToRelay) {
         std::string broadcastError;
-        if (!m_node->AcceptAndRelayTransaction(result.tx, broadcastError)) {
+        if (!m_node->AcceptAndRelayTransaction(txToRelay, broadcastError)) {
             // Transaction was created but broadcast failed
             // Still return success since tx is in wallet, but log the error
             qWarning() << "Transaction broadcast failed:" << QString::fromStdString(broadcastError);
@@ -1031,6 +1136,8 @@ util::Result<QString> EmbeddedNode::SendToAddress(const QString& address, int64_
 
 util::Result<QString> EmbeddedNode::SignMessage(const QString& address, const QString& message)
 {
+    std::lock_guard<std::mutex> lock(m_walletMutex);
+
     if (!m_wallet || !m_wallet->IsOpen()) {
         return util::Error<QString>("Wallet not available");
     }
@@ -1048,6 +1155,8 @@ util::Result<QString> EmbeddedNode::SignMessage(const QString& address, const QS
 util::Result<bool> EmbeddedNode::VerifyMessage(const QString& address, const QString& signature,
                                                 const QString& message)
 {
+    std::lock_guard<std::mutex> lock(m_walletMutex);
+
     if (!m_wallet || !m_wallet->IsOpen()) {
         return util::Error<bool>("Wallet not available");
     }
@@ -1062,6 +1171,8 @@ util::Result<bool> EmbeddedNode::VerifyMessage(const QString& address, const QSt
 
 util::Result<bool> EmbeddedNode::AbandonTransaction(const QString& txid)
 {
+    std::lock_guard<std::mutex> lock(m_walletMutex);
+
     if (!m_wallet || !m_wallet->IsOpen()) {
         return util::Error<bool>("Wallet not available");
     }
@@ -1081,6 +1192,8 @@ util::Result<bool> EmbeddedNode::AbandonTransaction(const QString& txid)
 
 util::Result<std::vector<INodeInterface::ExportedKeyInfo>> EmbeddedNode::DumpPrivateKeys()
 {
+    std::lock_guard<std::mutex> lock(m_walletMutex);
+
     if (!m_wallet || !m_wallet->IsOpen()) {
         return util::Error<std::vector<ExportedKeyInfo>>("Wallet not available");
     }
@@ -1103,6 +1216,8 @@ util::Result<std::vector<INodeInterface::ExportedKeyInfo>> EmbeddedNode::DumpPri
 
 util::Result<QString> EmbeddedNode::ExportLabels()
 {
+    std::lock_guard<std::mutex> lock(m_walletMutex);
+
     if (!m_wallet || !m_wallet->IsOpen()) {
         return util::Error<QString>("Wallet not available");
     }
@@ -1507,6 +1622,8 @@ util::Result<QJsonValue> EmbeddedNode::ExecuteRpc(const QString& method, const Q
 // ============================================================================
 
 util::Result<QString> EmbeddedNode::CreateFundedPST(const QJsonArray& outputs, int64_t feeRate) {
+    std::lock_guard<std::mutex> lock(m_walletMutex);
+
     if (!m_wallet || !m_wallet->IsOpen()) {
         return util::Error<QString>("Wallet not available");
     }
@@ -1628,20 +1745,24 @@ util::Result<INodeInterface::PSTAnalysis> EmbeddedNode::AnalyzePST(const QString
 }
 
 util::Result<QString> EmbeddedNode::SignPST(const QString& pstBase64) {
-    if (!m_wallet || !m_wallet->IsOpen()) {
-        return util::Error<QString>("Wallet not available");
-    }
-
     pst::PSTError err;
     auto pstOpt = pst::PartiallySignedTransaction::FromBase64(pstBase64.toStdString(), &err);
     if (!pstOpt) {
         return util::Error<QString>(std::string("Failed to decode PST: ") + pst::PSTErrorString(err));
     }
 
-    // Sign with wallet
-    size_t signed_count = pst::SignPSTWithWallet(*pstOpt, *m_wallet);
-    if (signed_count == 0) {
-        return util::Error<QString>("No inputs could be signed with wallet keys");
+    // Sign with wallet (mutex protected)
+    {
+        std::lock_guard<std::mutex> lock(m_walletMutex);
+
+        if (!m_wallet || !m_wallet->IsOpen()) {
+            return util::Error<QString>("Wallet not available");
+        }
+
+        size_t signed_count = pst::SignPSTWithWallet(*pstOpt, *m_wallet);
+        if (signed_count == 0) {
+            return util::Error<QString>("No inputs could be signed with wallet keys");
+        }
     }
 
     return QString::fromStdString(pstOpt->ToBase64());
@@ -2313,7 +2434,9 @@ bool EmbeddedNode::backupWallet(const std::string& destination)
 
 bool EmbeddedNode::EncryptWallet(const std::string& passphrase)
 {
-    if (!m_wallet) {
+    std::lock_guard<std::mutex> lock(m_walletMutex);
+
+    if (!m_wallet || !m_wallet->IsOpen()) {
         return false;
     }
 
@@ -2323,7 +2446,9 @@ bool EmbeddedNode::EncryptWallet(const std::string& passphrase)
 
 bool EmbeddedNode::LockWallet()
 {
-    if (!m_wallet) {
+    std::lock_guard<std::mutex> lock(m_walletMutex);
+
+    if (!m_wallet || !m_wallet->IsOpen()) {
         return false;
     }
 
@@ -2333,20 +2458,27 @@ bool EmbeddedNode::LockWallet()
 
 bool EmbeddedNode::UnlockWallet(const std::string& passphrase, int timeout)
 {
-    if (!m_wallet) {
-        return false;
+    {
+        std::lock_guard<std::mutex> lock(m_walletMutex);
+
+        if (!m_wallet || !m_wallet->IsOpen()) {
+            return false;
+        }
+
+        auto err = m_wallet->Unlock(passphrase);
+        if (err != wallet::WalletError::OK) {
+            return false;
+        }
     }
 
-    auto err = m_wallet->Unlock(passphrase);
-    if (err != wallet::WalletError::OK) {
-        return false;
-    }
-
-    // If timeout specified, schedule re-lock
+    // If timeout specified, schedule re-lock with QPointer for safety
     if (timeout > 0) {
-        QTimer::singleShot(timeout * 1000, this, [this]() {
-            if (m_wallet) {
-                m_wallet->Lock();
+        QPointer<EmbeddedNode> safeThis = this;
+        QTimer::singleShot(timeout * 1000, this, [safeThis]() {
+            if (!safeThis) return;
+            std::lock_guard<std::mutex> lock(safeThis->m_walletMutex);
+            if (safeThis->m_wallet && safeThis->m_wallet->IsOpen()) {
+                safeThis->m_wallet->Lock();
             }
         });
     }
@@ -2357,7 +2489,9 @@ bool EmbeddedNode::UnlockWallet(const std::string& passphrase, int timeout)
 bool EmbeddedNode::ChangePassphrase(const std::string& oldPassphrase,
                                      const std::string& newPassphrase)
 {
-    if (!m_wallet) {
+    std::lock_guard<std::mutex> lock(m_walletMutex);
+
+    if (!m_wallet || !m_wallet->IsOpen()) {
         return false;
     }
 
@@ -2383,6 +2517,531 @@ bool EmbeddedNode::IsWalletLocked() const
     }
 
     return m_wallet->IsLocked();
+}
+
+// ============================================================================
+// Lightning Network Operations
+// ============================================================================
+
+bool EmbeddedNode::HasLightning() const
+{
+    if (!m_node) {
+        return false;
+    }
+    return m_node->GetLightningNode() && m_node->GetLightningNode()->IsRunning();
+}
+
+util::Result<INodeInterface::LightningInfo> EmbeddedNode::GetLightningInfo()
+{
+    if (!m_node || !m_node->GetLightningNode()) {
+        return util::Error<LightningInfo>("Lightning not available");
+    }
+
+    auto* ln = m_node->GetLightningNode();
+    if (!ln->IsRunning()) {
+        return util::Error<LightningInfo>("Lightning node not running");
+    }
+
+    auto stats = ln->GetStats();
+    auto peers = ln->ListPeers();
+    auto channels = ln->ListChannels();
+
+    LightningInfo info;
+    info.nodeId = QString::fromStdString(HexStr(ln->GetNodePubKey().GetVch()));
+    info.alias = QString::fromStdString(ln->GetAlias());
+    info.numPeers = static_cast<int>(peers.size());
+    info.numActiveChannels = static_cast<int>(stats.num_active_channels);
+    info.numPendingChannels = static_cast<int>(stats.num_pending_channels);
+    info.numInactiveChannels = static_cast<int>(stats.num_inactive_channels);
+    info.totalCapacity = stats.total_capacity;
+    info.localBalance = stats.local_balance;
+    info.remoteBalance = stats.remote_balance;
+    info.syncedToChain = ln->IsSyncedToChain();
+    info.chainHeight = stats.chain_height;
+
+    return info;
+}
+
+util::Result<void> EmbeddedNode::ConnectLightningPeer(const QString& nodeId, const QString& address)
+{
+    if (!m_node || !m_node->GetLightningNode()) {
+        return util::Error<void>("Lightning not available");
+    }
+
+    auto* ln = m_node->GetLightningNode();
+    if (!ln->IsRunning()) {
+        return util::Error<void>("Lightning node not running");
+    }
+
+    // Parse node ID (public key)
+    std::vector<uint8_t> pubkeyBytes = ParseHex(nodeId.toStdString());
+    if (pubkeyBytes.size() != wallet::CPubKey::SIZE) {
+        return util::Error<void>("Invalid node ID format");
+    }
+
+    wallet::CPubKey pubkey(pubkeyBytes);
+    if (!pubkey.IsValid()) {
+        return util::Error<void>("Invalid node public key");
+    }
+
+    if (!ln->ConnectPeer(pubkey, address.toStdString())) {
+        return util::Error<void>("Failed to connect to peer");
+    }
+
+    return {};
+}
+
+util::Result<void> EmbeddedNode::DisconnectLightningPeer(const QString& nodeId)
+{
+    if (!m_node || !m_node->GetLightningNode()) {
+        return util::Error<void>("Lightning not available");
+    }
+
+    auto* ln = m_node->GetLightningNode();
+    if (!ln->IsRunning()) {
+        return util::Error<void>("Lightning node not running");
+    }
+
+    // Parse node ID
+    std::vector<uint8_t> pubkeyBytes = ParseHex(nodeId.toStdString());
+    if (pubkeyBytes.size() != wallet::CPubKey::SIZE) {
+        return util::Error<void>("Invalid node ID format");
+    }
+
+    wallet::CPubKey pubkey(pubkeyBytes);
+
+    ln->DisconnectPeer(pubkey);
+    return {};
+}
+
+util::Result<std::vector<INodeInterface::LightningPeer>> EmbeddedNode::ListLightningPeers()
+{
+    if (!m_node || !m_node->GetLightningNode()) {
+        return util::Error<std::vector<LightningPeer>>("Lightning not available");
+    }
+
+    auto* ln = m_node->GetLightningNode();
+    if (!ln->IsRunning()) {
+        return util::Error<std::vector<LightningPeer>>("Lightning node not running");
+    }
+
+    auto peers = ln->ListPeers();
+    std::vector<LightningPeer> result;
+    result.reserve(peers.size());
+
+    for (const auto& peer : peers) {
+        LightningPeer p;
+        p.nodeId = QString::fromStdString(HexStr(peer.node_id.GetVch()));
+        p.address = QString::fromStdString(peer.address);
+        p.inbound = peer.inbound;
+        p.numChannels = static_cast<int>(peer.channels.size());
+        result.push_back(std::move(p));
+    }
+
+    return result;
+}
+
+util::Result<QString> EmbeddedNode::OpenLightningChannel(const QString& nodeId,
+                                                          int64_t localFunding,
+                                                          int64_t pushAmount,
+                                                          bool isPrivate)
+{
+    if (!m_node || !m_node->GetLightningNode()) {
+        return util::Error<QString>("Lightning not available");
+    }
+
+    auto* ln = m_node->GetLightningNode();
+    if (!ln->IsRunning()) {
+        return util::Error<QString>("Lightning node not running");
+    }
+
+    // Parse node ID
+    std::vector<uint8_t> pubkeyBytes = ParseHex(nodeId.toStdString());
+    if (pubkeyBytes.size() != wallet::CPubKey::SIZE) {
+        return util::Error<QString>("Invalid node ID format");
+    }
+
+    wallet::CPubKey pubkey(pubkeyBytes);
+
+    lightning::OpenChannelRequest request;
+    request.node_id = pubkey;
+    request.funding_amount = localFunding;
+    request.push_amount = pushAmount;
+    request.private_channel = isPrivate;
+
+    auto result = ln->OpenChannel(request);
+    if (!result.success) {
+        return util::Error<QString>(result.error);
+    }
+
+    return QString::fromStdString(result.channel_id.ToString());
+}
+
+util::Result<QString> EmbeddedNode::CloseLightningChannel(const QString& channelId, bool force)
+{
+    if (!m_node || !m_node->GetLightningNode()) {
+        return util::Error<QString>("Lightning not available");
+    }
+
+    auto* ln = m_node->GetLightningNode();
+    if (!ln->IsRunning()) {
+        return util::Error<QString>("Lightning node not running");
+    }
+
+    // Parse channel ID from hex string
+    uint256 idHash;
+    idHash.SetHex(channelId.toStdString());
+    lightning::ChannelId chanId(idHash);
+
+    lightning::CloseChannelRequest request;
+    request.channel_id = chanId;
+    request.force = force;
+
+    auto result = ln->CloseChannel(request);
+    if (!result.success) {
+        return util::Error<QString>(result.error);
+    }
+
+    return QString::fromStdString(result.closing_txid.ToString());
+}
+
+util::Result<std::vector<INodeInterface::LightningChannel>> EmbeddedNode::ListLightningChannels(bool activeOnly)
+{
+    if (!m_node || !m_node->GetLightningNode()) {
+        return util::Error<std::vector<LightningChannel>>("Lightning not available");
+    }
+
+    auto* ln = m_node->GetLightningNode();
+    if (!ln->IsRunning()) {
+        return util::Error<std::vector<LightningChannel>>("Lightning node not running");
+    }
+
+    // Get channels from the Lightning node
+    // Note: ListChannels returns router::ChannelInfo which has limited fields
+    auto channels = ln->ListChannels();
+    std::vector<LightningChannel> result;
+
+    for (const auto& chan : channels) {
+        LightningChannel c;
+        c.channelId = QString::fromStdString(chan.short_channel_id.ToString());
+
+        // Determine remote node (the one that isn't us)
+        const auto& ourPubkey = ln->GetNodePubKey();
+        if (chan.node1 == ourPubkey) {
+            c.remoteNodeId = QString::fromStdString(HexStr(chan.node2.GetVch()));
+        } else {
+            c.remoteNodeId = QString::fromStdString(HexStr(chan.node1.GetVch()));
+        }
+
+        c.capacity = chan.capacity_mint;
+
+        // For balance, use stats which have aggregated local/remote balance
+        // Individual channel balance requires ChannelId not available from ChannelInfo
+        auto stats = ln->GetStats();
+        // Estimate per-channel balance (not accurate but shows something)
+        if (stats.num_active_channels > 0) {
+            c.localBalance = stats.local_balance / static_cast<int64_t>(stats.num_active_channels);
+            c.remoteBalance = stats.remote_balance / static_cast<int64_t>(stats.num_active_channels);
+        }
+
+        // Active channels are from ListChannels (NORMAL state)
+        c.state = "NORMAL";
+        c.isActive = true;
+
+        // If activeOnly, skip non-active channels (but ListChannels only returns NORMAL ones)
+        if (activeOnly && !c.isActive) {
+            continue;
+        }
+
+        result.push_back(std::move(c));
+    }
+
+    // Also add pending channels if not filtering for active only
+    if (!activeOnly) {
+        auto pendingChannels = ln->ListPendingChannels();
+        for (const auto& chan : pendingChannels) {
+            LightningChannel c;
+            c.channelId = QString::fromStdString(chan.short_channel_id.ToString());
+
+            const auto& ourPubkey = ln->GetNodePubKey();
+            if (chan.node1 == ourPubkey) {
+                c.remoteNodeId = QString::fromStdString(HexStr(chan.node2.GetVch()));
+            } else {
+                c.remoteNodeId = QString::fromStdString(HexStr(chan.node1.GetVch()));
+            }
+
+            c.capacity = chan.capacity_mint;
+            c.state = "PENDING";
+            c.isActive = false;
+            result.push_back(std::move(c));
+        }
+    }
+
+    return result;
+}
+
+util::Result<std::pair<QString, QString>> EmbeddedNode::CreateLightningInvoice(
+    int64_t amount,
+    const QString& description,
+    int expirySecs)
+{
+    if (!m_node || !m_node->GetLightningNode()) {
+        return util::Error<std::pair<QString, QString>>("Lightning not available");
+    }
+
+    auto* ln = m_node->GetLightningNode();
+    if (!ln->IsRunning()) {
+        return util::Error<std::pair<QString, QString>>("Lightning node not running");
+    }
+
+    auto [invoice, paymentHash] = ln->CreateInvoice(amount, description.toStdString(), expirySecs);
+
+    return std::make_pair(
+        QString::fromStdString(invoice),
+        QString::fromStdString(paymentHash.ToString())
+    );
+}
+
+util::Result<INodeInterface::LightningInvoice> EmbeddedNode::DecodeLightningInvoice(const QString& paymentRequest)
+{
+    if (!m_node || !m_node->GetLightningNode()) {
+        return util::Error<LightningInvoice>("Lightning not available");
+    }
+
+    auto* ln = m_node->GetLightningNode();
+
+    auto invoiceOpt = ln->DecodeInvoice(paymentRequest.toStdString());
+    if (!invoiceOpt) {
+        return util::Error<LightningInvoice>("Failed to decode invoice");
+    }
+
+    const auto& inv = *invoiceOpt;
+
+    LightningInvoice result;
+    result.paymentRequest = paymentRequest;
+    result.paymentHash = QString::fromStdString(inv.GetPaymentHash().ToString());
+    // GetAmountMint returns optional<CAmount>, convert to base units
+    auto amountOpt = inv.GetAmountMint();
+    result.amount = amountOpt ? (*amountOpt / 1000) : 0;  // Convert from milli-INT to base
+    result.description = QString::fromStdString(inv.GetDescription());
+    result.creationTime = static_cast<int64_t>(inv.GetTimestamp());
+    result.expiryTime = static_cast<int64_t>(inv.GetExpiryTime());
+    result.state = inv.IsExpired() ? "EXPIRED" : "OPEN";
+    result.isKeysend = false;
+
+    return result;
+}
+
+util::Result<INodeInterface::LightningPayment> EmbeddedNode::PayLightningInvoice(
+    const QString& paymentRequest,
+    std::optional<int64_t> amount)
+{
+    if (!m_node || !m_node->GetLightningNode()) {
+        return util::Error<LightningPayment>("Lightning not available");
+    }
+
+    auto* ln = m_node->GetLightningNode();
+    if (!ln->IsRunning()) {
+        return util::Error<LightningPayment>("Lightning node not running");
+    }
+
+    std::optional<CAmount> amountOpt;
+    if (amount) {
+        amountOpt = *amount;
+    }
+
+    auto payResult = ln->SendPayment(paymentRequest.toStdString(), amountOpt);
+
+    LightningPayment result;
+    result.paymentHash = QString::fromStdString(payResult.payment_hash.ToString());
+    result.preimage = QString::fromStdString(payResult.preimage.ToString());
+    result.amount = payResult.amount_mint;
+    result.fee = payResult.fee_mint;
+    result.creationTime = payResult.creation_time;
+    result.completionTime = payResult.completion_time;
+    result.paymentRequest = paymentRequest;
+
+    switch (payResult.status) {
+        case lightning::PaymentStatus::PENDING:
+            result.status = "PENDING";
+            break;
+        case lightning::PaymentStatus::SUCCEEDED:
+            result.status = "SUCCEEDED";
+            break;
+        case lightning::PaymentStatus::FAILED:
+            result.status = "FAILED";
+            result.failureReason = QString::fromStdString(payResult.failure_reason);
+            break;
+    }
+
+    if (payResult.status == lightning::PaymentStatus::FAILED) {
+        return util::Error<LightningPayment>(result.failureReason.toStdString());
+    }
+
+    return result;
+}
+
+util::Result<INodeInterface::LightningPayment> EmbeddedNode::SendLightningKeysend(const QString& nodeId, int64_t amount)
+{
+    if (!m_node || !m_node->GetLightningNode()) {
+        return util::Error<LightningPayment>("Lightning not available");
+    }
+
+    auto* ln = m_node->GetLightningNode();
+    if (!ln->IsRunning()) {
+        return util::Error<LightningPayment>("Lightning node not running");
+    }
+
+    // Parse destination node ID
+    std::vector<uint8_t> pubkeyBytes = ParseHex(nodeId.toStdString());
+    if (pubkeyBytes.size() != wallet::CPubKey::SIZE) {
+        return util::Error<LightningPayment>("Invalid node ID format");
+    }
+
+    wallet::CPubKey pubkey(pubkeyBytes);
+
+    auto payResult = ln->SendKeysend(pubkey, amount);
+
+    LightningPayment result;
+    result.paymentHash = QString::fromStdString(payResult.payment_hash.ToString());
+    result.preimage = QString::fromStdString(payResult.preimage.ToString());
+    result.amount = payResult.amount_mint;
+    result.fee = payResult.fee_mint;
+    result.creationTime = payResult.creation_time;
+    result.completionTime = payResult.completion_time;
+    result.destination = nodeId;
+
+    switch (payResult.status) {
+        case lightning::PaymentStatus::PENDING:
+            result.status = "PENDING";
+            break;
+        case lightning::PaymentStatus::SUCCEEDED:
+            result.status = "SUCCEEDED";
+            break;
+        case lightning::PaymentStatus::FAILED:
+            result.status = "FAILED";
+            result.failureReason = QString::fromStdString(payResult.failure_reason);
+            break;
+    }
+
+    if (payResult.status == lightning::PaymentStatus::FAILED) {
+        return util::Error<LightningPayment>(result.failureReason.toStdString());
+    }
+
+    return result;
+}
+
+util::Result<std::vector<INodeInterface::LightningInvoice>> EmbeddedNode::ListLightningInvoices(bool pendingOnly)
+{
+    if (!m_node || !m_node->GetLightningNode()) {
+        return util::Error<std::vector<LightningInvoice>>("Lightning not available");
+    }
+
+    auto* ln = m_node->GetLightningNode();
+    if (!ln->IsRunning()) {
+        return util::Error<std::vector<LightningInvoice>>("Lightning node not running");
+    }
+
+    auto invoices = ln->ListInvoices(pendingOnly);
+    std::vector<LightningInvoice> result;
+    result.reserve(invoices.size());
+
+    for (const auto& inv : invoices) {
+        LightningInvoice i;
+        i.paymentHash = QString::fromStdString(inv.payment_hash.ToString());
+        if (inv.preimage) {
+            i.preimage = QString::fromStdString(inv.preimage->ToString());
+        }
+        i.amount = inv.amount_mint;
+        i.description = QString::fromStdString(inv.description);
+        i.creationTime = inv.created_time;
+        i.expiryTime = inv.created_time + inv.expiry;
+        i.settleTime = inv.settled_time;
+
+        switch (inv.status) {
+            case lightning::InvoiceData::Status::UNPAID:
+                i.state = "OPEN";
+                break;
+            case lightning::InvoiceData::Status::PAID:
+                i.state = "SETTLED";
+                i.amountPaid = inv.amount_mint;
+                break;
+            case lightning::InvoiceData::Status::EXPIRED:
+                i.state = "EXPIRED";
+                break;
+            case lightning::InvoiceData::Status::CANCELLED:
+                i.state = "CANCELLED";
+                break;
+        }
+
+        result.push_back(std::move(i));
+    }
+
+    return result;
+}
+
+util::Result<std::vector<INodeInterface::LightningPayment>> EmbeddedNode::ListLightningPayments()
+{
+    if (!m_node || !m_node->GetLightningNode()) {
+        return util::Error<std::vector<LightningPayment>>("Lightning not available");
+    }
+
+    auto* ln = m_node->GetLightningNode();
+    if (!ln->IsRunning()) {
+        return util::Error<std::vector<LightningPayment>>("Lightning node not running");
+    }
+
+    auto payments = ln->ListPayments();
+    std::vector<LightningPayment> result;
+    result.reserve(payments.size());
+
+    for (const auto& pay : payments) {
+        LightningPayment p;
+        p.paymentHash = QString::fromStdString(pay.payment_hash.ToString());
+        if (!pay.preimage.IsNull()) {
+            p.preimage = QString::fromStdString(pay.preimage.ToString());
+        }
+        p.amount = pay.amount_mint;
+        p.fee = pay.fee_mint;
+        p.creationTime = pay.creation_time;
+        p.completionTime = pay.completion_time;
+        p.failureReason = QString::fromStdString(pay.failure_reason);
+
+        if (!pay.path.empty()) {
+            p.destination = QString::fromStdString(HexStr(pay.path.back().GetVch()));
+        }
+
+        switch (pay.status) {
+            case lightning::PaymentStatus::PENDING:
+                p.status = "PENDING";
+                break;
+            case lightning::PaymentStatus::SUCCEEDED:
+                p.status = "SUCCEEDED";
+                break;
+            case lightning::PaymentStatus::FAILED:
+                p.status = "FAILED";
+                break;
+        }
+
+        result.push_back(std::move(p));
+    }
+
+    return result;
+}
+
+util::Result<std::pair<int64_t, int64_t>> EmbeddedNode::GetLightningBalance()
+{
+    if (!m_node || !m_node->GetLightningNode()) {
+        return util::Error<std::pair<int64_t, int64_t>>("Lightning not available");
+    }
+
+    auto* ln = m_node->GetLightningNode();
+    if (!ln->IsRunning()) {
+        return util::Error<std::pair<int64_t, int64_t>>("Lightning node not running");
+    }
+
+    auto stats = ln->GetStats();
+    return std::make_pair(stats.local_balance, stats.remote_balance);
 }
 
 } // namespace gui

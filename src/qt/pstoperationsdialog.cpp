@@ -242,6 +242,17 @@ void PSTOperationsDialog::loadPST(const QString& pstBase64)
         return;
     }
 
+    // Clear all labels before loading to prevent stale data on error
+    m_txidLabel->setText("-");
+    m_inputCountLabel->setText("-");
+    m_outputCountLabel->setText("-");
+    m_statusLabel->setText("-");
+    m_statusLabel->setStyleSheet("");
+    m_feeLabel->setText("-");
+    m_signedLabel->setText("-");
+    m_detailsEdit->clear();
+    m_isComplete = false;
+
     m_currentPST = pstBase64;
 
     if (m_node) {
@@ -318,6 +329,14 @@ void PSTOperationsDialog::loadFromFile()
     QFile file(filename);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
         showError(tr("Failed to open file: %1").arg(file.errorString()));
+        return;
+    }
+
+    // Check file size before reading to prevent memory exhaustion
+    constexpr qint64 MAX_PST_FILE_SIZE = 1048576;  // 1 MB
+    if (file.size() > MAX_PST_FILE_SIZE) {
+        showError(tr("PST file too large (max %1 KB)").arg(MAX_PST_FILE_SIZE / 1024));
+        file.close();
         return;
     }
 

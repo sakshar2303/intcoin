@@ -52,6 +52,10 @@ public:
         ExternalSignerPath,     // Path to external signer
         EnablePSBTControls,     // Enable PSBT controls
         MaskValues,             // Mask sensitive values in UI
+        // Fee options
+        ConfirmTarget,          // Target blocks for fee estimation (2-144)
+        PayTxFee,               // Custom transaction fee rate (0 = auto)
+        MaxTxFee,               // Maximum total fee willing to pay
         OptionIDRowCount
     };
 
@@ -131,6 +135,40 @@ public:
     bool getSpendZeroConfChange() const { return m_spendZeroConfChange; }
 
     /**
+     * Get confirmation target for fee estimation.
+     * Lower values = faster confirmation, higher fees.
+     * @return Target blocks (2-144, default 6)
+     */
+    int getConfirmTarget() const { return m_confirmTarget; }
+
+    /**
+     * Set confirmation target.
+     */
+    void setConfirmTarget(int target);
+
+    /**
+     * Get custom pay transaction fee (per KB).
+     * @return Fee rate in base units/KB (0 = automatic)
+     */
+    int64_t getPayTxFee() const { return m_payTxFee; }
+
+    /**
+     * Set custom pay transaction fee.
+     */
+    void setPayTxFee(int64_t fee);
+
+    /**
+     * Get maximum transaction fee limit.
+     * @return Maximum fee in base units
+     */
+    int64_t getMaxTxFee() const { return m_maxTxFee; }
+
+    /**
+     * Set maximum transaction fee.
+     */
+    void setMaxTxFee(int64_t maxFee);
+
+    /**
      * Initialize settings from stored values.
      */
     void Init();
@@ -166,6 +204,11 @@ Q_SIGNALS:
      */
     void settingsChanged();
 
+    /**
+     * Emitted when fee settings change.
+     */
+    void feeSettingsChanged();
+
 private:
     // Settings storage
     QSettings m_settings;
@@ -189,6 +232,11 @@ private:
     QString m_externalSignerPath;
     bool m_enablePSBTControls{false};
     bool m_maskValues{false};
+
+    // Fee options
+    int m_confirmTarget{6};           // Target 6 blocks (~3 hours)
+    int64_t m_payTxFee{0};            // 0 = automatic fee estimation
+    int64_t m_maxTxFee{10000000};     // 1000 INT max (from guiconstants.h MAX_FEE)
 
     void addOverriddenOption(const QString& option);
     QString getOverriddenByCommandLine() const;

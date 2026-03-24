@@ -175,10 +175,10 @@ bool QRImageWidget::GenerateQRCode(const QString& data)
 #endif
 }
 
-void QRImageWidget::SaveImage()
+bool QRImageWidget::SaveImage()
 {
     if (m_image.isNull()) {
-        return;
+        return false;
     }
 
     QString filename = QFileDialog::getSaveFileName(this,
@@ -187,7 +187,7 @@ void QRImageWidget::SaveImage()
         tr("PNG Image (*.png);;JPEG Image (*.jpg);;All Files (*)"));
 
     if (filename.isEmpty()) {
-        return;
+        return false;  // User cancelled
     }
 
     // Ensure file has extension
@@ -204,7 +204,12 @@ void QRImageWidget::SaveImage()
     if (!exportImage.save(filename)) {
         ShowWarning(this, tr("Save Error"),
                     tr("Could not save QR code to file '%1'.").arg(filename));
+        return false;
     }
+
+    ShowInfo(this, tr("Saved"),
+             tr("QR code saved to '%1'.").arg(filename));
+    return true;
 }
 
 void QRImageWidget::CopyImage()

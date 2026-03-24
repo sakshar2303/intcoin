@@ -11,7 +11,10 @@
 
 class QCheckBox;
 class QComboBox;
+class QDoubleSpinBox;
+class QLabel;
 class QLineEdit;
+class QSlider;
 class QSpinBox;
 class QTabWidget;
 
@@ -40,6 +43,11 @@ struct AppSettings {
     // Wallet
     bool spendUnconfirmed{false};
     bool coinControl{false};
+
+    // Fee settings
+    int confirmTarget{6};           // Target blocks for fee estimation (2-144)
+    int64_t payTxFee{0};            // Custom fee rate (0 = automatic)
+    int64_t maxTxFee{10000000};     // Maximum total fee (1000 INT default)
 };
 
 /**
@@ -78,12 +86,18 @@ private Q_SLOTS:
     void OnOkClicked();
     void OnResetClicked();
 
+private Q_SLOTS:
+    void OnFeeSliderChanged(int value);
+    void OnCustomFeeToggled(bool checked);
+
 private:
     void SetupUI();
     QWidget* CreateDisplayPage();
     QWidget* CreateNetworkPage();
     QWidget* CreateMiningPage();
     QWidget* CreateWalletPage();
+    QWidget* CreateFeePage();
+    void UpdateFeeDisplay();
 
     QTabWidget* tabWidget_{nullptr};
 
@@ -106,6 +120,13 @@ private:
     // Wallet settings
     QCheckBox* spendUnconfirmedCheckbox_{nullptr};
     QCheckBox* coinControlCheckbox_{nullptr};
+
+    // Fee settings
+    QSlider* feeTargetSlider_{nullptr};
+    QLabel* feeTargetLabel_{nullptr};
+    QCheckBox* customFeeCheckbox_{nullptr};
+    QDoubleSpinBox* customFeeSpinBox_{nullptr};
+    QDoubleSpinBox* maxFeeSpinBox_{nullptr};
 
     AppSettings originalSettings_;
 };

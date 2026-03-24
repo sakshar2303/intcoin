@@ -301,8 +301,8 @@ void PaymentCodeDialog::onCreatePaymentCode()
 void PaymentCodeDialog::onCopyPaymentCode()
 {
     if (!m_paymentCode.isEmpty()) {
-        QApplication::clipboard()->setText(m_paymentCode);
-        m_statusLabel->setText(tr("Payment code copied to clipboard"));
+        gui::CopyToClipboardWithAutoClear(m_paymentCode, 30000, this);
+        m_statusLabel->setText(tr("Payment code copied to clipboard (auto-clears in 30s)"));
     }
 }
 
@@ -364,7 +364,7 @@ void PaymentCodeDialog::onNotificationSelected(int row, int /*column*/)
     auto* item = m_notificationsTable->item(row, 3);  // Next Address column
     if (item) {
         QString address = item->text();
-        QApplication::clipboard()->setText(address);
-        m_notificationsCount->setText(tr("Address copied: %1").arg(address));
+        gui::CopyToClipboardWithAutoClear(address, 30000, this);
+        m_notificationsCount->setText(tr("Address copied (auto-clears in 30s): %1").arg(address));
     }
 }

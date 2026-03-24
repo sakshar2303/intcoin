@@ -220,6 +220,12 @@ bool OpenURIDialog::ValidateURI(const QString& uri, QString& error)
             error = tr("Invalid amount specified");
             return false;
         }
+        // Check amount doesn't exceed MAX_MONEY (overflow protection)
+        double amountBase = amount * static_cast<double>(gui::COIN);
+        if (amountBase > static_cast<double>(gui::MAX_MONEY)) {
+            error = tr("Amount exceeds maximum allowed");
+            return false;
+        }
     }
 
     return true;

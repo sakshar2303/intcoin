@@ -4,6 +4,7 @@
 
 #include <qt/walletmodel.h>
 #include <qt/addresstablemodel.h>
+#include <qt/guiconstants.h>
 #include <qt/optionsmodel.h>
 #include <qt/recentrequeststablemodel.h>
 #include <qt/transactiontablemodel.h>
@@ -253,8 +254,30 @@ WalletModelStatus WalletModel::prepareTransaction(const QList<SendCoinsRecipient
         return WalletModelStatus::AmountExceedsBalance;
     }
 
-    // Estimate fee (simplified - in real impl would use fee estimation)
-    fee = 1000; // 0.0001 INT minimum fee
+    // Estimate fee using smart fee estimation
+    // Target 6 blocks for normal priority, conservative mode
+    auto feeResult = m_node->EstimateSmartFee(6, true);
+    int64_t feeRatePerKB = feeResult ? *feeResult : 10000;  // Fallback: 0.0001 INT/KB
+
+    // Estimate transaction size (simplified)
+    // Base size ~200 bytes + ~150 bytes per input + ~50 bytes per output
+    // Dilithium5 signatures are large (~4627 bytes), so we estimate conservatively
+    size_t estimatedInputs = 1;  // Simplified: assume 1 input for now
+    size_t estimatedOutputs = recipients.size() + 1;  // +1 for change
+    size_t estimatedSize = 200 + (estimatedInputs * 5000) + (estimatedOutputs * 2700);
+
+    // Calculate fee based on size
+    fee = (feeRatePerKB * static_cast<int64_t>(estimatedSize)) / 1000;
+
+    // Ensure minimum fee (0.0001 INT = 1000 base units)
+    if (fee < gui::MIN_RELAY_FEE_PER_KB / 10) {
+        fee = gui::MIN_RELAY_FEE_PER_KB / 10;  // 1000 base units minimum
+    }
+
+    // Cap fee to prevent accidental fee bombs
+    if (fee > gui::MAX_FEE) {
+        return WalletModelStatus::AbsurdFee;
+    }
 
     if (totalAmount + fee > m_cachedBalance.confirmed) {
         return WalletModelStatus::AmountWithFeeExceedsBalance;
@@ -315,23 +338,61 @@ bool WalletModel::verifyMessage(const QString& address, const QString& message, 
     return result && *result;
 }
 
-bool WalletModel::abandonTransaction(const QString& txid, QString& error)
+WalletModelStatus WalletModel::abandonTransaction(const QString& txid, QString& error)
 {
     if (!m_node) {
         error = tr("No node available");
-        return false;
+        return WalletModelStatus::WalletNotAvailable;
     }
 
+    // First check transaction status to provide detailed feedback
+    QJsonArray params;
+    params.append(txid);
+
+    auto txResult = m_node->ExecuteRpc("gettransaction", params);
+    if (!txResult) {
+        error = tr("Transaction not found in wallet");
+        return WalletModelStatus::TransactionNotFound;
+    }
+
+    QJsonObject tx = txResult->toObject();
+    if (tx.isEmpty()) {
+        error = tr("Transaction not found in wallet");
+        return WalletModelStatus::TransactionNotFound;
+    }
+
+    int confirmations = tx.contains("confirmations") ? tx["confirmations"].toInt() : 0;
+
+    // Check if already confirmed
+    if (confirmations > 0) {
+        error = tr("Transaction has %1 confirmations and cannot be abandoned").arg(confirmations);
+        return WalletModelStatus::TransactionConfirmed;
+    }
+
+    // Check if already abandoned (typically shows category = "abandoned")
+    QString category = tx.contains("category") ? tx["category"].toString() : QString();
+    if (category == "abandoned") {
+        error = tr("Transaction is already abandoned");
+        return WalletModelStatus::TransactionAlreadyAbandoned;
+    }
+
+    // Try to abandon
     auto result = m_node->AbandonTransaction(txid);
     if (!result) {
-        error = QString::fromStdString(ErrorString(result));
-        return false;
+        QString errorStr = QString::fromStdString(ErrorString(result));
+        // Check if error indicates it's in mempool
+        if (errorStr.contains("mempool", Qt::CaseInsensitive)) {
+            error = tr("Transaction is still in the mempool. Wait for it to expire or get mined.");
+            return WalletModelStatus::TransactionInMempool;
+        }
+        error = errorStr;
+        return WalletModelStatus::TransactionCreationFailed;
     }
 
     // Notify that transaction list has changed
     Q_EMIT notifyTransactionChanged(txid, 0);
 
-    return true;
+    return WalletModelStatus::OK;
 }
 
 // ============================================================================
@@ -354,8 +415,24 @@ bool WalletModel::canBumpFee(const QString& txid) const
         return false;
     }
 
+    // Robust JSON validation
+    if (!result->isObject()) {
+        return false;
+    }
+
     QJsonObject tx = result->toObject();
-    int confirmations = tx["confirmations"].toInt();
+    if (tx.isEmpty()) {
+        return false;
+    }
+
+    // Safely extract confirmations with validation
+    int confirmations = 0;
+    if (tx.contains("confirmations")) {
+        QJsonValue confVal = tx["confirmations"];
+        if (confVal.isDouble()) {
+            confirmations = confVal.toInt();
+        }
+    }
 
     // Can only bump unconfirmed transactions
     if (confirmations > 0) {
@@ -363,7 +440,13 @@ bool WalletModel::canBumpFee(const QString& txid) const
     }
 
     // Check if it's a sent transaction (we can only bump our own sends)
-    QString category = tx["category"].toString();
+    QString category;
+    if (tx.contains("category")) {
+        QJsonValue catVal = tx["category"];
+        if (catVal.isString()) {
+            category = catVal.toString();
+        }
+    }
     if (category != "send") {
         return false;
     }
@@ -498,6 +581,9 @@ bool WalletModel::listExternalSigners(QList<ExternalSignerInfo>& devices, QStrin
     // When they become available, this will call the external signer
     // executable (similar to HWI for Bitcoin).
 
+    // Emit progress indication
+    Q_EMIT showProgress(tr("Searching for hardware wallets..."), 0);
+
     // For now, attempt to enumerate devices via the signer
     // Expected format: JSON array of device objects
     QProcess process;
@@ -505,10 +591,21 @@ bool WalletModel::listExternalSigners(QList<ExternalSignerInfo>& devices, QStrin
     process.setArguments({"enumerate"});
     process.start();
 
+    // Check for process start errors
+    if (!process.waitForStarted(3000)) {
+        Q_EMIT showProgress(QString(), 100);  // Clear progress
+        error = tr("Failed to start external signer: %1").arg(process.errorString());
+        return false;
+    }
+
     if (!process.waitForFinished(5000)) {
+        process.kill();  // Kill hung process
+        Q_EMIT showProgress(QString(), 100);  // Clear progress
         error = tr("External signer timed out");
         return false;
     }
+
+    Q_EMIT showProgress(QString(), 100);  // Clear progress
 
     if (process.exitCode() != 0) {
         error = tr("External signer failed: %1").arg(
@@ -517,22 +614,53 @@ bool WalletModel::listExternalSigners(QList<ExternalSignerInfo>& devices, QStrin
     }
 
     QByteArray output = process.readAllStandardOutput();
-    QJsonDocument doc = QJsonDocument::fromJson(output);
+
+    // Check for empty output before parsing
+    if (output.trimmed().isEmpty()) {
+        error = tr("External signer returned no output");
+        return false;
+    }
+
+    QJsonParseError parseError;
+    QJsonDocument doc = QJsonDocument::fromJson(output, &parseError);
+
+    if (parseError.error != QJsonParseError::NoError) {
+        error = tr("Invalid JSON from external signer: %1").arg(parseError.errorString());
+        return false;
+    }
 
     if (!doc.isArray()) {
-        error = tr("Invalid response from external signer");
+        error = tr("Invalid response from external signer (expected array)");
         return false;
     }
 
     QJsonArray arr = doc.array();
     for (const auto& item : arr) {
+        // Robust validation: check that item is an object
+        if (!item.isObject()) {
+            continue;
+        }
         QJsonObject obj = item.toObject();
+
         ExternalSignerInfo info;
-        info.name = obj["name"].toString();
-        info.model = obj["model"].toString();
-        info.fingerprint = obj["fingerprint"].toString();
-        info.initialized = obj["initialized"].toBool();
-        devices.append(info);
+        // Safely extract fields with validation
+        if (obj.contains("name") && obj["name"].isString()) {
+            info.name = obj["name"].toString();
+        }
+        if (obj.contains("model") && obj["model"].isString()) {
+            info.model = obj["model"].toString();
+        }
+        if (obj.contains("fingerprint") && obj["fingerprint"].isString()) {
+            info.fingerprint = obj["fingerprint"].toString();
+        }
+        if (obj.contains("initialized") && obj["initialized"].isBool()) {
+            info.initialized = obj["initialized"].toBool();
+        }
+
+        // Only add if we have at least a fingerprint
+        if (!info.fingerprint.isEmpty()) {
+            devices.append(info);
+        }
     }
 
     return true;
@@ -550,6 +678,9 @@ bool WalletModel::signWithExternalSigner(const QString& pstBase64, const QString
     // Note: This is a framework for future Dilithium5 hardware wallet support.
     // The actual command format will depend on the hardware wallet implementation.
 
+    // Emit progress indication - signing can take a while
+    Q_EMIT showProgress(tr("Please confirm transaction on your hardware wallet..."), 0);
+
     QStringList args;
     args << "--fingerprint" << fingerprint;
     args << "signtx" << pstBase64;
@@ -559,10 +690,21 @@ bool WalletModel::signWithExternalSigner(const QString& pstBase64, const QString
     process.setArguments(args);
     process.start();
 
+    // Check for process start errors
+    if (!process.waitForStarted(3000)) {
+        Q_EMIT showProgress(QString(), 100);  // Clear progress
+        error = tr("Failed to start external signer: %1").arg(process.errorString());
+        return false;
+    }
+
     if (!process.waitForFinished(60000)) {  // 60 second timeout for signing
+        process.kill();  // Kill hung process
+        Q_EMIT showProgress(QString(), 100);  // Clear progress
         error = tr("External signer timed out during signing");
         return false;
     }
+
+    Q_EMIT showProgress(QString(), 100);  // Clear progress
 
     if (process.exitCode() != 0) {
         error = tr("External signer signing failed: %1").arg(
@@ -571,7 +713,20 @@ bool WalletModel::signWithExternalSigner(const QString& pstBase64, const QString
     }
 
     QByteArray output = process.readAllStandardOutput();
-    QJsonDocument doc = QJsonDocument::fromJson(output);
+
+    // Check for empty output before parsing
+    if (output.trimmed().isEmpty()) {
+        error = tr("External signer returned no output during signing");
+        return false;
+    }
+
+    QJsonParseError parseError;
+    QJsonDocument doc = QJsonDocument::fromJson(output, &parseError);
+
+    if (parseError.error != QJsonParseError::NoError) {
+        error = tr("Invalid JSON from external signer: %1").arg(parseError.errorString());
+        return false;
+    }
 
     if (!doc.isObject()) {
         error = tr("Invalid signing response from external signer");
@@ -579,7 +734,11 @@ bool WalletModel::signWithExternalSigner(const QString& pstBase64, const QString
     }
 
     QJsonObject obj = doc.object();
-    signedPst = obj["pst"].toString();
+
+    // Robust extraction
+    if (obj.contains("pst") && obj["pst"].isString()) {
+        signedPst = obj["pst"].toString();
+    }
 
     if (signedPst.isEmpty()) {
         error = tr("External signer returned empty PST");
@@ -753,13 +912,15 @@ void WalletModel::updateBalance()
     auto result = m_node->GetBalance();
     if (!result) return;
 
-    gui::WalletBalance balance = *result;
-    if (balance.total != m_cachedBalance.total ||
-        balance.confirmed != m_cachedBalance.confirmed ||
-        balance.unconfirmed != m_cachedBalance.unconfirmed ||
-        balance.immature != m_cachedBalance.immature) {
-        m_cachedBalance = balance;
-        Q_EMIT balanceChanged(m_cachedBalance);
+    gui::WalletBalance newBalance = *result;
+    gui::WalletBalance oldBalance = getBalance();  // Thread-safe getter
+
+    if (newBalance.total != oldBalance.total ||
+        newBalance.confirmed != oldBalance.confirmed ||
+        newBalance.unconfirmed != oldBalance.unconfirmed ||
+        newBalance.immature != oldBalance.immature) {
+        setBalance(newBalance);  // Thread-safe setter
+        Q_EMIT balanceChanged(newBalance);
     }
 }
 
@@ -774,8 +935,8 @@ void WalletModel::onTransactionReceived(const gui::WalletTransaction& tx)
 
 void WalletModel::onBalanceChanged(const gui::WalletBalance& balance)
 {
-    m_cachedBalance = balance;
-    Q_EMIT balanceChanged(m_cachedBalance);
+    setBalance(balance);  // Thread-safe setter
+    Q_EMIT balanceChanged(balance);
 }
 
 // ============================================================================

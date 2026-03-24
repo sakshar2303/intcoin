@@ -59,6 +59,7 @@ static const QStringList RPC_COMMANDS = {
     // Mempool
     "getmempoolinfo", "getrawmempool", "getmempoolentry",
     "getmempoolancestors", "getmempooldescendants", "estimatesmartfee",
+    "getmempoolcluster", "gettxspendingprevout",
     // Network
     "getnetworkinfo", "getpeerinfo", "getconnectioncount",
     "addnode", "ping", "setban", "listbanned", "clearbanned",
@@ -99,11 +100,9 @@ RPCConsole::RPCConsole(QWidget* parent)
     SetupUI();
     SetupAutoComplete();
 
-    // Stats update timer
+    // Stats update timer - request periodic updates from parent
     m_statsTimer = new QTimer(this);
-    connect(m_statsTimer, &QTimer::timeout, this, []() {
-        // Request stats update from parent (placeholder)
-    });
+    connect(m_statsTimer, &QTimer::timeout, this, &RPCConsole::statsUpdateRequested);
     m_statsTimer->start(1000);
 
     // Debug log update timer (refresh every 2 seconds when tab is visible)

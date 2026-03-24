@@ -62,6 +62,36 @@ QString GetClipboardText();
 bool ClipboardHasText();
 
 /**
+ * Copy sensitive data to clipboard with auto-clear after timeout.
+ *
+ * @param text Text to copy
+ * @param clearAfterMs Milliseconds before auto-clearing (default 30 seconds)
+ * @param parent Optional parent widget for notification
+ */
+void CopyToClipboardWithAutoClear(const QString& text, int clearAfterMs = 30000, QWidget* parent = nullptr);
+
+/**
+ * Clear clipboard if it contains specific text.
+ * Used internally by auto-clear timer.
+ */
+void ClearClipboardIfMatches(const QString& expectedText);
+
+/**
+ * Securely clear a QString by overwriting its contents.
+ * Note: This is best-effort as Qt/std::string may retain copies internally.
+ *
+ * @param str String to clear (will be modified to empty)
+ */
+void SecureClearString(QString& str);
+
+/**
+ * Securely clear a std::string by overwriting its contents.
+ *
+ * @param str String to clear (will be modified to empty)
+ */
+void SecureClearString(std::string& str);
+
+/**
  * Open a URL in the system default browser.
  */
 bool OpenUrl(const QString& url);

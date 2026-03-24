@@ -16,8 +16,11 @@
 #include <QMessageBox>
 #include <QStandardPaths>
 #include <QTableView>
+#include <QTimer>
 #include <QTimeZone>
 #include <QUrl>
+
+#include <memory>
 
 namespace gui {
 
@@ -154,6 +157,77 @@ bool ClipboardHasText()
         return !clipboard->text(QClipboard::Clipboard).isEmpty();
     }
     return false;
+}
+
+void CopyToClipboardWithAutoClear(const QString& text, int clearAfterMs, QWidget* /*parent*/)
+{
+    // Copy to clipboard
+    CopyToClipboard(text);
+
+    // Schedule clipboard clear if it still contains our text
+    // Use shared_ptr to prevent leak if app quits before timer fires
+    auto textCopy = std::make_shared<QString>(text);
+    QTimer::singleShot(clearAfterMs, [textCopy]() {
+        // Check if application is still running before accessing clipboard
+        if (QCoreApplication::instance()) {
+            ClearClipboardIfMatches(*textCopy);
+        }
+    });
+}
+
+void ClearClipboardIfMatches(const QString& expectedText)
+{
+    QClipboard* clipboard = QApplication::clipboard();
+    if (!clipboard) return;
+
+    // Only clear if clipboard still contains the expected text
+    // This prevents accidentally clearing user's other clipboard content
+    if (clipboard->text(QClipboard::Clipboard) == expectedText) {
+        clipboard->clear(QClipboard::Clipboard);
+    }
+    if (clipboard->supportsSelection() &&
+        clipboard->text(QClipboard::Selection) == expectedText) {
+        clipboard->clear(QClipboard::Selection);
+    }
+}
+
+void SecureClearString(QString& str)
+{
+    if (str.isEmpty()) return;
+
+    // Overwrite with patterns before clearing
+    // Note: Qt's copy-on-write may defeat this for shared strings
+    int len = str.length();
+
+    // Overwrite with 0xFF pattern
+    str.fill(QChar(0xFFFF), len);
+
+    // Overwrite with 0x00 pattern
+    str.fill(QChar(0), len);
+
+    // Clear the string
+    str.clear();
+    str.squeeze();  // Release extra capacity
+}
+
+void SecureClearString(std::string& str)
+{
+    if (str.empty()) return;
+
+    // Use volatile to prevent compiler optimization
+    volatile char* p = const_cast<volatile char*>(str.data());
+    size_t len = str.size();
+
+    // Overwrite with patterns
+    for (size_t i = 0; i < len; ++i) {
+        p[i] = static_cast<char>(0xFF);
+    }
+    for (size_t i = 0; i < len; ++i) {
+        p[i] = static_cast<char>(0x00);
+    }
+
+    str.clear();
+    str.shrink_to_fit();
 }
 
 bool OpenUrl(const QString& url)

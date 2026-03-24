@@ -7,6 +7,7 @@
 #include <qt/guiutil.h>
 #include <qt/intcoinamount.h>
 #include <qt/platformstyle.h>
+#include <qt/transactionfilterproxy.h>
 #include <qt/transactiontablemodel.h>
 
 #include <QFrame>
@@ -148,9 +149,17 @@ void OverviewPage::SetTransactionModel(TransactionTableModel* model)
 {
     txModel_ = model;
     if (model) {
-        recentTxView_->setModel(model);
-        // Only show first MAX_RECENT_TRANSACTIONS rows
-        // In a real implementation, we'd use a proxy model
+        // Create filter proxy to limit displayed transactions
+        if (!txFilterProxy_) {
+            txFilterProxy_ = new TransactionFilterProxy(this);
+        }
+        txFilterProxy_->setSourceModel(model);
+        txFilterProxy_->SetLimit(MAX_RECENT_TRANSACTIONS);
+        txFilterProxy_->setDynamicSortFilter(true);
+        txFilterProxy_->setSortRole(Qt::EditRole);
+        txFilterProxy_->sort(TransactionTableModel::Date, Qt::DescendingOrder);
+
+        recentTxView_->setModel(txFilterProxy_);
     }
 }
 

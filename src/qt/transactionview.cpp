@@ -240,6 +240,8 @@ void TransactionView::SetWalletModel(WalletModel* walletModel)
 
 void TransactionView::OnContextMenu(const QPoint& point)
 {
+    if (!m_filterProxy) return;
+
     QModelIndex index = m_transactionView->indexAt(point);
     if (!index.isValid()) {
         return;
@@ -269,7 +271,7 @@ void TransactionView::OnCopyAddress()
     QModelIndexList selection = m_transactionView->selectionModel()->selectedRows();
     if (selection.isEmpty()) return;
 
-    QString address = selection.at(0).data(TransactionTableModel::AddressRole).toString();
+    QString address = selection.first().data(TransactionTableModel::AddressRole).toString();
     QApplication::clipboard()->setText(address);
 }
 
@@ -278,7 +280,7 @@ void TransactionView::OnCopyLabel()
     QModelIndexList selection = m_transactionView->selectionModel()->selectedRows();
     if (selection.isEmpty()) return;
 
-    QString label = selection.at(0).data(TransactionTableModel::LabelRole).toString();
+    QString label = selection.first().data(TransactionTableModel::LabelRole).toString();
     QApplication::clipboard()->setText(label);
 }
 
@@ -287,7 +289,8 @@ void TransactionView::OnCopyAmount()
     QModelIndexList selection = m_transactionView->selectionModel()->selectedRows();
     if (selection.isEmpty()) return;
 
-    QString amount = selection.at(0).sibling(selection.at(0).row(), TransactionTableModel::Amount)
+    QModelIndex idx = selection.first();
+    QString amount = idx.sibling(idx.row(), TransactionTableModel::Amount)
                         .data(Qt::DisplayRole).toString();
     QApplication::clipboard()->setText(amount);
 }
@@ -297,7 +300,7 @@ void TransactionView::OnCopyTxID()
     QModelIndexList selection = m_transactionView->selectionModel()->selectedRows();
     if (selection.isEmpty()) return;
 
-    QString txid = selection.at(0).data(TransactionTableModel::TxHashRole).toString();
+    QString txid = selection.first().data(TransactionTableModel::TxHashRole).toString();
     QApplication::clipboard()->setText(txid);
 }
 
@@ -306,7 +309,7 @@ void TransactionView::OnCopyTxHex()
     QModelIndexList selection = m_transactionView->selectionModel()->selectedRows();
     if (selection.isEmpty()) return;
 
-    QString txid = selection.at(0).data(TransactionTableModel::TxHashRole).toString();
+    QString txid = selection.first().data(TransactionTableModel::TxHashRole).toString();
 
     if (!m_walletModel || !m_walletModel->node()) {
         Q_EMIT messageRequested(tr("Error"),
@@ -338,7 +341,7 @@ void TransactionView::OnShowDetails()
     QModelIndexList selection = m_transactionView->selectionModel()->selectedRows();
     if (selection.isEmpty()) return;
 
-    QString txid = selection.at(0).data(TransactionTableModel::TxHashRole).toString();
+    QString txid = selection.first().data(TransactionTableModel::TxHashRole).toString();
     Q_EMIT showDetailsRequested(txid);
 }
 
@@ -365,12 +368,33 @@ void TransactionView::OnAbandonTx()
     }
 
     QString error;
-    if (m_walletModel->abandonTransaction(txid, error)) {
+    WalletModelStatus status = m_walletModel->abandonTransaction(txid, error);
+
+    switch (status) {
+    case WalletModelStatus::OK:
         Q_EMIT messageRequested(tr("Transaction Abandoned"),
             tr("Transaction %1 has been marked as abandoned.").arg(txid.left(16) + "..."), 0);
-    } else {
+        break;
+    case WalletModelStatus::TransactionNotFound:
+        Q_EMIT messageRequested(tr("Error"),
+            tr("Transaction not found in wallet."), 0);
+        break;
+    case WalletModelStatus::TransactionConfirmed:
+        Q_EMIT messageRequested(tr("Error"),
+            tr("Cannot abandon a confirmed transaction."), 0);
+        break;
+    case WalletModelStatus::TransactionAlreadyAbandoned:
+        Q_EMIT messageRequested(tr("Already Abandoned"),
+            tr("Transaction was already marked as abandoned."), 0);
+        break;
+    case WalletModelStatus::TransactionInMempool:
+        Q_EMIT messageRequested(tr("Error"),
+            tr("Cannot abandon transaction while it is in the mempool. Wait for it to be dropped or confirmed."), 0);
+        break;
+    default:
         Q_EMIT messageRequested(tr("Error"),
             tr("Failed to abandon transaction: %1").arg(error), 0);
+        break;
     }
 }
 
@@ -575,6 +599,14 @@ void TransactionView::OnExportClicked()
     }
 
     QTextStream out(&file);
+
+    // Check model is available
+    if (!m_filterProxy) {
+        Q_EMIT messageRequested(tr("Export Error"),
+            tr("No transaction data available to export."), 0);
+        file.close();
+        return;
+    }
 
     // Header
     out << "\"Date\",\"Type\",\"Address\",\"Label\",\"Amount\",\"TxID\"\n";

@@ -96,6 +96,15 @@ public Q_SLOTS:
      */
     void UpdateFee();
 
+    /**
+     * Handle send transaction result.
+     * Re-enables UI after send completes or fails.
+     *
+     * @param success True if transaction was sent successfully
+     * @param message Result message to display (error or txid)
+     */
+    void OnSendResult(bool success, const QString& message);
+
 Q_SIGNALS:
     /**
      * Emitted when send is clicked and validated.
@@ -150,6 +159,7 @@ private:
     UnitDisplayType displayUnit_{UnitDisplayType::INT};
     CAmount balance_{0};
     int feeLevel_{5};  // 1-10 scale
+    bool isSending_{false};  // Prevents double-click during send
 };
 
 } // namespace gui

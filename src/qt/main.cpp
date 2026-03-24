@@ -3,6 +3,7 @@
 // file COPYING or http://opensource.org/licenses/MIT.
 
 #include <qt/addresstablemodel.h>
+#include <qt/coincontroldialog.h>
 #include <qt/guiconstants.h>
 #include <qt/intcoingui.h>
 #include <qt/nodemanager.h>
@@ -211,10 +212,15 @@ public:
                 this, &INTcoinApplication::OnPeersChanged);
         connect(m_nodeManager, &gui::NodeManager::walletCreated,
                 this, &INTcoinApplication::OnWalletCreated);
+        connect(m_nodeManager, &gui::NodeManager::miningStatusChanged,
+                this, &INTcoinApplication::OnMiningStatusChanged);
     }
 
     ~INTcoinApplication()
     {
+        // Save coin control locked coins before shutdown
+        CoinControlState::SaveLocked();
+
         // Ensure proper shutdown order
         // 1. Delete main window first (stops UI updates)
         if (m_mainWindow) {
@@ -289,6 +295,9 @@ private Q_SLOTS:
         // Create wallet model for the default/first wallet
         m_walletModel = new WalletModel(m_nodeManager->GetNode(), nullptr, this);
 
+        // Load coin control locked coins from previous session
+        CoinControlState::LoadLocked();
+
         // Create and show main window
         m_mainWindow = new gui::INTcoinGUI();
 
@@ -359,6 +368,12 @@ private Q_SLOTS:
                 int percent = static_cast<int>(info->verificationProgress * 100);
                 int remaining = info->headers - info->blocks;
                 m_mainWindow->UpdateSyncProgress(percent, remaining);
+
+                // Update network hashrate on new blocks (for mining page)
+                auto networkHashPS = node->GetNetworkHashPS(120);
+                if (networkHashPS) {
+                    m_mainWindow->UpdateNetworkHashRate(*networkHashPS);
+                }
             }
         }
     }
@@ -411,6 +426,21 @@ private Q_SLOTS:
         }
     }
 
+    void OnMiningStatusChanged(bool mining, double hashRate, int blocksFound)
+    {
+        if (m_mainWindow) {
+            m_mainWindow->UpdateMiningStatus(mining, hashRate, blocksFound);
+
+            // Also update network hashrate for mining page estimated earnings
+            if (m_nodeManager && m_nodeManager->GetNode()) {
+                auto networkHashPS = m_nodeManager->GetNode()->GetNetworkHashPS(120);
+                if (networkHashPS) {
+                    m_mainWindow->UpdateNetworkHashRate(*networkHashPS);
+                }
+            }
+        }
+    }
+
 private:
     void UpdateFromNode()
     {
@@ -430,6 +460,12 @@ private:
         auto netInfo = node->GetNetworkInfo();
         if (netInfo) {
             m_mainWindow->UpdateNetworkInfo(netInfo->connections, netInfo->connectionsIn, netInfo->connectionsOut);
+        }
+
+        // Update network hashrate for mining page
+        auto networkHashPS = node->GetNetworkHashPS(120);
+        if (networkHashPS) {
+            m_mainWindow->UpdateNetworkHashRate(*networkHashPS);
         }
 
         // Update wallet balance

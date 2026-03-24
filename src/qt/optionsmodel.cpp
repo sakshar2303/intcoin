@@ -36,6 +36,11 @@ void OptionsModel::Init()
     m_externalSignerPath = m_settings.value("strExternalSignerPath", "").toString();
     m_enablePSBTControls = m_settings.value("fEnablePSBTControls", false).toBool();
     m_maskValues = m_settings.value("fMaskValues", false).toBool();
+
+    // Fee options
+    m_confirmTarget = m_settings.value("nConfirmTarget", 6).toInt();
+    m_payTxFee = m_settings.value("nPayTxFee", 0).toLongLong();
+    m_maxTxFee = m_settings.value("nMaxTxFee", 10000000).toLongLong();  // 1000 INT default max
 }
 
 void OptionsModel::Reset()
@@ -62,6 +67,11 @@ void OptionsModel::Reset()
     m_externalSignerPath.clear();
     m_enablePSBTControls = false;
     m_maskValues = false;
+
+    // Fee options
+    m_confirmTarget = 6;
+    m_payTxFee = 0;
+    m_maxTxFee = 10000000;
 
     Q_EMIT settingsChanged();
 }
@@ -117,6 +127,12 @@ QVariant OptionsModel::data(const QModelIndex& index, int role) const
         return m_enablePSBTControls;
     case MaskValues:
         return m_maskValues;
+    case ConfirmTarget:
+        return m_confirmTarget;
+    case PayTxFee:
+        return QVariant::fromValue(m_payTxFee);
+    case MaxTxFee:
+        return QVariant::fromValue(m_maxTxFee);
     default:
         return QVariant();
     }
@@ -262,6 +278,44 @@ bool OptionsModel::setData(const QModelIndex& index, const QVariant& value, int 
             changed = true;
         }
         break;
+    case ConfirmTarget:
+        {
+            int newTarget = qBound(2, value.toInt(), 144);  // Clamp to valid range
+            if (m_confirmTarget != newTarget) {
+                m_confirmTarget = newTarget;
+                m_settings.setValue("nConfirmTarget", m_confirmTarget);
+                Q_EMIT feeSettingsChanged();
+                changed = true;
+            }
+        }
+        break;
+    case PayTxFee:
+        {
+            // Validate fee is non-negative and reasonable (max 1000 INT = 10,000,000 base units)
+            constexpr int64_t MAX_CUSTOM_FEE = 10000000LL;  // 1000 INT
+            int64_t newFee = qBound(0LL, value.toLongLong(), MAX_CUSTOM_FEE);
+            if (m_payTxFee != newFee) {
+                m_payTxFee = newFee;
+                m_settings.setValue("nPayTxFee", m_payTxFee);
+                Q_EMIT feeSettingsChanged();
+                changed = true;
+            }
+        }
+        break;
+    case MaxTxFee:
+        {
+            // Validate max fee is between 0.1 INT and 10,000 INT
+            constexpr int64_t MIN_MAX_FEE = 1000LL;       // 0.1 INT minimum
+            constexpr int64_t MAX_MAX_FEE = 100000000LL;  // 10,000 INT maximum
+            int64_t newMaxFee = qBound(MIN_MAX_FEE, value.toLongLong(), MAX_MAX_FEE);
+            if (m_maxTxFee != newMaxFee) {
+                m_maxTxFee = newMaxFee;
+                m_settings.setValue("nMaxTxFee", m_maxTxFee);
+                Q_EMIT feeSettingsChanged();
+                changed = true;
+            }
+        }
+        break;
     default:
         break;
     }
@@ -284,6 +338,24 @@ void OptionsModel::setDisplayUnit(UnitDisplayType unit)
 {
     QModelIndex idx = index(DisplayUnit);
     setData(idx, static_cast<int>(unit), Qt::EditRole);
+}
+
+void OptionsModel::setConfirmTarget(int target)
+{
+    QModelIndex idx = index(ConfirmTarget);
+    setData(idx, target, Qt::EditRole);
+}
+
+void OptionsModel::setPayTxFee(int64_t fee)
+{
+    QModelIndex idx = index(PayTxFee);
+    setData(idx, QVariant::fromValue(fee), Qt::EditRole);
+}
+
+void OptionsModel::setMaxTxFee(int64_t maxFee)
+{
+    QModelIndex idx = index(MaxTxFee);
+    setData(idx, QVariant::fromValue(maxFee), Qt::EditRole);
 }
 
 bool OptionsModel::getProxySettings(QString& proxyIP, quint16& proxyPort) const

@@ -7,6 +7,8 @@
 
 #include <QObject>
 #include <QDateTime>
+#include <QMutex>
+#include <QMutexLocker>
 
 #include <atomic>
 #include <cstdint>
@@ -196,7 +198,10 @@ Q_SIGNALS:
 private:
     gui::INodeInterface* m_node;
 
-    // Cached state
+    // Mutex for thread-safe cache access
+    mutable QMutex m_cacheMutex;
+
+    // Cached state (protected by m_cacheMutex)
     int m_cachedNumBlocks{-1};
     int m_cachedNumHeaders{-1};
     QString m_cachedBestBlockHash;

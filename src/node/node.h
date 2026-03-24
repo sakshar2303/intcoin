@@ -211,6 +211,12 @@ public:
     const blocksync::SyncManager& GetSyncManager() const { return *m_syncManager; }
 
     /**
+     * Get Lightning node (may be null if Lightning not enabled).
+     */
+    lightning::LightningNode* GetLightningNode() { return m_lightningNode.get(); }
+    const lightning::LightningNode* GetLightningNode() const { return m_lightningNode.get(); }
+
+    /**
      * Get consensus parameters.
      */
     const Consensus::Params& GetConsensusParams() const { return m_params; }

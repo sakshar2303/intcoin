@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -346,6 +347,15 @@ public:
      */
     virtual util::Result<QStringList> GetRawMempool() = 0;
 
+    /**
+     * Estimate smart fee for confirmation target.
+     *
+     * @param confTarget Confirmation target in blocks (1-1008)
+     * @param conservative Use conservative estimate mode
+     * @return Fee rate in base units per KB, or error
+     */
+    virtual util::Result<int64_t> EstimateSmartFee(int confTarget = 6, bool conservative = true) = 0;
+
     // =========================================================================
     // Wallet Management
     // =========================================================================
@@ -658,6 +668,214 @@ public:
     virtual util::Result<QString> ProcessAndSendPST(const QString& pstBase64) = 0;
 
     // =========================================================================
+    // Lightning Network Operations
+    // =========================================================================
+
+    /**
+     * Lightning node information.
+     */
+    struct LightningInfo {
+        QString nodeId;
+        QString alias;
+        int numPeers{0};
+        int numActiveChannels{0};
+        int numPendingChannels{0};
+        int numInactiveChannels{0};
+        int64_t totalCapacity{0};
+        int64_t localBalance{0};
+        int64_t remoteBalance{0};
+        bool syncedToChain{false};
+        int chainHeight{0};
+    };
+
+    /**
+     * Lightning peer information.
+     */
+    struct LightningPeer {
+        QString nodeId;
+        QString address;
+        int64_t bytesSent{0};
+        int64_t bytesRecv{0};
+        int64_t satsSent{0};
+        int64_t satsRecv{0};
+        bool inbound{false};
+        int numChannels{0};
+    };
+
+    /**
+     * Lightning channel information.
+     */
+    struct LightningChannel {
+        QString channelId;
+        QString remoteNodeId;
+        QString fundingTxId;
+        int64_t capacity{0};
+        int64_t localBalance{0};
+        int64_t remoteBalance{0};
+        int64_t unsettledBalance{0};
+        int64_t totalSatsSent{0};
+        int64_t totalSatsReceived{0};
+        int numUpdates{0};
+        QString state;  // PENDING_OPEN, OPEN, PENDING_CLOSE, etc.
+        bool isActive{false};
+        bool isPrivate{false};
+        bool initiator{false};
+    };
+
+    /**
+     * Lightning invoice information.
+     */
+    struct LightningInvoice {
+        QString paymentRequest;
+        QString paymentHash;
+        QString preimage;
+        int64_t amount{0};
+        int64_t amountPaid{0};
+        QString description;
+        int64_t creationTime{0};
+        int64_t expiryTime{0};
+        int64_t settleTime{0};
+        QString state;  // OPEN, SETTLED, CANCELLED, ACCEPTED
+        bool isKeysend{false};
+    };
+
+    /**
+     * Lightning payment information.
+     */
+    struct LightningPayment {
+        QString paymentHash;
+        QString preimage;
+        int64_t amount{0};
+        int64_t fee{0};
+        QString status;  // PENDING, SUCCEEDED, FAILED
+        QString failureReason;
+        int64_t creationTime{0};
+        int64_t completionTime{0};
+        QString destination;
+        QString paymentRequest;
+    };
+
+    /**
+     * Check if Lightning is available.
+     */
+    virtual bool HasLightning() const = 0;
+
+    /**
+     * Get Lightning node information.
+     */
+    virtual util::Result<LightningInfo> GetLightningInfo() = 0;
+
+    /**
+     * Connect to a Lightning peer.
+     *
+     * @param nodeId The peer's node public key (hex)
+     * @param address The peer's network address (host:port)
+     * @return Success or error
+     */
+    virtual util::Result<void> ConnectLightningPeer(const QString& nodeId, const QString& address) = 0;
+
+    /**
+     * Disconnect from a Lightning peer.
+     *
+     * @param nodeId The peer's node public key
+     */
+    virtual util::Result<void> DisconnectLightningPeer(const QString& nodeId) = 0;
+
+    /**
+     * List connected Lightning peers.
+     */
+    virtual util::Result<std::vector<LightningPeer>> ListLightningPeers() = 0;
+
+    /**
+     * Open a Lightning channel.
+     *
+     * @param nodeId Remote node public key
+     * @param localFunding Local funding amount in base units
+     * @param pushAmount Amount to push to remote (optional)
+     * @param isPrivate Create private channel
+     * @return Channel ID on success
+     */
+    virtual util::Result<QString> OpenLightningChannel(const QString& nodeId,
+                                                        int64_t localFunding,
+                                                        int64_t pushAmount = 0,
+                                                        bool isPrivate = false) = 0;
+
+    /**
+     * Close a Lightning channel.
+     *
+     * @param channelId Channel to close
+     * @param force Force close (unilateral)
+     * @return Closing transaction ID
+     */
+    virtual util::Result<QString> CloseLightningChannel(const QString& channelId, bool force = false) = 0;
+
+    /**
+     * List Lightning channels.
+     *
+     * @param activeOnly Only return active channels
+     */
+    virtual util::Result<std::vector<LightningChannel>> ListLightningChannels(bool activeOnly = false) = 0;
+
+    /**
+     * Create a Lightning invoice.
+     *
+     * @param amount Amount in base units (0 for "any amount")
+     * @param description Invoice description
+     * @param expirySecs Expiry time in seconds (default 3600)
+     * @return The invoice (BOLT 11 encoded) and payment hash
+     */
+    virtual util::Result<std::pair<QString, QString>> CreateLightningInvoice(
+        int64_t amount,
+        const QString& description,
+        int expirySecs = 3600) = 0;
+
+    /**
+     * Decode a Lightning invoice.
+     *
+     * @param paymentRequest BOLT 11 invoice string
+     * @return Decoded invoice details
+     */
+    virtual util::Result<LightningInvoice> DecodeLightningInvoice(const QString& paymentRequest) = 0;
+
+    /**
+     * Pay a Lightning invoice.
+     *
+     * @param paymentRequest BOLT 11 invoice string
+     * @param amount Optional amount override for "any amount" invoices
+     * @return Payment result
+     */
+    virtual util::Result<LightningPayment> PayLightningInvoice(const QString& paymentRequest,
+                                                                std::optional<int64_t> amount = std::nullopt) = 0;
+
+    /**
+     * Send a keysend payment (no invoice required).
+     *
+     * @param nodeId Destination node public key
+     * @param amount Amount in base units
+     * @return Payment result
+     */
+    virtual util::Result<LightningPayment> SendLightningKeysend(const QString& nodeId, int64_t amount) = 0;
+
+    /**
+     * List Lightning invoices.
+     *
+     * @param pendingOnly Only show unpaid invoices
+     */
+    virtual util::Result<std::vector<LightningInvoice>> ListLightningInvoices(bool pendingOnly = false) = 0;
+
+    /**
+     * List Lightning payments.
+     */
+    virtual util::Result<std::vector<LightningPayment>> ListLightningPayments() = 0;
+
+    /**
+     * Get Lightning channel balance totals.
+     *
+     * @return Pair of (local_balance, remote_balance)
+     */
+    virtual util::Result<std::pair<int64_t, int64_t>> GetLightningBalance() = 0;
+
+    // =========================================================================
     // Payment Codes (IIP-47)
     // =========================================================================
 
@@ -797,6 +1015,26 @@ Q_SIGNALS:
      * prompted to write it down.
      */
     void walletCreated(const QString& mnemonic);
+
+    /**
+     * Emitted when Lightning channel state changes.
+     */
+    void lightningChannelChanged(const QString& channelId, const QString& state);
+
+    /**
+     * Emitted when a Lightning payment is received.
+     */
+    void lightningPaymentReceived(const QString& paymentHash, int64_t amount);
+
+    /**
+     * Emitted when a Lightning payment is sent.
+     */
+    void lightningPaymentSent(const QString& paymentHash, int64_t amount, int64_t fee);
+
+    /**
+     * Emitted when Lightning peer connects/disconnects.
+     */
+    void lightningPeerChanged(const QString& nodeId, bool connected);
 };
 
 } // namespace gui

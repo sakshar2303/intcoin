@@ -9,12 +9,14 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QSlider>
 #include <QSpinBox>
 #include <QTabWidget>
 #include <QThread>
@@ -43,6 +45,7 @@ void SettingsDialog::SetupUI()
     tabWidget_ = new QTabWidget(this);
     tabWidget_->addTab(CreateDisplayPage(), tr("Display"));
     tabWidget_->addTab(CreateNetworkPage(), tr("Network"));
+    tabWidget_->addTab(CreateFeePage(), tr("Fees"));
     tabWidget_->addTab(CreateMiningPage(), tr("Mining"));
     tabWidget_->addTab(CreateWalletPage(), tr("Wallet"));
     mainLayout->addWidget(tabWidget_, 1);
@@ -168,6 +171,133 @@ QWidget* SettingsDialog::CreateNetworkPage()
     return page;
 }
 
+QWidget* SettingsDialog::CreateFeePage()
+{
+    const PlatformStyle* style = PlatformStyle::Instance();
+
+    QWidget* page = new QWidget(this);
+    QVBoxLayout* layout = new QVBoxLayout(page);
+    layout->setContentsMargins(style->Padding(), style->Padding(),
+                               style->Padding(), style->Padding());
+
+    // Fee estimation target
+    QGroupBox* estimationGroup = new QGroupBox(tr("Fee Estimation"), page);
+    QVBoxLayout* estimationLayout = new QVBoxLayout(estimationGroup);
+
+    QLabel* targetLabel = new QLabel(
+        tr("Target confirmation time (blocks). Lower values = faster confirmation, higher fees."),
+        estimationGroup);
+    targetLabel->setWordWrap(true);
+    targetLabel->setObjectName("secondaryLabel");
+    estimationLayout->addWidget(targetLabel);
+
+    QHBoxLayout* sliderLayout = new QHBoxLayout();
+    QLabel* fastLabel = new QLabel(tr("Fast (2)"), estimationGroup);
+    fastLabel->setObjectName("secondaryLabel");
+    sliderLayout->addWidget(fastLabel);
+
+    feeTargetSlider_ = new QSlider(Qt::Horizontal, estimationGroup);
+    feeTargetSlider_->setRange(2, 144);
+    feeTargetSlider_->setValue(6);
+    feeTargetSlider_->setTickPosition(QSlider::TicksBelow);
+    feeTargetSlider_->setTickInterval(20);
+    connect(feeTargetSlider_, &QSlider::valueChanged,
+            this, &SettingsDialog::OnFeeSliderChanged);
+    sliderLayout->addWidget(feeTargetSlider_, 1);
+
+    QLabel* slowLabel = new QLabel(tr("Slow (144)"), estimationGroup);
+    slowLabel->setObjectName("secondaryLabel");
+    sliderLayout->addWidget(slowLabel);
+    estimationLayout->addLayout(sliderLayout);
+
+    feeTargetLabel_ = new QLabel(tr("Target: 6 blocks (~30 minutes)"), estimationGroup);
+    estimationLayout->addWidget(feeTargetLabel_);
+
+    layout->addWidget(estimationGroup);
+
+    // Custom fee
+    QGroupBox* customGroup = new QGroupBox(tr("Custom Fee"), page);
+    QVBoxLayout* customLayout = new QVBoxLayout(customGroup);
+
+    customFeeCheckbox_ = new QCheckBox(tr("Use custom fee rate (override estimation)"), customGroup);
+    customFeeCheckbox_->setToolTip(
+        tr("When enabled, transactions will use this fee rate instead of automatic estimation."));
+    connect(customFeeCheckbox_, &QCheckBox::toggled,
+            this, &SettingsDialog::OnCustomFeeToggled);
+    customLayout->addWidget(customFeeCheckbox_);
+
+    QHBoxLayout* customFeeLayout = new QHBoxLayout();
+    QLabel* customFeeLabel = new QLabel(tr("Fee rate (INT/KB):"), customGroup);
+    customFeeLayout->addWidget(customFeeLabel);
+
+    customFeeSpinBox_ = new QDoubleSpinBox(customGroup);
+    customFeeSpinBox_->setRange(0.0001, 100.0);
+    customFeeSpinBox_->setDecimals(4);
+    customFeeSpinBox_->setValue(0.0001);
+    customFeeSpinBox_->setSingleStep(0.0001);
+    customFeeSpinBox_->setEnabled(false);
+    customFeeLayout->addWidget(customFeeSpinBox_);
+    customFeeLayout->addStretch();
+    customLayout->addLayout(customFeeLayout);
+
+    layout->addWidget(customGroup);
+
+    // Maximum fee
+    QGroupBox* maxFeeGroup = new QGroupBox(tr("Fee Limits"), page);
+    QFormLayout* maxFeeLayout = new QFormLayout(maxFeeGroup);
+
+    maxFeeSpinBox_ = new QDoubleSpinBox(maxFeeGroup);
+    maxFeeSpinBox_->setRange(0.1, 10000.0);
+    maxFeeSpinBox_->setDecimals(4);
+    maxFeeSpinBox_->setValue(1000.0);  // 1000 INT default
+    maxFeeSpinBox_->setSuffix(tr(" INT"));
+    maxFeeSpinBox_->setToolTip(
+        tr("Transactions with fees higher than this will be rejected as potentially erroneous."));
+    maxFeeLayout->addRow(tr("Maximum total fee:"), maxFeeSpinBox_);
+
+    layout->addWidget(maxFeeGroup);
+
+    layout->addStretch();
+    page->setLayout(layout);
+    return page;
+}
+
+void SettingsDialog::OnFeeSliderChanged(int value)
+{
+    UpdateFeeDisplay();
+}
+
+void SettingsDialog::OnCustomFeeToggled(bool checked)
+{
+    customFeeSpinBox_->setEnabled(checked);
+    feeTargetSlider_->setEnabled(!checked);
+}
+
+void SettingsDialog::UpdateFeeDisplay()
+{
+    int target = feeTargetSlider_->value();
+    QString timeEstimate;
+
+    // Approximate time estimates based on 5-minute block time
+    if (target <= 2) {
+        timeEstimate = tr("~10 minutes");
+    } else if (target <= 6) {
+        timeEstimate = tr("~%1 minutes").arg(target * 5);
+    } else if (target <= 12) {
+        timeEstimate = tr("~1 hour");
+    } else if (target <= 24) {
+        timeEstimate = tr("~2 hours");
+    } else if (target <= 48) {
+        timeEstimate = tr("~4 hours");
+    } else if (target <= 144) {
+        timeEstimate = tr("~12 hours");
+    } else {
+        timeEstimate = tr("~24+ hours");
+    }
+
+    feeTargetLabel_->setText(tr("Target: %1 blocks (%2)").arg(target).arg(timeEstimate));
+}
+
 QWidget* SettingsDialog::CreateMiningPage()
 {
     const PlatformStyle* style = PlatformStyle::Instance();
@@ -258,6 +388,14 @@ AppSettings SettingsDialog::GetSettings() const
     settings.spendUnconfirmed = spendUnconfirmedCheckbox_->isChecked();
     settings.coinControl = coinControlCheckbox_->isChecked();
 
+    // Fee settings
+    settings.confirmTarget = feeTargetSlider_->value();
+    // Convert INT to base units (COIN = 10000)
+    settings.payTxFee = customFeeCheckbox_->isChecked()
+        ? static_cast<int64_t>(customFeeSpinBox_->value() * 10000)
+        : 0;
+    settings.maxTxFee = static_cast<int64_t>(maxFeeSpinBox_->value() * 10000);
+
     return settings;
 }
 
@@ -284,6 +422,18 @@ void SettingsDialog::SetSettings(const AppSettings& settings)
     // Wallet
     spendUnconfirmedCheckbox_->setChecked(settings.spendUnconfirmed);
     coinControlCheckbox_->setChecked(settings.coinControl);
+
+    // Fee settings
+    feeTargetSlider_->setValue(settings.confirmTarget);
+    UpdateFeeDisplay();
+
+    bool hasCustomFee = settings.payTxFee > 0;
+    customFeeCheckbox_->setChecked(hasCustomFee);
+    customFeeSpinBox_->setEnabled(hasCustomFee);
+    feeTargetSlider_->setEnabled(!hasCustomFee);
+    // Convert base units to INT (COIN = 10000)
+    customFeeSpinBox_->setValue(static_cast<double>(settings.payTxFee) / 10000.0);
+    maxFeeSpinBox_->setValue(static_cast<double>(settings.maxTxFee) / 10000.0);
 }
 
 void SettingsDialog::OnApplyClicked()

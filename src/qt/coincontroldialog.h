@@ -9,6 +9,7 @@
 
 #include <QAbstractButton>
 #include <QDialog>
+#include <QMutex>
 #include <QTreeWidgetItem>
 
 #include <set>
@@ -138,7 +139,24 @@ public:
      */
     static void ClearLocked();
 
+    // =========================================================================
+    // Persistence
+    // =========================================================================
+
+    /**
+     * Save locked coins to QSettings.
+     * Called during application shutdown.
+     */
+    static void SaveLocked();
+
+    /**
+     * Load locked coins from QSettings.
+     * Called during application startup.
+     */
+    static void LoadLocked();
+
 private:
+    static QMutex s_mutex;
     static std::set<COutPoint> s_selected;
     static std::set<COutPoint> s_locked;
     static QString s_changeAddress;

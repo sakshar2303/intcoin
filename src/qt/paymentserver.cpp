@@ -93,9 +93,13 @@ bool PaymentServer::parseURI(const QUrl& uri, PaymentRequestData& out)
         QString amountStr = query.queryItemValue("amount");
         bool ok;
         double amountFloat = amountStr.toDouble(&ok);
-        if (ok) {
-            // Convert to base units (COIN = 10000)
-            out.amount = static_cast<int64_t>(amountFloat * 10000);
+        if (ok && amountFloat >= 0) {
+            // Convert to base units (COIN = 10000) with overflow protection
+            double amountBase = amountFloat * static_cast<double>(gui::COIN);
+            if (amountBase <= static_cast<double>(gui::MAX_MONEY)) {
+                out.amount = static_cast<int64_t>(amountBase);
+            }
+            // Invalid amounts (negative or overflow) leave out.amount at default (0)
         }
     }
 
@@ -180,6 +184,10 @@ void PaymentServer::startLocalServer()
     if (!m_localServer->listen(IPC_SERVER_NAME)) {
         qWarning() << "PaymentServer: Unable to start local server:"
                    << m_localServer->errorString();
+        Q_EMIT message(tr("Payment Server Error"),
+                       tr("Cannot start payment server: %1\nPayment requests may not be handled.")
+                           .arg(m_localServer->errorString()),
+                       0x04);  // Warning style
         return;
     }
 

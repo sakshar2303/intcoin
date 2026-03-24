@@ -74,6 +74,8 @@ Intro::Intro(QWidget* parent, int64_t assumedBlockchainSizeGB, int64_t assumedCh
 
     connect(this, &Intro::requestCheck, m_freespaceChecker, &FreespaceChecker::Check);
     connect(m_freespaceChecker, &FreespaceChecker::reply, this, &Intro::SetStatus);
+    // Ensure worker is deleted in its own thread when thread finishes
+    connect(m_thread, &QThread::finished, m_freespaceChecker, &QObject::deleteLater);
 
     m_thread->start();
 
@@ -88,8 +90,8 @@ Intro::~Intro()
     if (m_thread) {
         m_thread->quit();
         m_thread->wait();
+        // m_freespaceChecker is deleted by QThread::finished -> deleteLater connection
     }
-    delete m_freespaceChecker;
 }
 
 void Intro::SetupUI()
@@ -358,7 +360,12 @@ bool Intro::ShowIfNeeded(bool& didShowIntro, int64_t assumedBlockchainSizeGB, in
         // Create directory if it doesn't exist
         QDir dir(dataDir);
         if (!dir.exists()) {
-            dir.mkpath(".");
+            if (!dir.mkpath(".")) {
+                QMessageBox::critical(nullptr, QObject::tr("Directory Error"),
+                    QObject::tr("Could not create data directory:\n%1\n\n"
+                                "Please check permissions and try again.").arg(dataDir));
+                return false;
+            }
         }
     }
 

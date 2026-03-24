@@ -324,6 +324,38 @@ util::Result<QStringList> RpcClient::GetRawMempool()
     return txids;
 }
 
+util::Result<int64_t> RpcClient::EstimateSmartFee(int confTarget, bool conservative)
+{
+    QJsonArray params;
+    params.append(confTarget);
+    params.append(conservative ? "CONSERVATIVE" : "ECONOMICAL");
+
+    auto result = ExecuteRpc("estimatesmartfee", params);
+    if (!result) {
+        return util::Error<int64_t>(ErrorString(result));
+    }
+
+    QJsonObject json = result->toObject();
+
+    // Check for errors array
+    if (json.contains("errors") && !json["errors"].toArray().isEmpty()) {
+        // Fee estimation not available (e.g., not enough data)
+        // Return minimum relay fee as fallback
+        return 10000;  // 0.0001 INT/KB minimum
+    }
+
+    // feerate is in INT/KB, convert to base units/KB
+    double feerateINT = json["feerate"].toDouble();
+    int64_t feerateBaseUnits = static_cast<int64_t>(feerateINT * 10000);  // COIN = 10000
+
+    // Ensure minimum fee
+    if (feerateBaseUnits < 10000) {
+        feerateBaseUnits = 10000;  // 0.0001 INT/KB minimum
+    }
+
+    return feerateBaseUnits;
+}
+
 util::Result<WalletBalance> RpcClient::GetBalance()
 {
     if (!m_hasWallet) {
@@ -1343,6 +1375,353 @@ bool RpcClient::IsWalletLocked() const
         return obj["unlocked_until"].toInt() == 0;
     }
     return false;  // Not encrypted
+}
+
+// ============================================================================
+// Lightning Network Operations
+// ============================================================================
+
+bool RpcClient::HasLightning() const
+{
+    // Check if Lightning RPC is available by trying to get info
+    auto result = const_cast<RpcClient*>(this)->ExecuteRpc("ln_getinfo");
+    return result.has_value();
+}
+
+util::Result<INodeInterface::LightningInfo> RpcClient::GetLightningInfo()
+{
+    auto result = ExecuteRpc("ln_getinfo");
+    if (!result) {
+        return util::Error<LightningInfo>("Lightning RPC failed");
+    }
+
+    auto obj = result->toObject();
+
+    LightningInfo info;
+    info.nodeId = obj["identity_pubkey"].toString();
+    info.alias = obj["alias"].toString();
+    info.numPeers = obj["num_peers"].toInt();
+    info.numActiveChannels = obj["num_active_channels"].toInt();
+    info.numPendingChannels = obj["num_pending_channels"].toInt();
+    info.numInactiveChannels = obj["num_inactive_channels"].toInt();
+    info.totalCapacity = static_cast<int64_t>(obj["total_capacity"].toDouble());
+    info.localBalance = static_cast<int64_t>(obj["local_balance"].toDouble());
+    info.remoteBalance = static_cast<int64_t>(obj["remote_balance"].toDouble());
+    info.syncedToChain = obj["synced_to_chain"].toBool();
+    info.chainHeight = obj["block_height"].toInt();
+
+    return info;
+}
+
+util::Result<void> RpcClient::ConnectLightningPeer(const QString& nodeId, const QString& address)
+{
+    QJsonArray params;
+    params.append(nodeId + "@" + address);  // ln_connect expects "pubkey@host:port" format
+
+    auto result = ExecuteRpc("ln_connect", params);
+    if (!result) {
+        return util::Error<void>("Failed to connect to peer");
+    }
+    return {};
+}
+
+util::Result<void> RpcClient::DisconnectLightningPeer(const QString& nodeId)
+{
+    QJsonArray params;
+    params.append(nodeId);
+
+    auto result = ExecuteRpc("ln_disconnect", params);
+    if (!result) {
+        return util::Error<void>("Failed to disconnect peer");
+    }
+    return {};
+}
+
+util::Result<std::vector<INodeInterface::LightningPeer>> RpcClient::ListLightningPeers()
+{
+    auto result = ExecuteRpc("ln_listpeers");
+    if (!result) {
+        return util::Error<std::vector<LightningPeer>>("Failed to list peers");
+    }
+
+    std::vector<LightningPeer> peers;
+    auto arr = result->toObject()["peers"].toArray();
+
+    for (const auto& item : arr) {
+        auto obj = item.toObject();
+        LightningPeer peer;
+        peer.nodeId = obj["pub_key"].toString();
+        peer.address = obj["address"].toString();
+        peer.bytesSent = static_cast<int64_t>(obj["bytes_sent"].toDouble());
+        peer.bytesRecv = static_cast<int64_t>(obj["bytes_recv"].toDouble());
+        peer.satsSent = static_cast<int64_t>(obj["sat_sent"].toDouble());
+        peer.satsRecv = static_cast<int64_t>(obj["sat_recv"].toDouble());
+        peer.inbound = obj["inbound"].toBool();
+        peer.numChannels = obj["num_channels"].toInt();
+        peers.push_back(std::move(peer));
+    }
+
+    return peers;
+}
+
+util::Result<QString> RpcClient::OpenLightningChannel(const QString& nodeId,
+                                                       int64_t localFunding,
+                                                       int64_t pushAmount,
+                                                       bool isPrivate)
+{
+    QJsonArray params;
+    params.append(nodeId);
+    params.append(localFunding);
+    params.append(pushAmount);
+    params.append(isPrivate);
+
+    auto result = ExecuteRpc("ln_openchannel", params);
+    if (!result) {
+        return util::Error<QString>("Failed to open channel");
+    }
+
+    auto obj = result->toObject();
+    if (obj.contains("error")) {
+        return util::Error<QString>(obj["error"].toString().toStdString());
+    }
+
+    return obj["channel_point"].toString();
+}
+
+util::Result<QString> RpcClient::CloseLightningChannel(const QString& channelId, bool force)
+{
+    QJsonArray params;
+    params.append(channelId);
+    params.append(force);
+
+    auto result = ExecuteRpc("ln_closechannel", params);
+    if (!result) {
+        return util::Error<QString>("Failed to close channel");
+    }
+
+    auto obj = result->toObject();
+    if (obj.contains("error")) {
+        return util::Error<QString>(obj["error"].toString().toStdString());
+    }
+
+    return obj["closing_txid"].toString();
+}
+
+util::Result<std::vector<INodeInterface::LightningChannel>> RpcClient::ListLightningChannels(bool activeOnly)
+{
+    QJsonArray params;
+    params.append(activeOnly);
+
+    auto result = ExecuteRpc("ln_listchannels", params);
+    if (!result) {
+        return util::Error<std::vector<LightningChannel>>("Failed to list channels");
+    }
+
+    std::vector<LightningChannel> channels;
+    auto arr = result->toObject()["channels"].toArray();
+
+    for (const auto& item : arr) {
+        auto obj = item.toObject();
+        LightningChannel chan;
+        chan.channelId = obj["chan_id"].toString();
+        chan.remoteNodeId = obj["remote_pubkey"].toString();
+        chan.fundingTxId = obj["channel_point"].toString().split(':').first();
+        chan.capacity = static_cast<int64_t>(obj["capacity"].toDouble());
+        chan.localBalance = static_cast<int64_t>(obj["local_balance"].toDouble());
+        chan.remoteBalance = static_cast<int64_t>(obj["remote_balance"].toDouble());
+        chan.unsettledBalance = static_cast<int64_t>(obj["unsettled_balance"].toDouble());
+        chan.totalSatsSent = static_cast<int64_t>(obj["total_satoshis_sent"].toDouble());
+        chan.totalSatsReceived = static_cast<int64_t>(obj["total_satoshis_received"].toDouble());
+        chan.numUpdates = obj["num_updates"].toInt();
+        chan.state = obj["state"].toString();
+        chan.isActive = obj["active"].toBool();
+        chan.isPrivate = obj["private"].toBool();
+        chan.initiator = obj["initiator"].toBool();
+        channels.push_back(std::move(chan));
+    }
+
+    return channels;
+}
+
+util::Result<std::pair<QString, QString>> RpcClient::CreateLightningInvoice(
+    int64_t amount,
+    const QString& description,
+    int expirySecs)
+{
+    QJsonArray params;
+    params.append(amount);
+    params.append(description);
+    params.append(expirySecs);
+
+    auto result = ExecuteRpc("ln_addinvoice", params);
+    if (!result) {
+        return util::Error<std::pair<QString, QString>>("Failed to create invoice");
+    }
+
+    auto obj = result->toObject();
+    return std::make_pair(
+        obj["payment_request"].toString(),
+        obj["r_hash"].toString()
+    );
+}
+
+util::Result<INodeInterface::LightningInvoice> RpcClient::DecodeLightningInvoice(const QString& paymentRequest)
+{
+    QJsonArray params;
+    params.append(paymentRequest);
+
+    auto result = ExecuteRpc("ln_decodepayreq", params);
+    if (!result) {
+        return util::Error<LightningInvoice>("Failed to decode invoice");
+    }
+
+    auto obj = result->toObject();
+
+    LightningInvoice invoice;
+    invoice.paymentRequest = paymentRequest;
+    invoice.paymentHash = obj["payment_hash"].toString();
+    invoice.amount = static_cast<int64_t>(obj["num_satoshis"].toDouble());
+    invoice.description = obj["description"].toString();
+    invoice.creationTime = static_cast<int64_t>(obj["timestamp"].toDouble());
+    invoice.expiryTime = invoice.creationTime + obj["expiry"].toInt();
+    invoice.state = "OPEN";
+
+    return invoice;
+}
+
+util::Result<INodeInterface::LightningPayment> RpcClient::PayLightningInvoice(
+    const QString& paymentRequest,
+    std::optional<int64_t> amount)
+{
+    QJsonArray params;
+    params.append(paymentRequest);
+    if (amount) {
+        params.append(*amount);
+    }
+
+    auto result = ExecuteRpc("ln_sendpayment", params);
+    if (!result) {
+        return util::Error<LightningPayment>("Failed to send payment");
+    }
+
+    auto obj = result->toObject();
+
+    if (obj.contains("payment_error") && !obj["payment_error"].toString().isEmpty()) {
+        return util::Error<LightningPayment>(obj["payment_error"].toString().toStdString());
+    }
+
+    LightningPayment payment;
+    payment.paymentHash = obj["payment_hash"].toString();
+    payment.preimage = obj["payment_preimage"].toString();
+    payment.amount = static_cast<int64_t>(obj["value"].toDouble());
+    payment.fee = static_cast<int64_t>(obj["fee"].toDouble());
+    payment.status = "SUCCEEDED";
+    payment.paymentRequest = paymentRequest;
+
+    return payment;
+}
+
+util::Result<INodeInterface::LightningPayment> RpcClient::SendLightningKeysend(const QString& nodeId, int64_t amount)
+{
+    QJsonArray params;
+    params.append(nodeId);
+    params.append(amount);
+
+    auto result = ExecuteRpc("ln_keysend", params);
+    if (!result) {
+        return util::Error<LightningPayment>("Failed to send keysend");
+    }
+
+    auto obj = result->toObject();
+
+    if (obj.contains("payment_error") && !obj["payment_error"].toString().isEmpty()) {
+        return util::Error<LightningPayment>(obj["payment_error"].toString().toStdString());
+    }
+
+    LightningPayment payment;
+    payment.paymentHash = obj["payment_hash"].toString();
+    payment.preimage = obj["payment_preimage"].toString();
+    payment.amount = amount;
+    payment.fee = static_cast<int64_t>(obj["fee"].toDouble());
+    payment.status = "SUCCEEDED";
+    payment.destination = nodeId;
+
+    return payment;
+}
+
+util::Result<std::vector<INodeInterface::LightningInvoice>> RpcClient::ListLightningInvoices(bool pendingOnly)
+{
+    QJsonArray params;
+    params.append(pendingOnly);
+
+    auto result = ExecuteRpc("ln_listinvoices", params);
+    if (!result) {
+        return util::Error<std::vector<LightningInvoice>>("Failed to list invoices");
+    }
+
+    std::vector<LightningInvoice> invoices;
+    auto arr = result->toObject()["invoices"].toArray();
+
+    for (const auto& item : arr) {
+        auto obj = item.toObject();
+        LightningInvoice inv;
+        inv.paymentRequest = obj["payment_request"].toString();
+        inv.paymentHash = obj["r_hash"].toString();
+        inv.preimage = obj["r_preimage"].toString();
+        inv.amount = static_cast<int64_t>(obj["value"].toDouble());
+        inv.amountPaid = static_cast<int64_t>(obj["amt_paid"].toDouble());
+        inv.description = obj["memo"].toString();
+        inv.creationTime = static_cast<int64_t>(obj["creation_date"].toDouble());
+        inv.expiryTime = inv.creationTime + obj["expiry"].toInt();
+        inv.settleTime = static_cast<int64_t>(obj["settle_date"].toDouble());
+        inv.state = obj["state"].toString();
+        inv.isKeysend = obj["is_keysend"].toBool();
+        invoices.push_back(std::move(inv));
+    }
+
+    return invoices;
+}
+
+util::Result<std::vector<INodeInterface::LightningPayment>> RpcClient::ListLightningPayments()
+{
+    auto result = ExecuteRpc("ln_listpayments");
+    if (!result) {
+        return util::Error<std::vector<LightningPayment>>("Failed to list payments");
+    }
+
+    std::vector<LightningPayment> payments;
+    auto arr = result->toObject()["payments"].toArray();
+
+    for (const auto& item : arr) {
+        auto obj = item.toObject();
+        LightningPayment pay;
+        pay.paymentHash = obj["payment_hash"].toString();
+        pay.preimage = obj["payment_preimage"].toString();
+        pay.amount = static_cast<int64_t>(obj["value"].toDouble());
+        pay.fee = static_cast<int64_t>(obj["fee"].toDouble());
+        pay.status = obj["status"].toString();
+        pay.failureReason = obj["failure_reason"].toString();
+        pay.creationTime = static_cast<int64_t>(obj["creation_date"].toDouble());
+        pay.destination = obj["destination"].toString();
+        pay.paymentRequest = obj["payment_request"].toString();
+        payments.push_back(std::move(pay));
+    }
+
+    return payments;
+}
+
+util::Result<std::pair<int64_t, int64_t>> RpcClient::GetLightningBalance()
+{
+    auto result = ExecuteRpc("ln_channelbalance");
+    if (!result) {
+        return util::Error<std::pair<int64_t, int64_t>>("Failed to get channel balance");
+    }
+
+    auto obj = result->toObject();
+    return std::make_pair(
+        static_cast<int64_t>(obj["local_balance"].toDouble()),
+        static_cast<int64_t>(obj["remote_balance"].toDouble())
+    );
 }
 
 } // namespace gui

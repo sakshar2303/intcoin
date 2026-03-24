@@ -17,6 +17,7 @@ class QVBoxLayout;
 
 namespace gui {
 
+class TransactionFilterProxy;
 class TransactionTableModel;
 
 /**
@@ -138,6 +139,7 @@ private:
 
     // Data
     TransactionTableModel* txModel_{nullptr};
+    TransactionFilterProxy* txFilterProxy_{nullptr};
     UnitDisplayType displayUnit_{UnitDisplayType::INT};
 
     CAmount balance_{0};
@@ -148,6 +150,9 @@ private:
     // Privacy mode
     bool privacyMode_{false};
     static constexpr const char* MASKED_BALANCE = "########";
+
+    // Maximum recent transactions to display
+    static constexpr int MAX_RECENT_TRANSACTIONS = 5;
 };
 
 } // namespace gui

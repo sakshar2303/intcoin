@@ -6,6 +6,7 @@
 #include <qt/aboutdialog.h>
 #include <qt/addresstablemodel.h>
 #include <qt/createwalletdialog.h>
+#include <qt/seedphrasedialog.h>
 #include <qt/guiconstants.h>
 #include <qt/guiutil.h>
 #include <qt/intcoinamount.h>
@@ -270,6 +271,23 @@ void INTcoinGUI::CreateToolBar()
     connect(transactionsAction_, &QAction::triggered, this, &INTcoinGUI::GotoTransactionsPage);
 
     overviewAction_->setChecked(true);
+
+    // Spacer to push wallet selector to the right
+    QWidget* spacer = new QWidget(this);
+    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    toolbar->addWidget(spacer);
+
+    // Wallet selector (for multi-wallet support)
+    walletSelector_ = new QComboBox(this);
+    walletSelector_->setMinimumWidth(150);
+    walletSelector_->setToolTip(tr("Select active wallet"));
+    walletSelector_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    connect(walletSelector_, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &INTcoinGUI::OnWalletSelectorChanged);
+    toolbar->addWidget(walletSelector_);
+
+    // Initially hide if only one or no wallets
+    walletSelector_->setVisible(false);
 }
 
 void INTcoinGUI::CreateStatusBar()
@@ -383,6 +401,16 @@ void INTcoinGUI::SetNodeInterface(INodeInterface* node)
 
         // Initialize mining page with current IBD state
         miningPage_->SetIBDState(node->IsInIBD());
+
+        // Connect wallet creation signal to show seed phrase dialog
+        connect(node, &INodeInterface::walletCreated,
+                this, [this](const QString& mnemonic) {
+            if (!mnemonic.isEmpty()) {
+                SeedPhraseDialog dlg(this);
+                dlg.setSeedPhrase(mnemonic);
+                dlg.exec();
+            }
+        });
     }
 }
 
@@ -477,6 +505,11 @@ void INTcoinGUI::UpdateMiningStatus(bool mining, double hashRate, int blocksFoun
 
     overviewPage_->SetMiningStatus(mining, hashRate, blocksFound);
     miningPage_->SetMiningStatus(mining, hashRate, blocksFound);
+}
+
+void INTcoinGUI::UpdateNetworkHashRate(double networkHashRate)
+{
+    miningPage_->SetNetworkHashRate(networkHashRate);
 }
 
 void INTcoinGUI::UpdateChainTip(int height, const uint256& hash, int64_t time)

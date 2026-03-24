@@ -43,8 +43,8 @@ public:
     QString GetData() const { return m_data; }
 
 public Q_SLOTS:
-    //! Save the QR code to a file
-    void SaveImage();
+    //! Save the QR code to a file (returns true on success, false on cancel/error)
+    bool SaveImage();
 
     //! Copy the QR code to clipboard
     void CopyImage();

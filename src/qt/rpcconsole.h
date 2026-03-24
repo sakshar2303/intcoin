@@ -83,6 +83,9 @@ Q_SIGNALS:
     //! Stop/start network requested
     void setNetworkActiveRequested(bool active);
 
+    //! Request stats update from parent (blockchain, mempool, network info)
+    void statsUpdateRequested();
+
 public Q_SLOTS:
     //! Display RPC response
     void ShowResponse(const QString& response, bool isError = false);

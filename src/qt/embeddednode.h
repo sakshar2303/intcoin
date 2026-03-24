@@ -7,12 +7,15 @@
 
 #include <qt/nodeinterface.h>
 
+#include <QPointer>
 #include <QThread>
 #include <QTimer>
 
 #include <atomic>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <thread>
 
 // Forward declarations
@@ -138,6 +141,7 @@ public:
     // Mempool
     util::Result<MempoolInfo> GetMempoolInfo() override;
     util::Result<QStringList> GetRawMempool() override;
+    util::Result<int64_t> EstimateSmartFee(int confTarget = 6, bool conservative = true) override;
 
     // Wallet
     bool HasWallet() const override;
@@ -186,6 +190,30 @@ public:
     util::Result<std::vector<PaymentCodeNotification>> ListPaymentCodeNotifications() override;
     util::Result<QString> SendPaymentCodeNotification(const QString& recipientCode,
                                                        const QString& label = QString()) override;
+
+    // Lightning Network
+    bool HasLightning() const override;
+    util::Result<LightningInfo> GetLightningInfo() override;
+    util::Result<void> ConnectLightningPeer(const QString& nodeId, const QString& address) override;
+    util::Result<void> DisconnectLightningPeer(const QString& nodeId) override;
+    util::Result<std::vector<LightningPeer>> ListLightningPeers() override;
+    util::Result<QString> OpenLightningChannel(const QString& nodeId,
+                                                int64_t localFunding,
+                                                int64_t pushAmount = 0,
+                                                bool isPrivate = false) override;
+    util::Result<QString> CloseLightningChannel(const QString& channelId, bool force = false) override;
+    util::Result<std::vector<LightningChannel>> ListLightningChannels(bool activeOnly = false) override;
+    util::Result<std::pair<QString, QString>> CreateLightningInvoice(
+        int64_t amount,
+        const QString& description,
+        int expirySecs = 3600) override;
+    util::Result<LightningInvoice> DecodeLightningInvoice(const QString& paymentRequest) override;
+    util::Result<LightningPayment> PayLightningInvoice(const QString& paymentRequest,
+                                                        std::optional<int64_t> amount = std::nullopt) override;
+    util::Result<LightningPayment> SendLightningKeysend(const QString& nodeId, int64_t amount) override;
+    util::Result<std::vector<LightningInvoice>> ListLightningInvoices(bool pendingOnly = false) override;
+    util::Result<std::vector<LightningPayment>> ListLightningPayments() override;
+    util::Result<std::pair<int64_t, int64_t>> GetLightningBalance() override;
 
     // Address validation
     bool ValidateAddress(const std::string& address) override;
@@ -255,6 +283,7 @@ private:
     wallet::WalletManager* m_wallet{nullptr};  // Active wallet (points into m_wallets)
     std::string m_activeWalletName;
     std::unique_ptr<rpc::WalletContext> m_walletContext;
+    mutable std::mutex m_walletMutex;  // Protects m_wallet and m_wallets access
 
     std::thread m_nodeThread;
     std::atomic<bool> m_initialized{false};
