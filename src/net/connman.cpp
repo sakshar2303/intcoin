@@ -1,6 +1,6 @@
 // Copyright (c) 2024-2026 The INTcoin Core developers
 // Distributed under the MIT software license, see the accompanying
-// file COPYING or http://opensource.org/licenses/MIT.
+// file LICENSE or http://opensource.org/licenses/MIT.
 
 #include <net/connman.h>
 #include <net/dnsseeds.h>

@@ -1,6 +1,6 @@
 // Copyright (c) 2024-2026 The INTcoin Core developers
 // Distributed under the MIT software license, see the accompanying
-// file COPYING or http://opensource.org/licenses/MIT.
+// file LICENSE or http://opensource.org/licenses/MIT.
 
 #define BOOST_TEST_MODULE INTcoin_Tests
 #include <boost/test/unit_test.hpp>
