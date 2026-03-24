@@ -743,9 +743,8 @@ BOOST_AUTO_TEST_CASE(transaction_build_with_anti_fee_sniping) {
     BOOST_REQUIRE(key.MakeNewKey());
     wallet::CPubKey pubkey = key.GetPubKey();
     wallet::CKeyID keyId(pubkey.GetID());
-    coin.txout.scriptPubKey = std::vector<uint8_t>(
-        GetScriptForDestination(wallet::CTxDestination(keyId)).begin(),
-        GetScriptForDestination(wallet::CTxDestination(keyId)).end());
+    CScript script = GetScriptForDestination(wallet::CTxDestination(keyId));
+    coin.txout.scriptPubKey = std::vector<uint8_t>(script.begin(), script.end());
     coin.nHeight = 500000;
     coin.fCoinBase = false;
 
@@ -817,9 +816,8 @@ BOOST_AUTO_TEST_CASE(transaction_build_explicit_locktime) {
     wallet::CKey key;
     BOOST_REQUIRE(key.MakeNewKey());
     wallet::CKeyID keyId(key.GetPubKey().GetID());
-    coin.txout.scriptPubKey = std::vector<uint8_t>(
-        GetScriptForDestination(wallet::CTxDestination(keyId)).begin(),
-        GetScriptForDestination(wallet::CTxDestination(keyId)).end());
+    CScript script = GetScriptForDestination(wallet::CTxDestination(keyId));
+    coin.txout.scriptPubKey = std::vector<uint8_t>(script.begin(), script.end());
     coin.nHeight = 500000;
     coin.fCoinBase = false;
 
