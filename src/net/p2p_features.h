@@ -119,10 +119,10 @@ struct CFCheckptMsg {
  * feefilter - Minimum fee rate filter.
  *
  * Tells peers not to send transactions with fee rate below this threshold.
- * Fee rate is in satoshis per 1000 bytes.
+ * Fee rate is in base units per 1000 bytes.
  */
 struct FeeFilterMsg {
-    int64_t minFeeRate{0};  // Minimum fee rate (sat/1000 bytes)
+    int64_t minFeeRate{0};  // Minimum fee rate (base units/1000 bytes)
 
     SERIALIZE_METHODS(FeeFilterMsg, obj) {
         READWRITE(obj.minFeeRate);

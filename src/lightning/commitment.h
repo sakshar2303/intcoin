@@ -24,13 +24,13 @@ namespace lightning {
  */
 struct FundingInfo {
     COutPoint funding_outpoint;      // The funding transaction output
-    CAmount funding_satoshis{0};     // Total channel capacity
+    CAmount funding_mint{0};     // Total channel capacity
     wallet::CPubKey local_funding_pubkey;
     wallet::CPubKey remote_funding_pubkey;
     CScript funding_script;          // 2-of-2 multisig script
 
     bool IsValid() const {
-        return !funding_outpoint.IsNull() && funding_satoshis > 0 &&
+        return !funding_outpoint.IsNull() && funding_mint > 0 &&
                local_funding_pubkey.IsValid() && remote_funding_pubkey.IsValid();
     }
 };
@@ -40,7 +40,7 @@ struct FundingInfo {
  */
 struct ChannelConfig {
     // Dust limit for outputs (below this, output is trimmed)
-    CAmount dust_limit_satoshis{546};
+    CAmount dust_limit_mint{546};
 
     // Maximum HTLCs we accept
     uint16_t max_accepted_htlcs{483};
@@ -55,13 +55,115 @@ struct ChannelConfig {
     uint16_t to_self_delay{144};  // ~1 day
 
     // Reserve we must maintain
-    CAmount channel_reserve_satoshis{10000};
+    CAmount channel_reserve_mint{10000};
 
-    // Fee rate for commitment transactions (sat/vB)
+    // Fee rate for commitment transactions (mint per 1000 weight units)
     uint32_t feerate_per_kw{1000};
 
-    // Minimum depth for funding confirmation
+    // Fee rate bounds for validation
+    static constexpr uint32_t MIN_FEERATE_PER_KW = 253;      // Minimum reasonable feerate (~1 sat/vB)
+    static constexpr uint32_t MAX_FEERATE_PER_KW = 500000;   // Maximum reasonable feerate (~2000 sat/vB)
+
+    // Minimum depth for funding confirmation (0 = zero-conf)
     uint16_t minimum_depth{3};
+
+    // ========================================================================
+    // Zero-Conf Channel Support
+    // ========================================================================
+
+    // Accept zero-conf channels from trusted peers
+    bool accept_zero_conf{false};
+
+    // Require confirmed inputs for funding tx (prevents dust griefing)
+    bool require_confirmed_inputs{true};
+
+    // ========================================================================
+    // SCID Alias Support (Private Channels)
+    // ========================================================================
+
+    // Use SCID alias instead of real short_channel_id
+    bool use_scid_alias{false};
+
+    // Locally assigned alias for this channel (set by us)
+    uint64_t local_scid_alias{0};
+
+    // Alias assigned by remote for this channel (set by them)
+    uint64_t remote_scid_alias{0};
+
+    // ========================================================================
+    // Anchor Output Support
+    // ========================================================================
+
+    // Use anchor outputs for CPFP fee bumping
+    bool use_anchor_outputs{false};
+
+    // Use zero-fee HTLC transactions (requires anchor outputs)
+    bool use_zero_fee_htlc_tx{false};
+
+    // ========================================================================
+    // Large Channel Support
+    // ========================================================================
+
+    // Allow channels larger than the original 2^24 INT limit
+    bool support_large_channels{true};
+
+    // Maximum channel value (0 = no limit beyond consensus)
+    CAmount max_channel_value_mint{0};
+
+    // ========================================================================
+    // Validation Constants
+    // ========================================================================
+
+    // Minimum dust limit we accept from peers
+    static constexpr CAmount MIN_DUST_LIMIT = 354;  // P2WSH dust limit
+
+    // Maximum dust limit we accept from peers
+    static constexpr CAmount MAX_DUST_LIMIT = 100000;
+
+    // Minimum to_self_delay we accept
+    static constexpr uint16_t MIN_TO_SELF_DELAY = 1;
+
+    // Maximum to_self_delay we accept (4 weeks of blocks)
+    static constexpr uint16_t MAX_TO_SELF_DELAY = 2016 * 4;
+
+    // Maximum number of HTLCs (BOLT spec limit)
+    static constexpr uint16_t MAX_HTLCS_LIMIT = 483;
+
+    // Minimum channel capacity
+    static constexpr CAmount MIN_CHANNEL_CAPACITY = 1000;
+
+    // ========================================================================
+    // Validation Methods
+    // ========================================================================
+
+    /**
+     * Validate this configuration.
+     *
+     * @param error Output error message
+     * @return True if configuration is valid
+     */
+    bool IsValid(std::string& error) const;
+
+    /**
+     * Validate a peer's configuration against our requirements.
+     *
+     * @param peer_config Configuration received from peer
+     * @param channel_capacity Total channel capacity
+     * @param error Output error message
+     * @return True if peer's config is acceptable
+     */
+    static bool ValidatePeerConfig(const ChannelConfig& peer_config,
+                                    CAmount channel_capacity,
+                                    std::string& error);
+
+    /**
+     * Validate channel capacity.
+     *
+     * @param capacity Proposed channel capacity
+     * @param error Output error message
+     * @return True if capacity is acceptable
+     */
+    static bool ValidateChannelCapacity(CAmount capacity, std::string& error);
 };
 
 /**
@@ -81,7 +183,7 @@ enum class CommitmentOutputType {
  */
 struct CommitmentOutput {
     CommitmentOutputType type;
-    CAmount amount_sat{0};
+    CAmount amount_base{0};
     CScript script_pubkey;      // The output script (P2WSH)
     CScript witness_script;     // The witness script
     uint32_t output_index{0};   // Index in the transaction
@@ -91,7 +193,7 @@ struct CommitmentOutput {
     std::optional<uint32_t> cltv_expiry;
 
     bool IsDust(CAmount dust_limit) const {
-        return amount_sat < dust_limit;
+        return amount_base < dust_limit;
     }
 };
 
@@ -107,7 +209,7 @@ struct CommitmentTx {
     std::vector<CommitmentOutput> outputs;
 
     // Fees
-    CAmount fee_satoshis{0};
+    CAmount fee_mint{0};
 
     // Balances after this commitment
     CAmount local_balance_mint{0};
@@ -127,7 +229,7 @@ struct CommitmentTx {
           commitment_number(other.commitment_number),
           is_local(other.is_local),
           outputs(std::move(other.outputs)),
-          fee_satoshis(other.fee_satoshis),
+          fee_mint(other.fee_mint),
           local_balance_mint(other.local_balance_mint),
           remote_balance_mint(other.remote_balance_mint),
           sighash(other.sighash),
@@ -191,9 +293,10 @@ public:
      * @param local_balance_mint Our balance in milli-INT (mint)
      * @param remote_balance_mint Their balance in milli-INT (mint)
      * @param htlcs HTLCs to include
-     * @param feerate_per_kw Fee rate (satoshis per 1000 weight units)
+     * @param feerate_per_kw Fee rate (mint per 1000 weight units)
      * @param is_local_commitment True if building our commitment
      * @param obscuring_factor Commitment number obscuring factor
+     * @param use_anchors If true, include anchor outputs (option_anchor_outputs)
      * @return Built commitment transaction
      */
     static CommitmentTx Build(
@@ -206,7 +309,8 @@ public:
         const std::vector<const HTLC*>& htlcs,
         uint32_t feerate_per_kw,
         bool is_local_commitment,
-        uint64_t obscuring_factor);
+        uint64_t obscuring_factor,
+        bool use_anchors = false);
 
     /**
      * Build the to_local output script.
@@ -281,27 +385,43 @@ public:
      * @param num_htlcs Number of HTLC outputs
      * @param has_to_local Whether to_local output exists
      * @param has_to_remote Whether to_remote output exists
+     * @param use_anchors Whether anchor outputs are included
      * @return Transaction weight in weight units
      */
     static size_t CalculateCommitmentWeight(
         size_t num_htlcs,
         bool has_to_local,
-        bool has_to_remote);
+        bool has_to_remote,
+        bool use_anchors = false);
 
     /**
      * Calculate the fee for a commitment transaction.
      *
-     * @param feerate_per_kw Fee rate (satoshis per 1000 weight units)
+     * @param feerate_per_kw Fee rate (mint per 1000 weight units)
      * @param num_htlcs Number of HTLC outputs
      * @param has_to_local Whether to_local output exists
      * @param has_to_remote Whether to_remote output exists
-     * @return Fee in satoshis
+     * @param use_anchors Whether anchor outputs are included
+     * @return Fee in mint
      */
     static CAmount CalculateCommitmentFee(
         uint32_t feerate_per_kw,
         size_t num_htlcs,
         bool has_to_local,
-        bool has_to_remote);
+        bool has_to_remote,
+        bool use_anchors = false);
+
+    /**
+     * Calculate the fee for a single HTLC on the commitment transaction.
+     *
+     * This is used to determine the "trim to dust" threshold for HTLCs.
+     * An HTLC is trimmed if its value minus this fee would be below dust.
+     *
+     * @param feerate_per_kw Fee rate (mint per 1000 weight units)
+     * @param is_offered True for offered HTLCs (timeout), false for received (success)
+     * @return Fee for one HTLC output in base units
+     */
+    static CAmount CalculateHtlcFee(uint32_t feerate_per_kw, bool is_offered);
 
     /**
      * Sort outputs for commitment transaction (BIP69-like).
@@ -315,9 +435,11 @@ private:
     static constexpr size_t COMMITMENT_TX_WEIGHT_PER_HTLC = 172;
     static constexpr size_t TO_LOCAL_OUTPUT_WEIGHT = 43;
     static constexpr size_t TO_REMOTE_OUTPUT_WEIGHT = 31;
+    static constexpr size_t ANCHOR_OUTPUT_WEIGHT = 43;  // P2WSH anchor output weight
 
     // Anchor output constants
-    static constexpr CAmount ANCHOR_OUTPUT_VALUE = 330;  // Satoshis
+    static constexpr CAmount ANCHOR_OUTPUT_VALUE = 330;  // mint (330 base units)
+    static constexpr uint16_t ANCHOR_CSV_DELAY = 16;     // CSV delay for anchor outputs
 };
 
 /**

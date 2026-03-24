@@ -5,9 +5,12 @@
 #ifndef INTCOIN_LIGHTNING_CHANNEL_H
 #define INTCOIN_LIGHTNING_CHANNEL_H
 
+#include <lightning/channel_id.h>
 #include <lightning/commitment.h>
 #include <lightning/htlc.h>
+#include <lightning/interactive_tx.h>
 #include <lightning/keys.h>
+#include <lightning/onion.h>
 #include <consensus/amount.h>
 #include <primitives/uint256.h>
 
@@ -92,34 +95,6 @@ enum class ChannelResult {
 const char* ChannelResultToString(ChannelResult result);
 
 /**
- * Channel identifier.
- */
-struct ChannelId {
-    uint256 id;
-
-    ChannelId() = default;
-    explicit ChannelId(const uint256& id_) : id(id_) {}
-
-    /**
-     * Compute channel ID from funding outpoint.
-     * channel_id = funding_txid XOR funding_output_index
-     */
-    static ChannelId FromFundingOutpoint(const COutPoint& outpoint);
-
-    /**
-     * Temporary channel ID (random).
-     */
-    static ChannelId GenerateTemporary();
-
-    bool operator==(const ChannelId& other) const { return id == other.id; }
-    bool operator!=(const ChannelId& other) const { return id != other.id; }
-    bool operator<(const ChannelId& other) const { return id < other.id; }
-
-    std::string ToString() const { return id.ToString(); }
-    bool IsNull() const { return id.IsNull(); }
-};
-
-/**
  * Channel event for state change notifications.
  */
 struct ChannelEvent {
@@ -134,7 +109,8 @@ struct ChannelEvent {
         CHANNEL_READY,
         SHUTDOWN_RECEIVED,
         CLOSED,
-        BREACH_DETECTED
+        BREACH_DETECTED,
+        ERROR
     };
 
     Type type;
@@ -177,7 +153,7 @@ public:
      * @param master_seed HD master seed for key derivation
      * @param channel_index Unique channel index
      * @param config Channel configuration
-     * @param funding_satoshis Total channel capacity
+     * @param funding_mint Total channel capacity
      * @param push_mint Initial balance to push to remote
      * @return Result code
      */
@@ -185,7 +161,7 @@ public:
         const std::vector<uint8_t>& master_seed,
         uint64_t channel_index,
         const ChannelConfig& config,
-        CAmount funding_satoshis,
+        CAmount funding_mint,
         CAmount push_mint = 0);
 
     /**
@@ -210,7 +186,7 @@ public:
      *
      * @param remote_config Their channel configuration
      * @param remote_basepoints Their basepoints
-     * @param funding_satoshis Proposed funding amount
+     * @param funding_mint Proposed funding amount
      * @param push_mint Amount pushed to us
      * @param temp_channel_id Temporary channel ID
      * @return Result code
@@ -218,7 +194,7 @@ public:
     ChannelResult ReceiveOpenChannel(
         const ChannelConfig& remote_config,
         const ChannelBasepoints& remote_basepoints,
-        CAmount funding_satoshis,
+        CAmount funding_mint,
         CAmount push_mint,
         const ChannelId& temp_channel_id);
 
@@ -274,6 +250,15 @@ public:
      * @return Result code
      */
     ChannelResult OnFundingConfirmed(int confirmations);
+
+    /**
+     * Handle funding transaction becoming unconfirmed (due to reorg).
+     *
+     * Transitions the channel back to AWAITING_FUNDING_DEPTH state.
+     *
+     * @return Result code
+     */
+    ChannelResult OnFundingUnconfirmed();
 
     /**
      * Handle received channel_ready message.
@@ -430,20 +415,20 @@ public:
     /**
      * Send closing_signed with proposed fee.
      *
-     * @param fee_satoshis Proposed fee
+     * @param fee_mint Proposed fee
      * @return Signature on closing tx
      */
-    std::pair<ChannelResult, std::vector<uint8_t>> SignClosing(CAmount fee_satoshis);
+    std::pair<ChannelResult, std::vector<uint8_t>> SignClosing(CAmount fee_mint);
 
     /**
      * Handle received closing_signed message.
      *
-     * @param fee_satoshis Their proposed fee
+     * @param fee_mint Their proposed fee
      * @param signature Their signature
      * @return Result code and final closing tx if agreed
      */
     std::pair<ChannelResult, std::optional<CTransaction>> ReceiveClosingSigned(
-        CAmount fee_satoshis,
+        CAmount fee_mint,
         const std::vector<uint8_t>& signature);
 
     /**
@@ -480,11 +465,11 @@ public:
     bool IsShuttingDown() const;
     bool IsClosed() const;
 
-    CAmount GetCapacity() const { return m_funding_satoshis; }
+    CAmount GetCapacity() const { return m_funding_mint; }
     CAmount GetLocalBalance() const { return m_local_balance_mint / 1000; }
     CAmount GetRemoteBalance() const { return m_remote_balance_mint / 1000; }
-    CAmount GetLocalBalanceMsat() const { return m_local_balance_mint; }
-    CAmount GetRemoteBalanceMsat() const { return m_remote_balance_mint; }
+    CAmount GetLocalBalanceMint() const { return m_local_balance_mint; }
+    CAmount GetRemoteBalanceMint() const { return m_remote_balance_mint; }
 
     uint64_t GetLocalCommitmentNumber() const { return m_local_commitment_number; }
     uint64_t GetRemoteCommitmentNumber() const { return m_remote_commitment_number; }
@@ -498,7 +483,54 @@ public:
     const CommitmentTx& GetCurrentLocalCommitment() const { return m_current_local_commitment; }
 
     size_t GetPendingHtlcCount() const;
-    CAmount GetPendingHtlcValueMsat() const;
+    CAmount GetPendingHtlcValueMint() const;
+
+    /**
+     * Validate that adding an HTLC won't violate channel reserves.
+     *
+     * @param amount_mint HTLC amount in milli-INT
+     * @param is_outgoing True if this is an outgoing HTLC
+     * @return True if reserve requirements are met
+     */
+    bool ValidateReserve(CAmount amount_mint, bool is_outgoing) const;
+
+    /**
+     * Calculate available balance for sending.
+     *
+     * Accounts for pending HTLCs, reserve requirements, and fees.
+     *
+     * @return Available balance in milli-INT
+     */
+    CAmount CalculateAvailableBalance() const;
+
+    /**
+     * Get the dust threshold for HTLCs.
+     *
+     * HTLCs below this threshold will be trimmed from commitment transactions.
+     *
+     * @return Dust threshold in base units
+     */
+    CAmount GetHtlcDustThreshold() const;
+
+    /**
+     * Validate a proposed fee rate.
+     *
+     * Checks that the fee rate is within acceptable bounds and not
+     * a dramatic change from the current rate.
+     *
+     * @param feerate_per_kw Proposed fee rate
+     * @return True if fee rate is acceptable
+     */
+    bool ValidateFeeRate(uint32_t feerate_per_kw) const;
+
+    /**
+     * Validate a fee rate change with detailed error reporting.
+     *
+     * @param new_feerate Proposed new fee rate
+     * @param error Output error message
+     * @return Validation result
+     */
+    ChannelResult ValidateFeeRateChange(uint32_t new_feerate, std::string& error) const;
 
     /**
      * Set event callback.
@@ -510,12 +542,349 @@ public:
      */
     uint256 GetNextPerCommitmentPoint() const;
 
+    /**
+     * Derive the revocation private key from a per-commitment secret.
+     *
+     * Used by watchtower to sign penalty transactions when a revoked
+     * commitment is broadcast. Combines our revocation_basepoint_secret
+     * with the revealed per_commitment_secret to derive the full key.
+     *
+     * @param per_commitment_secret The revealed per-commitment secret
+     * @return The revocation keypair, or invalid key on failure
+     */
+    wallet::CKey DeriveRevocationKey(const uint256& per_commitment_secret) const;
+
+    /**
+     * Get the remote node's public key.
+     */
+    const wallet::CPubKey& GetRemotePubKey() const { return m_remote_pubkey; }
+
+    /**
+     * Get the channel reserve (minimum balance that must be maintained).
+     */
+    CAmount GetChannelReserve() const { return m_remote_config.channel_reserve_mint; }
+
+    /**
+     * Get the short channel ID (set after funding confirmed).
+     */
+    ShortChannelId GetShortChannelId() const { return m_short_channel_id; }
+
+    /**
+     * Get an HTLC by ID.
+     */
+    const HTLC* GetHtlc(uint64_t htlc_id) const { return m_htlc_manager.GetHtlc(htlc_id); }
+
+    // ========================================================================
+    // Zero-Conf Channel Support (IIP-417)
+    // ========================================================================
+
+    /**
+     * Minimum channel size required for zero-conf channels.
+     *
+     * Zero-conf channels have higher risk since the funding can be
+     * double-spent. We require a minimum size to discourage griefing.
+     */
+    static constexpr CAmount MIN_ZERO_CONF_CHANNEL_SIZE = 100000;  // 10 INT
+
+    /**
+     * Check if this is a zero-conf channel.
+     */
+    bool IsZeroConf() const { return m_is_zero_conf; }
+
+    /**
+     * Enable/disable zero-conf mode for this channel.
+     *
+     * When enabled, the channel can enter NORMAL state before funding
+     * confirmation, allowing immediate use. This should only be enabled
+     * for trusted peers or when we are the acceptor (fundee).
+     *
+     * @param enabled True to enable zero-conf mode
+     */
+    void SetZeroConf(bool enabled) { m_is_zero_conf = enabled; }
+
+    /**
+     * Check if zero-conf is safe (we are receiver or trust the opener).
+     *
+     * Zero-conf is safe when:
+     * - We are the acceptor (fundee) - the opener has funds at risk, not us
+     * - We trust the opener (configured via SetTrustZeroConf)
+     */
+    bool IsZeroConfSafe() const { return !m_is_opener || m_trust_zero_conf; }
+
+    /**
+     * Mark that we trust zero-conf for this channel.
+     *
+     * This should only be set for peers that have been explicitly configured
+     * as trusted (e.g., via config file or whitelisting).
+     */
+    void SetTrustZeroConf(bool trust) { m_trust_zero_conf = trust; }
+
+    /**
+     * Check if channel can operate before funding confirmation.
+     *
+     * A channel can operate before confirmation if:
+     * 1. Zero-conf is enabled AND
+     * 2. Either we are the acceptor (fundee) OR we trust the opener
+     *
+     * @return True if the channel can send/receive payments without confirmation
+     */
+    bool CanOperateBeforeConfirmation() const {
+        return m_is_zero_conf && IsZeroConfSafe();
+    }
+
+    /**
+     * Validate if this channel can be opened as zero-conf.
+     *
+     * Checks:
+     * - Channel size meets minimum requirement
+     * - Trust relationship is appropriate
+     *
+     * @param error Output error message if validation fails
+     * @return True if channel meets zero-conf requirements
+     */
+    bool ValidateZeroConfEligibility(std::string& error) const;
+
+    /**
+     * Get the SCID alias for this channel.
+     *
+     * The SCID alias is a randomly generated identifier used in place of
+     * the real short_channel_id for privacy and to enable routing before
+     * funding confirmation.
+     */
+    std::optional<ShortChannelId> GetScidAlias() const {
+        if (m_scid_alias == 0) return std::nullopt;
+        return ShortChannelId(m_scid_alias);
+    }
+
+    /**
+     * Set the SCID alias.
+     *
+     * @param alias The short channel ID alias
+     */
+    void SetScidAlias(ShortChannelId alias) { m_scid_alias = alias.id; }
+
+    /**
+     * Get the raw SCID alias value.
+     */
+    uint64_t GetScidAliasRaw() const { return m_scid_alias; }
+
+    /**
+     * Set the raw SCID alias value.
+     */
+    void SetScidAliasRaw(uint64_t alias) { m_scid_alias = alias; }
+
+    /**
+     * Get the remote's SCID alias for this channel.
+     */
+    std::optional<ShortChannelId> GetRemoteScidAlias() const {
+        if (m_remote_scid_alias == 0) return std::nullopt;
+        return ShortChannelId(m_remote_scid_alias);
+    }
+
+    /**
+     * Set the remote's SCID alias.
+     */
+    void SetRemoteScidAlias(ShortChannelId alias) { m_remote_scid_alias = alias.id; }
+
+    /**
+     * Get the raw remote SCID alias value.
+     */
+    uint64_t GetRemoteScidAliasRaw() const { return m_remote_scid_alias; }
+
+    /**
+     * Set the raw remote SCID alias value.
+     */
+    void SetRemoteScidAliasRaw(uint64_t alias) { m_remote_scid_alias = alias; }
+
+    /**
+     * Generate a random SCID alias.
+     *
+     * Called during channel creation to generate a local alias that can
+     * be used before funding confirmation and for private channel routing.
+     * The alias is stored in m_scid_alias.
+     *
+     * @return The generated SCID alias
+     */
+    ShortChannelId GenerateScidAlias();
+
+    /**
+     * Check if an SCID matches this channel.
+     *
+     * Matches against the real short_channel_id, our local alias, and
+     * the remote's alias. Used for HTLC routing.
+     *
+     * @param scid The short channel ID to check
+     * @return True if the SCID matches this channel
+     */
+    bool MatchesScid(ShortChannelId scid) const;
+
+    /**
+     * Get the effective SCID for routing.
+     *
+     * Returns the SCID alias if set, otherwise the real short_channel_id.
+     * For unconfirmed zero-conf channels, only the alias is valid.
+     *
+     * @return The effective SCID for routing purposes
+     */
+    ShortChannelId GetEffectiveScid() const;
+
+    /**
+     * Check if funding has been confirmed.
+     */
+    bool IsFundingConfirmed() const { return m_funding_confirmed; }
+
+    /**
+     * Handle reorg that unconfirms the funding transaction.
+     * For zero-conf channels, this requires immediate force-close.
+     */
+    ChannelResult HandleFundingReorg();
+
+    // ========================================================================
+    // Splicing Support (IIP-415)
+    // ========================================================================
+
+    /**
+     * Check if a splice is in progress.
+     */
+    bool IsSpliceInProgress() const { return m_splice_in_progress; }
+
+    /**
+     * Initiate a splice-in (add capacity).
+     *
+     * @param additional_mint Amount to add
+     * @param feerate Fee rate for splice tx
+     * @return Result code
+     */
+    ChannelResult InitiateSpliceIn(CAmount additional_mint, uint32_t feerate);
+
+    /**
+     * Initiate a splice-out (remove capacity).
+     *
+     * @param withdrawal_mint Amount to remove
+     * @param withdrawal_script Script for withdrawal output
+     * @param feerate Fee rate for splice tx
+     * @return Result code
+     */
+    ChannelResult InitiateSpliceOut(CAmount withdrawal_mint,
+                                     const CScript& withdrawal_script,
+                                     uint32_t feerate);
+
+    /**
+     * Handle received splice_init message.
+     */
+    ChannelResult ReceiveSpliceInit(CAmount their_contribution, uint32_t feerate,
+                                     uint32_t locktime, const wallet::CPubKey& funding_pubkey);
+
+    /**
+     * Handle received splice_ack message.
+     */
+    ChannelResult ReceiveSpliceAck(CAmount their_contribution,
+                                    const wallet::CPubKey& funding_pubkey);
+
+    /**
+     * Handle received splice_locked message.
+     */
+    ChannelResult ReceiveSpliceLocked(const uint256& splice_txid);
+
+    /**
+     * Get the current splice contribution (positive = in, negative = out).
+     */
+    CAmount GetSpliceContribution() const { return m_splice_contribution; }
+
+    /**
+     * Get the splice state (for interactive tx handling).
+     */
+    SpliceState* GetSpliceState() { return m_splice_state.get(); }
+    const SpliceState* GetSpliceState() const { return m_splice_state.get(); }
+
+    /**
+     * Handle tx_add_input message during splice.
+     */
+    ChannelResult HandleSpliceAddInput(uint64_t serial_id, const COutPoint& prevout,
+                                        uint32_t sequence, CAmount value);
+
+    /**
+     * Handle tx_add_output message during splice.
+     */
+    ChannelResult HandleSpliceAddOutput(uint64_t serial_id, CAmount amount,
+                                         const CScript& script);
+
+    /**
+     * Handle tx_remove_input message during splice.
+     */
+    ChannelResult HandleSpliceRemoveInput(uint64_t serial_id);
+
+    /**
+     * Handle tx_remove_output message during splice.
+     */
+    ChannelResult HandleSpliceRemoveOutput(uint64_t serial_id);
+
+    /**
+     * Handle tx_complete message during splice.
+     */
+    ChannelResult HandleSpliceComplete();
+
+    /**
+     * Handle tx_signatures message during splice.
+     */
+    ChannelResult HandleSpliceSignatures(const std::vector<std::vector<uint8_t>>& witnesses);
+
+    /**
+     * Add our input to the splice transaction.
+     */
+    std::pair<ChannelResult, uint64_t> AddSpliceInput(const COutPoint& prevout,
+                                                       uint32_t sequence, CAmount value);
+
+    /**
+     * Add our output to the splice transaction.
+     */
+    std::pair<ChannelResult, uint64_t> AddSpliceOutput(CAmount amount, const CScript& script);
+
+    /**
+     * Mark that we've finished adding inputs/outputs.
+     */
+    ChannelResult SendSpliceComplete();
+
+    /**
+     * Sign the splice transaction and get our witnesses.
+     */
+    std::pair<ChannelResult, std::vector<std::vector<uint8_t>>> SignSpliceTx();
+
+    /**
+     * Get the built splice transaction (after both complete).
+     */
+    std::optional<CTransaction> GetSpliceTx() const;
+
+    /**
+     * Notify that splice transaction has been confirmed.
+     */
+    ChannelResult OnSpliceConfirmed(int confirmations);
+
+    /**
+     * Abort the current splice.
+     */
+    ChannelResult AbortSplice(const std::string& reason);
+
+    /**
+     * Set UTXO lookup callback for splice input validation.
+     */
+    void SetSpliceUTXOLookup(UTXOLookupCallback callback);
+
+    /**
+     * Get minimum channel capacity after splice-out.
+     */
+    static constexpr CAmount MIN_CHANNEL_CAPACITY_AFTER_SPLICE = 10000;  // 1 INT
+
 private:
     // State
     ChannelState m_state{ChannelState::NONE};
     ChannelId m_channel_id;
     ChannelId m_temp_channel_id;
+    ShortChannelId m_short_channel_id;  // Set when funding confirmed
     bool m_is_opener{false};
+
+    // Remote node identity
+    wallet::CPubKey m_remote_pubkey;
 
     // Configuration
     ChannelConfig m_local_config;
@@ -526,7 +895,7 @@ private:
 
     // Funding
     FundingInfo m_funding;
-    CAmount m_funding_satoshis{0};
+    CAmount m_funding_mint{0};
     CAmount m_push_mint{0};
 
     // Balances (in milli-INT (mint)s)
@@ -556,6 +925,27 @@ private:
     CAmount m_last_closing_fee{0};
     CloseType m_close_type{CloseType::NONE};
 
+    // Zero-conf state (IIP-417)
+    bool m_is_zero_conf{false};         // Whether this channel operates in zero-conf mode
+    bool m_trust_zero_conf{false};      // Whether we trust this zero-conf channel
+    bool m_funding_confirmed{false};    // Has funding tx been confirmed
+    uint64_t m_scid_alias{0};           // Our SCID alias for this channel
+    uint64_t m_remote_scid_alias{0};    // Remote's SCID alias
+
+    // Splicing state (IIP-415)
+    bool m_splice_in_progress{false};
+    CAmount m_splice_contribution{0};   // Our contribution (positive=in, negative=out)
+    CAmount m_their_splice_contribution{0};  // Their contribution
+    uint256 m_pending_splice_txid;      // Splice tx awaiting confirmation
+    wallet::CPubKey m_splice_funding_pubkey;  // New funding pubkey for splice
+    std::unique_ptr<SpliceState> m_splice_state;  // Full splice state with interactive tx
+    CScript m_splice_withdrawal_script;  // Script for splice-out withdrawal
+    uint32_t m_splice_feerate{0};       // Fee rate for splice tx
+    bool m_splice_local_locked{false};  // We sent splice_locked
+    bool m_splice_remote_locked{false}; // They sent splice_locked
+    FundingInfo m_pending_splice_funding;  // New funding info after splice
+    UTXOLookupCallback m_splice_utxo_lookup;  // UTXO validation callback
+
     // Callbacks
     EventCallback m_event_callback;
 
@@ -573,6 +963,12 @@ private:
 
     void UpdateBalancesForHtlc(const HTLC& htlc, bool adding);
     void ApplyPendingFeeUpdate();
+
+    // Splice helper methods
+    ChannelResult ValidateSpliceOut(CAmount withdrawal_mint) const;
+    CScript BuildSpliceFundingScript() const;
+    CommitmentTx BuildSpliceCommitment(bool is_local) const;
+    void UpdateFundingForSplice();
 };
 
 /**
@@ -587,14 +983,14 @@ public:
      *
      * @param master_seed HD seed for key derivation
      * @param config Channel configuration
-     * @param funding_satoshis Funding amount
+     * @param funding_mint Funding amount
      * @param push_mint Initial push amount
      * @return New channel or nullptr on error
      */
     std::shared_ptr<Channel> CreateChannel(
         const std::vector<uint8_t>& master_seed,
         const ChannelConfig& config,
-        CAmount funding_satoshis,
+        CAmount funding_mint,
         CAmount push_mint = 0);
 
     /**

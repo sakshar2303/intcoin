@@ -44,9 +44,9 @@ inline constexpr bool MoneyRange(CAmount nValue) {
 }
 
 /**
- * Maximum number of satoshis in existence (alias for MAX_MONEY).
+ * Maximum number of base units in existence (alias for MAX_MONEY).
  */
-static constexpr CAmount MAX_SATOSHIS = MAX_MONEY;
+static constexpr CAmount MAX_BASE_UNITS = MAX_MONEY;
 
 /**
  * Minimum transaction output value (dust threshold).

@@ -37,6 +37,155 @@ std::vector<uint8_t> ToByteVector(const uint256& hash) {
 }  // anonymous namespace
 
 // ============================================================================
+// ChannelConfig Validation
+// ============================================================================
+
+bool ChannelConfig::IsValid(std::string& error) const
+{
+    // Validate dust limit
+    if (dust_limit_mint < MIN_DUST_LIMIT) {
+        error = "dust_limit below minimum (" + std::to_string(MIN_DUST_LIMIT) + ")";
+        return false;
+    }
+    if (dust_limit_mint > MAX_DUST_LIMIT) {
+        error = "dust_limit above maximum (" + std::to_string(MAX_DUST_LIMIT) + ")";
+        return false;
+    }
+
+    // Validate max_accepted_htlcs
+    if (max_accepted_htlcs > MAX_HTLCS_LIMIT) {
+        error = "max_accepted_htlcs exceeds limit (" + std::to_string(MAX_HTLCS_LIMIT) + ")";
+        return false;
+    }
+
+    // Validate to_self_delay
+    if (to_self_delay < MIN_TO_SELF_DELAY) {
+        error = "to_self_delay below minimum (" + std::to_string(MIN_TO_SELF_DELAY) + ")";
+        return false;
+    }
+    if (to_self_delay > MAX_TO_SELF_DELAY) {
+        error = "to_self_delay above maximum (" + std::to_string(MAX_TO_SELF_DELAY) + ")";
+        return false;
+    }
+
+    // Validate feerate
+    if (feerate_per_kw < MIN_FEERATE_PER_KW) {
+        error = "feerate below minimum (" + std::to_string(MIN_FEERATE_PER_KW) + ")";
+        return false;
+    }
+    if (feerate_per_kw > MAX_FEERATE_PER_KW) {
+        error = "feerate above maximum (" + std::to_string(MAX_FEERATE_PER_KW) + ")";
+        return false;
+    }
+
+    // Validate htlc_minimum
+    if (htlc_minimum_mint < 0) {
+        error = "htlc_minimum cannot be negative";
+        return false;
+    }
+
+    // Validate max_htlc_value_in_flight
+    if (max_htlc_value_in_flight_mint <= 0) {
+        error = "max_htlc_value_in_flight must be positive";
+        return false;
+    }
+
+    // Validate channel_reserve
+    if (channel_reserve_mint < 0) {
+        error = "channel_reserve cannot be negative";
+        return false;
+    }
+
+    return true;
+}
+
+bool ChannelConfig::ValidatePeerConfig(const ChannelConfig& peer_config,
+                                         CAmount channel_capacity,
+                                         std::string& error)
+{
+    // Validate dust limit
+    if (peer_config.dust_limit_mint < MIN_DUST_LIMIT) {
+        error = "Peer dust_limit too low";
+        return false;
+    }
+    if (peer_config.dust_limit_mint > MAX_DUST_LIMIT) {
+        error = "Peer dust_limit too high";
+        return false;
+    }
+
+    // Validate max_accepted_htlcs
+    if (peer_config.max_accepted_htlcs > MAX_HTLCS_LIMIT) {
+        error = "Peer max_accepted_htlcs exceeds limit";
+        return false;
+    }
+    if (peer_config.max_accepted_htlcs == 0) {
+        error = "Peer max_accepted_htlcs is zero (no HTLCs allowed)";
+        return false;
+    }
+
+    // Validate to_self_delay
+    if (peer_config.to_self_delay > MAX_TO_SELF_DELAY) {
+        error = "Peer to_self_delay too long (" + std::to_string(peer_config.to_self_delay) +
+                " blocks, max " + std::to_string(MAX_TO_SELF_DELAY) + ")";
+        return false;
+    }
+
+    // Validate channel reserve relative to capacity
+    // BOLT #2: channel_reserve_mint is less than dust_limit_mint
+    if (peer_config.channel_reserve_mint < peer_config.dust_limit_mint) {
+        error = "Peer channel_reserve less than dust_limit";
+        return false;
+    }
+
+    // BOLT #2: channel_reserve_mint is greater than or equal to 1% of funding
+    CAmount min_reserve = channel_capacity / 100;  // 1%
+    if (peer_config.channel_reserve_mint < min_reserve) {
+        // This is a warning but not necessarily an error
+        // Peers may set lower reserves
+    }
+
+    // Validate max_htlc_value_in_flight
+    if (peer_config.max_htlc_value_in_flight_mint == 0) {
+        error = "Peer max_htlc_value_in_flight is zero";
+        return false;
+    }
+
+    // Validate htlc_minimum - shouldn't be higher than channel capacity
+    if (peer_config.htlc_minimum_mint >= channel_capacity * 1000) {
+        error = "Peer htlc_minimum higher than channel capacity";
+        return false;
+    }
+
+    // Validate feerate bounds
+    if (peer_config.feerate_per_kw < MIN_FEERATE_PER_KW) {
+        error = "Peer feerate too low";
+        return false;
+    }
+    if (peer_config.feerate_per_kw > MAX_FEERATE_PER_KW) {
+        error = "Peer feerate too high";
+        return false;
+    }
+
+    return true;
+}
+
+bool ChannelConfig::ValidateChannelCapacity(CAmount capacity, std::string& error)
+{
+    if (capacity < MIN_CHANNEL_CAPACITY) {
+        error = "Channel capacity below minimum (" + std::to_string(MIN_CHANNEL_CAPACITY) + ")";
+        return false;
+    }
+
+    // Check against MAX_MONEY (consensus limit)
+    if (capacity > MAX_MONEY) {
+        error = "Channel capacity exceeds MAX_MONEY";
+        return false;
+    }
+
+    return true;
+}
+
+// ============================================================================
 // CommitmentTx
 // ============================================================================
 
@@ -89,7 +238,7 @@ CAmount CommitmentTx::GetTotalHtlcValue() const
     for (const auto& output : outputs) {
         if (output.type == CommitmentOutputType::OFFERED_HTLC ||
             output.type == CommitmentOutputType::RECEIVED_HTLC) {
-            total += output.amount_sat;
+            total += output.amount_base;
         }
     }
     return total;
@@ -175,7 +324,8 @@ CommitmentTx CommitmentTxBuilder::Build(
     const std::vector<const HTLC*>& htlcs,
     uint32_t feerate_per_kw,
     bool is_local_commitment,
-    uint64_t obscuring_factor)
+    uint64_t obscuring_factor,
+    bool use_anchors)
 {
     CommitmentTx result;
     result.commitment_number = commitment_number;
@@ -199,29 +349,29 @@ CommitmentTx CommitmentTxBuilder::Build(
 
     // Calculate fee
     size_t num_htlcs = htlcs.size();
-    bool has_to_local = (local_balance_mint / 1000) > config.dust_limit_satoshis;
-    bool has_to_remote = (remote_balance_mint / 1000) > config.dust_limit_satoshis;
+    bool has_to_local = (local_balance_mint / 1000) > config.dust_limit_mint;
+    bool has_to_remote = (remote_balance_mint / 1000) > config.dust_limit_mint;
 
-    result.fee_satoshis = CalculateCommitmentFee(
-        feerate_per_kw, num_htlcs, has_to_local, has_to_remote);
+    result.fee_mint = CalculateCommitmentFee(
+        feerate_per_kw, num_htlcs, has_to_local, has_to_remote, use_anchors);
 
     // Determine who pays the fee (the non-funder in anchor mode,
     // otherwise split based on implementation choice)
-    CAmount local_sat = local_balance_mint / 1000;
-    CAmount remote_sat = remote_balance_mint / 1000;
+    CAmount local_base = local_balance_mint / 1000;
+    CAmount remote_base = remote_balance_mint / 1000;
 
     // For simplicity, assume the funder (local in this case) pays the fee
     if (is_local_commitment) {
-        local_sat -= result.fee_satoshis;
+        local_base -= result.fee_mint;
     } else {
-        remote_sat -= result.fee_satoshis;
+        remote_base -= result.fee_mint;
     }
 
     std::vector<CTxOut> outputs;
     std::vector<CommitmentOutput> output_info;
 
     // to_local output (CSV-delayed for us)
-    if (local_sat > static_cast<CAmount>(config.dust_limit_satoshis)) {
+    if (local_base > static_cast<CAmount>(config.dust_limit_mint)) {
         CScript to_local_script = BuildToLocalScript(
             local_keys.revocation_pubkey,
             local_keys.local_delayed_pubkey,
@@ -234,20 +384,20 @@ CommitmentTx CommitmentTxBuilder::Build(
         output_script << OP_0 << ToByteVector(script_hash);
 
         CTxOut out;
-        out.nValue = local_sat;
+        out.nValue = local_base;
         out.scriptPubKey = output_script;
         outputs.push_back(out);
 
         CommitmentOutput info;
         info.type = CommitmentOutputType::TO_LOCAL;
-        info.amount_sat = local_sat;
+        info.amount_base = local_base;
         info.script_pubkey = output_script;
         info.witness_script = to_local_script;
         output_info.push_back(info);
     }
 
     // to_remote output (immediately spendable by them)
-    if (remote_sat > static_cast<CAmount>(config.dust_limit_satoshis)) {
+    if (remote_base > static_cast<CAmount>(config.dust_limit_mint)) {
         CScript to_remote_script = BuildToRemoteScript(local_keys.remote_htlc_pubkey);
 
         // P2WSH wrapper
@@ -257,13 +407,13 @@ CommitmentTx CommitmentTxBuilder::Build(
         output_script << OP_0 << ToByteVector(script_hash);
 
         CTxOut out;
-        out.nValue = remote_sat;
+        out.nValue = remote_base;
         out.scriptPubKey = output_script;
         outputs.push_back(out);
 
         CommitmentOutput info;
         info.type = CommitmentOutputType::TO_REMOTE;
-        info.amount_sat = remote_sat;
+        info.amount_base = remote_base;
         info.script_pubkey = output_script;
         info.witness_script = to_remote_script;
         output_info.push_back(info);
@@ -271,10 +421,10 @@ CommitmentTx CommitmentTxBuilder::Build(
 
     // HTLC outputs
     for (const HTLC* htlc : htlcs) {
-        CAmount htlc_sat = htlc->GetAmountSat();
+        CAmount htlc_base = htlc->GetAmountBase();
 
         // Skip dust HTLCs
-        if (htlc_sat < static_cast<CAmount>(config.dust_limit_satoshis)) {
+        if (htlc_base < static_cast<CAmount>(config.dust_limit_mint)) {
             continue;
         }
 
@@ -306,18 +456,59 @@ CommitmentTx CommitmentTxBuilder::Build(
         output_script << OP_0 << ToByteVector(script_hash);
 
         CTxOut out;
-        out.nValue = htlc_sat;
+        out.nValue = htlc_base;
         out.scriptPubKey = output_script;
         outputs.push_back(out);
 
         CommitmentOutput info;
         info.type = output_type;
-        info.amount_sat = htlc_sat;
+        info.amount_base = htlc_base;
         info.script_pubkey = output_script;
         info.witness_script = htlc_script;
         info.htlc_id = htlc->id;
         info.cltv_expiry = htlc->cltv_expiry;
         output_info.push_back(info);
+    }
+
+    // Anchor outputs (if option_anchor_outputs is enabled)
+    if (use_anchors) {
+        // Local anchor output
+        CScript local_anchor_script = BuildAnchorScript(funding.local_funding_pubkey);
+        uint256 local_anchor_hash = HashSHA3(
+            std::vector<uint8_t>(local_anchor_script.begin(), local_anchor_script.end()));
+        CScript local_anchor_output_script;
+        local_anchor_output_script << OP_0 << ToByteVector(local_anchor_hash);
+
+        CTxOut local_anchor;
+        local_anchor.nValue = ANCHOR_OUTPUT_VALUE;
+        local_anchor.scriptPubKey = local_anchor_output_script;
+        outputs.push_back(local_anchor);
+
+        CommitmentOutput local_anchor_info;
+        local_anchor_info.type = CommitmentOutputType::TO_LOCAL_ANCHOR;
+        local_anchor_info.amount_base = ANCHOR_OUTPUT_VALUE;
+        local_anchor_info.script_pubkey = local_anchor_output_script;
+        local_anchor_info.witness_script = local_anchor_script;
+        output_info.push_back(local_anchor_info);
+
+        // Remote anchor output
+        CScript remote_anchor_script = BuildAnchorScript(funding.remote_funding_pubkey);
+        uint256 remote_anchor_hash = HashSHA3(
+            std::vector<uint8_t>(remote_anchor_script.begin(), remote_anchor_script.end()));
+        CScript remote_anchor_output_script;
+        remote_anchor_output_script << OP_0 << ToByteVector(remote_anchor_hash);
+
+        CTxOut remote_anchor;
+        remote_anchor.nValue = ANCHOR_OUTPUT_VALUE;
+        remote_anchor.scriptPubKey = remote_anchor_output_script;
+        outputs.push_back(remote_anchor);
+
+        CommitmentOutput remote_anchor_info;
+        remote_anchor_info.type = CommitmentOutputType::TO_REMOTE_ANCHOR;
+        remote_anchor_info.amount_base = ANCHOR_OUTPUT_VALUE;
+        remote_anchor_info.script_pubkey = remote_anchor_output_script;
+        remote_anchor_info.witness_script = remote_anchor_script;
+        output_info.push_back(remote_anchor_info);
     }
 
     // Sort outputs (BIP69-like ordering)
@@ -338,7 +529,7 @@ CommitmentTx CommitmentTxBuilder::Build(
 
     // Compute sighash
     result.sighash = ComputeCommitmentSighash(
-        result.tx, funding.funding_script, funding.funding_satoshis);
+        result.tx, funding.funding_script, funding.funding_mint);
 
     return result;
 }
@@ -381,7 +572,8 @@ void CommitmentTxBuilder::AddCommitmentWitness(
 size_t CommitmentTxBuilder::CalculateCommitmentWeight(
     size_t num_htlcs,
     bool has_to_local,
-    bool has_to_remote)
+    bool has_to_remote,
+    bool use_anchors)
 {
     size_t weight = COMMITMENT_TX_BASE_WEIGHT;
 
@@ -390,6 +582,11 @@ size_t CommitmentTxBuilder::CalculateCommitmentWeight(
     }
     if (has_to_remote) {
         weight += TO_REMOTE_OUTPUT_WEIGHT;
+    }
+
+    // Anchor outputs (one for each party)
+    if (use_anchors) {
+        weight += 2 * ANCHOR_OUTPUT_WEIGHT;
     }
 
     weight += num_htlcs * COMMITMENT_TX_WEIGHT_PER_HTLC;
@@ -401,10 +598,32 @@ CAmount CommitmentTxBuilder::CalculateCommitmentFee(
     uint32_t feerate_per_kw,
     size_t num_htlcs,
     bool has_to_local,
-    bool has_to_remote)
+    bool has_to_remote,
+    bool use_anchors)
 {
-    size_t weight = CalculateCommitmentWeight(num_htlcs, has_to_local, has_to_remote);
+    size_t weight = CalculateCommitmentWeight(num_htlcs, has_to_local, has_to_remote, use_anchors);
     return (weight * feerate_per_kw) / 1000;
+}
+
+CAmount CommitmentTxBuilder::CalculateHtlcFee(uint32_t feerate_per_kw, bool is_offered)
+{
+    // Calculate the fee for one HTLC output on the commitment transaction.
+    // This uses the weight of the HTLC output itself (COMMITMENT_TX_WEIGHT_PER_HTLC).
+    //
+    // BOLT #3: An HTLC is "trimmed" if its value minus fees would be below dust limit.
+    // The fee considered is the commitment tx fee share for that HTLC output.
+    //
+    // For offered HTLCs (we're offering, they need to timeout/claim):
+    //   - HTLC-timeout tx weight: 663 (we claim after timeout)
+    // For received HTLCs (we received, we need to success/claim):
+    //   - HTLC-success tx weight: 703 (we claim with preimage)
+    //
+    // But for trimming calculation, we use the commitment tx HTLC output weight.
+
+    // Weight of HTLC output on commitment transaction
+    size_t htlc_weight = COMMITMENT_TX_WEIGHT_PER_HTLC;
+
+    return (htlc_weight * feerate_per_kw) / 1000;
 }
 
 void CommitmentTxBuilder::SortOutputs(std::vector<CTxOut>& outputs,
@@ -470,7 +689,7 @@ CTransaction SecondStageTxBuilder::BuildHtlcSuccess(
     p2wsh << OP_0 << ToByteVector(script_hash);
 
     CAmount fee = CalculateHtlcTxFee(feerate_per_kw, true);
-    CAmount output_value = htlc_output.amount_sat - fee;
+    CAmount output_value = htlc_output.amount_base - fee;
 
     CTxOut out;
     out.nValue = output_value;
@@ -509,7 +728,7 @@ CTransaction SecondStageTxBuilder::BuildHtlcTimeout(
     p2wsh << OP_0 << ToByteVector(script_hash);
 
     CAmount fee = CalculateHtlcTxFee(feerate_per_kw, false);
-    CAmount output_value = htlc_output.amount_sat - fee;
+    CAmount output_value = htlc_output.amount_base - fee;
 
     CTxOut out;
     out.nValue = output_value;
@@ -557,7 +776,7 @@ CTransaction PenaltyTxBuilder::BuildToLocalPenalty(
 
     // Calculate fee (rough estimate)
     CAmount fee = (500 * feerate_per_kw) / 1000;  // ~500 vbytes
-    CAmount output_value = to_local_output.amount_sat - fee;
+    CAmount output_value = to_local_output.amount_base - fee;
 
     if (output_value <= 0) {
         return CTransaction();  // Not worth claiming
@@ -600,7 +819,7 @@ std::vector<CTransaction> PenaltyTxBuilder::BuildHtlcPenalties(
         mtx.vin.push_back(input);
 
         CAmount fee = (400 * feerate_per_kw) / 1000;
-        CAmount output_value = htlc_output.amount_sat - fee;
+        CAmount output_value = htlc_output.amount_base - fee;
 
         if (output_value <= 0) {
             continue;

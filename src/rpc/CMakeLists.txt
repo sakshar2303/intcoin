@@ -8,6 +8,7 @@ set(RPC_HEADERS
     cookie.h
     descriptor.h
     httpserver.h
+    lightning.h
     request.h
     server.h
     util.h
@@ -26,6 +27,7 @@ set(RPC_SOURCES
     cookie.cpp
     descriptor.cpp
     httpserver.cpp
+    lightning.cpp
     request.cpp
     server.cpp
     util.cpp
@@ -66,4 +68,5 @@ target_link_libraries(intcoin_rpc
         intcoin_util
         intcoin_sync
         intcoin_pst
+        intcoin_lightning
 )

@@ -96,8 +96,8 @@ struct FeePerWeight {
         return fee * WITNESS_SCALE_FACTOR < minFeePerVB * weight;
     }
 
-    /** Convert to fee rate in sat/vB (for display) */
-    double ToSatPerVB() const {
+    /** Convert to fee rate in base units/vB (for display) */
+    double ToBasePerVB() const {
         return weight > 0 ? static_cast<double>(fee) / weight * WITNESS_SCALE_FACTOR : 0.0;
     }
 
@@ -106,7 +106,7 @@ struct FeePerWeight {
 };
 
 /**
- * Fee per virtual byte (sat/vB).
+ * Fee per virtual byte (base units/vB).
  *
  * Higher-level representation for user-facing fee rates.
  */
@@ -121,7 +121,7 @@ struct FeePerVSize {
     explicit FeePerVSize(const FeePerWeight& fpw)
         : fee(fpw.fee), vsize((fpw.weight + WITNESS_SCALE_FACTOR - 1) / WITNESS_SCALE_FACTOR) {}
 
-    double ToSatPerVB() const {
+    double ToBasePerVB() const {
         return vsize > 0 ? static_cast<double>(fee) / vsize : 0.0;
     }
 

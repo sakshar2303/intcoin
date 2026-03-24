@@ -8,6 +8,7 @@
 #include <consensus/fork.h>
 #include <consensus/params.h>
 #include <explorer/explorer.h>
+#include <lightning/node.h>
 #include <mempool/mempool.h>
 #include <net/addrman.h>
 #include <net/connman.h>
@@ -87,6 +88,12 @@ struct NodeConfig {
     bool enableExplorer{false};
     std::string explorerBindAddress{"127.0.0.1"};
     uint16_t explorerPort{2280};
+
+    // Lightning Network
+    bool enableLightning{false};
+    std::string lightningAlias;
+    uint16_t lightningPort{9735};
+    bool lightningAutopilot{false};
 };
 
 /**
@@ -372,9 +379,11 @@ private:
     bool InitSync();
     bool InitForkProtection();
     bool InitRPC();
+    bool InitLightning();
     void ShutdownRPC();
     bool InitExplorer();
     void ShutdownExplorer();
+    void ShutdownLightning();
     bool WriteCookieFile();
     void DeleteCookieFile();
 
@@ -413,6 +422,9 @@ private:
 
     // Mining RPC context
     rpc::MiningContext m_miningCtx;
+
+    // Lightning Network (optional)
+    std::unique_ptr<lightning::LightningNode> m_lightningNode;
 
     // Invalidated blocks
     std::set<uint256> m_invalidatedBlocks;

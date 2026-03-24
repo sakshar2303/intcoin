@@ -339,7 +339,7 @@ BOOST_FIXTURE_TEST_CASE(pst_fee_calculation, PSTTestFixture) {
 
     // Output
     CTxOut output;
-    output.nValue = 90000;  // 90000 satoshis
+    output.nValue = 90000;  // 90000 base units
     mtx.vout.push_back(output);
 
     pst::PartiallySignedTransaction pst(mtx);
@@ -347,12 +347,12 @@ BOOST_FIXTURE_TEST_CASE(pst_fee_calculation, PSTTestFixture) {
     // Without UTXO, fee is unknown
     BOOST_CHECK(!pst.GetFee().has_value());
 
-    // Add UTXO with 100000 satoshis
+    // Add UTXO with 100000 base units
     CTxOut utxo;
     utxo.nValue = 100000;
     pst.inputs[0].witness_utxo = utxo;
 
-    // Now fee should be 10000 satoshis
+    // Now fee should be 10000 base units
     auto fee = pst.GetFee();
     BOOST_CHECK(fee.has_value());
     BOOST_CHECK_EQUAL(*fee, 10000);

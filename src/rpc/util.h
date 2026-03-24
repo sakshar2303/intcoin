@@ -16,37 +16,37 @@
 namespace rpc {
 
 /**
- * Fee rate in satoshis per virtual byte.
+ * Fee rate in base units per virtual byte.
  */
 struct CFeeRate {
-    CAmount nSatoshisPerK{0};  // Fee per 1000 bytes
+    CAmount nBasePerK{0};  // Fee per 1000 bytes
 
     CFeeRate() = default;
-    explicit CFeeRate(CAmount satPerK) : nSatoshisPerK(satPerK) {}
+    explicit CFeeRate(CAmount basePerK) : nBasePerK(basePerK) {}
     CFeeRate(CAmount fee, size_t bytes) {
         if (bytes > 0) {
-            nSatoshisPerK = (fee * 1000) / bytes;
+            nBasePerK = (fee * 1000) / bytes;
         }
     }
 
     CAmount GetFee(size_t bytes) const {
-        return (nSatoshisPerK * bytes) / 1000;
+        return (nBasePerK * bytes) / 1000;
     }
 
-    CAmount GetFeePerK() const { return nSatoshisPerK; }
+    CAmount GetFeePerK() const { return nBasePerK; }
 
-    double ToSatPerVB() const {
-        return static_cast<double>(nSatoshisPerK) / 1000.0;
+    double ToBasePerVB() const {
+        return static_cast<double>(nBasePerK) / 1000.0;
     }
 
     bool operator<(const CFeeRate& other) const {
-        return nSatoshisPerK < other.nSatoshisPerK;
+        return nBasePerK < other.nBasePerK;
     }
     bool operator>(const CFeeRate& other) const {
-        return nSatoshisPerK > other.nSatoshisPerK;
+        return nBasePerK > other.nBasePerK;
     }
     bool operator==(const CFeeRate& other) const {
-        return nSatoshisPerK == other.nSatoshisPerK;
+        return nBasePerK == other.nBasePerK;
     }
 };
 

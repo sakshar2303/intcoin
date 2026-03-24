@@ -47,6 +47,25 @@ enum class MessageType : uint16_t {
     REVOKE_AND_ACK = 133,
     UPDATE_FEE = 134,
 
+    // Channel reestablishment (136)
+    CHANNEL_REESTABLISH = 136,
+
+    // Splicing (experimental, per BOLT #2 extension)
+    SPLICE_INIT = 80,
+    SPLICE_ACK = 82,
+    SPLICE_LOCKED = 84,
+
+    // Dual-funding / Interactive-tx (experimental)
+    TX_ADD_INPUT = 66,
+    TX_ADD_OUTPUT = 67,
+    TX_REMOVE_INPUT = 68,
+    TX_REMOVE_OUTPUT = 69,
+    TX_COMPLETE = 70,
+    TX_SIGNATURES = 71,
+    TX_INIT_RBF = 72,
+    TX_ACK_RBF = 73,
+    TX_ABORT = 74,
+
     // Routing (256+)
     CHANNEL_ANNOUNCEMENT = 256,
     NODE_ANNOUNCEMENT = 257,
@@ -57,6 +76,9 @@ enum class MessageType : uint16_t {
     QUERY_CHANNEL_RANGE = 263,
     REPLY_CHANNEL_RANGE = 264,
     GOSSIP_TIMESTAMP_FILTER = 265,
+
+    // Onion Messages (BOLT #12)
+    ONION_MESSAGE = 513,
 
     // Custom/extension messages (32768+)
     CUSTOM = 32768
@@ -83,7 +105,10 @@ enum class FeatureBit : uint16_t {
     OPTION_CHANNEL_TYPE = 44,
     OPTION_SCID_ALIAS = 46,
     OPTION_PAYMENT_METADATA = 48,
-    OPTION_ZEROCONF = 50
+    OPTION_ZEROCONF = 50,
+    OPTION_DUAL_FUND = 28,
+    OPTION_SPLICING = 62,
+    OPTION_TRAMPOLINE_ROUTING = 56
 };
 
 /**
@@ -211,11 +236,11 @@ struct PongMessage : Message {
 struct OpenChannelMessage : Message {
     uint256 chain_hash;              // Chain identifier
     ChannelId temporary_channel_id;  // Temporary channel ID
-    CAmount funding_satoshis{0};     // Total channel funding
+    CAmount funding_mint{0};     // Total channel funding
     CAmount push_mint{0};            // Initial remote balance
-    CAmount dust_limit_satoshis{0};  // Minimum output value
+    CAmount dust_limit_mint{0};  // Minimum output value
     CAmount max_htlc_value_in_flight_mint{0};
-    CAmount channel_reserve_satoshis{0};
+    CAmount channel_reserve_mint{0};
     CAmount htlc_minimum_mint{0};
     uint32_t feerate_per_kw{0};
     uint16_t to_self_delay{0};       // CSV delay for local outputs
@@ -246,9 +271,9 @@ struct OpenChannelMessage : Message {
  */
 struct AcceptChannelMessage : Message {
     ChannelId temporary_channel_id;
-    CAmount dust_limit_satoshis{0};
+    CAmount dust_limit_mint{0};
     CAmount max_htlc_value_in_flight_mint{0};
-    CAmount channel_reserve_satoshis{0};
+    CAmount channel_reserve_mint{0};
     CAmount htlc_minimum_mint{0};
     uint32_t minimum_depth{0};
     uint16_t to_self_delay{0};
@@ -329,14 +354,192 @@ struct ShutdownMessage : Message {
  */
 struct ClosingSignedMessage : Message {
     ChannelId channel_id;
-    CAmount fee_satoshis{0};
+    CAmount fee_mint{0};
     std::vector<uint8_t> signature;
 
     // Optional TLV
-    std::optional<CAmount> min_fee_satoshis;
-    std::optional<CAmount> max_fee_satoshis;
+    std::optional<CAmount> min_fee_mint;
+    std::optional<CAmount> max_fee_mint;
 
     MessageType GetType() const override { return MessageType::CLOSING_SIGNED; }
+    std::vector<uint8_t> Serialize() const override;
+    bool Deserialize(const std::vector<uint8_t>& data) override;
+};
+
+// ============================================================================
+// Splicing Messages
+// ============================================================================
+
+/**
+ * Splice init message - initiates channel splice.
+ */
+struct SpliceInitMessage : Message {
+    ChannelId channel_id;
+    int64_t relative_mint{0};  // Positive = splice-in, negative = splice-out
+    uint32_t funding_feerate_perkw{0};
+    uint32_t locktime{0};
+    wallet::CPubKey funding_pubkey;
+
+    // For splice-in: require confirmed inputs
+    bool require_confirmed_inputs{false};
+
+    MessageType GetType() const override { return MessageType::SPLICE_INIT; }
+    std::vector<uint8_t> Serialize() const override;
+    bool Deserialize(const std::vector<uint8_t>& data) override;
+};
+
+/**
+ * Splice ack message - accepts splice request.
+ */
+struct SpliceAckMessage : Message {
+    ChannelId channel_id;
+    int64_t relative_mint{0};  // Their contribution
+    wallet::CPubKey funding_pubkey;
+
+    bool require_confirmed_inputs{false};
+
+    MessageType GetType() const override { return MessageType::SPLICE_ACK; }
+    std::vector<uint8_t> Serialize() const override;
+    bool Deserialize(const std::vector<uint8_t>& data) override;
+};
+
+/**
+ * Splice locked message - splice funding confirmed.
+ */
+struct SpliceLockedMessage : Message {
+    ChannelId channel_id;
+    uint256 splice_txid;
+
+    MessageType GetType() const override { return MessageType::SPLICE_LOCKED; }
+    std::vector<uint8_t> Serialize() const override;
+    bool Deserialize(const std::vector<uint8_t>& data) override;
+};
+
+// ============================================================================
+// Dual-Funding / Interactive-TX Messages
+// ============================================================================
+
+/**
+ * Serial ID for interactive transaction construction.
+ * Odd = initiator, Even = acceptor
+ */
+using SerialId = uint64_t;
+
+/**
+ * TX add input message - adds an input to the interactive tx.
+ */
+struct TxAddInputMessage : Message {
+    ChannelId channel_id;
+    SerialId serial_id{0};
+    std::vector<uint8_t> prevtx;  // Serialized previous transaction
+    uint32_t prevtx_vout{0};
+    uint32_t sequence{0xFFFFFFFD};  // RBF-enabled by default
+
+    MessageType GetType() const override { return MessageType::TX_ADD_INPUT; }
+    std::vector<uint8_t> Serialize() const override;
+    bool Deserialize(const std::vector<uint8_t>& data) override;
+};
+
+/**
+ * TX add output message - adds an output to the interactive tx.
+ */
+struct TxAddOutputMessage : Message {
+    ChannelId channel_id;
+    SerialId serial_id{0};
+    CAmount mint{0};
+    CScript script;
+
+    MessageType GetType() const override { return MessageType::TX_ADD_OUTPUT; }
+    std::vector<uint8_t> Serialize() const override;
+    bool Deserialize(const std::vector<uint8_t>& data) override;
+};
+
+/**
+ * TX remove input message.
+ */
+struct TxRemoveInputMessage : Message {
+    ChannelId channel_id;
+    SerialId serial_id{0};
+
+    MessageType GetType() const override { return MessageType::TX_REMOVE_INPUT; }
+    std::vector<uint8_t> Serialize() const override;
+    bool Deserialize(const std::vector<uint8_t>& data) override;
+};
+
+/**
+ * TX remove output message.
+ */
+struct TxRemoveOutputMessage : Message {
+    ChannelId channel_id;
+    SerialId serial_id{0};
+
+    MessageType GetType() const override { return MessageType::TX_REMOVE_OUTPUT; }
+    std::vector<uint8_t> Serialize() const override;
+    bool Deserialize(const std::vector<uint8_t>& data) override;
+};
+
+/**
+ * TX complete message - signals done adding inputs/outputs.
+ */
+struct TxCompleteMessage : Message {
+    ChannelId channel_id;
+
+    MessageType GetType() const override { return MessageType::TX_COMPLETE; }
+    std::vector<uint8_t> Serialize() const override;
+    bool Deserialize(const std::vector<uint8_t>& data) override;
+};
+
+/**
+ * TX signatures message - provides signatures for inputs.
+ */
+struct TxSignaturesMessage : Message {
+    ChannelId channel_id;
+    uint256 txid;
+    std::vector<std::vector<uint8_t>> witnesses;  // Witness stack per input
+
+    MessageType GetType() const override { return MessageType::TX_SIGNATURES; }
+    std::vector<uint8_t> Serialize() const override;
+    bool Deserialize(const std::vector<uint8_t>& data) override;
+};
+
+/**
+ * TX init RBF message - initiates RBF of pending tx.
+ */
+struct TxInitRbfMessage : Message {
+    ChannelId channel_id;
+    uint32_t locktime{0};
+    uint32_t feerate{0};
+    int64_t funding_output_contribution{0};
+
+    bool require_confirmed_inputs{false};
+
+    MessageType GetType() const override { return MessageType::TX_INIT_RBF; }
+    std::vector<uint8_t> Serialize() const override;
+    bool Deserialize(const std::vector<uint8_t>& data) override;
+};
+
+/**
+ * TX ack RBF message - acknowledges RBF request.
+ */
+struct TxAckRbfMessage : Message {
+    ChannelId channel_id;
+    int64_t funding_output_contribution{0};
+
+    bool require_confirmed_inputs{false};
+
+    MessageType GetType() const override { return MessageType::TX_ACK_RBF; }
+    std::vector<uint8_t> Serialize() const override;
+    bool Deserialize(const std::vector<uint8_t>& data) override;
+};
+
+/**
+ * TX abort message - aborts interactive tx construction.
+ */
+struct TxAbortMessage : Message {
+    ChannelId channel_id;
+    std::vector<uint8_t> data;  // Optional error data
+
+    MessageType GetType() const override { return MessageType::TX_ABORT; }
     std::vector<uint8_t> Serialize() const override;
     bool Deserialize(const std::vector<uint8_t>& data) override;
 };
@@ -347,6 +550,12 @@ struct ClosingSignedMessage : Message {
 
 /**
  * Update add HTLC message.
+ *
+ * The onion_routing_packet size depends on post-quantum mode:
+ * - Classic: 1366 bytes (33-byte secp256k1 ephemeral key)
+ * - Post-quantum: 4096 bytes (1568-byte Kyber1024 ephemeral key)
+ *
+ * INTcoin uses post-quantum mode by default.
  */
 struct UpdateAddHtlcMessage : Message {
     ChannelId channel_id;
@@ -354,7 +563,7 @@ struct UpdateAddHtlcMessage : Message {
     CAmount amount_mint{0};
     uint256 payment_hash;
     uint32_t cltv_expiry{0};
-    std::vector<uint8_t> onion_routing_packet;  // 1366 bytes
+    std::vector<uint8_t> onion_routing_packet;  // 4096 bytes (post-quantum)
 
     MessageType GetType() const override { return MessageType::UPDATE_ADD_HTLC; }
     std::vector<uint8_t> Serialize() const override;

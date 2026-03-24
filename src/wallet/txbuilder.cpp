@@ -13,6 +13,40 @@
 namespace wallet {
 
 // ============================================================================
+// Anti-Fee-Sniping (BIP 326)
+// ============================================================================
+
+uint32_t CalculateAntiFeeSnipingLockTime(int currentHeight) {
+    // BIP 326: Set nLockTime to current block height to discourage miners
+    // from reorging to steal fees from recent transactions.
+
+    if (currentHeight <= 0) {
+        return 0;  // No valid height available
+    }
+
+    uint32_t lockTime = static_cast<uint32_t>(currentHeight);
+
+    // For privacy, occasionally use a slightly earlier height.
+    // This makes transactions look like they could have been created
+    // at any point in the recent past, not just at the tip.
+    // Use ~10% probability of using height - 1..100
+    static thread_local std::random_device rd;
+    static thread_local std::mt19937 gen(rd());
+    std::uniform_int_distribution<> dist(0, 9);
+
+    if (dist(gen) == 0) {
+        // 10% chance: use a random height from the last 100 blocks
+        std::uniform_int_distribution<uint32_t> heightDist(1, 100);
+        uint32_t offset = heightDist(gen);
+        if (lockTime > offset) {
+            lockTime -= offset;
+        }
+    }
+
+    return lockTime;
+}
+
+// ============================================================================
 // Coin Implementation
 // ============================================================================
 
@@ -360,11 +394,26 @@ TransactionBuildResult TransactionBuilder::Build(
     // Build the transaction
     CMutableTransaction mtx;
     mtx.nVersion = options.version;
-    mtx.nLockTime = options.lockTime;
 
-    // Add inputs
+    // Set locktime: use explicit value if provided, otherwise apply BIP 326
+    if (options.lockTime != 0) {
+        mtx.nLockTime = options.lockTime;
+    } else if (options.useAntiFeeSnipping && options.currentHeight > 0) {
+        // BIP 326: Anti-fee-sniping
+        mtx.nLockTime = CalculateAntiFeeSnipingLockTime(options.currentHeight);
+    } else {
+        mtx.nLockTime = 0;
+    }
+
+    // Add inputs with appropriate sequence numbers
     for (const auto& coin : selection.selected) {
-        mtx.vin.emplace_back(coin.outpoint);
+        CTxIn input(coin.outpoint);
+        // If locktime is set, use sequence that enables it but disables RBF by default
+        // 0xFFFFFFFE enables locktime, 0xFFFFFFFF disables it
+        if (mtx.nLockTime > 0) {
+            input.nSequence = 0xFFFFFFFE;  // Enable locktime
+        }
+        mtx.vin.push_back(std::move(input));
     }
 
     // Recalculate fee with exact input count

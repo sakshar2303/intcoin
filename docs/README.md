@@ -26,6 +26,17 @@ INTcoin is a post-quantum cryptocurrency using:
 - [Wallet Guide](WALLET.md) - Wallet features and usage
 - [Qt Wallet](QT_WALLET.md) - Desktop GUI wallet
 
+### Lightning Network
+
+- [Lightning Overview](LIGHTNING.md) - Lightning Network architecture
+- [Lightning User Guide](lightning/README.md) - Getting started with Lightning
+- [Lightning Configuration](lightning/configuration.md) - Node configuration
+- [Lightning RPC](lightning/rpc-reference.md) - Lightning RPC commands
+- [Lightning Channels](lightning/channels.md) - Payment channels
+- [Lightning Payments](lightning/payments.md) - Sending and receiving
+- [Lightning Routing](lightning/routing.md) - Network routing
+- [Lightning Watchtowers](lightning/watchtowers.md) - Breach protection
+
 ### Technical Documentation
 
 - [Architecture](ARCHITECTURE.md) - Codebase structure and design
@@ -114,3 +125,5 @@ These are organized by audience:
 | `qt/` | Qt GUI wallet | [Qt Wallet](QT_WALLET.md) |
 | `primitives/` | Core data types | [Architecture](ARCHITECTURE.md) |
 | `explorer/` | Block explorer | [Architecture](ARCHITECTURE.md) |
+| `lightning/` | Lightning Network | [Lightning](LIGHTNING.md), [IIP-500](iip/iip-0500.md) |
+| `pst/` | Partially Signed Transactions | [IIP-174](iip/iip-0174.md) |

@@ -491,7 +491,7 @@ void HtlcManager::OnRevocationReceived(uint64_t commitment_number)
     }
 }
 
-CAmount HtlcManager::GetTotalPendingMsat() const
+CAmount HtlcManager::GetTotalPendingMint() const
 {
     CAmount total = 0;
     for (const auto& htlc : m_htlcs) {
@@ -502,7 +502,7 @@ CAmount HtlcManager::GetTotalPendingMsat() const
     return total;
 }
 
-CAmount HtlcManager::GetTotalOfferedMsat() const
+CAmount HtlcManager::GetTotalOfferedMint() const
 {
     CAmount total = 0;
     for (const auto& htlc : m_htlcs) {
@@ -513,7 +513,7 @@ CAmount HtlcManager::GetTotalOfferedMsat() const
     return total;
 }
 
-CAmount HtlcManager::GetTotalReceivedMsat() const
+CAmount HtlcManager::GetTotalReceivedMint() const
 {
     CAmount total = 0;
     for (const auto& htlc : m_htlcs) {
@@ -543,7 +543,7 @@ bool HtlcManager::CanAddHtlc(CAmount amount_mint) const
     }
 
     // Check value in flight limit
-    if (GetTotalPendingMsat() + amount_mint > m_max_htlc_value_in_flight_mint) {
+    if (GetTotalPendingMint() + amount_mint > m_max_htlc_value_in_flight_mint) {
         return false;
     }
 

@@ -20,6 +20,8 @@
 #include <rpc/server.h>
 #include <rpc/wallet.h>
 #include <rpc/wallet_bsms.h>
+#include <rpc/lightning.h>
+#include <rpc/wallet.h>
 #include <storage/blockstore.h>
 #include <sync/ibd.h>
 #include <util/config.h>
@@ -154,6 +156,19 @@ bool Node::Initialize(const NodeConfig& config) {
     }
 
     if (m_config.enableExplorer && !InitExplorer()) {
+        ShutdownRPC();
+        m_syncManager.reset();
+        m_connman.reset();
+        m_mempool.reset();
+        m_chainState.reset();
+        crypto::Shutdown();
+        m_state.store(NodeState::SHUTDOWN);
+        return false;
+    }
+
+    // Initialize Lightning Network if enabled
+    if (m_config.enableLightning && !InitLightning()) {
+        ShutdownExplorer();
         ShutdownRPC();
         m_syncManager.reset();
         m_connman.reset();
@@ -466,6 +481,7 @@ bool Node::InitRPC() {
     rpc::RegisterBSMSRPCCommands(rpc::GetRPCServer());
     rpc::RegisterTimelockRecoveryRPCCommands(rpc::GetRPCServer());
     rpc::RegisterDescriptorRPCCommands(rpc::GetRPCServer());
+    rpc::RegisterLightningRPCCommands(rpc::GetRPCServer());
 
     // Configure HTTP server
     rpc::HTTPServerConfig httpConfig;
@@ -549,6 +565,65 @@ void Node::ShutdownExplorer() {
     }
 }
 
+bool Node::InitLightning() {
+    // Check if wallet is available
+    auto* walletCtx = rpc::GetWalletContext();
+
+    // Create Lightning node
+    m_lightningNode = std::make_unique<lightning::LightningNode>();
+
+    // Configure Lightning
+    lightning::LightningNodeConfig lnConfig;
+    lnConfig.data_dir = m_config.datadir.string();
+    lnConfig.listen_port = m_config.lightningPort;
+    lnConfig.alias = m_config.lightningAlias;
+    lnConfig.enable_autopilot = m_config.lightningAutopilot;
+
+    // Network-specific configuration
+    if (m_config.network == net::ChainType::TESTNET) {
+        lnConfig.listen_port = m_config.lightningPort + 10000;  // 19735 for testnet
+    }
+
+    // Get wallet manager if available (optional for Lightning)
+    wallet::WalletManager* walletManager = nullptr;
+    if (walletCtx && walletCtx->HasManager()) {
+        walletManager = walletCtx->manager;
+    }
+
+    // Initialize Lightning node (wallet is optional)
+    if (!m_lightningNode->Initialize(lnConfig, walletManager)) {
+        LOG_WARNING(logging::Category::NET, "Lightning: Failed to initialize Lightning node");
+        m_lightningNode.reset();
+        return false;
+    }
+
+    // Set broadcast callback for Lightning to relay transactions
+    m_lightningNode->SetBroadcastCallback([this](const CTransaction& tx) -> bool {
+        std::string error;
+        CTransactionRef txRef = std::make_shared<const CTransaction>(tx);
+        return this->AcceptAndRelayTransaction(txRef, error);
+    });
+
+    // Register Lightning RPC commands context
+    rpc::SetLightningNode(m_lightningNode.get());
+
+    std::string msg = "Lightning: Node initialized (port " + std::to_string(lnConfig.listen_port) + ")";
+    if (!walletManager) {
+        msg += " (standalone mode, no wallet)";
+    }
+    LOG_INFO(logging::Category::NET, msg);
+    return true;
+}
+
+void Node::ShutdownLightning() {
+    if (m_lightningNode) {
+        m_lightningNode->Stop();
+        m_lightningNode.reset();
+        rpc::SetLightningNode(nullptr);
+        LOG_INFO(logging::Category::NET, "Lightning: Node shutdown");
+    }
+}
+
 bool Node::WriteCookieFile() {
     // Security: m_config.datadir is validated and canonicalized in Initialize()
     // (lines 61-75) - requires absolute path, canonicalizes, and fails if invalid
@@ -608,6 +683,12 @@ bool Node::Start() {
         m_messageWorkers.emplace_back(&Node::MessageWorkerLoop, this);
     }
 
+    // Start Lightning Network node if enabled
+    if (m_lightningNode && !m_lightningNode->Start()) {
+        m_state.store(NodeState::SHUTDOWN);
+        return false;
+    }
+
     m_state.store(NodeState::RUNNING);
 
     // Immediately try to establish outbound connections
@@ -653,7 +734,10 @@ void Node::Stop() {
 void Node::Shutdown() {
     Stop();
 
-    // Shutdown explorer first
+    // Shutdown Lightning Network first
+    ShutdownLightning();
+
+    // Shutdown explorer
     ShutdownExplorer();
 
     // Shutdown RPC (before clearing context pointers)

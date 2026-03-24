@@ -2420,10 +2420,10 @@ BOOST_AUTO_TEST_CASE(fee_rate_get_fee)
     BOOST_CHECK_EQUAL(rate.GetFee(100), 100);    // 0.1 kB = 100 sat
 }
 
-BOOST_AUTO_TEST_CASE(fee_rate_to_sat_per_vb)
+BOOST_AUTO_TEST_CASE(fee_rate_to_base_per_vb)
 {
-    rpc::CFeeRate rate(1000);  // 1000 sat/kB = 1 sat/vB
-    BOOST_CHECK_CLOSE(rate.ToSatPerVB(), 1.0, 0.001);
+    rpc::CFeeRate rate(1000);  // 1000 base/kB = 1 base/vB
+    BOOST_CHECK_CLOSE(rate.ToBasePerVB(), 1.0, 0.001);
 }
 
 BOOST_AUTO_TEST_CASE(fee_rate_comparison)

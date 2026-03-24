@@ -70,8 +70,8 @@ std::string Invoice::FormatAmount(CAmount amount_mint) {
     // p = pico  (0.000000000001)
 
     // Convert from milli-INT (mint) to whole INT for base calculation
-    // 1 INT = 10000 satoshi (COIN = 10000)
-    // 1 satoshi = 1000 milli-INT (mint)
+    // 1 INT = 10000 base units (COIN = 10000)
+    // 1 base unit = 1000 milli-INT (mint)
 
     if (amount_mint == 0) {
         return "";
@@ -103,7 +103,7 @@ std::string Invoice::FormatAmount(CAmount amount_mint) {
         return std::to_string(micro) + "u";
     }
 
-    // Use nano-INT for sub-satoshi (unlikely but supported)
+    // Use nano-INT for sub-base-unit (unlikely but supported)
     // Fall back to pico for maximum precision
     return std::to_string(amount_mint * 10) + "p";
 }

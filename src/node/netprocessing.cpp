@@ -3254,7 +3254,7 @@ bool NetProcessing::ProcessFeeFilterMessage(uint64_t peerId, const std::vector<u
         return false;
     }
 
-    // Parse fee rate (int64_t in satoshis per 1000 bytes)
+    // Parse fee rate (int64_t in base units per 1000 bytes)
     int64_t minFeeRate;
     std::memcpy(&minFeeRate, payload.data(), 8);
 

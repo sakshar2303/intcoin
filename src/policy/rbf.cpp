@@ -179,7 +179,7 @@ size_t GetVirtualTransactionSize(const CTransaction& tx)
 
 CAmount GetIncrementalRelayFee(size_t vsize, CAmount relay_fee_rate)
 {
-    // relay_fee_rate is in satoshis per KB (1000 bytes)
+    // relay_fee_rate is in base units per KB (1000 bytes)
     // Calculate fee required for vsize bytes, rounding up
     return (static_cast<CAmount>(vsize) * relay_fee_rate + 999) / 1000;
 }

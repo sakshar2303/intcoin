@@ -349,7 +349,7 @@ public:
      * - Accept out-of-band payments for priority
      *
      * @param txid Transaction ID to prioritise
-     * @param fee_delta Fee delta in satoshis (can be negative)
+     * @param fee_delta Fee delta in base units (can be negative)
      * @return true if transaction found and prioritised, false otherwise
      */
     bool PrioritiseTx(const uint256& txid, CAmount fee_delta);
