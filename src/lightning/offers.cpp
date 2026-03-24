@@ -433,14 +433,50 @@ std::optional<Offer> Offer::Decode(const std::string& encoded) {
         return std::nullopt;
     }
 
+    // BigSize decoding helper (BOLT TLV format)
+    auto read_bigsize = [&tlv](size_t& offset) -> std::optional<uint64_t> {
+        if (offset >= tlv.size()) return std::nullopt;
+        uint8_t first = tlv[offset++];
+        if (first < 253) {
+            return first;
+        } else if (first == 0xFD) {
+            if (offset + 2 > tlv.size()) return std::nullopt;
+            uint64_t val = (static_cast<uint64_t>(tlv[offset]) << 8) |
+                            static_cast<uint64_t>(tlv[offset + 1]);
+            offset += 2;
+            return val;
+        } else if (first == 0xFE) {
+            if (offset + 4 > tlv.size()) return std::nullopt;
+            uint64_t val = (static_cast<uint64_t>(tlv[offset]) << 24) |
+                           (static_cast<uint64_t>(tlv[offset + 1]) << 16) |
+                           (static_cast<uint64_t>(tlv[offset + 2]) << 8) |
+                            static_cast<uint64_t>(tlv[offset + 3]);
+            offset += 4;
+            return val;
+        } else {  // 0xFF
+            if (offset + 8 > tlv.size()) return std::nullopt;
+            uint64_t val = 0;
+            for (int i = 0; i < 8; ++i) {
+                val = (val << 8) | static_cast<uint64_t>(tlv[offset + i]);
+            }
+            offset += 8;
+            return val;
+        }
+    };
+
     // Parse TLV
     Offer offer;
     size_t offset = 0;
     bool has_valid_chain = false;
 
-    while (offset + 2 <= tlv.size()) {
-        uint64_t type = tlv[offset++];
-        uint64_t length = tlv[offset++];
+    while (offset < tlv.size()) {
+        auto type_opt = read_bigsize(offset);
+        if (!type_opt) break;
+        uint64_t type = *type_opt;
+
+        auto length_opt = read_bigsize(offset);
+        if (!length_opt) break;
+        uint64_t length = *length_opt;
 
         if (offset + length > tlv.size()) break;
 
@@ -552,10 +588,31 @@ void Offer::ComputeOfferId() {
 std::vector<uint8_t> Offer::SerializeTLV() const {
     std::vector<uint8_t> result;
 
+    // BigSize encoding helper (BOLT TLV format)
+    auto write_bigsize = [&](uint64_t value) {
+        if (value < 253) {
+            result.push_back(static_cast<uint8_t>(value));
+        } else if (value <= 0xFFFF) {
+            result.push_back(0xFD);
+            result.push_back(static_cast<uint8_t>(value >> 8));
+            result.push_back(static_cast<uint8_t>(value & 0xFF));
+        } else if (value <= 0xFFFFFFFF) {
+            result.push_back(0xFE);
+            result.push_back(static_cast<uint8_t>(value >> 24));
+            result.push_back(static_cast<uint8_t>((value >> 16) & 0xFF));
+            result.push_back(static_cast<uint8_t>((value >> 8) & 0xFF));
+            result.push_back(static_cast<uint8_t>(value & 0xFF));
+        } else {
+            result.push_back(0xFF);
+            for (int i = 7; i >= 0; --i) {
+                result.push_back(static_cast<uint8_t>((value >> (i * 8)) & 0xFF));
+            }
+        }
+    };
+
     auto write_tlv = [&](uint64_t type, const std::vector<uint8_t>& value) {
-        // BigSize encoding (simplified - assumes type/length < 253)
-        result.push_back(static_cast<uint8_t>(type));
-        result.push_back(static_cast<uint8_t>(value.size()));
+        write_bigsize(type);
+        write_bigsize(value.size());
         result.insert(result.end(), value.begin(), value.end());
     };
 
@@ -707,9 +764,31 @@ bool InvoiceRequest::Verify() const {
 std::vector<uint8_t> InvoiceRequest::SerializeTLV() const {
     std::vector<uint8_t> result;
 
+    // BigSize encoding helper (BOLT TLV format)
+    auto write_bigsize = [&](uint64_t value) {
+        if (value < 253) {
+            result.push_back(static_cast<uint8_t>(value));
+        } else if (value <= 0xFFFF) {
+            result.push_back(0xFD);
+            result.push_back(static_cast<uint8_t>(value >> 8));
+            result.push_back(static_cast<uint8_t>(value & 0xFF));
+        } else if (value <= 0xFFFFFFFF) {
+            result.push_back(0xFE);
+            result.push_back(static_cast<uint8_t>(value >> 24));
+            result.push_back(static_cast<uint8_t>((value >> 16) & 0xFF));
+            result.push_back(static_cast<uint8_t>((value >> 8) & 0xFF));
+            result.push_back(static_cast<uint8_t>(value & 0xFF));
+        } else {
+            result.push_back(0xFF);
+            for (int i = 7; i >= 0; --i) {
+                result.push_back(static_cast<uint8_t>((value >> (i * 8)) & 0xFF));
+            }
+        }
+    };
+
     auto write_tlv = [&](uint64_t type, const std::vector<uint8_t>& value) {
-        result.push_back(static_cast<uint8_t>(type));
-        result.push_back(static_cast<uint8_t>(value.size()));
+        write_bigsize(type);
+        write_bigsize(value.size());
         result.insert(result.end(), value.begin(), value.end());
     };
 
@@ -826,11 +905,47 @@ std::optional<Bolt12Invoice> Bolt12Invoice::Decode(const std::string& encoded) {
 
     Bolt12Invoice invoice;
 
+    // BigSize decoding helper (BOLT TLV format)
+    auto read_bigsize = [&tlv](size_t& offset) -> std::optional<uint64_t> {
+        if (offset >= tlv.size()) return std::nullopt;
+        uint8_t first = tlv[offset++];
+        if (first < 253) {
+            return first;
+        } else if (first == 0xFD) {
+            if (offset + 2 > tlv.size()) return std::nullopt;
+            uint64_t val = (static_cast<uint64_t>(tlv[offset]) << 8) |
+                            static_cast<uint64_t>(tlv[offset + 1]);
+            offset += 2;
+            return val;
+        } else if (first == 0xFE) {
+            if (offset + 4 > tlv.size()) return std::nullopt;
+            uint64_t val = (static_cast<uint64_t>(tlv[offset]) << 24) |
+                           (static_cast<uint64_t>(tlv[offset + 1]) << 16) |
+                           (static_cast<uint64_t>(tlv[offset + 2]) << 8) |
+                            static_cast<uint64_t>(tlv[offset + 3]);
+            offset += 4;
+            return val;
+        } else {  // 0xFF
+            if (offset + 8 > tlv.size()) return std::nullopt;
+            uint64_t val = 0;
+            for (int i = 0; i < 8; ++i) {
+                val = (val << 8) | static_cast<uint64_t>(tlv[offset + i]);
+            }
+            offset += 8;
+            return val;
+        }
+    };
+
     // Parse TLV
     size_t offset = 0;
-    while (offset + 2 <= tlv.size()) {
-        uint64_t type = tlv[offset++];
-        uint64_t length = tlv[offset++];
+    while (offset < tlv.size()) {
+        auto type_opt = read_bigsize(offset);
+        if (!type_opt) break;
+        uint64_t type = *type_opt;
+
+        auto length_opt = read_bigsize(offset);
+        if (!length_opt) break;
+        uint64_t length = *length_opt;
 
         if (offset + length > tlv.size()) break;
 
@@ -909,9 +1024,31 @@ bool Bolt12Invoice::IsExpired() const {
 std::vector<uint8_t> Bolt12Invoice::SerializeTLV() const {
     std::vector<uint8_t> result;
 
+    // BigSize encoding helper (BOLT TLV format)
+    auto write_bigsize = [&](uint64_t value) {
+        if (value < 253) {
+            result.push_back(static_cast<uint8_t>(value));
+        } else if (value <= 0xFFFF) {
+            result.push_back(0xFD);
+            result.push_back(static_cast<uint8_t>(value >> 8));
+            result.push_back(static_cast<uint8_t>(value & 0xFF));
+        } else if (value <= 0xFFFFFFFF) {
+            result.push_back(0xFE);
+            result.push_back(static_cast<uint8_t>(value >> 24));
+            result.push_back(static_cast<uint8_t>((value >> 16) & 0xFF));
+            result.push_back(static_cast<uint8_t>((value >> 8) & 0xFF));
+            result.push_back(static_cast<uint8_t>(value & 0xFF));
+        } else {
+            result.push_back(0xFF);
+            for (int i = 7; i >= 0; --i) {
+                result.push_back(static_cast<uint8_t>((value >> (i * 8)) & 0xFF));
+            }
+        }
+    };
+
     auto write_tlv = [&](uint64_t type, const std::vector<uint8_t>& value) {
-        result.push_back(static_cast<uint8_t>(type));
-        result.push_back(static_cast<uint8_t>(value.size()));
+        write_bigsize(type);
+        write_bigsize(value.size());
         result.insert(result.end(), value.begin(), value.end());
     };
 
