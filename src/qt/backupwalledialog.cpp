@@ -103,7 +103,9 @@ void BackupWalletDialog::createUI()
     // Buttons
     m_buttonBox = new QDialogButtonBox(
         QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
-    m_buttonBox->button(QDialogButtonBox::Ok)->setText(tr("Backup"));
+    if (auto* okBtn = m_buttonBox->button(QDialogButtonBox::Ok)) {
+        okBtn->setText(tr("Backup"));
+    }
     mainLayout->addWidget(m_buttonBox);
 
     // Connections
@@ -200,10 +202,12 @@ void BackupWalletDialog::updateUI()
     }
 
     // Update OK button text
-    if (m_radioExportSeed->isChecked()) {
-        m_buttonBox->button(QDialogButtonBox::Ok)->setText(tr("Done"));
-    } else {
-        m_buttonBox->button(QDialogButtonBox::Ok)->setText(tr("Backup"));
+    if (auto* okBtn = m_buttonBox->button(QDialogButtonBox::Ok)) {
+        if (m_radioExportSeed->isChecked()) {
+            okBtn->setText(tr("Done"));
+        } else {
+            okBtn->setText(tr("Backup"));
+        }
     }
 }
 
