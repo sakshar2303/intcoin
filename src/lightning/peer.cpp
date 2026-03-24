@@ -124,7 +124,7 @@ bool LightningPeer::ProcessMessage(MessageType type, const std::vector<uint8_t>&
             return HandlePing(payload);
         case MessageType::PONG:
             return HandlePong(payload);
-        case MessageType::ERROR:
+        case MessageType::MSG_ERROR:
             return HandleError(payload);
         case MessageType::WARNING:
             return HandleWarning(payload);

@@ -959,7 +959,7 @@ void IntegratedChannelManager::SendError(
     payload.push_back(len & 0xFF);
     payload.insert(payload.end(), message.begin(), message.end());
 
-    m_send_message(peer_id, MessageType::ERROR, payload);
+    m_send_message(peer_id, MessageType::MSG_ERROR, payload);
 }
 
 std::shared_ptr<Channel> IntegratedChannelManager::GetChannel(const ChannelId& channel_id)

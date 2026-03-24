@@ -219,7 +219,7 @@ bool InitMessage::Deserialize(const std::vector<uint8_t>& data) {
 
 std::vector<uint8_t> ErrorMessage::Serialize() const {
     std::vector<uint8_t> out;
-    WriteU16BE(out, static_cast<uint16_t>(MessageType::ERROR));
+    WriteU16BE(out, static_cast<uint16_t>(MessageType::MSG_ERROR));
     out.insert(out.end(), channel_id.id.begin(), channel_id.id.end());
     WriteU16BE(out, static_cast<uint16_t>(message.size()));
     out.insert(out.end(), message.begin(), message.end());
@@ -976,7 +976,7 @@ std::unique_ptr<Message> MessageCodec::Decode(const std::vector<uint8_t>& data) 
         case MessageType::INIT:
             msg = std::make_unique<InitMessage>();
             break;
-        case MessageType::ERROR:
+        case MessageType::MSG_ERROR:
             msg = std::make_unique<ErrorMessage>();
             break;
         case MessageType::WARNING:
@@ -1048,7 +1048,7 @@ std::optional<MessageType> MessageCodec::GetMessageType(const std::vector<uint8_
 const char* MessageCodec::GetMessageTypeName(MessageType type) {
     switch (type) {
         case MessageType::INIT: return "init";
-        case MessageType::ERROR: return "error";
+        case MessageType::MSG_ERROR: return "error";
         case MessageType::WARNING: return "warning";
         case MessageType::PING: return "ping";
         case MessageType::PONG: return "pong";

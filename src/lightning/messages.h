@@ -24,7 +24,7 @@ namespace lightning {
 enum class MessageType : uint16_t {
     // Setup & Control (0-31)
     INIT = 16,
-    ERROR = 17,
+    MSG_ERROR = 17,  // Named MSG_ERROR to avoid conflict with system ERROR macro
     WARNING = 1,
     PING = 18,
     PONG = 19,
@@ -186,7 +186,7 @@ struct ErrorMessage : Message {
     ChannelId channel_id;  // All zeros for connection-level error
     std::string message;
 
-    MessageType GetType() const override { return MessageType::ERROR; }
+    MessageType GetType() const override { return MessageType::MSG_ERROR; }
     std::vector<uint8_t> Serialize() const override;
     bool Deserialize(const std::vector<uint8_t>& data) override;
 };
