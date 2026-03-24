@@ -198,11 +198,9 @@ BOOST_AUTO_TEST_CASE(conversion)
 
 BOOST_AUTO_TEST_CASE(constants)
 {
-    using namespace gui;
-
-    BOOST_CHECK_EQUAL(INTcoinAmount::Coin(), COIN);
-    BOOST_CHECK_EQUAL(INTcoinAmount::MaxMoney(), MAX_MONEY);
-    BOOST_CHECK_EQUAL(INTcoinAmount::Decimals(), 4);
+    BOOST_CHECK_EQUAL(gui::INTcoinAmount::Coin(), gui::COIN);
+    BOOST_CHECK_EQUAL(gui::INTcoinAmount::MaxMoney(), gui::MAX_MONEY);
+    BOOST_CHECK_EQUAL(gui::INTcoinAmount::Decimals(), 4);
 }
 
 BOOST_AUTO_TEST_SUITE_END() // amount_tests
