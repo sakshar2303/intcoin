@@ -4,6 +4,8 @@
 
 #include <net/banman.h>
 
+#include <util/logging.h>
+
 #include <chrono>
 
 namespace net {
@@ -172,8 +174,19 @@ size_t BanMan::Size() const {
 bool MisbehaviorTracker::Misbehaving(const CNetAddr& addr, int howmuch) {
     std::lock_guard<std::mutex> lock(m_mutex);
 
+    int oldScore = m_scores[addr];
     m_scores[addr] += howmuch;
-    return m_scores[addr] >= BAN_THRESHOLD;
+    int newScore = m_scores[addr];
+
+    bool thresholdExceeded = newScore >= BAN_THRESHOLD;
+
+    logging::GetLogger().Debug(logging::Category::NET, "banman.cpp:Misbehaving",
+        "Address " + addr.ToString() + " misbehavior: score " +
+        std::to_string(oldScore) + " -> " + std::to_string(newScore) +
+        " (+" + std::to_string(howmuch) + ")" +
+        (thresholdExceeded ? " [BAN_THRESHOLD reached]" : ""));
+
+    return thresholdExceeded;
 }
 
 int MisbehaviorTracker::GetScore(const CNetAddr& addr) const {

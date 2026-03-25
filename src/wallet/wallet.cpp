@@ -5,6 +5,7 @@
 #include <wallet/wallet.h>
 #include <crypto/crypto.h>
 #include <crypto/impl/sha3/sha3.h>
+#include <util/logging.h>
 
 #include <cstring>
 
@@ -44,16 +45,27 @@ CKey& CKey::operator=(CKey&& other) noexcept {
 }
 
 bool CKey::MakeNewKey() {
+    logging::GetLogger().Debug(logging::Category::WALLET, "wallet.cpp:CKey::MakeNewKey",
+        "Generating new Dilithium5 key pair");
+
     auto& sig = crypto::GetSignatureScheme();
 
     crypto::SecretKeyBytes sk;
     crypto::PublicKeyBytes pk;
 
-    if (sig.GenerateKeyPair(sk, pk) != crypto::CryptoError::OK) {
+    auto genResult = sig.GenerateKeyPair(sk, pk);
+    if (genResult != crypto::CryptoError::OK) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "wallet.cpp:CKey::MakeNewKey",
+            "Key generation failed: crypto error=" + std::to_string(static_cast<int>(genResult)));
         return false;
     }
 
     if (sk.size() != SIZE || pk.size() != crypto::DILITHIUM5_PUBKEY_SIZE) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "wallet.cpp:CKey::MakeNewKey",
+            "Key size mismatch: sk_size=" + std::to_string(sk.size()) +
+            " expected=" + std::to_string(SIZE) +
+            " pk_size=" + std::to_string(pk.size()) +
+            " expected=" + std::to_string(crypto::DILITHIUM5_PUBKEY_SIZE));
         return false;
     }
 
@@ -64,6 +76,9 @@ bool CKey::MakeNewKey() {
 
     // Clear temporary buffer
     crypto::SecureZero(sk.data(), sk.size());
+
+    logging::GetLogger().Debug(logging::Category::WALLET, "wallet.cpp:CKey::MakeNewKey",
+        "Key pair generated successfully");
 
     return true;
 }
@@ -81,7 +96,13 @@ bool CKey::Set(const uint8_t* data, size_t len) {
 }
 
 bool CKey::Set(const uint8_t* sk, size_t skLen, const uint8_t* pk, size_t pkLen) {
+    logging::GetLogger().Debug(logging::Category::WALLET, "wallet.cpp:CKey::Set",
+        "Setting key from data: sk_len=" + std::to_string(skLen) + " pk_len=" + std::to_string(pkLen));
+
     if (skLen != SIZE || pkLen != crypto::DILITHIUM5_PUBKEY_SIZE) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "wallet.cpp:CKey::Set",
+            "Invalid key sizes: expected sk=" + std::to_string(SIZE) +
+            " pk=" + std::to_string(crypto::DILITHIUM5_PUBKEY_SIZE));
         m_valid = false;
         m_hasPubkey = false;
         return false;
@@ -91,15 +112,25 @@ bool CKey::Set(const uint8_t* sk, size_t skLen, const uint8_t* pk, size_t pkLen)
     std::memcpy(m_pubkey.data(), pk, crypto::DILITHIUM5_PUBKEY_SIZE);
     m_valid = true;
     m_hasPubkey = true;
+
+    logging::GetLogger().Debug(logging::Category::WALLET, "wallet.cpp:CKey::Set",
+        "Key set successfully");
     return true;
 }
 
 bool CKey::Sign(const uint256& hash, std::vector<uint8_t>& sig) const {
+    logging::GetLogger().Debug(logging::Category::WALLET, "wallet.cpp:CKey::Sign",
+        "Signing hash: hash=" + hash.ToString().substr(0, 16) + "...");
     return SignData(crypto::ByteSpan{hash.begin(), hash.size()}, sig);
 }
 
 bool CKey::SignData(std::span<const uint8_t> data, std::vector<uint8_t>& sig) const {
+    logging::GetLogger().Debug(logging::Category::WALLET, "wallet.cpp:CKey::SignData",
+        "Signing data: size=" + std::to_string(data.size()) + " key_valid=" + (m_valid ? "true" : "false"));
+
     if (!m_valid) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "wallet.cpp:CKey::SignData",
+            "Cannot sign: key is not valid");
         return false;
     }
 
@@ -110,10 +141,14 @@ bool CKey::SignData(std::span<const uint8_t> data, std::vector<uint8_t>& sig) co
     auto result = scheme.Sign(sk, data, signature);
 
     if (result != crypto::CryptoError::OK) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "wallet.cpp:CKey::SignData",
+            "Signing failed: crypto error=" + std::to_string(static_cast<int>(result)));
         return false;
     }
 
     sig = std::move(signature);
+    logging::GetLogger().Debug(logging::Category::WALLET, "wallet.cpp:CKey::SignData",
+        "Signature created: size=" + std::to_string(sig.size()));
     return true;
 }
 

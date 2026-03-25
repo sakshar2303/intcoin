@@ -428,6 +428,11 @@ bool Node::InitRPC() {
     m_miningCtx.chainman = m_chainState.get();
     m_miningCtx.mempool = m_mempool.get();
     m_miningCtx.consensusParams = m_params;
+    m_miningCtx.relayBlockCallback = [this](const uint256& hash) {
+        if (m_netProcessing) {
+            m_netProcessing->RelayBlock(hash);
+        }
+    };
     rpc::SetMiningContext(&m_miningCtx);
 
     // Set up shutdown callback so RPC 'stop' command works

@@ -11,6 +11,7 @@
 #include <primitives/block.h>
 #include <rpc/util.h>
 #include <sync/ibd.h>
+#include <util/logging.h>
 #include <wallet/wallet.h>
 
 #include <chrono>
@@ -287,6 +288,9 @@ JSONValue getnetworkhashps(const JSONRPCRequest& request)
 
 JSONValue getblocktemplate(const JSONRPCRequest& request)
 {
+    logging::GetLogger().Debug(logging::Category::RPC, "mining.cpp:getblocktemplate",
+        "Entering getblocktemplate");
+
     // Check IBD first - this is the most common rejection reason and doesn't
     // require mining context. Check before EnsureMiningContext() so IBD error
     // is returned even if mining context isn't set up yet.
@@ -298,6 +302,8 @@ JSONValue getblocktemplate(const JSONRPCRequest& request)
             freshChain = tip && tip->nHeight <= 10000;
         }
         if (!freshChain) {
+            logging::GetLogger().Debug(logging::Category::RPC, "mining.cpp:getblocktemplate",
+                "Rejected: node is in initial block download");
             throw JSONRPCError(RPCErrorCode::CLIENT_IN_INITIAL_DOWNLOAD,
                 "INTcoin is in initial sync and waiting for blocks...");
         }
@@ -307,15 +313,23 @@ JSONValue getblocktemplate(const JSONRPCRequest& request)
     const auto* tip = ctx.chainman->ActiveTip();
 
     if (!tip) {
+        logging::GetLogger().Debug(logging::Category::RPC, "mining.cpp:getblocktemplate",
+            "Rejected: chain not initialized (no tip)");
         throw JSONRPCError(RPCErrorCode::MISC_ERROR, "Chain not initialized");
     }
 
     // Rate limiting to prevent DoS via expensive template generation
     if (!g_blocktemplate_limiter.TryAcquire()) {
         int64_t waitMs = g_blocktemplate_limiter.GetWaitTimeMs();
+        logging::GetLogger().Debug(logging::Category::RPC, "mining.cpp:getblocktemplate",
+            "Rate limited: wait_ms=" + std::to_string(waitMs));
         throw JSONRPCError(RPCErrorCode::MISC_ERROR,
             "Rate limited. Try again in " + std::to_string(waitMs) + " ms");
     }
+
+    logging::GetLogger().Debug(logging::Category::RPC, "mining.cpp:getblocktemplate",
+        "Building template: tip_height=" + std::to_string(tip->nHeight) +
+        " tip_hash=" + tip->GetBlockHash().ToString().substr(0, 16) + "...");
 
     JSONObject result;
 
@@ -413,32 +427,61 @@ JSONValue getblocktemplate(const JSONRPCRequest& request)
 
 JSONValue submitblock(const JSONRPCRequest& request)
 {
+    logging::GetLogger().Debug(logging::Category::RPC, "mining.cpp:submitblock",
+        "Entering submitblock");
+
     if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        logging::GetLogger().Debug(logging::Category::RPC, "mining.cpp:submitblock",
+            "Invalid params: missing block hex");
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing block hex");
     }
 
     auto& ctx = EnsureMiningContext();
 
     std::vector<uint8_t> blockData = HexDecode(request.getParam(0).getString());
+    logging::GetLogger().Debug(logging::Category::RPC, "mining.cpp:submitblock",
+        "Decoded block data: size=" + std::to_string(blockData.size()));
 
     CBlock block;
     try {
         DataStream ss(blockData);
         ss >> block;
     } catch (const std::exception& e) {
+        logging::GetLogger().Debug(logging::Category::RPC, "mining.cpp:submitblock",
+            "Failed to deserialize block: " + std::string(e.what()));
         throw JSONRPCError(RPCErrorCode::DESERIALIZATION_ERROR, "Failed to decode block");
     }
+
+    uint256 blockHash = block.GetHash();
+    logging::GetLogger().Info(logging::Category::NET, "rpc/mining.cpp:submitblock",
+        "Received block submission: hash=" + blockHash.ToString());
 
     // Accept block
     storage::CBlockIndex* pindex = nullptr;
     bool accepted = ctx.chainman->AcceptBlock(std::make_shared<CBlock>(block), &pindex);
 
     if (!accepted) {
+        logging::GetLogger().Warning(logging::Category::NET, "rpc/mining.cpp:submitblock",
+            "Block rejected: hash=" + blockHash.ToString());
         return JSONValue{"rejected"};
     }
 
     // Activate best chain
     ctx.chainman->ActivateBestChain();
+
+    int newHeight = pindex ? pindex->nHeight : -1;
+    logging::GetLogger().Info(logging::Category::NET, "rpc/mining.cpp:submitblock",
+        "Block accepted: hash=" + blockHash.ToString() + " height=" + std::to_string(newHeight));
+
+    // Relay block to P2P network
+    if (ctx.relayBlockCallback) {
+        logging::GetLogger().Info(logging::Category::NET, "rpc/mining.cpp:submitblock",
+            "Relaying block to P2P network: hash=" + blockHash.ToString());
+        ctx.relayBlockCallback(blockHash);
+    } else {
+        logging::GetLogger().Warning(logging::Category::NET, "rpc/mining.cpp:submitblock",
+            "No relay callback set - block NOT relayed to peers");
+    }
 
     return JSONValue{nullptr};
 }
@@ -482,7 +525,12 @@ JSONValue submitheader(const JSONRPCRequest& request)
 
 JSONValue generatetoaddress(const JSONRPCRequest& request)
 {
+    logging::GetLogger().Debug(logging::Category::RPC, "mining.cpp:generatetoaddress",
+        "Entering generatetoaddress");
+
     if (request.paramCount() < 2) {
+        logging::GetLogger().Debug(logging::Category::RPC, "mining.cpp:generatetoaddress",
+            "Invalid params: param_count=" + std::to_string(request.paramCount()));
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing nblocks or address");
     }
 
@@ -494,6 +542,8 @@ JSONValue generatetoaddress(const JSONRPCRequest& request)
     }
 
     if (nBlocks < 0 || nBlocks > 500) {
+        logging::GetLogger().Debug(logging::Category::RPC, "mining.cpp:generatetoaddress",
+            "Invalid nblocks: " + std::to_string(nBlocks));
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "nblocks must be 0-500");
     }
 
@@ -502,10 +552,15 @@ JSONValue generatetoaddress(const JSONRPCRequest& request)
         addrStr = request.getParam(1).getString();
     }
 
+    logging::GetLogger().Debug(logging::Category::RPC, "mining.cpp:generatetoaddress",
+        "Generating blocks: nblocks=" + std::to_string(nBlocks) + " address=" + addrStr);
+
     // Decode address
     uint160 hash;
     bool isPubkeyHash;
     if (!DecodeHash160(addrStr, hash, isPubkeyHash)) {
+        logging::GetLogger().Debug(logging::Category::RPC, "mining.cpp:generatetoaddress",
+            "Invalid address format: " + addrStr);
         throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Invalid address");
     }
 

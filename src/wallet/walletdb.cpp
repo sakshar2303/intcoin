@@ -3,6 +3,7 @@
 // file LICENSE or http://opensource.org/licenses/MIT.
 
 #include <wallet/walletdb.h>
+#include <util/logging.h>
 #include <util/serialize.h>
 
 #include <cstring>
@@ -57,13 +58,20 @@ WalletDB::~WalletDB() {
 }
 
 WalletError WalletDB::Open(const std::string& path) {
+    logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::Open",
+        "Opening wallet database: path=" + path);
+
     m_path = path;
 
     // Try LevelDB first, fall back to memory database
 #ifdef USE_LEVELDB
     m_db = storage::CreateDatabase("leveldb");
+    logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::Open",
+        "Using LevelDB backend");
 #else
     m_db = storage::CreateDatabase("memory");
+    logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::Open",
+        "Using memory database backend (LevelDB not available)");
 #endif
 
     storage::DBOptions options;
@@ -71,20 +79,34 @@ WalletError WalletDB::Open(const std::string& path) {
 
     auto err = m_db->Open(path, options);
     if (err != storage::DBError::OK) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::Open",
+            "Failed to open database: error=" + std::to_string(static_cast<int>(err)));
         return WalletError::DATABASE_ERROR;
     }
 
     // Check/write version
     int version = ReadVersion();
+    logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::Open",
+        "Database version: " + std::to_string(version) +
+        " min=" + std::to_string(WALLET_DB_MIN_VERSION) +
+        " current=" + std::to_string(WALLET_DB_VERSION));
+
     if (version == 0) {
         // New wallet - write version
         WriteVersion(WALLET_DB_VERSION);
+        logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::Open",
+            "New wallet created, version set to " + std::to_string(WALLET_DB_VERSION));
     } else if (version < WALLET_DB_MIN_VERSION) {
         // Too old to read
+        logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::Open",
+            "Database version too old: " + std::to_string(version) +
+            " < " + std::to_string(WALLET_DB_MIN_VERSION));
         Close();
         return WalletError::DATABASE_ERROR;
     }
 
+    logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::Open",
+        "Wallet database opened successfully");
     return WalletError::OK;
 }
 
@@ -105,7 +127,14 @@ bool WalletDB::IsOpen() const {
 
 WalletError WalletDB::WriteKey(const CKeyID& keyID, const std::vector<uint8_t>& key,
                                 const CPubKey& pubkey) {
-    if (!IsOpen()) return WalletError::DATABASE_ERROR;
+    logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::WriteKey",
+        "Writing key to database: key_size=" + std::to_string(key.size()));
+
+    if (!IsOpen()) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::WriteKey",
+            "Database not open");
+        return WalletError::DATABASE_ERROR;
+    }
 
     // SECURITY FIX: Validate that keys should be encrypted when wallet password is set
     // Check if wallet has a master key (meaning encryption is enabled)
@@ -114,14 +143,21 @@ WalletError WalletDB::WriteKey(const CKeyID& keyID, const std::vector<uint8_t>& 
     if (masterKeyResult == WalletError::OK && !masterKey.empty()) {
         // Wallet has encryption enabled - unencrypted keys should not be written
         // This is a critical security violation
+        logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::WriteKey",
+            "Rejected: wallet has encryption enabled but unencrypted key provided");
         return WalletError::ENCRYPTION_ERROR;
     }
 
     auto dbKey = MakeKey(DBKeys::KEY, keyID);
     auto err = m_db->Put(dbKey, key);
     if (err != storage::DBError::OK) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::WriteKey",
+            "Database put failed: error=" + std::to_string(static_cast<int>(err)));
         return WalletError::DATABASE_ERROR;
     }
+
+    logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::WriteKey",
+        "Key written successfully, writing public key");
 
     // Also write the public key
     return WritePubKey(keyID, pubkey);
@@ -130,72 +166,146 @@ WalletError WalletDB::WriteKey(const CKeyID& keyID, const std::vector<uint8_t>& 
 WalletError WalletDB::WriteCryptedKey(const CKeyID& keyID,
                                        const std::vector<uint8_t>& cryptedKey,
                                        const CPubKey& pubkey) {
-    if (!IsOpen()) return WalletError::DATABASE_ERROR;
+    logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::WriteCryptedKey",
+        "Writing encrypted key: crypted_size=" + std::to_string(cryptedKey.size()));
+
+    if (!IsOpen()) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::WriteCryptedKey",
+            "Database not open");
+        return WalletError::DATABASE_ERROR;
+    }
 
     auto dbKey = MakeKey(DBKeys::CKEY, keyID);
     auto err = m_db->Put(dbKey, cryptedKey);
     if (err != storage::DBError::OK) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::WriteCryptedKey",
+            "Database put failed: error=" + std::to_string(static_cast<int>(err)));
         return WalletError::DATABASE_ERROR;
     }
+
+    logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::WriteCryptedKey",
+        "Encrypted key written, writing public key");
 
     return WritePubKey(keyID, pubkey);
 }
 
 WalletError WalletDB::ReadKey(const CKeyID& keyID, std::vector<uint8_t>& key) const {
-    if (!IsOpen()) return WalletError::DATABASE_ERROR;
+    logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::ReadKey",
+        "Reading key from database");
+
+    if (!IsOpen()) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::ReadKey",
+            "Database not open");
+        return WalletError::DATABASE_ERROR;
+    }
 
     auto dbKey = MakeKey(DBKeys::KEY, keyID);
     auto err = m_db->Get(dbKey, key);
     if (err == storage::DBError::NOT_FOUND) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::ReadKey",
+            "Key not found in database");
         return WalletError::KEY_NOT_FOUND;
     }
     if (err != storage::DBError::OK) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::ReadKey",
+            "Database read error: " + std::to_string(static_cast<int>(err)));
         return WalletError::DATABASE_ERROR;
     }
+
+    logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::ReadKey",
+        "Key read successfully: size=" + std::to_string(key.size()));
 
     return WalletError::OK;
 }
 
 WalletError WalletDB::ReadCryptedKey(const CKeyID& keyID, std::vector<uint8_t>& cryptedKey) const {
-    if (!IsOpen()) return WalletError::DATABASE_ERROR;
+    logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::ReadCryptedKey",
+        "Reading encrypted key");
+
+    if (!IsOpen()) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::ReadCryptedKey",
+            "Database not open");
+        return WalletError::DATABASE_ERROR;
+    }
 
     auto dbKey = MakeKey(DBKeys::CKEY, keyID);
     auto err = m_db->Get(dbKey, cryptedKey);
     if (err == storage::DBError::NOT_FOUND) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::ReadCryptedKey",
+            "Encrypted key not found");
         return WalletError::KEY_NOT_FOUND;
     }
     if (err != storage::DBError::OK) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::ReadCryptedKey",
+            "Database read error: " + std::to_string(static_cast<int>(err)));
         return WalletError::DATABASE_ERROR;
     }
+
+    logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::ReadCryptedKey",
+        "Encrypted key read: size=" + std::to_string(cryptedKey.size()));
 
     return WalletError::OK;
 }
 
 WalletError WalletDB::WritePubKey(const CKeyID& keyID, const CPubKey& pubkey) {
-    if (!IsOpen()) return WalletError::DATABASE_ERROR;
+    logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::WritePubKey",
+        "Writing public key: size=" + std::to_string(pubkey.size()));
+
+    if (!IsOpen()) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::WritePubKey",
+            "Database not open");
+        return WalletError::DATABASE_ERROR;
+    }
 
     auto dbKey = MakeKey(DBKeys::PUBKEY, keyID);
     std::vector<uint8_t> value(pubkey.begin(), pubkey.end());
     auto err = m_db->Put(dbKey, value);
 
-    return err == storage::DBError::OK ? WalletError::OK : WalletError::DATABASE_ERROR;
+    if (err != storage::DBError::OK) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::WritePubKey",
+            "Database put failed: error=" + std::to_string(static_cast<int>(err)));
+        return WalletError::DATABASE_ERROR;
+    }
+
+    logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::WritePubKey",
+        "Public key written successfully");
+    return WalletError::OK;
 }
 
 WalletError WalletDB::ReadPubKey(const CKeyID& keyID, CPubKey& pubkey) const {
-    if (!IsOpen()) return WalletError::DATABASE_ERROR;
+    logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::ReadPubKey",
+        "Reading public key");
+
+    if (!IsOpen()) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::ReadPubKey",
+            "Database not open");
+        return WalletError::DATABASE_ERROR;
+    }
 
     auto dbKey = MakeKey(DBKeys::PUBKEY, keyID);
     std::vector<uint8_t> value;
     auto err = m_db->Get(dbKey, value);
     if (err == storage::DBError::NOT_FOUND) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::ReadPubKey",
+            "Public key not found");
         return WalletError::KEY_NOT_FOUND;
     }
     if (err != storage::DBError::OK) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::ReadPubKey",
+            "Database read error: " + std::to_string(static_cast<int>(err)));
         return WalletError::DATABASE_ERROR;
     }
 
     pubkey = CPubKey(value);
-    return pubkey.IsValid() ? WalletError::OK : WalletError::INVALID_KEY;
+    if (!pubkey.IsValid()) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::ReadPubKey",
+            "Public key invalid: size=" + std::to_string(value.size()));
+        return WalletError::INVALID_KEY;
+    }
+
+    logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::ReadPubKey",
+        "Public key read successfully: size=" + std::to_string(pubkey.size()));
+    return WalletError::OK;
 }
 
 bool WalletDB::HaveKey(const CKeyID& keyID) const {
@@ -282,12 +392,27 @@ WalletError WalletDB::ReadKeyMetadata(const CKeyID& keyID, HDKeyMetadata& meta) 
 // ============================================================================
 
 WalletError WalletDB::WriteHDMasterSeed(const std::vector<uint8_t>& encryptedSeed) {
-    if (!IsOpen()) return WalletError::DATABASE_ERROR;
+    logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::WriteHDMasterSeed",
+        "Writing HD master seed: size=" + std::to_string(encryptedSeed.size()));
+
+    if (!IsOpen()) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::WriteHDMasterSeed",
+            "Database not open");
+        return WalletError::DATABASE_ERROR;
+    }
 
     auto dbKey = MakeKey(DBKeys::HDMASTER);
     auto err = m_db->Put(dbKey, encryptedSeed);
 
-    return err == storage::DBError::OK ? WalletError::OK : WalletError::DATABASE_ERROR;
+    if (err != storage::DBError::OK) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::WriteHDMasterSeed",
+            "Database put failed: error=" + std::to_string(static_cast<int>(err)));
+        return WalletError::DATABASE_ERROR;
+    }
+
+    logging::GetLogger().Debug(logging::Category::WALLET, "walletdb.cpp:WalletDB::WriteHDMasterSeed",
+        "HD master seed written successfully");
+    return WalletError::OK;
 }
 
 WalletError WalletDB::ReadHDMasterSeed(std::vector<uint8_t>& encryptedSeed) const {

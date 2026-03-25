@@ -99,6 +99,8 @@ CBlockIndex* HeaderChain::AddHeader(const CBlockHeader& header, std::string& err
     uint256 hash = header.GetHash();
     auto it = m_blockIndex.find(hash);
     if (it != m_blockIndex.end()) {
+        logging::GetLogger().Debug(logging::Category::NET, "headerchain.cpp:AddHeader",
+            "Header already exists: hash=" + hash.ToString().substr(0, 16) + "...");
         return it->second.get();  // Already have it
     }
 
@@ -107,6 +109,8 @@ CBlockIndex* HeaderChain::AddHeader(const CBlockHeader& header, std::string& err
     if (prevIt == m_blockIndex.end()) {
         error = "Previous block not found: " + header.hashPrevBlock.ToString().substr(0, 16) +
                 "... (chain has " + std::to_string(m_blockIndex.size()) + " blocks)";
+        logging::GetLogger().Debug(logging::Category::NET, "headerchain.cpp:AddHeader",
+            "Rejected header " + hash.ToString().substr(0, 16) + "...: " + error);
         return nullptr;
     }
 
@@ -115,11 +119,16 @@ CBlockIndex* HeaderChain::AddHeader(const CBlockHeader& header, std::string& err
     // SECURITY: Validate height is reasonable to prevent integer overflow
     if (prev->nHeight >= MAX_REASONABLE_HEIGHT - 1) {
         error = "Block height exceeds maximum reasonable value";
+        logging::GetLogger().Debug(logging::Category::NET, "headerchain.cpp:AddHeader",
+            "Rejected header " + hash.ToString().substr(0, 16) + "...: " + error +
+            " (prev height=" + std::to_string(prev->nHeight) + ")");
         return nullptr;
     }
 
     // Validate header
     if (!CheckHeader(header, error)) {
+        logging::GetLogger().Debug(logging::Category::NET, "headerchain.cpp:AddHeader",
+            "Header validation failed for " + hash.ToString().substr(0, 16) + "...: " + error);
         return nullptr;
     }
 
@@ -145,10 +154,21 @@ CBlockIndex* HeaderChain::AddHeader(const CBlockHeader& header, std::string& err
 
     // Update best header if this has more work
     if (m_bestHeader->nChainWork < result->nChainWork) {
+        uint256 oldTipHash = m_bestHeader->GetBlockHash();
+        int oldTipHeight = m_bestHeader->nHeight;
         m_bestHeader = result;
         // Invalidate cache - will be rebuilt on next access
         m_cacheValid = false;
+        logging::GetLogger().Debug(logging::Category::NET, "headerchain.cpp:AddHeader",
+            "New best header: hash=" + hash.ToString().substr(0, 16) + "..." +
+            " height=" + std::to_string(result->nHeight) +
+            " (was " + oldTipHash.ToString().substr(0, 16) + "... height=" + std::to_string(oldTipHeight) + ")");
     }
+
+    logging::GetLogger().Debug(logging::Category::NET, "headerchain.cpp:AddHeader",
+        "Header accepted: hash=" + hash.ToString().substr(0, 16) + "..." +
+        " height=" + std::to_string(result->nHeight) +
+        " prevHash=" + header.hashPrevBlock.ToString().substr(0, 16) + "...");
 
     return result;
 }
@@ -241,14 +261,24 @@ std::vector<uint256> HeaderChain::GetLocator(const CBlockIndex* index) const {
 CBlockIndex* HeaderChain::FindForkPoint(const std::vector<uint256>& locator) const {
     std::lock_guard<std::mutex> lock(m_mutex);
 
+    logging::GetLogger().Debug(logging::Category::NET, "headerchain.cpp:FindForkPoint",
+        "Searching for fork point with locator size=" + std::to_string(locator.size()));
+
     // Find the first locator hash that we have
-    for (const uint256& hash : locator) {
+    for (size_t i = 0; i < locator.size(); ++i) {
+        const uint256& hash = locator[i];
         auto it = m_blockIndex.find(hash);
         if (it != m_blockIndex.end()) {
+            logging::GetLogger().Debug(logging::Category::NET, "headerchain.cpp:FindForkPoint",
+                "Found fork point at locator index " + std::to_string(i) +
+                ": hash=" + hash.ToString().substr(0, 16) + "..." +
+                " height=" + std::to_string(it->second->nHeight));
             return it->second.get();
         }
     }
 
+    logging::GetLogger().Debug(logging::Category::NET, "headerchain.cpp:FindForkPoint",
+        "No matching locator hash found, returning genesis");
     return m_genesisIndex;
 }
 
@@ -304,12 +334,20 @@ bool HeaderChain::CheckHeader(const CBlockHeader& header, std::string& error) co
 bool HeaderChain::CheckHeaderInternal(const CBlockHeader& header,
                                        const CBlockIndex* prev,
                                        std::string& error) const {
+    uint256 headerHash = header.GetHash();
+
     // Check proof of work using the global PoW instance
     if (mining::GetPoW().IsInitialized()) {
         if (!mining::GetPoW().CheckProof(header)) {
             error = "Invalid proof of work";
+            logging::GetLogger().Debug(logging::Category::NET, "headerchain.cpp:CheckHeaderInternal",
+                "PoW validation failed for header " + headerHash.ToString().substr(0, 16) + "..." +
+                " nBits=0x" + std::to_string(header.nBits) + " nNonce=" + std::to_string(header.nNonce));
             return false;
         }
+    } else {
+        logging::GetLogger().Debug(logging::Category::NET, "headerchain.cpp:CheckHeaderInternal",
+            "PoW not initialized, skipping proof check for " + headerHash.ToString().substr(0, 16) + "...");
     }
 
     // Check timestamp using system_clock (appropriate for absolute time comparison)
@@ -321,13 +359,24 @@ bool HeaderChain::CheckHeaderInternal(const CBlockHeader& header,
 
     if (header.nTime > static_cast<uint32_t>(maxFutureTime)) {
         error = "Block timestamp too far in the future";
+        logging::GetLogger().Debug(logging::Category::NET, "headerchain.cpp:CheckHeaderInternal",
+            "Timestamp validation failed for header " + headerHash.ToString().substr(0, 16) + "..." +
+            ": nTime=" + std::to_string(header.nTime) + " maxAllowed=" + std::to_string(maxFutureTime) +
+            " (delta=" + std::to_string(static_cast<int64_t>(header.nTime) - maxFutureTime) + "s)");
         return false;
     }
 
     // Validate difficulty transition if we have parent context
     if (prev && !CheckDifficultyTransition(header, prev, error)) {
+        logging::GetLogger().Debug(logging::Category::NET, "headerchain.cpp:CheckHeaderInternal",
+            "Difficulty transition validation failed for header " + headerHash.ToString().substr(0, 16) + "..." +
+            " at height " + std::to_string(prev->nHeight + 1) + ": " + error);
         return false;
     }
+
+    logging::GetLogger().Debug(logging::Category::NET, "headerchain.cpp:CheckHeaderInternal",
+        "Header validation passed for " + headerHash.ToString().substr(0, 16) + "..." +
+        " nTime=" + std::to_string(header.nTime) + " nBits=0x" + std::to_string(header.nBits));
 
     return true;
 }
@@ -441,6 +490,10 @@ void HeaderChain::EvictOldHeaders(size_t targetSize) {
         return;
     }
 
+    logging::GetLogger().Debug(logging::Category::NET, "headerchain.cpp:EvictOldHeaders",
+        "Starting header eviction: currentSize=" + std::to_string(m_blockIndex.size()) +
+        " targetSize=" + std::to_string(targetSize));
+
     // Invalidate cache since we're modifying the chain
     m_cacheValid = false;
 
@@ -466,9 +519,15 @@ void HeaderChain::EvictOldHeaders(size_t targetSize) {
 
     // Evict until we reach target size
     size_t toEvict = m_blockIndex.size() - targetSize;
+    size_t evicted = 0;
     for (size_t i = 0; i < toEvict && i < evictionCandidates.size(); i++) {
         const uint256& hash = evictionCandidates[i].second;
         m_blockIndex.erase(hash);
+        evicted++;
+    }
+    if (evicted > 0) {
+        logging::GetLogger().Debug(logging::Category::NET, "headerchain.cpp:EvictOldHeaders",
+            "Evicted " + std::to_string(evicted) + " side-chain headers");
     }
 
     // If we still need to evict (only best chain remains), evict oldest best chain headers

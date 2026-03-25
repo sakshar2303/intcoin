@@ -10,6 +10,8 @@
 #include <mempool/mempool.h>
 #include <consensus/params.h>
 
+#include <functional>
+
 namespace rpc {
 
 // Forward declarations
@@ -22,6 +24,9 @@ struct MiningContext {
     storage::ChainStateManager* chainman{nullptr};
     mempool::Mempool* mempool{nullptr};
     Consensus::Params consensusParams;
+
+    // Callback to relay a newly accepted block to peers
+    std::function<void(const uint256&)> relayBlockCallback;
 
     bool IsValid() const { return chainman != nullptr; }
 };

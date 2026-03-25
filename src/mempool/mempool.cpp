@@ -6,6 +6,7 @@
 
 #include <consensus/amount.h>
 #include <policy/rbf.h>
+#include <util/logging.h>
 #include <util/serialize.h>
 
 #include <algorithm>
@@ -150,9 +151,20 @@ bool Mempool::AddTx(const CTransactionRef& tx, CAmount fee, uint32_t height, boo
     std::lock_guard<std::mutex> lock(m_mutex);
 
     const uint256& txid = tx->GetHash();
+    const std::string txid_short = txid.ToString().substr(0, 16);
+
+    size_t tx_size = ::GetSerializeSize(*tx);
+    double fee_rate = (tx_size > 0) ? static_cast<double>(fee) / static_cast<double>(tx_size) : 0;
+
+    logging::GetLogger().Debug(logging::Category::MEMPOOL, "mempool.cpp:AddTx",
+        "Attempting to add tx: txid=" + txid_short + "... fee=" + std::to_string(fee) +
+        " size=" + std::to_string(tx_size) + " feerate=" + std::to_string(fee_rate) +
+        " inputs=" + std::to_string(tx->vin.size()) + " outputs=" + std::to_string(tx->vout.size()));
 
     // Check if already exists
     if (m_entries.count(txid)) {
+        logging::GetLogger().Debug(logging::Category::MEMPOOL, "mempool.cpp:AddTx",
+            "REJECTED txid=" + txid_short + "... reason=already-in-mempool");
         return false;
     }
 
@@ -167,6 +179,9 @@ bool Mempool::AddTx(const CTransactionRef& tx, CAmount fee, uint32_t height, boo
 
     // RBF replacement logic (IIP-125, based on BIP-125)
     if (!conflicts.empty()) {
+        logging::GetLogger().Debug(logging::Category::MEMPOOL, "mempool.cpp:AddTx",
+            "RBF attempt: txid=" + txid_short + "... conflicts=" + std::to_string(conflicts.size()));
+
         // Deduplicate conflicts
         std::set<uint256> conflict_set(conflicts.begin(), conflicts.end());
 
@@ -191,6 +206,9 @@ bool Mempool::AddTx(const CTransactionRef& tx, CAmount fee, uint32_t height, boo
                 }
                 if (!inherited_rbf) {
                     // Original transaction doesn't signal RBF - cannot replace
+                    logging::GetLogger().Debug(logging::Category::MEMPOOL, "mempool.cpp:AddTx",
+                        "REJECTED txid=" + txid_short + "... reason=rbf-not-signaled conflict=" +
+                        conflict_txid.ToString().substr(0, 16) + "...");
                     return false;
                 }
             }
@@ -231,6 +249,9 @@ bool Mempool::AddTx(const CTransactionRef& tx, CAmount fee, uint32_t height, boo
 
         // Rule 5: Cannot evict more than 100 transactions
         if (all_to_evict.size() > policy::MAX_REPLACEMENT_CANDIDATES) {
+            logging::GetLogger().Debug(logging::Category::MEMPOOL, "mempool.cpp:AddTx",
+                "REJECTED txid=" + txid_short + "... reason=rbf-too-many-to-evict count=" +
+                std::to_string(all_to_evict.size()) + " max=" + std::to_string(policy::MAX_REPLACEMENT_CANDIDATES));
             return false;
         }
 
@@ -243,6 +264,9 @@ bool Mempool::AddTx(const CTransactionRef& tx, CAmount fee, uint32_t height, boo
                 // It must be in the set being evicted (or it's a new unconfirmed dependency)
                 if (all_to_evict.find(txin.prevout.hash) == all_to_evict.end()) {
                     // New unconfirmed dependency - not allowed for RBF
+                    logging::GetLogger().Debug(logging::Category::MEMPOOL, "mempool.cpp:AddTx",
+                        "REJECTED txid=" + txid_short + "... reason=rbf-new-unconfirmed-input prevout=" +
+                        txin.prevout.hash.ToString().substr(0, 16) + ":" + std::to_string(txin.prevout.n));
                     return false;
                 }
             }
@@ -254,8 +278,15 @@ bool Mempool::AddTx(const CTransactionRef& tx, CAmount fee, uint32_t height, boo
             fee, replacement_vsize, total_conflict_fees, MIN_RELAY_FEE_PER_KB);
 
         if (!fee_result.sufficient) {
+            logging::GetLogger().Debug(logging::Category::MEMPOOL, "mempool.cpp:AddTx",
+                "REJECTED txid=" + txid_short + "... reason=rbf-insufficient-fee new_fee=" +
+                std::to_string(fee) + " conflict_fees=" + std::to_string(total_conflict_fees));
             return false;
         }
+
+        logging::GetLogger().Debug(logging::Category::MEMPOOL, "mempool.cpp:AddTx",
+            "RBF accepted: txid=" + txid_short + "... evicting=" + std::to_string(all_to_evict.size()) +
+            " conflict_fees=" + std::to_string(total_conflict_fees));
 
         // All checks passed - remove conflicting transactions
         // Note: RemoveFromMaps handles descendant stats but we need to call it
@@ -269,10 +300,14 @@ bool Mempool::AddTx(const CTransactionRef& tx, CAmount fee, uint32_t height, boo
     if (!bypass_limits) {
         std::string error;
         if (!CheckAncestorLimits(*tx, error)) {
+            logging::GetLogger().Debug(logging::Category::MEMPOOL, "mempool.cpp:AddTx",
+                "REJECTED txid=" + txid_short + "... reason=ancestor-limit-exceeded error=" + error);
             return false;
         }
         // Also check descendant limits for parent transactions
         if (!CheckDescendantLimits(*tx, error)) {
+            logging::GetLogger().Debug(logging::Category::MEMPOOL, "mempool.cpp:AddTx",
+                "REJECTED txid=" + txid_short + "... reason=descendant-limit-exceeded error=" + error);
             return false;
         }
     }
@@ -296,6 +331,10 @@ bool Mempool::AddTx(const CTransactionRef& tx, CAmount fee, uint32_t height, boo
         LimitSize();
     }
 
+    logging::GetLogger().Debug(logging::Category::MEMPOOL, "mempool.cpp:AddTx",
+        "ACCEPTED txid=" + txid_short + "... fee=" + std::to_string(fee) + " feerate=" +
+        std::to_string(fee_rate) + " mempool_size=" + std::to_string(m_entries.size()) +
+        " mempool_bytes=" + std::to_string(m_total_bytes));
     return true;
 }
 
@@ -432,6 +471,23 @@ void Mempool::RemoveFromMaps(const uint256& txid, MempoolRemovalReason reason)
 
     MempoolEntry* entry = it->second.get();
     CTransactionRef tx = entry->GetTx();
+    const std::string txid_short = txid.ToString().substr(0, 16);
+
+    // Convert reason to string for logging
+    const char* reason_str = "unknown";
+    switch (reason) {
+        case MempoolRemovalReason::UNKNOWN: reason_str = "unknown"; break;
+        case MempoolRemovalReason::EXPIRY: reason_str = "expiry"; break;
+        case MempoolRemovalReason::SIZELIMIT: reason_str = "sizelimit"; break;
+        case MempoolRemovalReason::REORG: reason_str = "reorg"; break;
+        case MempoolRemovalReason::BLOCK: reason_str = "block"; break;
+        case MempoolRemovalReason::CONFLICT: reason_str = "conflict"; break;
+        case MempoolRemovalReason::REPLACED: reason_str = "replaced"; break;
+    }
+
+    logging::GetLogger().Debug(logging::Category::MEMPOOL, "mempool.cpp:RemoveFromMaps",
+        "Removing tx: txid=" + txid_short + "... reason=" + reason_str + " fee=" +
+        std::to_string(entry->GetFee()) + " size=" + std::to_string(entry->GetTxSize()));
 
     // Remove from sorted sets
     m_by_fee_rate.erase(entry);
@@ -517,22 +573,38 @@ void Mempool::RemoveForBlock(const std::vector<CTransactionRef>& txs)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
 
+    size_t removed_confirmed = 0;
+    size_t removed_conflict = 0;
+
+    logging::GetLogger().Debug(logging::Category::MEMPOOL, "mempool.cpp:RemoveForBlock",
+        "Processing block with " + std::to_string(txs.size()) + " transactions");
+
     for (const auto& tx : txs) {
         // Remove transaction and descendants
         const uint256& txid = tx->GetHash();
         auto it = m_entries.find(txid);
         if (it != m_entries.end()) {
             RemoveFromMaps(txid, MempoolRemovalReason::BLOCK);
+            removed_confirmed++;
         }
 
         // Also remove any transactions that conflict (spend same inputs)
         for (const auto& txin : tx->vin) {
             auto outpoint_it = m_outpoint_to_tx.find(txin.prevout);
             if (outpoint_it != m_outpoint_to_tx.end()) {
+                logging::GetLogger().Debug(logging::Category::MEMPOOL, "mempool.cpp:RemoveForBlock",
+                    "Removing conflicting tx: conflict_txid=" + outpoint_it->second.ToString().substr(0, 16) +
+                    "... spent_by_block_tx=" + txid.ToString().substr(0, 16) + "...");
                 RemoveFromMaps(outpoint_it->second, MempoolRemovalReason::CONFLICT);
+                removed_conflict++;
             }
         }
     }
+
+    logging::GetLogger().Debug(logging::Category::MEMPOOL, "mempool.cpp:RemoveForBlock",
+        "Block processing complete: removed_confirmed=" + std::to_string(removed_confirmed) +
+        " removed_conflict=" + std::to_string(removed_conflict) + " mempool_size=" +
+        std::to_string(m_entries.size()) + " mempool_bytes=" + std::to_string(m_total_bytes));
 }
 
 bool Mempool::Exists(const uint256& txid) const
@@ -764,11 +836,31 @@ void Mempool::LimitSize()
 {
     // Already holding lock from caller
 
+    size_t evicted_count = 0;
     while (m_total_bytes > m_limits.max_size && !m_entries.empty()) {
         // Remove lowest fee rate transaction
         auto last = std::prev(m_by_fee_rate.end());
         const uint256& txid = (*last)->GetTxId();
+        double evicted_feerate = (*last)->GetFeeRate();
+
+        if (evicted_count == 0) {
+            logging::GetLogger().Debug(logging::Category::MEMPOOL, "mempool.cpp:LimitSize",
+                "Mempool size limit exceeded: current=" + std::to_string(m_total_bytes) +
+                " max=" + std::to_string(m_limits.max_size) + " evicting low-fee txs");
+        }
+
+        logging::GetLogger().Debug(logging::Category::MEMPOOL, "mempool.cpp:LimitSize",
+            "Evicting tx: txid=" + txid.ToString().substr(0, 16) + "... feerate=" +
+            std::to_string(evicted_feerate));
+
         RemoveFromMaps(txid, MempoolRemovalReason::SIZELIMIT);
+        evicted_count++;
+    }
+
+    if (evicted_count > 0) {
+        logging::GetLogger().Debug(logging::Category::MEMPOOL, "mempool.cpp:LimitSize",
+            "Eviction complete: evicted=" + std::to_string(evicted_count) +
+            " new_size=" + std::to_string(m_total_bytes));
     }
 }
 
@@ -931,6 +1023,7 @@ const MempoolEntry* Mempool::GetSpender(const COutPoint& outpoint) const
 
 bool Mempool::CheckAncestorLimits(const CTransaction& tx, std::string& error) const
 {
+    const std::string txid_short = tx.GetHash().ToString().substr(0, 16);
     size_t ancestor_count = 1;  // Self
     size_t ancestor_size = GetSerializeSize(tx);
 
@@ -966,11 +1059,17 @@ bool Mempool::CheckAncestorLimits(const CTransaction& tx, std::string& error) co
 
     if (ancestor_count > m_limits.max_ancestors) {
         error = "too many ancestors";
+        logging::GetLogger().Debug(logging::Category::MEMPOOL, "mempool.cpp:CheckAncestorLimits",
+            "Ancestor limit exceeded: txid=" + txid_short + "... ancestor_count=" +
+            std::to_string(ancestor_count) + " max=" + std::to_string(m_limits.max_ancestors));
         return false;
     }
 
     if (ancestor_size > m_limits.max_ancestor_size) {
         error = "ancestor package too large";
+        logging::GetLogger().Debug(logging::Category::MEMPOOL, "mempool.cpp:CheckAncestorLimits",
+            "Ancestor size limit exceeded: txid=" + txid_short + "... ancestor_size=" +
+            std::to_string(ancestor_size) + " max=" + std::to_string(m_limits.max_ancestor_size));
         return false;
     }
 
@@ -979,6 +1078,8 @@ bool Mempool::CheckAncestorLimits(const CTransaction& tx, std::string& error) co
 
 bool Mempool::CheckDescendantLimits(const CTransaction& tx, std::string& error) const
 {
+    const std::string txid_short = tx.GetHash().ToString().substr(0, 16);
+
     // For a new transaction being added, we need to verify that adding it
     // won't cause any of its parent transactions to exceed descendant limits.
     // This ensures that when this transaction is added as a child of existing
@@ -1012,12 +1113,21 @@ bool Mempool::CheckDescendantLimits(const CTransaction& tx, std::string& error) 
         // +1 for the new transaction being added
         if (entry->GetDescendantCount() + 1 > m_limits.max_descendants) {
             error = "too many descendants";
+            logging::GetLogger().Debug(logging::Category::MEMPOOL, "mempool.cpp:CheckDescendantLimits",
+                "Descendant count limit exceeded: txid=" + txid_short + "... parent=" +
+                entry->GetTxId().ToString().substr(0, 16) + " descendant_count=" +
+                std::to_string(entry->GetDescendantCount()) + " max=" + std::to_string(m_limits.max_descendants));
             return false;
         }
 
         // Check if adding the new tx's size would exceed descendant size limit
         if (entry->GetDescendantSize() + new_tx_size > m_limits.max_descendant_size) {
             error = "descendant package too large";
+            logging::GetLogger().Debug(logging::Category::MEMPOOL, "mempool.cpp:CheckDescendantLimits",
+                "Descendant size limit exceeded: txid=" + txid_short + "... parent=" +
+                entry->GetTxId().ToString().substr(0, 16) + " descendant_size=" +
+                std::to_string(entry->GetDescendantSize()) + " new_tx_size=" + std::to_string(new_tx_size) +
+                " max=" + std::to_string(m_limits.max_descendant_size));
             return false;
         }
 

@@ -103,8 +103,13 @@ void SyncManager::RegisterPeer(uint64_t peerId, int height, const uint256& bestH
     // Check if we need to start syncing
     if (m_state == SyncState::IDLE || m_state == SyncState::COMPLETE) {
         if (height > m_headerChain.GetHeight()) {
+            SyncState oldState = m_state.load();
             m_state = SyncState::HEADERS_DOWNLOAD;
             m_syncStartTime = std::chrono::steady_clock::now();
+            logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:RegisterPeer",
+                "State transition: " + std::string(SyncStateToString(oldState)) + " -> HEADERS_DOWNLOAD "
+                "(peer " + std::to_string(peerId) + " has height=" + std::to_string(height) +
+                " > ourHeight=" + std::to_string(m_headerChain.GetHeight()) + ")");
         }
     }
 }
@@ -187,8 +192,12 @@ void SyncManager::UpdatePeerHeight(uint64_t peerId, int height, const uint256& b
     // If this peer has a better chain than us, trigger sync
     if (m_state == SyncState::IDLE || m_state == SyncState::COMPLETE) {
         if (height > m_headerChain.GetHeight()) {
+            SyncState oldState = m_state.load();
             m_state = SyncState::HEADERS_DOWNLOAD;
             m_syncStartTime = std::chrono::steady_clock::now();
+            logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:UpdatePeerHeight",
+                "State transition: " + std::string(SyncStateToString(oldState)) + " -> HEADERS_DOWNLOAD "
+                "(peer " + std::to_string(peerId) + " height=" + std::to_string(height) + ")");
 
             // Request headers from this peer
             if (m_requestHeaders) {
@@ -197,7 +206,13 @@ void SyncManager::UpdatePeerHeight(uint64_t peerId, int height, const uint256& b
                 peer.lastHeaderTime = std::chrono::steady_clock::now();
 
                 std::vector<uint256> locator = m_headerChain.GetLocator();
+                logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:UpdatePeerHeight",
+                    "Requesting headers from peer " + std::to_string(peerId) + " with locator size=" +
+                    std::to_string(locator.size()));
                 m_requestHeaders(peerId, locator, uint256());
+            } else {
+                logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:UpdatePeerHeight",
+                    "Cannot request headers: m_requestHeaders callback not set");
             }
         }
     }
@@ -420,6 +435,8 @@ void SyncManager::StartSync() {
     }
 
     if (m_peers.empty()) {
+        logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:StartSync",
+            "No peers available, cannot start sync");
         return;  // No peers
     }
 
@@ -450,16 +467,29 @@ std::vector<uint256> SyncManager::GetBlocksToRequest(uint64_t peerId, size_t max
 std::vector<uint256> SyncManager::GetBlocksToRequestUnlocked(uint64_t peerId, size_t maxBlocks) {
     // NOTE: Caller must hold m_mutex
 
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:GetBlocksToRequestUnlocked",
+        "Called: peerId=" + std::to_string(peerId) + " maxBlocks=" + std::to_string(maxBlocks));
+
     std::vector<uint256> toRequest;
 
     auto peerIt = m_peers.find(peerId);
     if (peerIt == m_peers.end()) {
+        logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:GetBlocksToRequestUnlocked",
+            "Peer " + std::to_string(peerId) + " not found in m_peers");
         return toRequest;
     }
 
     // Walk the header chain and find blocks we need
     CBlockIndex* tip = m_headerChain.GetBestHeader();
-    if (!tip) return toRequest;
+    if (!tip) {
+        logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:GetBlocksToRequestUnlocked",
+            "HeaderChain has no tip");
+        return toRequest;
+    }
+
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:GetBlocksToRequestUnlocked",
+        "HeaderChain tip: height=" + std::to_string(tip->nHeight) +
+        " hash=" + tip->GetBlockHash().ToString().substr(0, 16) + "...");
 
     // Collect all headers from genesis to tip
     std::vector<CBlockIndex*> chain;
@@ -470,18 +500,33 @@ std::vector<uint256> SyncManager::GetBlocksToRequestUnlocked(uint64_t peerId, si
     }
     std::reverse(chain.begin(), chain.end());
 
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:GetBlocksToRequestUnlocked",
+        "Chain collected: size=" + std::to_string(chain.size()) +
+        " m_lastBlockHeight=" + std::to_string(m_lastBlockHeight) +
+        " m_downloadedBlocks=" + std::to_string(m_downloadedBlocks.size()) +
+        " m_blocksInFlight=" + std::to_string(m_blocksInFlight.size()));
+
     // SECURITY: Bounds check to prevent integer overflow
     // m_lastBlockHeight is validated to be reasonable when set
     if (m_lastBlockHeight < 0) {
+        logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:GetBlocksToRequestUnlocked",
+            "Invalid m_lastBlockHeight: " + std::to_string(m_lastBlockHeight));
         return toRequest;  // Invalid state
     }
 
     // Calculate safe starting index, avoiding overflow
     size_t startIndex = static_cast<size_t>(m_lastBlockHeight) + 1;
     if (startIndex > chain.size()) {
+        logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:GetBlocksToRequestUnlocked",
+            "Already at chain tip: startIndex=" + std::to_string(startIndex) +
+            " > chain.size()=" + std::to_string(chain.size()));
         // Already at or past chain tip
         return toRequest;
     }
+
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:GetBlocksToRequestUnlocked",
+        "Will scan from startIndex=" + std::to_string(startIndex) +
+        " to chain.size()=" + std::to_string(chain.size()));
 
     // Find blocks we need (after last downloaded, not in flight)
     for (size_t i = startIndex; i < chain.size() && toRequest.size() < maxBlocks; i++) {
@@ -525,11 +570,17 @@ void SyncManager::CheckStalls() {
                     now - peer.lastHeaderTime);
                 if (elapsed > std::max(effectiveTimeout, std::chrono::milliseconds(m_headersTimeout))) {
                     // Header sync stalled, try another peer
+                    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:CheckStalls",
+                        "Header sync stalled on peer " + std::to_string(id) +
+                        ": elapsed=" + std::to_string(elapsed.count()) + "ms" +
+                        " timeout=" + std::to_string(std::max(effectiveTimeout, std::chrono::milliseconds(m_headersTimeout)).count()) + "ms");
                     peer.headersSync = false;
                     m_stallStats.totalStalls++;
                     m_stallStats.currentStalls++;
                     m_stallStats.lastStallTime = now;
                     m_peerScorer.RecordStall(id);
+                    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:CheckStalls",
+                        "Requesting headers from different peer after stall");
                     RequestHeaders();
                     break;
                 }
@@ -562,26 +613,49 @@ void SyncManager::CheckStalls() {
         m_stallStats.retriesAttempted++;
         m_peerScorer.RecordStall(request.peerId);
 
+        logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:CheckStalls",
+            "Block download stalled: hash=" + hash.ToString().substr(0, 16) + "..." +
+            " peer=" + std::to_string(request.peerId) +
+            " attempt=" + std::to_string(request.attempts) +
+            " maxRetries=" + std::to_string(m_maxRetries));
+
         if (request.attempts > m_maxRetries) {
             // Give up on this block for now
+            logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:CheckStalls",
+                "Giving up on block " + hash.ToString().substr(0, 16) + "... after " +
+                std::to_string(request.attempts) + " attempts");
             m_blocksInFlight.erase(hash);
         } else {
             // Calculate exponential backoff
             request.backoffDelay = CalculateBackoff(request.attempts);
             request.nextRetryTime = now + request.backoffDelay;
+            logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:CheckStalls",
+                "Applying backoff of " + std::to_string(request.backoffDelay.count()) + "ms for block " +
+                hash.ToString().substr(0, 16) + "...");
 
             // Find another peer to request from
             auto bestPeers = m_peerScorer.GetBestBlockPeers(m_peers.size());
+            bool foundAlternate = false;
             for (uint64_t id : bestPeers) {
                 if (id != request.peerId && m_peers.count(id) > 0) {
+                    uint64_t oldPeer = request.peerId;
                     request.peerId = id;
                     request.requestTime = now;
+
+                    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:CheckStalls",
+                        "Re-requesting block " + hash.ToString().substr(0, 16) + "... from peer " +
+                        std::to_string(id) + " (was peer " + std::to_string(oldPeer) + ")");
 
                     if (m_requestBlocks) {
                         m_requestBlocks(id, {hash});
                     }
+                    foundAlternate = true;
                     break;
                 }
+            }
+            if (!foundAlternate) {
+                logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:CheckStalls",
+                    "No alternate peer available for stalled block " + hash.ToString().substr(0, 16) + "...");
             }
         }
     }
@@ -836,8 +910,14 @@ uint64_t SyncManager::SelectSyncPeerUnlocked() {
     // Must be called with lock already held
     // This is a non-const method that modifies m_syncPeer
 
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:SelectSyncPeerUnlocked",
+        "Called: m_syncPeer=" + (m_syncPeer.has_value() ? std::to_string(*m_syncPeer) : "none") +
+        " numPeers=" + std::to_string(m_peers.size()));
+
     // If we already have a valid sync peer, keep using it for continuity
     if (m_syncPeer.has_value() && m_peers.count(*m_syncPeer) > 0) {
+        logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:SelectSyncPeerUnlocked",
+            "Keeping existing sync peer: " + std::to_string(*m_syncPeer));
         return *m_syncPeer;
     }
 
@@ -864,14 +944,22 @@ uint64_t SyncManager::SelectSyncPeerUnlocked() {
     int bestScore = -1;
     bool bestAlreadySyncing = false;
 
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:SelectSyncPeerUnlocked",
+        "ourHeight=" + std::to_string(ourHeight) + " scanning " + std::to_string(m_peers.size()) + " peers");
+
     for (const auto& [id, peer] : m_peers) {
         // Skip recently failed sync peers
         if (m_recentlyFailedSyncPeers.count(id) > 0) {
+            logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:SelectSyncPeerUnlocked",
+                "Skipping peer " + std::to_string(id) + " - recently failed");
             continue;
         }
 
         // Must have more blocks than us
         if (peer.bestHeight <= ourHeight) {
+            logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:SelectSyncPeerUnlocked",
+                "Skipping peer " + std::to_string(id) + " - bestHeight=" + std::to_string(peer.bestHeight) +
+                " <= ourHeight=" + std::to_string(ourHeight));
             continue;
         }
 
@@ -902,6 +990,12 @@ uint64_t SyncManager::SelectSyncPeerUnlocked() {
     if (bestPeer != 0) {
         m_syncPeer = bestPeer;
         m_syncPeerSelectedTime = now;
+        logging::GetLogger().Info(logging::Category::NET, "syncman.cpp:SelectSyncPeerUnlocked",
+            "Selected sync peer: " + std::to_string(bestPeer) +
+            " height=" + std::to_string(bestHeight) + " score=" + std::to_string(bestScore));
+    } else {
+        logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:SelectSyncPeerUnlocked",
+            "No eligible sync peer found (all peers have height <= ourHeight or are recently failed)");
     }
     return bestPeer;
 }
@@ -1159,21 +1253,38 @@ void SyncManager::UpdateState() {
         // Check if headers are caught up
         if (headerHeight >= targetHeight) {
             logging::GetLogger().Info(logging::Category::NET, "syncman.cpp:UpdateState",
-                "Transitioning to BLOCKS_DOWNLOAD: headerHeight=" + std::to_string(headerHeight) +
-                " >= targetHeight=" + std::to_string(targetHeight));
+                "State transition: HEADERS_DOWNLOAD -> BLOCKS_DOWNLOAD "
+                "(headerHeight=" + std::to_string(headerHeight) +
+                " >= targetHeight=" + std::to_string(targetHeight) + ")");
             m_state = SyncState::BLOCKS_DOWNLOAD;
             RequestBlocks();
+        } else {
+            logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:UpdateState",
+                "Still downloading headers: headerHeight=" + std::to_string(headerHeight) +
+                " < targetHeight=" + std::to_string(targetHeight) +
+                " (need " + std::to_string(targetHeight - headerHeight) + " more)");
         }
     } else if (m_state == SyncState::BLOCKS_DOWNLOAD) {
         // Check if blocks are caught up
         if (m_lastBlockHeight >= headerHeight) {
+            logging::GetLogger().Info(logging::Category::NET, "syncman.cpp:UpdateState",
+                "State transition: BLOCKS_DOWNLOAD -> COMPLETE "
+                "(lastBlockHeight=" + std::to_string(m_lastBlockHeight) +
+                " >= headerHeight=" + std::to_string(headerHeight) + ")");
             m_state = SyncState::COMPLETE;
 
             // Notify IBD end
             bool wasIBD = m_inIBD.exchange(false);
             if (wasIBD && m_ibdCallback) {
+                logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:UpdateState",
+                    "Notifying IBD completion callback");
                 m_ibdCallback(false);
             }
+        } else {
+            logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:UpdateState",
+                "Still downloading blocks: lastBlockHeight=" + std::to_string(m_lastBlockHeight) +
+                " < headerHeight=" + std::to_string(headerHeight) +
+                " (need " + std::to_string(headerHeight - m_lastBlockHeight) + " more)");
         }
     }
 }
@@ -1381,22 +1492,47 @@ void SyncManager::RequestBlocksMultiPeer() {
     // Must be called with lock held
     // Download blocks from multiple peers in parallel (post-IBD mode)
 
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:RequestBlocksMultiPeer",
+        "Called: m_blocksInFlight=" + std::to_string(m_blocksInFlight.size()) +
+        " m_maxBlocksInFlight=" + std::to_string(m_maxBlocksInFlight) +
+        " numPeers=" + std::to_string(m_peers.size()));
+
     // Use peer scoring to prioritize requests
     auto bestPeers = m_peerScorer.GetBestBlockPeers(m_peers.size());
+
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:RequestBlocksMultiPeer",
+        "Got " + std::to_string(bestPeers.size()) + " best peers from scorer");
 
     size_t blocksNeeded = m_maxBlocksInFlight - m_blocksInFlight.size();
     size_t perPeer = (blocksNeeded + bestPeers.size() - 1) / std::max(bestPeers.size(), size_t(1));
 
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:RequestBlocksMultiPeer",
+        "blocksNeeded=" + std::to_string(blocksNeeded) + " perPeer=" + std::to_string(perPeer));
+
+    size_t totalRequested = 0;
     for (uint64_t id : bestPeers) {
         if (perPeer == 0) break;
-        if (m_peers.find(id) == m_peers.end()) continue;
+        if (m_peers.find(id) == m_peers.end()) {
+            logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:RequestBlocksMultiPeer",
+                "Peer " + std::to_string(id) + " not found in m_peers, skipping");
+            continue;
+        }
 
         std::vector<uint256> toRequest = GetBlocksToRequestUnlocked(id, perPeer);
 
         if (!toRequest.empty() && m_requestBlocks) {
+            logging::GetLogger().Info(logging::Category::NET, "syncman.cpp:RequestBlocksMultiPeer",
+                "Requesting " + std::to_string(toRequest.size()) + " blocks from peer " + std::to_string(id));
             m_requestBlocks(id, toRequest);
+            totalRequested += toRequest.size();
+        } else if (toRequest.empty()) {
+            logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:RequestBlocksMultiPeer",
+                "GetBlocksToRequestUnlocked returned empty for peer " + std::to_string(id));
         }
     }
+
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:RequestBlocksMultiPeer",
+        "Total blocks requested: " + std::to_string(totalRequested));
 }
 
 void SyncManager::ResetSyncState() {
@@ -1437,6 +1573,9 @@ void SyncManager::CheckSyncPeerStall() {
 
     // Only check during IBD with an active sync peer
     if (!blocksync::IsInitialBlockDownload() || !m_syncPeer.has_value()) {
+        logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:CheckSyncPeerStall",
+            "Skipping: isIBD=" + std::to_string(blocksync::IsInitialBlockDownload()) +
+            " hasSyncPeer=" + std::to_string(m_syncPeer.has_value()));
         return;
     }
 
@@ -1444,6 +1583,8 @@ void SyncManager::CheckSyncPeerStall() {
     auto it = m_peers.find(syncPeer);
     if (it == m_peers.end()) {
         // Sync peer no longer exists - clear and try to select a new one
+        logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:CheckSyncPeerStall",
+            "Sync peer " + std::to_string(syncPeer) + " no longer exists, selecting new peer");
         m_syncPeer = std::nullopt;
         SelectSyncPeerUnlocked();
         return;
@@ -1468,7 +1609,13 @@ void SyncManager::CheckSyncPeerStall() {
 
         if (hasInflightFromSyncPeer) {
             auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - oldestRequest);
+            logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:CheckSyncPeerStall",
+                "Block stall check: peer=" + std::to_string(syncPeer) +
+                " elapsed=" + std::to_string(elapsed.count()) + "ms" +
+                " timeout=" + std::to_string(m_blockStallingTimeout.count()) + "ms");
             if (elapsed > m_blockStallingTimeout) {
+                logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:CheckSyncPeerStall",
+                    "Block download stall detected on sync peer " + std::to_string(syncPeer));
                 HandleSyncPeerStallUnlocked(syncPeer);
                 return;
             }
@@ -1481,7 +1628,13 @@ void SyncManager::CheckSyncPeerStall() {
             now - it->second.lastHeaderTime);
 
         auto headersTimeout = std::chrono::duration_cast<std::chrono::milliseconds>(HEADERS_RESPONSE_TIME);
+        logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:CheckSyncPeerStall",
+            "Headers stall check: peer=" + std::to_string(syncPeer) +
+            " elapsed=" + std::to_string(elapsed.count()) + "ms" +
+            " timeout=" + std::to_string(headersTimeout.count()) + "ms");
         if (elapsed > headersTimeout) {
+            logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:CheckSyncPeerStall",
+                "Headers download stall detected on sync peer " + std::to_string(syncPeer));
             HandleSyncPeerStallUnlocked(syncPeer);
         }
     }
@@ -1494,14 +1647,21 @@ void SyncManager::HandleSyncPeerStall(NodeId stalledPeer) {
 
 void SyncManager::HandleSyncPeerStallUnlocked(NodeId stalledPeer) {
     // Must be called with lock held
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:HandleSyncPeerStallUnlocked",
+        "Handling stall for peer " + std::to_string(stalledPeer) +
+        " currentTimeout=" + std::to_string(m_blockStallingTimeout.count()) + "ms");
 
     // Increase timeout with exponential backoff (double it, up to max)
     auto newTimeout = m_blockStallingTimeout * 2;
     auto maxTimeout = std::chrono::duration_cast<std::chrono::milliseconds>(BLOCK_STALLING_TIMEOUT_MAX);
     if (newTimeout > maxTimeout) {
         newTimeout = maxTimeout;
+        logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:HandleSyncPeerStallUnlocked",
+            "Timeout capped at max: " + std::to_string(maxTimeout.count()) + "ms");
     }
     m_blockStallingTimeout = newTimeout;
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:HandleSyncPeerStallUnlocked",
+        "New stalling timeout: " + std::to_string(m_blockStallingTimeout.count()) + "ms");
 
     // Count alternative outbound peers
     size_t outboundCount = 0;
@@ -1510,12 +1670,19 @@ void SyncManager::HandleSyncPeerStallUnlocked(NodeId stalledPeer) {
             outboundCount++;
         }
     }
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:HandleSyncPeerStallUnlocked",
+        "Alternative outbound peers available: " + std::to_string(outboundCount));
 
     // Disconnect the stalled peer if we have alternatives and callback is set
     if (outboundCount > 0) {
         if (m_disconnectPeer) {
+            logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:HandleSyncPeerStallUnlocked",
+                "Disconnecting stalled peer " + std::to_string(stalledPeer));
             m_disconnectPeer(stalledPeer, "sync peer stalled");
         }
+    } else {
+        logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:HandleSyncPeerStallUnlocked",
+            "Not disconnecting peer " + std::to_string(stalledPeer) + " - no alternatives available");
     }
 
     // Mark peer as recently failed

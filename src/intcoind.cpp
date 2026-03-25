@@ -197,10 +197,12 @@ int main(int argc, char* argv[]) {
 #endif
 
     // Initialize logging (Initialize adds default ConsoleSink automatically)
+    // INFO level is always enabled for operational messages
+    // DEBUG level requires -debug flag for verbose output
     if (config.debug) {
         logging::GetLogger().Initialize(logging::Level::DBG, logging::Category::ALL);
     } else {
-        logging::GetLogger().Initialize(logging::Level::WARNING, logging::Category::ALL);
+        logging::GetLogger().Initialize(logging::Level::INFO, logging::Category::ALL);
     }
 
     // Print startup message

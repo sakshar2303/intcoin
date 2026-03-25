@@ -389,6 +389,11 @@ void ConnectionManager::Disconnect(PeerId id, DisconnectReason reason)
 {
     auto peer = m_peerManager.GetPeer(id);
     if (peer) {
+        std::string peerAddr = peer->GetAddress().ToString();
+        logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:Disconnect",
+            "Disconnecting peer " + std::to_string(id) + " (" + peerAddr + "): " +
+            DisconnectReasonToString(reason));
+
         // Mark for disconnection - netgroup tracking is removed in CleanupDisconnectedPeers()
         // to avoid double-decrement if both Disconnect() and cleanup run
         peer->RequestDisconnect(reason);
@@ -401,6 +406,8 @@ void ConnectionManager::Disconnect(PeerId id, DisconnectReason reason)
                 m_eventLoop.Unregister(it->second->GetHandle());
                 it->second->Close();
                 m_sockets.erase(it);
+                logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:Disconnect",
+                    "Socket closed for peer " + std::to_string(id));
             }
         }
     }
@@ -481,10 +488,23 @@ bool ConnectionManager::SendMessage(PeerId id, CNetMessage msg)
 {
     auto peer = m_peerManager.GetPeer(id);
     if (!peer) {
+        logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:SendMessage",
+            "Cannot send message: peer " + std::to_string(id) + " not found");
         return false;
     }
 
-    peer->QueueMessage(std::move(msg));
+    std::string cmdName = msg.header.GetCommand();
+    size_t msgSize = MESSAGE_HEADER_SIZE + msg.payload.size();
+
+    if (!peer->QueueMessage(std::move(msg))) {
+        logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:SendMessage",
+            "Peer " + std::to_string(id) + " failed to queue '" + cmdName + "' (queue full)");
+        return false;
+    }
+
+    logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:SendMessage",
+        "Peer " + std::to_string(id) + " (" + peer->GetAddress().ToString() + ") send '" +
+        cmdName + "' queued, size=" + std::to_string(msgSize));
 
     // Enable write events to send the message
     {
@@ -675,6 +695,12 @@ size_t ConnectionManager::ProcessPeerMessages(PeerId id)
         peer->ConsumeRecvData(bytesConsumed);
         peer->UpdateLastRecv();
 
+        std::string cmdName = msg.header.GetCommand();
+        logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:ProcessPeerMessages",
+            "Peer " + std::to_string(id) + " (" + peer->GetAddress().ToString() +
+            ") received '" + cmdName + "' msg: payload=" +
+            std::to_string(msg.payload.size()) + " bytes");
+
         // Invoke message callback
         if (m_messageCallback) {
             m_messageCallback(id, msg);
@@ -735,6 +761,12 @@ size_t ConnectionManager::ProcessPeerMessages(PeerId id)
 
     // Process send queue (with per-iteration message limit to prevent monopolization)
     size_t messageCount = 0;
+    size_t queueSize = peer->GetSendQueueSize();
+    if (queueSize > 0) {
+        logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:ProcessSocket",
+            "Peer " + std::to_string(id) + " processing send queue: " +
+            std::to_string(queueSize) + " messages waiting");
+    }
     while (peer->HasMessagesToSend() && messageCount < MAX_MESSAGES_PER_SOCKET_WRITE) {
         auto msgOpt = peer->GetNextMessage();
         if (!msgOpt) break;
@@ -765,6 +797,9 @@ size_t ConnectionManager::ProcessPeerMessages(PeerId id)
         if (complete) {
             // All data sent successfully
             peer->GetStats().nMessagesSent++;
+            logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:ProcessSocket",
+                "Peer " + std::to_string(id) + " sent '" + msgOpt->header.GetCommand() +
+                "' encrypted=" + std::to_string(data.size()) + " bytes");
         } else if (bytesSent < data.size()) {
             // Partial send - queue remaining data for later
             peer->QueuePartialSend(data, bytesSent);
@@ -843,16 +878,27 @@ bool ConnectionManager::Misbehaving(PeerId id, int score, const std::string& rea
     }
 
     const auto& addr = peer->GetAddress();
+    std::string peerAddr = addr.ToString();
 
     // Don't ban whitelisted peers
     if (IsWhitelisted(addr)) {
+        logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:Misbehaving",
+            "Peer " + std::to_string(id) + " (" + peerAddr + ") misbehavior ignored (whitelisted): " +
+            reason + " (score=" + std::to_string(score) + ")");
         return false;
     }
+
+    logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:Misbehaving",
+        "Peer " + std::to_string(id) + " (" + peerAddr + ") misbehavior: " +
+        reason + " (score=" + std::to_string(score) + ")");
 
     // Track misbehavior
     if (m_misbehaviorTracker) {
         if (m_misbehaviorTracker->Misbehaving(addr, score)) {
             // Threshold exceeded
+            logging::GetLogger().Warning(logging::Category::NET, "connman.cpp:Misbehaving",
+                "Peer " + std::to_string(id) + " (" + peerAddr +
+                ") exceeded misbehavior threshold - banning");
             if (m_banman) {
                 m_banman->Ban(addr, BanReason::NODE_MISBEHAVING);
                 peer->RequestDisconnect(DisconnectReason::BANNED);
@@ -1042,6 +1088,8 @@ void ConnectionManager::HandleSocketEvent(PeerId id, SocketEvent events)
 
     // Check for errors
     if (events & SocketEvent::ERR) {
+        logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:HandleSocketEvent",
+            "Peer " + std::to_string(id) + " socket error event received");
         Disconnect(id, DisconnectReason::NETWORK_ERROR);
         return;
     }
@@ -1058,11 +1106,16 @@ void ConnectionManager::HandleSocketEvent(PeerId id, SocketEvent events)
         if (sock) {
             SocketError err = sock->WaitConnect(0);  // Non-blocking check
             if (err == SocketError::SUCCESS) {
+                logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:HandleSocketEvent",
+                    "Peer " + std::to_string(id) + " TCP connection established");
                 peer->SetState(PeerState::CONNECTED);
                 // Switch to read events
                 m_eventLoop.Modify(sock->GetHandle(), SocketEvent::READABLE | SocketEvent::ERR);
                 OnPeerConnected(id);
             } else if (err != SocketError::IN_PROGRESS && err != SocketError::WOULD_BLOCK) {
+                logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:HandleSocketEvent",
+                    "Peer " + std::to_string(id) + " connection failed: error=" +
+                    std::to_string(static_cast<int>(err)));
                 Disconnect(id, DisconnectReason::CONNECTION_FAILED);
             }
         }
@@ -1258,7 +1311,19 @@ void ConnectionManager::ProcessSocketWrite(PeerId id)
 
     // Don't try to send encrypted messages until handshake is complete
     if (!transport.IsReady()) {
+        if (peer->HasMessagesToSend()) {
+            logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:ProcessSocketWrite",
+                "Peer " + std::to_string(id) + " has " + std::to_string(peer->GetSendQueueSize()) +
+                " queued msgs but transport not ready");
+        }
         return;
+    }
+
+    size_t queueSize = peer->GetSendQueueSize();
+    if (queueSize > 0) {
+        logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:ProcessSocketWrite",
+            "Peer " + std::to_string(id) + " ProcessSocketWrite with " +
+            std::to_string(queueSize) + " queued messages");
     }
 
     size_t messageCount = 0;
@@ -1296,6 +1361,10 @@ void ConnectionManager::ProcessSocketWrite(PeerId id)
             peer->GetStats().nMessagesSent++;
             m_totalBytesSent.fetch_add(bytesSent);
         }
+
+        logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:ProcessSocketWrite",
+            "Peer " + std::to_string(id) + " sent '" + msgOpt->header.GetCommand() +
+            "' encrypted=" + std::to_string(data.size()) + " bytes");
 
         peer->UpdateLastSend();
         ++messageCount;
@@ -1623,6 +1692,15 @@ void ConnectionManager::CheckHandshakeTimeouts()
         auto state = peer->GetState();
         if (state == PeerState::HANDSHAKING || state == PeerState::CONNECTED) {
             if (peer->IsHandshakeTimedOut(HANDSHAKE_TIMEOUT_SECONDS)) {
+                std::string peerAddr = peer->GetAddress().ToString();
+                const auto& hs = peer->GetHandshakeState();
+                logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:CheckHandshakeTimeouts",
+                    "Peer " + std::to_string(id) + " (" + peerAddr + ") handshake timeout. " +
+                    "verSent=" + (hs.versionSent.load() ? "Y" : "N") +
+                    " verRecv=" + (hs.versionReceived.load() ? "Y" : "N") +
+                    " verackSent=" + (hs.verackSent.load() ? "Y" : "N") +
+                    " verackRecv=" + (hs.verackReceived.load() ? "Y" : "N") +
+                    " transportReady=" + (peer->GetTransport().IsReady() ? "Y" : "N"));
                 peer->RequestDisconnect(DisconnectReason::TIMEOUT_EXPIRED);
             }
         }

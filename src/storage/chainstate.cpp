@@ -5,6 +5,7 @@
 #include <storage/chainstate.h>
 
 #include <pow/difficulty.h>
+#include <util/logging.h>
 #include <util/serialize.h>
 
 #include <algorithm>
@@ -412,6 +413,11 @@ bool ChainStateManager::AcceptBlockHeader(const CBlockHeader& header, CBlockInde
 
 bool ChainStateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock, CBlockIndex** ppindex)
 {
+    const std::string hash_short = pblock->GetHash().ToString().substr(0, 16);
+
+    logging::GetLogger().Debug(logging::Category::VALIDATION, "chainstate.cpp:AcceptBlock",
+        "Accepting block: hash=" + hash_short + "... tx_count=" + std::to_string(pblock->vtx.size()));
+
     // Thread-safety: This function uses double-checked locking pattern to ensure
     // safe concurrent block acceptance. The block index state must be checked under
     // lock to prevent race conditions where multiple threads attempt to store the
@@ -420,6 +426,8 @@ bool ChainStateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
     // Accept header first - this acquires/releases m_mutex internally
     CBlockIndex* pindex = nullptr;
     if (!AcceptBlockHeader(*pblock, &pindex)) {
+        logging::GetLogger().Debug(logging::Category::VALIDATION, "chainstate.cpp:AcceptBlock",
+            "REJECTED hash=" + hash_short + "... reason=header-acceptance-failed");
         return false;
     }
 
@@ -433,16 +441,23 @@ bool ChainStateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
         std::shared_lock lock(m_mutex);
         // Double-check: another thread may have stored this block while we waited
         if (pindex->HasData()) {
+            logging::GetLogger().Debug(logging::Category::VALIDATION, "chainstate.cpp:AcceptBlock",
+                "Block already stored: hash=" + hash_short + "... height=" + std::to_string(pindex->nHeight));
             return true;
         }
         nHeight = pindex->nHeight;
     }
+
+    logging::GetLogger().Debug(logging::Category::DB, "chainstate.cpp:AcceptBlock",
+        "Writing block to disk: hash=" + hash_short + "... height=" + std::to_string(nHeight));
 
     // Store the block - this is internally thread-safe in the block store
     // Note: If another thread races here, they'll both write the same data,
     // which is redundant but not incorrect. The index update below is atomic.
     BlockLocation location;
     if (!m_blockStore->WriteBlock(*pblock, nHeight, location)) {
+        logging::GetLogger().Debug(logging::Category::DB, "chainstate.cpp:AcceptBlock",
+            "FAILED to write block: hash=" + hash_short + "... height=" + std::to_string(nHeight));
         return false;
     }
 
@@ -454,29 +469,44 @@ bool ChainStateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
             pindex->location = location;
             pindex->nStatus |= BlockStatus::BLOCK_HAVE_DATA | BlockStatus::VALID_TRANSACTIONS;
             WriteBlockIndexToDB(*pindex);
+            logging::GetLogger().Debug(logging::Category::DB, "chainstate.cpp:AcceptBlock",
+                "Block index updated: hash=" + hash_short + "... height=" + std::to_string(nHeight) +
+                " file=" + std::to_string(location.nFile) + " pos=" + std::to_string(location.nPos));
         }
     }
 
+    logging::GetLogger().Debug(logging::Category::VALIDATION, "chainstate.cpp:AcceptBlock",
+        "Block accepted: hash=" + hash_short + "... height=" + std::to_string(nHeight));
     return true;
 }
 
 bool ChainStateManager::DisconnectBlock(CBlockIndex* pindex, CCoinsViewCache& view)
 {
+    const std::string hash_short = pindex->hash.ToString().substr(0, 16);
+
+    logging::GetLogger().Debug(logging::Category::VALIDATION, "chainstate.cpp:DisconnectBlock",
+        "Disconnecting block: hash=" + hash_short + "... height=" + std::to_string(pindex->nHeight));
+
     // Read the block
     CBlock block;
     if (!m_blockStore->ReadBlock(pindex->location, block)) {
+        logging::GetLogger().Debug(logging::Category::DB, "chainstate.cpp:DisconnectBlock",
+            "FAILED to read block: hash=" + hash_short + "...");
         return false;
     }
 
     // Read undo data
     BlockUndo undo;
     if (!m_blockStore->ReadUndo(pindex->hash, undo)) {
+        logging::GetLogger().Debug(logging::Category::DB, "chainstate.cpp:DisconnectBlock",
+            "FAILED to read undo data: hash=" + hash_short + "...");
         return false;
     }
 
     // Apply undo data in reverse order
     // Restore spent outputs (skip coinbase which has no undo data)
     size_t undoIdx = 0;
+    size_t restoredCoins = 0;
     for (size_t txIdx = 1; txIdx < block.vtx.size(); ++txIdx) {
         const auto& tx = block.vtx[txIdx];
 
@@ -489,11 +519,17 @@ bool ChainStateManager::DisconnectBlock(CBlockIndex* pindex, CCoinsViewCache& vi
                     Coin coin;
                     ss >> coin;
                     view.AddCoin(tx->vin[inIdx].prevout, std::move(coin), true);
+                    restoredCoins++;
                 } catch (const std::ios_base::failure&) {
                     // Undo data is corrupted - disconnect failed
+                    logging::GetLogger().Debug(logging::Category::DB, "chainstate.cpp:DisconnectBlock",
+                        "FAILED corrupted undo data: hash=" + hash_short + "... tx_index=" + std::to_string(txIdx) +
+                        " input_index=" + std::to_string(inIdx));
                     return false;
                 } catch (const std::exception&) {
                     // Other deserialization error - disconnect failed
+                    logging::GetLogger().Debug(logging::Category::DB, "chainstate.cpp:DisconnectBlock",
+                        "FAILED undo deserialization: hash=" + hash_short + "... tx_index=" + std::to_string(txIdx));
                     return false;
                 }
             }
@@ -501,26 +537,40 @@ bool ChainStateManager::DisconnectBlock(CBlockIndex* pindex, CCoinsViewCache& vi
     }
 
     // Remove all outputs created by this block
+    size_t removedCoins = 0;
     for (const auto& tx : block.vtx) {
         uint256 txid = tx->GetHash();
         for (uint32_t i = 0; i < tx->vout.size(); ++i) {
             view.SpendCoin(COutPoint(txid, i));
+            removedCoins++;
         }
     }
 
+    logging::GetLogger().Debug(logging::Category::VALIDATION, "chainstate.cpp:DisconnectBlock",
+        "Block disconnected: hash=" + hash_short + "... height=" + std::to_string(pindex->nHeight) +
+        " restored_coins=" + std::to_string(restoredCoins) + " removed_coins=" + std::to_string(removedCoins));
     return true;
 }
 
 bool ChainStateManager::ConnectBlock(CBlockIndex* pindex, CCoinsViewCache& view)
 {
+    const std::string hash_short = pindex->hash.ToString().substr(0, 16);
+
+    logging::GetLogger().Debug(logging::Category::VALIDATION, "chainstate.cpp:ConnectBlock",
+        "Connecting block: hash=" + hash_short + "... height=" + std::to_string(pindex->nHeight));
+
     // Read the block
     CBlock block;
     if (!m_blockStore->ReadBlock(pindex->location, block)) {
+        logging::GetLogger().Debug(logging::Category::DB, "chainstate.cpp:ConnectBlock",
+            "FAILED to read block: hash=" + hash_short + "...");
         return false;
     }
 
     // Collect spent coins for undo data
     BlockUndo undo;
+    size_t spentCoins = 0;
+    size_t addedCoins = 0;
 
     // Process transactions
     for (size_t txIdx = 0; txIdx < block.vtx.size(); ++txIdx) {
@@ -528,14 +578,20 @@ bool ChainStateManager::ConnectBlock(CBlockIndex* pindex, CCoinsViewCache& view)
 
         // Spend inputs (skip coinbase)
         if (!tx->IsCoinBase()) {
-            for (const auto& txin : tx->vin) {
+            for (size_t inIdx = 0; inIdx < tx->vin.size(); ++inIdx) {
+                const auto& txin = tx->vin[inIdx];
                 Coin coin;
                 if (view.SpendCoin(txin.prevout, coin)) {
                     // Serialize coin for undo
                     DataStream ss;
                     ss << coin;
                     undo.vtxundo.push_back(std::vector<uint8_t>(ss.begin(), ss.end()));
+                    spentCoins++;
                 } else {
+                    logging::GetLogger().Debug(logging::Category::VALIDATION, "chainstate.cpp:ConnectBlock",
+                        "FAILED input not found: hash=" + hash_short + "... tx_index=" + std::to_string(txIdx) +
+                        " input_index=" + std::to_string(inIdx) + " prevout=" +
+                        txin.prevout.hash.ToString().substr(0, 16) + ":" + std::to_string(txin.prevout.n));
                     return false;  // Input not found
                 }
             }
@@ -543,10 +599,13 @@ bool ChainStateManager::ConnectBlock(CBlockIndex* pindex, CCoinsViewCache& view)
 
         // Add outputs
         view.AddCoins(*tx, pindex->nHeight);
+        addedCoins += tx->vout.size();
     }
 
     // Write undo data
     if (!m_blockStore->WriteUndo(pindex->hash, undo)) {
+        logging::GetLogger().Debug(logging::Category::DB, "chainstate.cpp:ConnectBlock",
+            "FAILED to write undo data: hash=" + hash_short + "...");
         return false;
     }
 
@@ -554,6 +613,10 @@ bool ChainStateManager::ConnectBlock(CBlockIndex* pindex, CCoinsViewCache& view)
     pindex->nStatus |= BlockStatus::BLOCK_HAVE_UNDO;
     WriteBlockIndexToDB(*pindex);
 
+    logging::GetLogger().Debug(logging::Category::VALIDATION, "chainstate.cpp:ConnectBlock",
+        "Block connected: hash=" + hash_short + "... height=" + std::to_string(pindex->nHeight) +
+        " tx_count=" + std::to_string(block.vtx.size()) + " spent_coins=" + std::to_string(spentCoins) +
+        " added_coins=" + std::to_string(addedCoins));
     return true;
 }
 
@@ -572,30 +635,49 @@ bool ChainStateManager::ActivateBestChain()
     }
 
     if (!pindexBest) {
+        logging::GetLogger().Debug(logging::Category::VALIDATION, "chainstate.cpp:ActivateBestChain",
+            "No valid blocks found");
         return true;  // No valid blocks
     }
 
     CBlockIndex* pindexOldTip = m_activeChain.Tip();
 
     if (pindexBest == pindexOldTip) {
+        logging::GetLogger().Debug(logging::Category::VALIDATION, "chainstate.cpp:ActivateBestChain",
+            "Already at best tip: height=" + std::to_string(pindexBest->nHeight));
         return true;  // Already at best tip
     }
+
+    const std::string newTipHash = pindexBest->hash.ToString().substr(0, 16);
+    const std::string oldTipHash = pindexOldTip ? pindexOldTip->hash.ToString().substr(0, 16) : "none";
+
+    logging::GetLogger().Debug(logging::Category::VALIDATION, "chainstate.cpp:ActivateBestChain",
+        "Activating best chain: new_tip=" + newTipHash + "... height=" + std::to_string(pindexBest->nHeight) +
+        " old_tip=" + oldTipHash + "...");
 
     // Create a view cache for UTXO modifications
     CCoinsViewCache view(m_utxoSet.get());
 
     // Find the fork point
     CBlockIndex* pindexFork = m_activeChain.FindFork(pindexBest);
+    int forkHeight = pindexFork ? pindexFork->nHeight : -1;
 
     // Disconnect blocks from old chain back to fork point
+    size_t disconnectedBlocks = 0;
     if (pindexOldTip && pindexFork) {
         CBlockIndex* pindexDisconnect = pindexOldTip;
         while (pindexDisconnect != pindexFork) {
+            logging::GetLogger().Debug(logging::Category::VALIDATION, "chainstate.cpp:ActivateBestChain",
+                "REORG: Disconnecting block: hash=" + pindexDisconnect->hash.ToString().substr(0, 16) +
+                "... height=" + std::to_string(pindexDisconnect->nHeight));
             if (!DisconnectBlock(pindexDisconnect, view)) {
                 // Disconnect failed - chain state may be corrupted
+                logging::GetLogger().Debug(logging::Category::VALIDATION, "chainstate.cpp:ActivateBestChain",
+                    "REORG FAILED: Could not disconnect block at height " + std::to_string(pindexDisconnect->nHeight));
                 return false;
             }
             pindexDisconnect = pindexDisconnect->pprev;
+            disconnectedBlocks++;
         }
     }
 
@@ -609,11 +691,20 @@ bool ChainStateManager::ActivateBestChain()
     // Reverse to connect from fork to tip
     std::reverse(blocksToConnect.begin(), blocksToConnect.end());
 
+    if (disconnectedBlocks > 0 || blocksToConnect.size() > 1) {
+        logging::GetLogger().Debug(logging::Category::VALIDATION, "chainstate.cpp:ActivateBestChain",
+            "REORG: fork_height=" + std::to_string(forkHeight) + " disconnect=" +
+            std::to_string(disconnectedBlocks) + " connect=" + std::to_string(blocksToConnect.size()));
+    }
+
     // Connect blocks
     for (CBlockIndex* pindex : blocksToConnect) {
         if (!ConnectBlock(pindex, view)) {
             // Connect failed - need to roll back
             // In production, would restore old chain here
+            logging::GetLogger().Debug(logging::Category::VALIDATION, "chainstate.cpp:ActivateBestChain",
+                "FAILED to connect block: hash=" + pindex->hash.ToString().substr(0, 16) +
+                "... height=" + std::to_string(pindex->nHeight));
             return false;
         }
     }
@@ -622,9 +713,15 @@ bool ChainStateManager::ActivateBestChain()
     view.SetBestBlock(pindexBest->hash);
     view.Flush();
 
+    logging::GetLogger().Debug(logging::Category::DB, "chainstate.cpp:ActivateBestChain",
+        "UTXO set flushed for new tip: hash=" + newTipHash + "... height=" + std::to_string(pindexBest->nHeight));
+
     // Update active chain
     m_activeChain.SetTip(pindexBest);
 
+    logging::GetLogger().Debug(logging::Category::VALIDATION, "chainstate.cpp:ActivateBestChain",
+        "Best chain activated: tip=" + newTipHash + "... height=" + std::to_string(pindexBest->nHeight) +
+        " chain_work=" + std::to_string(pindexBest->nChainWork));
     return true;
 }
 

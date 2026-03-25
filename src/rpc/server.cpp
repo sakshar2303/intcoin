@@ -224,10 +224,19 @@ const RPCCommand* RPCServer::GetCommand(const std::string& name) const
 
 JSONRPCResponse RPCServer::ExecuteRequest(const JSONRPCRequest& request)
 {
+    auto startTime = std::chrono::steady_clock::now();
+
+    logging::GetLogger().Debug(logging::Category::RPC, "server.cpp:ExecuteRequest",
+        "Received RPC request: method=" + request.method +
+        " params_count=" + std::to_string(request.paramCount()));
+
     // Check warmup - return error unless callback allows request
     if (m_warmup) {
         // If no callback or callback returns false, reject the request
         if (!m_onWarmup || !m_onWarmup()) {
+            logging::GetLogger().Debug(logging::Category::RPC, "server.cpp:ExecuteRequest",
+                "Rejected request during warmup: method=" + request.method +
+                " status=" + m_warmupStatus);
             return JSONRPCResponse::makeError(
                 RPCErrorCode::IN_WARMUP,
                 "Server is warming up: " + m_warmupStatus,
@@ -239,6 +248,8 @@ JSONRPCResponse RPCServer::ExecuteRequest(const JSONRPCRequest& request)
     const RPCCommand* cmd = GetCommand(request.method);
     if (!cmd) {
         ++m_stats.nErrors;
+        logging::GetLogger().Debug(logging::Category::RPC, "server.cpp:ExecuteRequest",
+            "Method not found: " + request.method);
         return JSONRPCResponse::makeError(
             RPCErrorCode::METHOD_NOT_FOUND,
             "Method not found: " + request.method,
@@ -247,6 +258,8 @@ JSONRPCResponse RPCServer::ExecuteRequest(const JSONRPCRequest& request)
 
     // Handle help request
     if (request.fHelp) {
+        logging::GetLogger().Debug(logging::Category::RPC, "server.cpp:ExecuteRequest",
+            "Returning help for method: " + request.method);
         return JSONRPCResponse::success(JSONValue{cmd->getHelp()}, request.id);
     }
 
@@ -254,17 +267,31 @@ JSONRPCResponse RPCServer::ExecuteRequest(const JSONRPCRequest& request)
     try {
         ++m_stats.nRequests;
         JSONValue result = cmd->execute(request);
+
+        auto endTime = std::chrono::steady_clock::now();
+        auto durationMs = std::chrono::duration_cast<std::chrono::milliseconds>(endTime - startTime).count();
+        logging::GetLogger().Debug(logging::Category::RPC, "server.cpp:ExecuteRequest",
+            "RPC success: method=" + request.method + " duration_ms=" + std::to_string(durationMs));
+
         return JSONRPCResponse::success(std::move(result), request.id);
     } catch (const JSONRPCError& e) {
         ++m_stats.nErrors;
+        auto endTime = std::chrono::steady_clock::now();
+        auto durationMs = std::chrono::duration_cast<std::chrono::milliseconds>(endTime - startTime).count();
+        logging::GetLogger().Debug(logging::Category::RPC, "server.cpp:ExecuteRequest",
+            "RPC error: method=" + request.method + " code=" + std::to_string(static_cast<int>(e.code())) +
+            " message=" + std::string(e.what()) + " duration_ms=" + std::to_string(durationMs));
         return JSONRPCResponse::makeError(e.code(), e.what(), request.id);
     } catch (const std::exception& e) {
         // Security: Log the actual error server-side, return generic message to client
         ++m_stats.nErrors;
+        auto endTime = std::chrono::steady_clock::now();
+        auto durationMs = std::chrono::duration_cast<std::chrono::milliseconds>(endTime - startTime).count();
         logging::GetLogger().Error(
             logging::Category::RPC,
             "server.cpp:ExecuteRequest",
-            std::string("Internal error in RPC method '") + request.method + "': " + e.what());
+            std::string("Internal error in RPC method '") + request.method + "': " + e.what() +
+            " duration_ms=" + std::to_string(durationMs));
         return JSONRPCResponse::makeError(
             RPCErrorCode::INTERNAL_ERROR,
             "Internal server error",
@@ -276,6 +303,9 @@ std::string RPCServer::ExecuteRequest(const std::string& requestStr)
 {
     // Security: Enforce maximum request size to prevent DoS
     if (requestStr.size() > m_options.maxRequestSize) {
+        logging::GetLogger().Debug(logging::Category::RPC, "server.cpp:ExecuteRequest",
+            "Request rejected: size=" + std::to_string(requestStr.size()) +
+            " max=" + std::to_string(m_options.maxRequestSize));
         auto resp = JSONRPCResponse::makeError(
             RPCErrorCode::INVALID_REQUEST,
             "Request exceeds maximum size",
@@ -288,6 +318,8 @@ std::string RPCServer::ExecuteRequest(const std::string& requestStr)
     // Parse request
     auto reqOpt = JSONRPCRequest::parse(requestStr);
     if (!reqOpt) {
+        logging::GetLogger().Debug(logging::Category::RPC, "server.cpp:ExecuteRequest",
+            "Failed to parse RPC request: size=" + std::to_string(requestStr.size()));
         auto resp = JSONRPCResponse::makeError(
             RPCErrorCode::PARSE_ERROR,
             "Parse error",
@@ -308,6 +340,8 @@ std::string RPCServer::ExecuteRequest(const std::string& requestStr, const std::
 {
     // Security: Check authentication before processing request
     if (!CheckAuth(authHeader)) {
+        logging::GetLogger().Debug(logging::Category::RPC, "server.cpp:ExecuteRequest",
+            "Authentication failed: auth_header_present=" + std::string(authHeader.empty() ? "false" : "true"));
         auto resp = JSONRPCResponse::makeError(
             RPCErrorCode::INVALID_REQUEST,
             "Authorization required",

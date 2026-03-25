@@ -137,11 +137,23 @@ bool NetProcessing::ProcessMessages(uint64_t peerId) {
 bool NetProcessing::ProcessMessage(uint64_t peerId, const std::string& command,
                                     const std::vector<uint8_t>& payload) {
     if (!m_initialized || !m_connman) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessMessage",
+            "Early return: m_initialized=" + std::to_string(m_initialized) +
+            " m_connman=" + std::to_string(m_connman != nullptr));
         return false;
     }
 
     auto* peer = m_connman->GetPeer(peerId);
-    if (!peer) return false;
+    if (!peer) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessMessage",
+            "Peer " + std::to_string(peerId) + " not found in connman");
+        return false;
+    }
+
+    // Log message reception
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessMessage",
+        "Received '" + command + "' from peer " + std::to_string(peerId) +
+        " (" + peer->GetAddress().ToString() + ") size=" + std::to_string(payload.size()) + " bytes");
 
     // Route to appropriate handler
     // VERSION and VERACK are always allowed (part of handshake)
@@ -270,7 +282,14 @@ void NetProcessing::SendMessages() {
         txInv.emplace_back(net::InvType::MSG_TX, txid);
     }
 
+    if (!txInv.empty()) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:SendMessages",
+            "Processing relay queue: " + std::to_string(txInv.size()) + " transactions to relay");
+    }
+
     std::lock_guard<std::mutex> lock(m_peersMutex);
+    size_t handshakeIncomplete = 0, txRelayed = 0, txRateLimited = 0, txAlreadyKnown = 0;
+
     for (auto& [peerId, state] : m_peers) {
         // CRITICAL: Skip peers that haven't completed full protocol handshake
         // (VERSION/VERACK exchange both directions). This matches Bitcoin Core's
@@ -278,6 +297,7 @@ void NetProcessing::SendMessages() {
         // Sending messages before handshake completes violates the P2P protocol.
         auto* peer = m_connman ? m_connman->GetPeer(peerId) : nullptr;
         if (!peer || !peer->IsHandshakeComplete()) {
+            handshakeIncomplete++;
             continue;  // Handshake not complete - don't send any messages yet
         }
 
@@ -287,6 +307,7 @@ void NetProcessing::SendMessages() {
             for (const auto& inv : txInv) {
                 // Skip if peer already knows this tx
                 if (state.knownTxs.count(inv.hash) != 0) {
+                    txAlreadyKnown++;
                     continue;
                 }
 
@@ -296,13 +317,17 @@ void NetProcessing::SendMessages() {
                     // SECURITY: Don't acquire m_relayMutex while holding m_peersMutex
                     // to avoid deadlock (consistent lock ordering)
                     txsToRelay.insert(inv.hash);  // Re-use local set
+                    txRateLimited++;
                     continue;
                 }
 
                 toSend.push_back(inv);
                 state.knownTxs.insert(inv.hash);
+                txRelayed++;
             }
             if (!toSend.empty()) {
+                logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:SendMessages",
+                    "Relaying " + std::to_string(toSend.size()) + " txs to peer " + std::to_string(peerId));
                 SendInv(peerId, toSend);
             }
         }
@@ -322,15 +347,28 @@ void NetProcessing::SendMessages() {
         }
     }
 
+    if (!txInv.empty() || handshakeIncomplete > 0) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:SendMessages",
+            "SendMessages complete: handshakeIncomplete=" + std::to_string(handshakeIncomplete) +
+            " txRelayed=" + std::to_string(txRelayed) + " txRateLimited=" + std::to_string(txRateLimited) +
+            " txAlreadyKnown=" + std::to_string(txAlreadyKnown));
+    }
+
     // SECURITY: Re-add rate-limited transactions outside of m_peersMutex
     // to maintain consistent lock ordering and prevent deadlock
     if (!txsToRelay.empty()) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:SendMessages",
+            "Re-queuing " + std::to_string(txsToRelay.size()) + " rate-limited txs for next round");
         std::lock_guard<std::mutex> relayLock(m_relayMutex);
         m_txsToRelay.insert(txsToRelay.begin(), txsToRelay.end());
     }
 }
 
 void NetProcessing::InitializePeer(uint64_t peerId, int height, const uint256& bestBlock) {
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:InitializePeer",
+        "Initializing peer " + std::to_string(peerId) + " height=" + std::to_string(height) +
+        " bestBlock=" + (bestBlock.IsNull() ? "null" : bestBlock.ToString().substr(0, 16) + "..."));
+
     std::lock_guard<std::mutex> lock(m_peersMutex);
 
     PeerState state;
@@ -352,6 +390,9 @@ void NetProcessing::InitializePeer(uint64_t peerId, int height, const uint256& b
 }
 
 void NetProcessing::FinalizeNode(uint64_t peerId) {
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:FinalizeNode",
+        "Finalizing peer " + std::to_string(peerId) + " - cleaning up state");
+
     std::lock_guard<std::mutex> lock(m_peersMutex);
     m_peers.erase(peerId);
 
@@ -369,6 +410,9 @@ void NetProcessing::StartOutboundHandshake(uint64_t peerId) {
 }
 
 void NetProcessing::RelayTransaction(const uint256& txid, uint64_t excludePeer) {
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:RelayTransaction",
+        "Queuing TX " + txid.ToString().substr(0, 16) + "... for relay (excludePeer=" + std::to_string(excludePeer) + ")");
+
     // Add to relay set for batch processing in SendMessages()
     {
         std::lock_guard<std::mutex> lock(m_relayMutex);
@@ -382,9 +426,14 @@ void NetProcessing::RelayTransaction(const uint256& txid, uint64_t excludePeer) 
 }
 
 void NetProcessing::RelayBlock(const uint256& blockHash) {
+    logging::GetLogger().Info(logging::Category::NET, "netprocessing.cpp:RelayBlock",
+        "RelayBlock called for hash=" + blockHash.ToString());
+
     // Don't relay block inv during IBD per BIP-130 relay guidelines
     // We're still catching up and shouldn't announce blocks we just learned about
     if (blocksync::IsInitialBlockDownload()) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:RelayBlock",
+            "Skipping relay during IBD for hash=" + blockHash.ToString());
         return;
     }
 
@@ -394,13 +443,17 @@ void NetProcessing::RelayBlock(const uint256& blockHash) {
 
 void NetProcessing::QueueBlockAnnouncement(const uint256& hash) {
     std::lock_guard<std::mutex> lock(m_peersMutex);
+    int peersQueued = 0;
     for (auto& [peerId, state] : m_peers) {
         // Skip if peer already knows this block
         if (state.knownBlocks.count(hash) != 0) {
             continue;
         }
         state.vBlocksToAnnounce.push_back(hash);
+        peersQueued++;
     }
+    logging::GetLogger().Info(logging::Category::NET, "netprocessing.cpp:QueueBlockAnnouncement",
+        "Queued block announcement for " + std::to_string(peersQueued) + " peers: hash=" + hash.ToString());
 }
 
 void NetProcessing::SendBlockInv(uint64_t peerId, const std::vector<uint256>& hashes) {
@@ -602,12 +655,17 @@ bool NetProcessing::ShouldRequestHeaders(uint64_t peerId) const {
 bool NetProcessing::Misbehaving(uint64_t peerId, int howmuch) {
     bool shouldDisconnect = false;
     int newScore = 0;
+    std::string peerAddr = "unknown";
 
     {
         std::lock_guard<std::mutex> lock(m_peersMutex);
 
         auto it = m_peers.find(peerId);
-        if (it == m_peers.end()) return false;
+        if (it == m_peers.end()) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:Misbehaving",
+                "Peer " + std::to_string(peerId) + " not found in peers map - cannot track misbehavior");
+            return false;
+        }
 
         it->second.nMisbehavior += howmuch;
         newScore = it->second.nMisbehavior;
@@ -617,15 +675,26 @@ bool NetProcessing::Misbehaving(uint64_t peerId, int howmuch) {
         }
     }
 
-    logging::GetLogger().Warning(logging::Category::NET, "netprocessing.cpp:Misbehaving",
-        "Peer " + std::to_string(peerId) + " misbehavior +" + std::to_string(howmuch) +
-        " (total=" + std::to_string(newScore) + ", threshold=" + std::to_string(MISBEHAVIOR_THRESHOLD) + ")");
+    // Get peer address for logging
+    if (m_connman) {
+        auto* peer = m_connman->GetPeer(peerId);
+        if (peer) {
+            peerAddr = peer->GetAddress().ToString();
+        }
+    }
+
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:Misbehaving",
+        "MISBEHAVIOR: peer=" + std::to_string(peerId) + " (" + peerAddr + ") penalty=+" + std::to_string(howmuch) +
+        " total=" + std::to_string(newScore) + " threshold=" + std::to_string(MISBEHAVIOR_THRESHOLD) +
+        " action=" + (shouldDisconnect ? "DISCONNECT" : "continue"));
 
     // SECURITY: Auto-disconnect when misbehavior threshold is reached
     // This is done outside the lock to avoid potential deadlocks
     if (shouldDisconnect && m_connman) {
         auto* peer = m_connman->GetPeer(peerId);
         if (peer) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:Misbehaving",
+                "Disconnecting peer " + std::to_string(peerId) + " (" + peerAddr + ") - misbehavior threshold reached");
             peer->RequestDisconnect(net::DisconnectReason::MISBEHAVING);
         }
         return true;
@@ -635,6 +704,9 @@ bool NetProcessing::Misbehaving(uint64_t peerId, int howmuch) {
 }
 
 void NetProcessing::RequestBlocks(uint64_t peerId, const std::vector<uint256>& blockHashes) {
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:RequestBlocks",
+        "Called: peerId=" + std::to_string(peerId) + " numBlocks=" + std::to_string(blockHashes.size()));
+
     if (blockHashes.empty()) return;
 
     // Convert hashes to inventory items
@@ -644,8 +716,14 @@ void NetProcessing::RequestBlocks(uint64_t peerId, const std::vector<uint256>& b
         inv.emplace_back(net::InvType::MSG_BLOCK, hash);
     }
 
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:RequestBlocks",
+        "Calling SendGetData for peer " + std::to_string(peerId) + " with " + std::to_string(inv.size()) + " items");
+
     // Request via getdata
     SendGetData(peerId, inv);
+
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:RequestBlocks",
+        "SendGetData returned for peer " + std::to_string(peerId));
 }
 
 void NetProcessing::RequestHeaders(uint64_t peerId, const std::vector<uint256>& locator,
@@ -780,6 +858,16 @@ bool NetProcessing::ProcessVersionMessage(uint64_t peerId, const std::vector<uin
         // Send VERACK to acknowledge their VERSION (after our VERSION is sent)
         SendVerack(peerId);
 
+        // Log handshake state after processing VERSION
+        const auto& hs = peer->GetHandshakeState();
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessVersionMessage",
+            "Handshake state after VERSION for peer " + std::to_string(peerId) + " (" + peerAddr + "): " +
+            "vSent=" + std::to_string(hs.versionSent.load()) +
+            " vRecv=" + std::to_string(hs.versionReceived.load()) +
+            " vaSent=" + std::to_string(hs.verackSent.load()) +
+            " vaRecv=" + std::to_string(hs.verackReceived.load()) +
+            " complete=" + std::to_string(peer->IsHandshakeComplete()));
+
     } catch (const std::exception& e) {
         logging::GetLogger().Warning(logging::Category::NET, "netprocessing.cpp:ProcessVersionMessage",
             "Failed to parse VERSION from peer " + std::to_string(peerId) + " (" + peerAddr + "): " + e.what());
@@ -820,6 +908,18 @@ bool NetProcessing::ProcessVerackMessage(uint64_t peerId) {
     // Mark VERACK as received - this may complete the handshake
     peer->MarkVerackReceived();
 
+    // Log handshake state after marking VERACK received
+    {
+        const auto& hs = peer->GetHandshakeState();
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessVerackMessage",
+            "Handshake state after VERACK for peer " + std::to_string(peerId) + " (" + peerAddr + "): " +
+            "vSent=" + std::to_string(hs.versionSent.load()) +
+            " vRecv=" + std::to_string(hs.versionReceived.load()) +
+            " vaSent=" + std::to_string(hs.verackSent.load()) +
+            " vaRecv=" + std::to_string(hs.verackReceived.load()) +
+            " complete=" + std::to_string(peer->IsHandshakeComplete()));
+    }
+
     // If handshake is now complete, begin normal operation
     if (peer->IsHandshakeComplete()) {
         logging::GetLogger().Info(logging::Category::NET, "netprocessing.cpp:ProcessVerackMessage",
@@ -851,6 +951,15 @@ bool NetProcessing::ProcessVerackMessage(uint64_t peerId) {
             auto locator = m_chainState->ActiveChain().GetLocator();
             SendGetHeaders(peerId, locator, uint256());
         }
+    } else {
+        // Handshake NOT complete after receiving VERACK - this is unusual
+        const auto& hs = peer->GetHandshakeState();
+        logging::GetLogger().Warning(logging::Category::NET, "netprocessing.cpp:ProcessVerackMessage",
+            "Handshake NOT complete after VERACK for peer " + std::to_string(peerId) + " (" + peerAddr + "): " +
+            "vSent=" + std::to_string(hs.versionSent.load()) +
+            " vRecv=" + std::to_string(hs.versionReceived.load()) +
+            " vaSent=" + std::to_string(hs.verackSent.load()) +
+            " vaRecv=" + std::to_string(hs.verackReceived.load()));
     }
 
     return true;
@@ -864,8 +973,14 @@ bool NetProcessing::ProcessInvMessage(uint64_t peerId, const std::vector<uint8_t
         ::Unserialize(ss, cs);
         uint64_t count = cs.n;
 
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessInvMessage",
+            "Peer " + std::to_string(peerId) + " sent INV with " + std::to_string(count) + " items");
+
         // SECURITY: Validate count BEFORE any allocation to prevent OOM
         if (count > MAX_INV_ITEMS) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessInvMessage",
+                "REJECTED: Peer " + std::to_string(peerId) + " INV count " + std::to_string(count) +
+                " exceeds MAX_INV_ITEMS=" + std::to_string(MAX_INV_ITEMS));
             Misbehaving(peerId, 20);
             return false;
         }
@@ -874,6 +989,9 @@ bool NetProcessing::ProcessInvMessage(uint64_t peerId, const std::vector<uint8_t
         // Each CInv is 4 bytes (type) + 32 bytes (hash) = 36 bytes minimum
         constexpr size_t MIN_INV_SIZE = 36;
         if (count > 0 && ss.size() < count * MIN_INV_SIZE) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessInvMessage",
+                "REJECTED: Peer " + std::to_string(peerId) + " payload too small: " +
+                std::to_string(ss.size()) + " < " + std::to_string(count * MIN_INV_SIZE));
             Misbehaving(peerId, 20);
             return false;
         }
@@ -888,22 +1006,30 @@ bool NetProcessing::ProcessInvMessage(uint64_t peerId, const std::vector<uint8_t
 
         std::vector<net::CInv> getData;
         size_t unknownTypeCount = 0;
+        size_t txCount = 0, blockCount = 0, skippedTxIBD = 0, alreadyHaveTx = 0, alreadyHaveBlock = 0;
         bool isIBD = blocksync::IsInitialBlockDownload();
 
         for (const auto& item : inv) {
             if (item.type == net::InvType::MSG_TX) {
+                txCount++;
                 // Skip transaction INVs during Initial Block Download
                 // We can't validate transactions without the full UTXO set
                 if (isIBD) {
+                    skippedTxIBD++;
                     continue;
                 }
                 if (!AlreadyHaveTx(item.hash)) {
                     getData.push_back(item);
+                } else {
+                    alreadyHaveTx++;
                 }
             } else if (item.type == net::InvType::MSG_BLOCK ||
                        item.type == net::InvType::MSG_FILTERED_BLOCK) {
+                blockCount++;
                 if (!AlreadyHaveBlock(item.hash)) {
                     getData.push_back(item);
+                } else {
+                    alreadyHaveBlock++;
                 }
             } else {
                 // SECURITY: Unknown INV type. Could be newer protocol we don't
@@ -912,9 +1038,18 @@ bool NetProcessing::ProcessInvMessage(uint64_t peerId, const std::vector<uint8_t
             }
         }
 
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessInvMessage",
+            "Peer " + std::to_string(peerId) + " INV breakdown: txs=" + std::to_string(txCount) +
+            " blocks=" + std::to_string(blockCount) + " unknown=" + std::to_string(unknownTypeCount) +
+            " skippedTxIBD=" + std::to_string(skippedTxIBD) + " alreadyHaveTx=" + std::to_string(alreadyHaveTx) +
+            " alreadyHaveBlock=" + std::to_string(alreadyHaveBlock) + " toRequest=" + std::to_string(getData.size()));
+
         // SECURITY: Penalize peers sending too many unknown INV types
         // Small penalty per unknown item, capped at reasonable maximum
         if (unknownTypeCount > 10) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessInvMessage",
+                "Peer " + std::to_string(peerId) + " sent " + std::to_string(unknownTypeCount) +
+                " unknown INV types - penalizing");
             Misbehaving(peerId, std::min<int>(static_cast<int>(unknownTypeCount / 10), 10));
         }
 
@@ -923,7 +1058,9 @@ bool NetProcessing::ProcessInvMessage(uint64_t peerId, const std::vector<uint8_t
         }
 
         return true;
-    } catch (const std::exception&) {
+    } catch (const std::exception& e) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessInvMessage",
+            "REJECTED: Peer " + std::to_string(peerId) + " malformed INV: " + std::string(e.what()));
         Misbehaving(peerId, 20);
         return false;
     }
@@ -937,8 +1074,14 @@ bool NetProcessing::ProcessGetDataMessage(uint64_t peerId, const std::vector<uin
         ::Unserialize(ss, cs);
         uint64_t count = cs.n;
 
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessGetDataMessage",
+            "Peer " + std::to_string(peerId) + " requested " + std::to_string(count) + " items via GETDATA");
+
         // SECURITY: Validate count BEFORE any allocation to prevent OOM
         if (count > MAX_INV_ITEMS) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessGetDataMessage",
+                "REJECTED: Peer " + std::to_string(peerId) + " GETDATA count " + std::to_string(count) +
+                " exceeds MAX_INV_ITEMS=" + std::to_string(MAX_INV_ITEMS));
             Misbehaving(peerId, 20);
             return false;
         }
@@ -946,6 +1089,8 @@ bool NetProcessing::ProcessGetDataMessage(uint64_t peerId, const std::vector<uin
         // SECURITY: Validate payload has enough bytes for claimed items
         constexpr size_t MIN_INV_SIZE = 36;
         if (count > 0 && ss.size() < count * MIN_INV_SIZE) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessGetDataMessage",
+                "REJECTED: Peer " + std::to_string(peerId) + " GETDATA payload too small");
             Misbehaving(peerId, 20);
             return false;
         }
@@ -959,11 +1104,18 @@ bool NetProcessing::ProcessGetDataMessage(uint64_t peerId, const std::vector<uin
         }
 
         size_t unknownTypeCount = 0;
+        size_t txSent = 0, txNotFound = 0, blockSent = 0, blockNotFound = 0, blockReadFailed = 0;
+
         for (const auto& item : inv) {
             if (item.type == net::InvType::MSG_TX) {
                 auto tx = m_mempool->Get(item.hash);
                 if (tx) {
                     SendTx(peerId, *tx);
+                    txSent++;
+                } else {
+                    txNotFound++;
+                    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessGetDataMessage",
+                        "TX not found in mempool: hash=" + item.hash.ToString().substr(0, 16) + "...");
                 }
             } else if (item.type == net::InvType::MSG_BLOCK ||
                        item.type == net::InvType::MSG_FILTERED_BLOCK) {
@@ -972,7 +1124,18 @@ bool NetProcessing::ProcessGetDataMessage(uint64_t peerId, const std::vector<uin
                     CBlock block;
                     if (m_chainState->GetBlockStore().ReadBlock(pindex->location, block)) {
                         SendBlock(peerId, block);
+                        blockSent++;
+                    } else {
+                        blockReadFailed++;
+                        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessGetDataMessage",
+                            "Block read failed: hash=" + item.hash.ToString().substr(0, 16) + "...");
                     }
+                } else {
+                    blockNotFound++;
+                    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessGetDataMessage",
+                        "Block not found or no data: hash=" + item.hash.ToString().substr(0, 16) +
+                        "... pindex=" + std::to_string(pindex != nullptr) +
+                        " hasData=" + std::to_string(pindex ? pindex->HasData() : false));
                 }
             } else {
                 // SECURITY: Unknown INV type in GETDATA
@@ -980,13 +1143,24 @@ bool NetProcessing::ProcessGetDataMessage(uint64_t peerId, const std::vector<uin
             }
         }
 
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessGetDataMessage",
+            "Peer " + std::to_string(peerId) + " GETDATA response: txSent=" + std::to_string(txSent) +
+            " txNotFound=" + std::to_string(txNotFound) + " blockSent=" + std::to_string(blockSent) +
+            " blockNotFound=" + std::to_string(blockNotFound) + " blockReadFailed=" + std::to_string(blockReadFailed) +
+            " unknown=" + std::to_string(unknownTypeCount));
+
         // SECURITY: Penalize peers requesting too many unknown types
         if (unknownTypeCount > 10) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessGetDataMessage",
+                "Peer " + std::to_string(peerId) + " requested " + std::to_string(unknownTypeCount) +
+                " unknown types - penalizing");
             Misbehaving(peerId, std::min<int>(static_cast<int>(unknownTypeCount / 10), 10));
         }
 
         return true;
-    } catch (const std::exception&) {
+    } catch (const std::exception& e) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessGetDataMessage",
+            "REJECTED: Peer " + std::to_string(peerId) + " malformed GETDATA: " + std::string(e.what()));
         Misbehaving(peerId, 20);
         return false;
     }
@@ -1157,11 +1331,14 @@ bool NetProcessing::ProcessGetHeadersMessage(uint64_t peerId, const std::vector<
 }
 
 bool NetProcessing::ProcessTxMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessTxMessage",
+        "Processing TX message from peer " + std::to_string(peerId) + " size=" + std::to_string(payload.size()));
+
     // Don't process transactions during Initial Block Download
     // We can't reliably validate transactions without the full UTXO set
     if (blocksync::IsInitialBlockDownload()) {
         logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessTxMessage",
-            "Ignoring tx during initial block download");
+            "SKIPPED: Ignoring tx from peer " + std::to_string(peerId) + " during IBD");
         return true;
     }
 
@@ -1173,21 +1350,32 @@ bool NetProcessing::ProcessTxMessage(uint64_t peerId, const std::vector<uint8_t>
         CTransactionRef tx = MakeTransactionRef(mtx);
         uint256 txid = tx->GetHash();
 
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessTxMessage",
+            "TX from peer " + std::to_string(peerId) + ": txid=" + txid.ToString().substr(0, 16) +
+            "... inputs=" + std::to_string(tx->vin.size()) + " outputs=" + std::to_string(tx->vout.size()));
+
         MarkTxAsReceived(peerId, txid);
 
         // Already have this transaction
         if (AlreadyHaveTx(txid)) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessTxMessage",
+                "TX " + txid.ToString().substr(0, 16) + "... already known - skipping");
             return true;
         }
 
         // Already in orphan pool
         if (IsOrphan(txid)) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessTxMessage",
+                "TX " + txid.ToString().substr(0, 16) + "... already in orphan pool - skipping");
             return true;
         }
 
         // Check basic consensus rules
         TxValidationState state;
         if (!CheckTransaction(*tx, state)) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessTxMessage",
+                "REJECTED: TX " + txid.ToString().substr(0, 16) + "... from peer " + std::to_string(peerId) +
+                " failed CheckTransaction: " + state.GetRejectReason());
             Misbehaving(peerId, 10);
             return false;
         }
@@ -1197,6 +1385,9 @@ bool NetProcessing::ProcessTxMessage(uint64_t peerId, const std::vector<uint8_t>
         if (!IsStandardTx(*tx, stdReason)) {
             // Non-standard transactions are rejected but don't penalize peer heavily
             // (they might have different policy)
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessTxMessage",
+                "REJECTED: TX " + txid.ToString().substr(0, 16) + "... from peer " + std::to_string(peerId) +
+                " non-standard: reason=" + std::to_string(static_cast<int>(stdReason)));
             Misbehaving(peerId, 1);
             return false;
         }
@@ -1226,6 +1417,9 @@ bool NetProcessing::ProcessTxMessage(uint64_t peerId, const std::vector<uint8_t>
 
         // If missing inputs, treat as orphan immediately (don't waste time on AddTx)
         if (hasMissingInputs) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessTxMessage",
+                "TX " + txid.ToString().substr(0, 16) + "... has " + std::to_string(missingInputs.size()) +
+                " missing inputs - adding to orphan pool");
             AddOrphanTx(tx, peerId, missingInputs);
             return true;
         }
@@ -1234,26 +1428,39 @@ bool NetProcessing::ProcessTxMessage(uint64_t peerId, const std::vector<uint8_t>
         uint32_t height = m_chainState ? m_chainState->ActiveHeight() : 0;
         if (m_mempool->AddTx(tx, 0, height)) {
             // Successfully added - relay to other peers
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessTxMessage",
+                "TX " + txid.ToString().substr(0, 16) + "... ACCEPTED into mempool - relaying");
             RelayTransaction(txid, peerId);
 
             // Check if any orphans can now be processed
             ProcessOrphanTx(txid);
+        } else {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessTxMessage",
+                "TX " + txid.ToString().substr(0, 16) + "... mempool AddTx returned false (policy/duplicate)");
         }
         // If AddTx failed for other reasons (duplicate, policy, etc.), just ignore
 
         return true;
-    } catch (const std::exception&) {
+    } catch (const std::exception& e) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessTxMessage",
+            "REJECTED: Peer " + std::to_string(peerId) + " malformed TX message: " + std::string(e.what()));
         Misbehaving(peerId, 20);
         return false;
     }
 }
 
 bool NetProcessing::ProcessBlockMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessBlockMessage",
+        "Processing BLOCK from peer " + std::to_string(peerId) + " size=" + std::to_string(payload.size()) + " bytes");
+
     // SECURITY: Reject oversized payloads before deserialization
     // Maximum block size is ~4MB for Dilithium signatures
     // Add headroom for encoding overhead
     constexpr size_t MAX_BLOCK_PAYLOAD = 8 * 1024 * 1024;  // 8MB max
     if (payload.size() > MAX_BLOCK_PAYLOAD) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessBlockMessage",
+            "REJECTED: Peer " + std::to_string(peerId) + " block payload " + std::to_string(payload.size()) +
+            " exceeds MAX=" + std::to_string(MAX_BLOCK_PAYLOAD));
         Misbehaving(peerId, 100);
         return false;
     }
@@ -1279,6 +1486,9 @@ bool NetProcessing::ProcessBlockMessage(uint64_t peerId, const std::vector<uint8
                 // Maximum reasonable transaction count (consensus limit ~16k for weight)
                 constexpr uint64_t MAX_BLOCK_TRANSACTIONS = 100000;
                 if (txCount > MAX_BLOCK_TRANSACTIONS) {
+                    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessBlockMessage",
+                        "REJECTED: Peer " + std::to_string(peerId) + " block claims " + std::to_string(txCount) +
+                        " transactions, exceeds MAX=" + std::to_string(MAX_BLOCK_TRANSACTIONS));
                     Misbehaving(peerId, 100);
                     return false;
                 }
@@ -1290,22 +1500,35 @@ bool NetProcessing::ProcessBlockMessage(uint64_t peerId, const std::vector<uint8
 
         uint256 hash = block->GetHash();
 
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessBlockMessage",
+            "Block from peer " + std::to_string(peerId) + ": hash=" + hash.ToString().substr(0, 16) +
+            "... prevBlock=" + block->hashPrevBlock.ToString().substr(0, 16) +
+            "... txs=" + std::to_string(block->vtx.size()));
+
         MarkBlockAsReceived(peerId, hash);
 
         // Already have this block
         if (AlreadyHaveBlock(hash)) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessBlockMessage",
+                "Block " + hash.ToString().substr(0, 16) + "... already known - skipping");
             return true;
         }
 
         // Basic validation
         BlockValidationState state;
         if (!CheckBlock(*block, state, *m_params)) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessBlockMessage",
+                "REJECTED: Block " + hash.ToString().substr(0, 16) + "... from peer " + std::to_string(peerId) +
+                " failed CheckBlock: " + state.GetRejectReason());
             Misbehaving(peerId, 100);
             return false;
         }
 
         // Check if parent exists
         if (!m_chainState->HaveBlock(block->hashPrevBlock)) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessBlockMessage",
+                "Block " + hash.ToString().substr(0, 16) + "... missing parent " +
+                block->hashPrevBlock.ToString().substr(0, 16) + "... - adding to orphan pool");
             // Parent not found - add to orphan pool
             if (m_blockOrphans.AddOrphan(*block, peerId)) {
                 // Request the missing parent
@@ -1318,6 +1541,10 @@ bool NetProcessing::ProcessBlockMessage(uint64_t peerId, const std::vector<uint8
 
         storage::CBlockIndex* pindex = nullptr;
         if (m_chainState->AcceptBlock(block, &pindex)) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessBlockMessage",
+                "Block " + hash.ToString().substr(0, 16) + "... ACCEPTED at height " +
+                std::to_string(pindex ? pindex->nHeight : -1) + " - activating best chain");
+
             m_chainState->ActivateBestChain();
 
             // Update stale tip detector
@@ -1333,16 +1560,24 @@ bool NetProcessing::ProcessBlockMessage(uint64_t peerId, const std::vector<uint8
 
             // Process any orphan blocks waiting for this block
             ProcessOrphanBlocks(hash);
+        } else {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessBlockMessage",
+                "Block " + hash.ToString().substr(0, 16) + "... AcceptBlock returned false (may be duplicate/stale)");
         }
 
         return true;
-    } catch (const std::exception&) {
+    } catch (const std::exception& e) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessBlockMessage",
+            "REJECTED: Peer " + std::to_string(peerId) + " malformed BLOCK: " + std::string(e.what()));
         Misbehaving(peerId, 100);  // Malformed BLOCK message - severe penalty
         return false;
     }
 }
 
 bool NetProcessing::ProcessHeadersMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessHeadersMessage",
+        "Processing HEADERS from peer " + std::to_string(peerId) + " size=" + std::to_string(payload.size()));
+
     try {
         DataStream ss(payload);
 
@@ -1350,7 +1585,13 @@ bool NetProcessing::ProcessHeadersMessage(uint64_t peerId, const std::vector<uin
         ::Unserialize(ss, cs);
         uint64_t count = cs.n;
 
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessHeadersMessage",
+            "Peer " + std::to_string(peerId) + " sent " + std::to_string(count) + " headers");
+
         if (count > MAX_HEADERS_RESULTS) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessHeadersMessage",
+                "REJECTED: Peer " + std::to_string(peerId) + " header count " + std::to_string(count) +
+                " exceeds MAX_HEADERS_RESULTS=" + std::to_string(MAX_HEADERS_RESULTS));
             Misbehaving(peerId, 20);
             return false;
         }
@@ -1364,6 +1605,8 @@ bool NetProcessing::ProcessHeadersMessage(uint64_t peerId, const std::vector<uin
                 if (!it->second.headerRateLimiter.TryConsume(static_cast<size_t>(count))) {
                     // Rate limit exceeded - misbehave but don't disconnect immediately
                     // to allow recovery for legitimate peers during network issues
+                    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessHeadersMessage",
+                        "REJECTED: Peer " + std::to_string(peerId) + " header rate limit exceeded");
                     Misbehaving(peerId, PENALTY_RATE_LIMIT);
                     return false;
                 }
@@ -1516,16 +1759,21 @@ bool NetProcessing::ProcessHeadersMessage(uint64_t peerId, const std::vector<uin
             SendGetHeaders(peerId, locator, uint256());
         }
 
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessHeadersMessage",
+            "Peer " + std::to_string(peerId) + " headers processed successfully - requesting more if needed");
+
         return true;
     } catch (const std::exception& e) {
-        logging::GetLogger().Warning(logging::Category::NET, "netprocessing.cpp:ProcessHeadersMessage",
-            "Peer " + std::to_string(peerId) + " malformed HEADERS: " + std::string(e.what()));
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessHeadersMessage",
+            "REJECTED: Peer " + std::to_string(peerId) + " malformed HEADERS: " + std::string(e.what()));
         Misbehaving(peerId, 20);  // Malformed HEADERS message
         return false;
     }
 }
 
 bool NetProcessing::ProcessPingMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessPingMessage",
+        "PING from peer " + std::to_string(peerId) + " payload_size=" + std::to_string(payload.size()));
     if (payload.size() >= 8) {
         uint64_t nonce;
         std::memcpy(&nonce, payload.data(), 8);
@@ -1535,8 +1783,13 @@ bool NetProcessing::ProcessPingMessage(uint64_t peerId, const std::vector<uint8_
 }
 
 bool NetProcessing::ProcessPongMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessPongMessage",
+        "PONG from peer " + std::to_string(peerId) + " payload_size=" + std::to_string(payload.size()));
+
     // SECURITY: Validate pong nonce matches ping we sent
     if (payload.size() < 8) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessPongMessage",
+            "REJECTED: Peer " + std::to_string(peerId) + " PONG payload too small");
         Misbehaving(peerId, 10);
         return false;
     }
@@ -1552,12 +1805,17 @@ bool NetProcessing::ProcessPongMessage(uint64_t peerId, const std::vector<uint8_
         // SECURITY: Check if we're expecting a pong and nonce matches
         if (!it->second.fPingQueued) {
             // Unsolicited pong - peer sent pong without us pinging
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessPongMessage",
+                "Peer " + std::to_string(peerId) + " sent unsolicited PONG - no ping queued");
             Misbehaving(peerId, 5);
             return true;  // Don't update timing with bogus data
         }
 
         if (nonce != it->second.nPingNonceSent) {
             // Wrong nonce - could be stale pong or attack
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessPongMessage",
+                "Peer " + std::to_string(peerId) + " PONG nonce mismatch: expected=" +
+                std::to_string(it->second.nPingNonceSent) + " got=" + std::to_string(nonce));
             Misbehaving(peerId, 2);
             return true;  // Don't update timing with mismatched data
         }
@@ -1568,6 +1826,9 @@ bool NetProcessing::ProcessPongMessage(uint64_t peerId, const std::vector<uint8_
         it->second.nPingUsecTime = elapsed.count();
         it->second.fPingQueued = false;
         it->second.nPingNonceSent = 0;
+
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessPongMessage",
+            "Peer " + std::to_string(peerId) + " PONG valid - latency=" + std::to_string(elapsed.count()) + " usec");
     }
 
     return true;
@@ -2038,6 +2299,10 @@ void NetProcessing::SendVersion(uint64_t peerId) {
 
     // Mark VERSION as sent in handshake state
     peer->MarkVersionSent();
+
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:SendVersion",
+        "Sent VERSION to peer " + std::to_string(peerId) + " (" + peer->GetAddress().ToString() + ")" +
+        " height=" + std::to_string(version.nStartingHeight));
 }
 
 void NetProcessing::SendVerack(uint64_t peerId) {
@@ -2055,10 +2320,21 @@ void NetProcessing::SendVerack(uint64_t peerId) {
 
     // Mark VERACK as sent in handshake state
     peer->MarkVerackSent();
+
+    const auto& hs = peer->GetHandshakeState();
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:SendVerack",
+        "Sent VERACK to peer " + std::to_string(peerId) + " (" + peer->GetAddress().ToString() + "): " +
+        "vSent=" + std::to_string(hs.versionSent.load()) +
+        " vRecv=" + std::to_string(hs.versionReceived.load()) +
+        " vaSent=" + std::to_string(hs.verackSent.load()) +
+        " vaRecv=" + std::to_string(hs.verackReceived.load()));
 }
 
 void NetProcessing::SendInv(uint64_t peerId, const std::vector<net::CInv>& inv) {
     if (!m_connman || inv.empty()) return;
+
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:SendInv",
+        "Sending INV to peer " + std::to_string(peerId) + " with " + std::to_string(inv.size()) + " items");
 
     // Split into batches of MAX_INV_SZ (50000)
     constexpr size_t MAX_INV_SZ = 50000;
@@ -2076,18 +2352,43 @@ void NetProcessing::SendInv(uint64_t peerId, const std::vector<net::CInv>& inv) 
 }
 
 void NetProcessing::SendGetData(uint64_t peerId, const std::vector<net::CInv>& inv) {
-    if (!m_connman || inv.empty()) return;
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:SendGetData",
+        "Called: peerId=" + std::to_string(peerId) + " numItems=" + std::to_string(inv.size()) +
+        " m_connman=" + std::to_string(m_connman != nullptr));
+
+    if (!m_connman || inv.empty()) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:SendGetData",
+            "Early return: m_connman=" + std::to_string(m_connman != nullptr) + " inv.empty()=" + std::to_string(inv.empty()));
+        return;
+    }
 
     // SECURITY: Don't send data messages before handshake is complete
     auto* peer = m_connman->GetPeer(peerId);
     if (!peer || !peer->IsHandshakeComplete()) {
+        std::string stateInfo = "N/A";
+        if (peer) {
+            const auto& hs = peer->GetHandshakeState();
+            stateInfo = "vSent=" + std::to_string(hs.versionSent.load()) +
+                       " vRecv=" + std::to_string(hs.versionReceived.load()) +
+                       " vaSent=" + std::to_string(hs.verackSent.load()) +
+                       " vaRecv=" + std::to_string(hs.verackReceived.load());
+        }
+        logging::GetLogger().Warning(logging::Category::NET, "netprocessing.cpp:SendGetData",
+            "BLOCKED: peer " + std::to_string(peerId) + " - peer=" + std::to_string(peer != nullptr) +
+            " handshakeState=[" + stateInfo + "]");
         return;
     }
+
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:SendGetData",
+        "Sending getdata to peer " + std::to_string(peerId) + " with " + std::to_string(inv.size()) + " items");
 
     DataStream ss;
     ::Serialize(ss, inv);
     std::vector<uint8_t> payload(ss.begin(), ss.end());
     m_connman->SendMessage(peerId, "getdata", payload);
+
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:SendGetData",
+        "Sent getdata message to peer " + std::to_string(peerId));
 
     // Track requested items
     std::lock_guard<std::mutex> lock(m_peersMutex);
@@ -2111,8 +2412,16 @@ void NetProcessing::SendGetHeaders(uint64_t peerId, const std::vector<uint256>& 
     // This prevents protocol violations that cause the peer to disconnect us
     auto* peer = m_connman->GetPeer(peerId);
     if (!peer || !peer->IsHandshakeComplete()) {
+        std::string stateInfo = "N/A";
+        if (peer) {
+            const auto& hs = peer->GetHandshakeState();
+            stateInfo = "vSent=" + std::to_string(hs.versionSent.load()) +
+                       " vRecv=" + std::to_string(hs.versionReceived.load()) +
+                       " vaSent=" + std::to_string(hs.verackSent.load()) +
+                       " vaRecv=" + std::to_string(hs.verackReceived.load());
+        }
         logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:SendGetHeaders",
-            "Skipping getheaders to peer " + std::to_string(peerId) + " - handshake not complete");
+            "Skipping getheaders to peer " + std::to_string(peerId) + " - handshake not complete [" + stateInfo + "]");
         return;
     }
 
@@ -2727,7 +3036,12 @@ bool NetProcessing::PeerKnowsTx(uint64_t peerId, const uint256& txid) const {
 // ============================================================================
 
 bool NetProcessing::ProcessSendCmpctMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessSendCmpctMessage",
+        "Processing SENDCMPCT from peer " + std::to_string(peerId));
+
     if (payload.size() < 9) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessSendCmpctMessage",
+            "REJECTED: Peer " + std::to_string(peerId) + " SENDCMPCT payload too small: " + std::to_string(payload.size()));
         Misbehaving(peerId, 10);
         return false;
     }
@@ -2737,8 +3051,15 @@ bool NetProcessing::ProcessSendCmpctMessage(uint64_t peerId, const std::vector<u
     uint64_t version;
     std::memcpy(&version, payload.data() + 1, 8);
 
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessSendCmpctMessage",
+        "Peer " + std::to_string(peerId) + " SENDCMPCT: version=" + std::to_string(version) +
+        " highBandwidth=" + (highBandwidth ? "true" : "false"));
+
     // We only support version 1
     if (version != 1) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessSendCmpctMessage",
+            "Peer " + std::to_string(peerId) + " SENDCMPCT version " + std::to_string(version) +
+            " not supported - ignoring");
         return true;  // Ignore unsupported versions
     }
 
@@ -2749,6 +3070,8 @@ bool NetProcessing::ProcessSendCmpctMessage(uint64_t peerId, const std::vector<u
     bool effectiveHighBandwidth = highBandwidth;
     if (blocksync::IsInitialBlockDownload()) {
         effectiveHighBandwidth = false;
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessSendCmpctMessage",
+            "Peer " + std::to_string(peerId) + " HB compact blocks disabled during IBD");
     }
 
     std::lock_guard<std::mutex> lock(m_peersMutex);
@@ -2763,6 +3086,9 @@ bool NetProcessing::ProcessSendCmpctMessage(uint64_t peerId, const std::vector<u
 }
 
 bool NetProcessing::ProcessCmpctBlockMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessCmpctBlockMessage",
+        "Processing CMPCTBLOCK from peer " + std::to_string(peerId) + " size=" + std::to_string(payload.size()));
+
     try {
         DataStream ss(payload);
         blocksync::CompactBlock cmpct;
@@ -2770,19 +3096,30 @@ bool NetProcessing::ProcessCmpctBlockMessage(uint64_t peerId, const std::vector<
 
         uint256 hash = cmpct.GetHash();
 
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessCmpctBlockMessage",
+            "CMPCTBLOCK hash=" + hash.ToString().substr(0, 16) + "... shortTxCount=" +
+            std::to_string(cmpct.shortTxIds.size()) + " prefilled=" + std::to_string(cmpct.prefilledTxs.size()));
+
         // Already have this block
         if (AlreadyHaveBlock(hash)) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessCmpctBlockMessage",
+                "CMPCTBLOCK " + hash.ToString().substr(0, 16) + "... already known - skipping");
             return true;
         }
 
         // Validate compact block structure
         if (!cmpct.IsValid()) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessCmpctBlockMessage",
+                "REJECTED: CMPCTBLOCK " + hash.ToString().substr(0, 16) + "... invalid structure");
             Misbehaving(peerId, 100);
             return false;
         }
 
         // Check if parent exists
         if (!m_chainState->HaveBlock(cmpct.header.hashPrevBlock)) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessCmpctBlockMessage",
+                "CMPCTBLOCK " + hash.ToString().substr(0, 16) + "... missing parent " +
+                cmpct.header.hashPrevBlock.ToString().substr(0, 16) + "... - requesting full block");
             // Parent not found - cannot process compact block
             // Request full block instead
             std::vector<net::CInv> inv;
@@ -2793,6 +3130,8 @@ bool NetProcessing::ProcessCmpctBlockMessage(uint64_t peerId, const std::vector<
 
         // Try to reconstruct the block
         if (TryReconstructBlock(cmpct, peerId)) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessCmpctBlockMessage",
+                "CMPCTBLOCK " + hash.ToString().substr(0, 16) + "... fully reconstructed from mempool");
             // Block fully reconstructed and processed
             return true;
         }
@@ -2806,12 +3145,17 @@ bool NetProcessing::ProcessCmpctBlockMessage(uint64_t peerId, const std::vector<
                 blocksync::BlockTransactionsRequest req;
                 req.blockHash = hash;
                 req.indexes = it->second.GetMissingIndexes();
+                logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessCmpctBlockMessage",
+                    "CMPCTBLOCK " + hash.ToString().substr(0, 16) + "... requesting " +
+                    std::to_string(req.indexes.size()) + " missing txs via GETBLOCKTXN");
                 SendGetBlockTxn(peerId, req);
             }
         }
 
         return true;
-    } catch (const std::exception&) {
+    } catch (const std::exception& e) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessCmpctBlockMessage",
+            "REJECTED: Peer " + std::to_string(peerId) + " malformed CMPCTBLOCK: " + std::string(e.what()));
         Misbehaving(peerId, 100);  // Malformed CMPCTBLOCK message
         return false;
     }
@@ -2944,6 +3288,9 @@ bool NetProcessing::ProcessBlockTxnMessage(uint64_t peerId, const std::vector<ui
 // ============================================================================
 
 void NetProcessing::ProcessOrphanBlocks(const uint256& parentHash) {
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessOrphanBlocks",
+        "Processing orphan blocks for parent " + parentHash.ToString().substr(0, 16) + "...");
+
     // SECURITY: Use iterative approach instead of recursion to prevent
     // stack overflow from deep orphan chains (attacker could send A->B->C->...->Z)
     std::vector<uint256> workQueue;
@@ -2952,6 +3299,7 @@ void NetProcessing::ProcessOrphanBlocks(const uint256& parentHash) {
     // Limit iterations to prevent DoS from circular orphan chains
     constexpr size_t MAX_ORPHAN_CHAIN_DEPTH = 100;
     size_t processed = 0;
+    size_t accepted = 0, rejected = 0;
 
     while (!workQueue.empty() && processed < MAX_ORPHAN_CHAIN_DEPTH) {
         uint256 currentParent = workQueue.back();
@@ -2963,9 +3311,15 @@ void NetProcessing::ProcessOrphanBlocks(const uint256& parentHash) {
             continue;
         }
 
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessOrphanBlocks",
+            "Found " + std::to_string(orphans.size()) + " orphans waiting for parent " +
+            currentParent.ToString().substr(0, 16) + "...");
+
         // Process each orphan
         for (const auto& orphan : orphans) {
             if (processed >= MAX_ORPHAN_CHAIN_DEPTH) {
+                logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessOrphanBlocks",
+                    "Reached MAX_ORPHAN_CHAIN_DEPTH=" + std::to_string(MAX_ORPHAN_CHAIN_DEPTH) + " - stopping");
                 break;
             }
 
@@ -2978,13 +3332,21 @@ void NetProcessing::ProcessOrphanBlocks(const uint256& parentHash) {
             // Validate and accept
             BlockValidationState state;
             if (!CheckBlock(orphan.block, state, *m_params)) {
+                logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessOrphanBlocks",
+                    "Orphan block " + hash.ToString().substr(0, 16) + "... failed CheckBlock: " +
+                    state.GetRejectReason() + " - penalizing peer " + std::to_string(orphan.fromPeer));
                 Misbehaving(orphan.fromPeer, 100);
+                rejected++;
                 continue;
             }
 
             auto blockPtr = std::make_shared<CBlock>(orphan.block);
             storage::CBlockIndex* pindex = nullptr;
             if (m_chainState->AcceptBlock(blockPtr, &pindex)) {
+                logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessOrphanBlocks",
+                    "Orphan block " + hash.ToString().substr(0, 16) + "... ACCEPTED at height " +
+                    std::to_string(pindex ? pindex->nHeight : -1));
+
                 m_chainState->ActivateBestChain();
 
                 if (pindex) {
@@ -2996,12 +3358,20 @@ void NetProcessing::ProcessOrphanBlocks(const uint256& parentHash) {
                 }
 
                 RelayBlock(hash);
+                accepted++;
 
                 // Queue this block's hash to check for orphans waiting on it
                 workQueue.push_back(hash);
+            } else {
+                logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessOrphanBlocks",
+                    "Orphan block " + hash.ToString().substr(0, 16) + "... AcceptBlock returned false");
             }
         }
     }
+
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessOrphanBlocks",
+        "ProcessOrphanBlocks complete: processed=" + std::to_string(processed) +
+        " accepted=" + std::to_string(accepted) + " rejected=" + std::to_string(rejected));
 }
 
 void NetProcessing::UpdateStaleTipDetector(int height, int64_t timestamp) {
@@ -3013,6 +3383,17 @@ void NetProcessing::CheckStaleTip() {
     blocksync::StaleTipReason reason = detector.CheckStaleTip();
 
     if (reason != blocksync::StaleTipReason::NOT_STALE) {
+        std::string reasonStr;
+        switch (reason) {
+            case blocksync::StaleTipReason::TIP_TOO_OLD: reasonStr = "TIP_TOO_OLD"; break;
+            case blocksync::StaleTipReason::PEER_TIPS_AHEAD: reasonStr = "PEER_TIPS_AHEAD"; break;
+            case blocksync::StaleTipReason::NO_PROGRESS: reasonStr = "NO_PROGRESS"; break;
+            default: reasonStr = "UNKNOWN"; break;
+        }
+
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:CheckStaleTip",
+            "STALE TIP detected: reason=" + reasonStr + " - requesting headers from all peers");
+
         // Stale tip detected - request headers from all peers
         std::lock_guard<std::mutex> lock(m_peersMutex);
         for (auto& [peerId, state] : m_peers) {
@@ -3121,6 +3502,9 @@ void NetProcessing::CleanupCompactBlockState(const uint256& blockHash) {
 // ============================================================================
 
 bool NetProcessing::ProcessFilterLoadMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessFilterLoadMessage",
+        "Processing FILTERLOAD from peer " + std::to_string(peerId) + " size=" + std::to_string(payload.size()));
+
     // SECURITY: Check payload size BEFORE deserializing to prevent memory exhaustion
     // Bloom filter payload: vData (up to 36KB) + nHashFuncs (4) + nTweak (4) + nFlags (1)
     // Plus CompactSize overhead for vData length (up to 5 bytes)
@@ -3128,11 +3512,16 @@ bool NetProcessing::ProcessFilterLoadMessage(uint64_t peerId, const std::vector<
     constexpr size_t MIN_FILTERLOAD_PAYLOAD = 1 + 4 + 4 + 1;  // Min 1 byte filter + fields
 
     if (payload.size() < MIN_FILTERLOAD_PAYLOAD) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessFilterLoadMessage",
+            "REJECTED: Peer " + std::to_string(peerId) + " FILTERLOAD too small: " + std::to_string(payload.size()));
         Misbehaving(peerId, 100);
         return false;
     }
 
     if (payload.size() > MAX_FILTERLOAD_PAYLOAD) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessFilterLoadMessage",
+            "REJECTED: Peer " + std::to_string(peerId) + " FILTERLOAD too large: " + std::to_string(payload.size()) +
+            " > MAX=" + std::to_string(MAX_FILTERLOAD_PAYLOAD));
         Misbehaving(peerId, 100);  // Payload exceeds maximum bloom filter size
         return false;
     }
@@ -3262,7 +3651,12 @@ bool NetProcessing::ProcessMerkleBlockMessage(uint64_t peerId, const std::vector
 // ============================================================================
 
 bool NetProcessing::ProcessFeeFilterMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessFeeFilterMessage",
+        "Processing FEEFILTER from peer " + std::to_string(peerId));
+
     if (payload.size() < 8) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessFeeFilterMessage",
+            "REJECTED: Peer " + std::to_string(peerId) + " FEEFILTER payload too small");
         Misbehaving(peerId, 10);
         return false;
     }
@@ -3274,14 +3668,21 @@ bool NetProcessing::ProcessFeeFilterMessage(uint64_t peerId, const std::vector<u
     // Validate fee rate - just check for negative values
     // Don't penalize for high values (peer may have different policy)
     if (minFeeRate < 0) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessFeeFilterMessage",
+            "REJECTED: Peer " + std::to_string(peerId) + " FEEFILTER negative rate: " + std::to_string(minFeeRate));
         Misbehaving(peerId, 10);
         return false;
     }
 
     // Cap at MAX_MONEY to prevent overflow in fee calculations
     if (minFeeRate > MAX_MONEY) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessFeeFilterMessage",
+            "Peer " + std::to_string(peerId) + " FEEFILTER capped from " + std::to_string(minFeeRate) + " to MAX_MONEY");
         minFeeRate = MAX_MONEY;
     }
+
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessFeeFilterMessage",
+        "Peer " + std::to_string(peerId) + " set feefilter to " + std::to_string(minFeeRate) + " sat/KB");
 
     // Store fee filter for this peer
     std::lock_guard<std::mutex> lock(m_peersMutex);
@@ -3346,6 +3747,9 @@ bool NetProcessing::ProcessCFCheckptMessage(uint64_t peerId, const std::vector<u
 // ============================================================================
 
 bool NetProcessing::ProcessNotFoundMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessNotFoundMessage",
+        "Processing NOTFOUND from peer " + std::to_string(peerId));
+
     try {
         // Parse inventory vector
         DataStream ss(payload);
@@ -3354,9 +3758,14 @@ bool NetProcessing::ProcessNotFoundMessage(uint64_t peerId, const std::vector<ui
         uint64_t count = countSize.n;
 
         if (count > MAX_INV_ITEMS) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessNotFoundMessage",
+                "REJECTED: Peer " + std::to_string(peerId) + " NOTFOUND count " + std::to_string(count) +
+                " exceeds MAX_INV_ITEMS");
             Misbehaving(peerId, 20);
             return false;
         }
+
+        size_t txNotFound = 0, blockNotFound = 0;
 
         for (uint64_t i = 0; i < count; ++i) {
             net::CInv inv;
@@ -3368,14 +3777,22 @@ bool NetProcessing::ProcessNotFoundMessage(uint64_t peerId, const std::vector<ui
             if (it != m_peers.end()) {
                 if (inv.type == net::InvType::MSG_TX) {
                     it->second.requestedTxs.erase(inv.hash);
+                    txNotFound++;
                 } else if (inv.type == net::InvType::MSG_BLOCK) {
                     it->second.requestedBlocks.erase(inv.hash);
+                    blockNotFound++;
                 }
             }
         }
 
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessNotFoundMessage",
+            "Peer " + std::to_string(peerId) + " reported NOTFOUND: txs=" + std::to_string(txNotFound) +
+            " blocks=" + std::to_string(blockNotFound));
+
         return true;
-    } catch (const std::exception&) {
+    } catch (const std::exception& e) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessNotFoundMessage",
+            "REJECTED: Peer " + std::to_string(peerId) + " malformed NOTFOUND: " + std::string(e.what()));
         Misbehaving(peerId, 10);  // Malformed NOTFOUND message
         return false;
     }
@@ -3387,14 +3804,18 @@ bool NetProcessing::ProcessRejectMessage(uint64_t peerId, const std::vector<uint
     net::RejectMsg msg;
     try {
         ::Unserialize(ss, msg);
-    } catch (const std::exception&) {
+    } catch (const std::exception& e) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessRejectMessage",
+            "Peer " + std::to_string(peerId) + " malformed REJECT message: " + std::string(e.what()));
         // Malformed reject message - just ignore
         return true;
     }
 
     // Log the rejection for debugging purposes
-    // In production, this would write to a log file or metrics system
-    // For now, we just acknowledge receipt
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessRejectMessage",
+        "REJECT from peer " + std::to_string(peerId) + ": message=" + msg.message +
+        " code=" + std::to_string(static_cast<int>(msg.code)) + " reason=" + msg.reason +
+        " data=" + (msg.data.IsNull() ? "null" : msg.data.ToString().substr(0, 16) + "..."));
 
     return true;
 }

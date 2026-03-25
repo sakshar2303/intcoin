@@ -9,6 +9,7 @@
 #include <consensus/validation.h>
 #include <node/node.h>
 #include <pow/difficulty.h>
+#include <util/logging.h>
 #include <util/serialize.h>
 
 #include <chrono>
@@ -122,7 +123,12 @@ JSONValue getblockcount(const JSONRPCRequest& request)
 
 JSONValue getblockhash(const JSONRPCRequest& request)
 {
+    logging::GetLogger().Debug(logging::Category::RPC, "blockchain.cpp:getblockhash",
+        "Entering getblockhash");
+
     if (request.paramCount() < 1 || !request.getParam(0).isInt()) {
+        logging::GetLogger().Debug(logging::Category::RPC, "blockchain.cpp:getblockhash",
+            "Invalid params: param_count=" + std::to_string(request.paramCount()));
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing or invalid height parameter");
     }
 
@@ -131,11 +137,16 @@ JSONValue getblockhash(const JSONRPCRequest& request)
     auto& chainman = GetChainman();
 
     if (height < 0 || height > chainman.ActiveHeight()) {
+        logging::GetLogger().Debug(logging::Category::RPC, "blockchain.cpp:getblockhash",
+            "Height out of range: requested=" + std::to_string(height) +
+            " chain_height=" + std::to_string(chainman.ActiveHeight()));
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "Block height out of range");
     }
 
     const auto* pindex = chainman.ActiveChain()[static_cast<int32_t>(height)];
     if (!pindex) {
+        logging::GetLogger().Debug(logging::Category::RPC, "blockchain.cpp:getblockhash",
+            "Block index not found at height=" + std::to_string(height));
         throw JSONRPCError(RPCErrorCode::INTERNAL_ERROR, "Block not found at height");
     }
 
@@ -248,7 +259,12 @@ static JSONValue BlockToJSON(const CBlock& block, const storage::CBlockIndex* pi
 
 JSONValue getblock(const JSONRPCRequest& request)
 {
+    logging::GetLogger().Debug(logging::Category::RPC, "blockchain.cpp:getblock",
+        "Entering getblock");
+
     if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        logging::GetLogger().Debug(logging::Category::RPC, "blockchain.cpp:getblock",
+            "Invalid params: param_count=" + std::to_string(request.paramCount()));
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing or invalid blockhash parameter");
     }
 
@@ -265,16 +281,23 @@ JSONValue getblock(const JSONRPCRequest& request)
         }
     }
 
+    logging::GetLogger().Debug(logging::Category::RPC, "blockchain.cpp:getblock",
+        "Looking up block: hash=" + hashStr + " verbosity=" + std::to_string(verbosity));
+
     auto& chainman = GetChainman();
     const auto* pindex = chainman.GetBlockIndex(hash);
 
     if (!pindex) {
+        logging::GetLogger().Debug(logging::Category::RPC, "blockchain.cpp:getblock",
+            "Block index not found: hash=" + hashStr);
         throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Block not found");
     }
 
     CBlock block;
     auto location = pindex->location;
     if (!chainman.GetBlockStore().ReadBlock(location, block)) {
+        logging::GetLogger().Debug(logging::Category::RPC, "blockchain.cpp:getblock",
+            "Block not found on disk: hash=" + hashStr + " height=" + std::to_string(pindex->nHeight));
         throw JSONRPCError(RPCErrorCode::INTERNAL_ERROR, "Block not found on disk");
     }
 
@@ -413,11 +436,18 @@ JSONValue getdifficulty(const JSONRPCRequest& request)
 
 JSONValue gettxout(const JSONRPCRequest& request)
 {
+    logging::GetLogger().Debug(logging::Category::RPC, "blockchain.cpp:gettxout",
+        "Entering gettxout");
+
     if (request.paramCount() < 2) {
+        logging::GetLogger().Debug(logging::Category::RPC, "blockchain.cpp:gettxout",
+            "Invalid params: param_count=" + std::to_string(request.paramCount()));
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing txid and/or n parameters");
     }
 
     if (!request.getParam(0).isString()) {
+        logging::GetLogger().Debug(logging::Category::RPC, "blockchain.cpp:gettxout",
+            "Invalid txid parameter type");
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid txid");
     }
 
@@ -426,15 +456,22 @@ JSONValue gettxout(const JSONRPCRequest& request)
     txid.SetHex(txidStr);
 
     if (!request.getParam(1).isInt()) {
+        logging::GetLogger().Debug(logging::Category::RPC, "blockchain.cpp:gettxout",
+            "Invalid vout parameter type");
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid vout index");
     }
     uint32_t n = static_cast<uint32_t>(request.getParam(1).getInt());
+
+    logging::GetLogger().Debug(logging::Category::RPC, "blockchain.cpp:gettxout",
+        "Looking up UTXO: txid=" + txidStr + " n=" + std::to_string(n));
 
     auto& chainman = GetChainman();
     COutPoint outpoint(txid, n);
 
     auto coin = chainman.GetUTXOSet().GetCoin(outpoint);
     if (!coin) {
+        logging::GetLogger().Debug(logging::Category::RPC, "blockchain.cpp:gettxout",
+            "UTXO not found: txid=" + txidStr + " n=" + std::to_string(n));
         return JSONValue{nullptr};
     }
 

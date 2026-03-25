@@ -68,13 +68,21 @@ TransportResult V2Transport::GenerateEphemeralKey()
 {
     auto kem = crypto::CreateKyber1024();
     if (!kem) {
+        logging::GetLogger().Warning(logging::Category::NET, "transport.cpp:GenerateEphemeralKey",
+            "Failed to create Kyber1024 KEM instance");
         return TransportResult::HANDSHAKE_FAILED;
     }
 
     auto err = kem->GenerateKeyPair(m_handshake.ourSecretKey, m_handshake.ourPublicKey);
     if (err != crypto::CryptoError::OK) {
+        logging::GetLogger().Warning(logging::Category::NET, "transport.cpp:GenerateEphemeralKey",
+            "Kyber1024 key generation failed: error=" + std::to_string(static_cast<int>(err)));
         return TransportResult::HANDSHAKE_FAILED;
     }
+
+    logging::GetLogger().Debug(logging::Category::NET, "transport.cpp:GenerateEphemeralKey",
+        "Generated Kyber1024 ephemeral keypair: pk=" + std::to_string(m_handshake.ourPublicKey.size()) +
+        " bytes, sk=" + std::to_string(m_handshake.ourSecretKey.size()) + " bytes");
 
     return TransportResult::SUCCESS;
 }
@@ -119,6 +127,8 @@ TransportResult V2Transport::CreateCiphertext(std::vector<uint8_t>& ct)
         ss);
 
     if (err != crypto::CryptoError::OK) {
+        logging::GetLogger().Warning(logging::Category::NET, "transport.cpp:CreateCiphertext",
+            "Kyber1024 encapsulation failed: error=" + std::to_string(static_cast<int>(err)));
         return TransportResult::HANDSHAKE_FAILED;
     }
 
@@ -129,6 +139,10 @@ TransportResult V2Transport::CreateCiphertext(std::vector<uint8_t>& ct)
         m_handshake.responderSecret = ss;
     }
 
+    logging::GetLogger().Debug(logging::Category::NET, "transport.cpp:CreateCiphertext",
+        "Created " + std::to_string(ct.size()) + " byte ciphertext (as " +
+        (m_handshake.isInitiator ? "initiator" : "responder") + ")");
+
     return TransportResult::SUCCESS;
 }
 
@@ -136,6 +150,9 @@ TransportResult V2Transport::ProcessPeerCiphertext(crypto::ByteSpan data, size_t
 {
     if (data.size() < transport::V2_CIPHERTEXT_SIZE) {
         consumed = 0;
+        logging::GetLogger().Debug(logging::Category::NET, "transport.cpp:ProcessPeerCiphertext",
+            "Need more data: have " + std::to_string(data.size()) + " bytes, need " +
+            std::to_string(transport::V2_CIPHERTEXT_SIZE) + " for ciphertext");
         return TransportResult::NEED_MORE_DATA;
     }
 
@@ -143,6 +160,8 @@ TransportResult V2Transport::ProcessPeerCiphertext(crypto::ByteSpan data, size_t
 
     // Validate ciphertext
     if (!kem->ValidateCiphertext(data.subspan(0, transport::V2_CIPHERTEXT_SIZE))) {
+        logging::GetLogger().Warning(logging::Category::NET, "transport.cpp:ProcessPeerCiphertext",
+            "Invalid Kyber ciphertext received");
         return TransportResult::HANDSHAKE_FAILED;
     }
 
@@ -154,6 +173,8 @@ TransportResult V2Transport::ProcessPeerCiphertext(crypto::ByteSpan data, size_t
         ss);
 
     if (err != crypto::CryptoError::OK) {
+        logging::GetLogger().Warning(logging::Category::NET, "transport.cpp:ProcessPeerCiphertext",
+            "Kyber decapsulation failed: error=" + std::to_string(static_cast<int>(err)));
         return TransportResult::DECRYPTION_FAILED;
     }
 
@@ -163,6 +184,10 @@ TransportResult V2Transport::ProcessPeerCiphertext(crypto::ByteSpan data, size_t
     } else {
         m_handshake.initiatorSecret = ss;
     }
+
+    logging::GetLogger().Debug(logging::Category::NET, "transport.cpp:ProcessPeerCiphertext",
+        "Processed " + std::to_string(transport::V2_CIPHERTEXT_SIZE) + " byte ciphertext (as " +
+        (m_handshake.isInitiator ? "initiator" : "responder") + ")");
 
     consumed = transport::V2_CIPHERTEXT_SIZE;
     return TransportResult::SUCCESS;
@@ -405,6 +430,9 @@ TransportResult V2Transport::EncryptMessage(
     std::vector<uint8_t>& data)
 {
     if (m_state != TransportState::ESTABLISHED) {
+        logging::GetLogger().Debug(logging::Category::NET, "transport.cpp:EncryptMessage",
+            "Cannot encrypt: transport not established (state=" +
+            std::to_string(static_cast<int>(m_state)) + ")");
         return TransportResult::INVALID_STATE;
     }
 
@@ -412,6 +440,9 @@ TransportResult V2Transport::EncryptMessage(
     auto plaintext = msg.Serialize();
 
     if (plaintext.size() > transport::V2_MAX_CONTENTS) {
+        logging::GetLogger().Warning(logging::Category::NET, "transport.cpp:EncryptMessage",
+            "Message too large: " + std::to_string(plaintext.size()) + " > " +
+            std::to_string(transport::V2_MAX_CONTENTS));
         return TransportResult::MESSAGE_TOO_LARGE;
     }
 
@@ -433,6 +464,9 @@ TransportResult V2Transport::EncryptMessage(
         crypto::MutableByteSpan{encryptedLength.data(), encryptedLength.size()});
 
     if (err != crypto::CryptoError::OK) {
+        logging::GetLogger().Warning(logging::Category::NET, "transport.cpp:EncryptMessage",
+            "Length encryption failed: error=" + std::to_string(static_cast<int>(err)) +
+            " counter=" + std::to_string(m_sendCipher->GetCounter()));
         return TransportResult::PROTOCOL_ERROR;
     }
 
@@ -444,6 +478,9 @@ TransportResult V2Transport::EncryptMessage(
         crypto::MutableByteSpan{encryptedContent.data(), encryptedContent.size()});
 
     if (err != crypto::CryptoError::OK) {
+        logging::GetLogger().Warning(logging::Category::NET, "transport.cpp:EncryptMessage",
+            "Content encryption failed: error=" + std::to_string(static_cast<int>(err)) +
+            " counter=" + std::to_string(m_sendCipher->GetCounter()));
         return TransportResult::PROTOCOL_ERROR;
     }
 
@@ -464,6 +501,9 @@ TransportResult V2Transport::DecryptMessage(
     bytesConsumed = 0;
 
     if (m_state != TransportState::ESTABLISHED) {
+        logging::GetLogger().Debug(logging::Category::NET, "transport.cpp:DecryptMessage",
+            "Cannot decrypt: transport not established (state=" +
+            std::to_string(static_cast<int>(m_state)) + ")");
         return TransportResult::INVALID_STATE;
     }
 
@@ -526,6 +566,10 @@ TransportResult V2Transport::DecryptMessage(
         crypto::MutableByteSpan{plaintext.data(), plaintext.size()});
 
     if (err != crypto::CryptoError::OK) {
+        logging::GetLogger().Warning(logging::Category::NET, "transport.cpp:DecryptMessage",
+            "Content decryption failed: error=" + std::to_string(static_cast<int>(err)) +
+            " counter=" + std::to_string(m_recvCipher->GetCounter()) +
+            " contentLen=" + std::to_string(contentLen));
         // Content decryption failed - reset length state
         m_lengthDecrypted = false;
         m_pendingContentLen = 0;

@@ -10,6 +10,7 @@
 #include <policy/rbf.h>
 #include <primitives/address.h>
 #include <script/interpreter.h>
+#include <util/logging.h>
 #include <wallet/hdchain.h>
 #include <wallet/labels.h>
 #include <wallet/paymentcode.h>
@@ -184,6 +185,9 @@ static constexpr size_t MAX_LABEL_SIZE = 256;
 
 JSONValue getnewaddress(const JSONRPCRequest& request)
 {
+    logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:getnewaddress",
+        "Entering getnewaddress");
+
     auto& ctx = EnsureWalletContext();
 
     std::string label;
@@ -191,14 +195,20 @@ JSONValue getnewaddress(const JSONRPCRequest& request)
         label = request.getParam(0).getString();
         // Security: Limit label size
         if (label.size() > MAX_LABEL_SIZE) {
+            logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:getnewaddress",
+                "Label too long: size=" + std::to_string(label.size()));
             throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
                 "Label exceeds maximum length of " + std::to_string(MAX_LABEL_SIZE) + " characters");
         }
     }
 
     // Generate new key
+    logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:getnewaddress",
+        "Generating new key pair");
     wallet::CKey key;
     if (!key.MakeNewKey()) {
+        logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:getnewaddress",
+            "Key generation failed");
         throw JSONRPCError(RPCErrorCode::WALLET_KEYPOOL_RAN_OUT, "Failed to generate key");
     }
 
@@ -216,7 +226,11 @@ JSONValue getnewaddress(const JSONRPCRequest& request)
     // Store in database
     if (ctx.walletdb) {
         std::vector<uint8_t> keyData(key.begin(), key.end());
-        ctx.walletdb->WriteKey(keyId, keyData, pubkey);
+        auto writeResult = ctx.walletdb->WriteKey(keyId, keyData, pubkey);
+        if (writeResult != wallet::WalletError::OK) {
+            logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:getnewaddress",
+                "Failed to write key to database: error=" + std::string(wallet::WalletErrorString(writeResult)));
+        }
 
         wallet::CTxDestination dest = keyId;
         if (!label.empty()) {
@@ -225,7 +239,10 @@ JSONValue getnewaddress(const JSONRPCRequest& request)
         ctx.walletdb->WriteAddressPurpose(dest, "receive");
     }
 
-    return JSONValue{EncodeAddress(keyId)};
+    std::string address = EncodeAddress(keyId);
+    logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:getnewaddress",
+        "Generated new address: " + address.substr(0, 20) + "...");
+    return JSONValue{address};
 }
 
 // ============================================================================
@@ -328,6 +345,9 @@ JSONValue listaddresses(const JSONRPCRequest& request)
 
 JSONValue getbalance(const JSONRPCRequest& request)
 {
+    logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:getbalance",
+        "Entering getbalance");
+
     auto& ctx = EnsureWalletContext();
 
     int minconf = 1;
@@ -335,19 +355,31 @@ JSONValue getbalance(const JSONRPCRequest& request)
         minconf = static_cast<int>(request.getParam(0).getInt());
     }
 
+    logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:getbalance",
+        "Calculating balance: minconf=" + std::to_string(minconf));
+
     if (!ctx.utxoset || !ctx.getChainHeight) {
+        logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:getbalance",
+            "UTXO set not available");
         throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "UTXO set not available");
     }
 
     int chainHeight = ctx.getChainHeight();
     CAmount balance = 0;
+    size_t coinCount = 0;
 
     ctx.utxoset->ForEachCoin([&](const wallet::Coin& coin) {
         int conf = chainHeight - coin.nHeight + 1;
         if (conf >= minconf && coin.IsSpendable(chainHeight)) {
             balance += coin.GetValue();
+            coinCount++;
         }
     });
+
+    logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:getbalance",
+        "Balance calculated: balance=" + std::to_string(balance) +
+        " coins=" + std::to_string(coinCount) +
+        " chain_height=" + std::to_string(chainHeight));
 
     return JSONValue{static_cast<double>(balance) / COIN};
 }
@@ -427,19 +459,28 @@ JSONValue listunspent(const JSONRPCRequest& request)
 
 JSONValue sendtoaddress(const JSONRPCRequest& request)
 {
+    logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:sendtoaddress",
+        "Entering sendtoaddress");
+
     if (request.paramCount() < 2) {
+        logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:sendtoaddress",
+            "Invalid params: param_count=" + std::to_string(request.paramCount()));
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing address or amount");
     }
 
     auto& ctx = EnsureWalletContext();
 
     if (!request.getParam(0).isString()) {
+        logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:sendtoaddress",
+            "Invalid address parameter type");
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid address");
     }
     std::string addrStr = request.getParam(0).getString();
 
     wallet::CTxDestination dest;
     if (!DecodeAddress(addrStr, dest)) {
+        logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:sendtoaddress",
+            "Failed to decode address: " + addrStr);
         throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Invalid address");
     }
 
@@ -448,6 +489,8 @@ JSONValue sendtoaddress(const JSONRPCRequest& request)
         int64_t rawAmount = request.getParam(1).getInt();
         // Security: Check for overflow before multiplication
         if (rawAmount < 0 || rawAmount > MAX_MONEY / COIN) {
+            logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:sendtoaddress",
+                "Amount overflow: raw=" + std::to_string(rawAmount));
             throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Amount out of range");
         }
         amount = rawAmount * COIN;
@@ -455,17 +498,28 @@ JSONValue sendtoaddress(const JSONRPCRequest& request)
         double rawAmount = request.getParam(1).getDouble();
         // Security: Validate range before conversion
         if (rawAmount < 0 || rawAmount > static_cast<double>(MAX_MONEY / COIN)) {
+            logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:sendtoaddress",
+                "Amount overflow: raw=" + std::to_string(rawAmount));
             throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Amount out of range");
         }
         amount = static_cast<CAmount>(rawAmount * COIN);
     } else {
+        logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:sendtoaddress",
+            "Invalid amount parameter type");
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid amount");
     }
 
+    logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:sendtoaddress",
+        "Sending: address=" + addrStr.substr(0, 20) + "... amount=" + std::to_string(amount));
+
     if (amount <= 0) {
+        logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:sendtoaddress",
+            "Amount must be positive: " + std::to_string(amount));
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Amount must be positive");
     }
     if (!MoneyRange(amount)) {
+        logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:sendtoaddress",
+            "Amount out of valid money range: " + std::to_string(amount));
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Amount out of valid money range");
     }
 
@@ -475,6 +529,8 @@ JSONValue sendtoaddress(const JSONRPCRequest& request)
     }
 
     if (!ctx.utxoset || !ctx.getChainHeight) {
+        logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:sendtoaddress",
+            "UTXO set or chain height not available");
         throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "UTXO set not available");
     }
 
@@ -482,7 +538,13 @@ JSONValue sendtoaddress(const JSONRPCRequest& request)
     int chainHeight = ctx.getChainHeight();
     auto coins = ctx.utxoset->GetSpendableCoins(chainHeight);
 
+    logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:sendtoaddress",
+        "Found spendable coins: count=" + std::to_string(coins.size()) +
+        " chain_height=" + std::to_string(chainHeight));
+
     if (coins.empty()) {
+        logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:sendtoaddress",
+            "No spendable coins available");
         throw JSONRPCError(RPCErrorCode::WALLET_INSUFFICIENT_FUNDS, "No spendable coins");
     }
 
@@ -559,11 +621,21 @@ JSONValue sendtoaddress(const JSONRPCRequest& request)
     options.sign = true;
 
     // Build transaction
+    logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:sendtoaddress",
+        "Building transaction with sign=" + std::string(options.sign ? "true" : "false"));
+
     auto result = wallet::TransactionBuilder::Build({recipient}, coins, provider, options);
 
     if (!result.success) {
+        logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:sendtoaddress",
+            "Transaction build failed: " + result.error);
         throw JSONRPCError(RPCErrorCode::WALLET_ERROR, result.error);
     }
+
+    logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:sendtoaddress",
+        "Transaction built: txid=" + result.tx->GetHash().ToString().substr(0, 16) + "..." +
+        " used_coins=" + std::to_string(result.usedCoins.size()) +
+        " fee=" + std::to_string(result.fee));
 
     // Mark used coins as spent
     for (const auto& coin : result.usedCoins) {
@@ -802,7 +874,12 @@ JSONValue listtransactions(const JSONRPCRequest& request)
 
 JSONValue signmessage(const JSONRPCRequest& request)
 {
+    logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:signmessage",
+        "Entering signmessage");
+
     if (request.paramCount() < 2) {
+        logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:signmessage",
+            "Invalid params: param_count=" + std::to_string(request.paramCount()));
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing address or message");
     }
 
@@ -811,12 +888,19 @@ JSONValue signmessage(const JSONRPCRequest& request)
     std::string addrStr = request.getParam(0).getString();
     std::string message = request.getParam(1).getString();
 
+    logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:signmessage",
+        "Signing message: address=" + addrStr.substr(0, 20) + "... msg_len=" + std::to_string(message.size()));
+
     wallet::CTxDestination dest;
     if (!DecodeAddress(addrStr, dest)) {
+        logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:signmessage",
+            "Failed to decode address: " + addrStr);
         throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Invalid address");
     }
 
     if (!std::holds_alternative<wallet::CKeyID>(dest)) {
+        logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:signmessage",
+            "Address is not P2PKH type");
         throw JSONRPCError(RPCErrorCode::TYPE_ERROR, "Address must be a P2PKH address");
     }
 
@@ -826,14 +910,31 @@ JSONValue signmessage(const JSONRPCRequest& request)
     std::vector<uint8_t> keyData;
     wallet::CPubKey pubkey;
 
-    if (!ctx.walletdb ||
-        ctx.walletdb->ReadKey(keyId, keyData) != wallet::WalletError::OK ||
-        ctx.walletdb->ReadPubKey(keyId, pubkey) != wallet::WalletError::OK) {
+    if (!ctx.walletdb) {
+        logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:signmessage",
+            "Wallet database not available");
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Private key not available");
+    }
+
+    auto readKeyResult = ctx.walletdb->ReadKey(keyId, keyData);
+    if (readKeyResult != wallet::WalletError::OK) {
+        logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:signmessage",
+            "Failed to read private key: " + std::string(wallet::WalletErrorString(readKeyResult)));
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Private key not available");
+    }
+
+    auto readPubKeyResult = ctx.walletdb->ReadPubKey(keyId, pubkey);
+    if (readPubKeyResult != wallet::WalletError::OK) {
+        logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:signmessage",
+            "Failed to read public key: " + std::string(wallet::WalletErrorString(readPubKeyResult)));
         throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Private key not available");
     }
 
     wallet::CKey key;
     if (!key.Set(keyData.data(), keyData.size(), pubkey.data(), pubkey.size())) {
+        logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:signmessage",
+            "Failed to set key from data: sk_size=" + std::to_string(keyData.size()) +
+            " pk_size=" + std::to_string(pubkey.size()));
         throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Failed to load key");
     }
 
@@ -844,8 +945,13 @@ JSONValue signmessage(const JSONRPCRequest& request)
     if (!key.SignData(std::span<const uint8_t>(
             reinterpret_cast<const uint8_t*>(prefixedMessage.data()),
             prefixedMessage.size()), sig)) {
+        logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:signmessage",
+            "Signing operation failed");
         throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Signing failed");
     }
+
+    logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:signmessage",
+        "Message signed successfully: sig_size=" + std::to_string(sig.size()));
 
     return JSONValue{Base64Encode(sig)};
 }
@@ -908,28 +1014,52 @@ JSONValue verifymessage(const JSONRPCRequest& request)
 
 JSONValue dumpprivkey(const JSONRPCRequest& request)
 {
+    logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:dumpprivkey",
+        "Entering dumpprivkey");
+
     if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:dumpprivkey",
+            "Invalid params: missing address");
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing address");
     }
 
     auto& ctx = EnsureWalletContext();
     std::string addrStr = request.getParam(0).getString();
 
+    logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:dumpprivkey",
+        "Dumping private key for address: " + addrStr.substr(0, 20) + "...");
+
     wallet::CTxDestination dest;
     if (!DecodeAddress(addrStr, dest)) {
+        logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:dumpprivkey",
+            "Failed to decode address");
         throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Invalid address");
     }
 
     if (!std::holds_alternative<wallet::CKeyID>(dest)) {
+        logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:dumpprivkey",
+            "Address is not P2PKH type");
         throw JSONRPCError(RPCErrorCode::TYPE_ERROR, "Address must be a P2PKH address");
     }
 
     wallet::CKeyID keyId = std::get<wallet::CKeyID>(dest);
 
     std::vector<uint8_t> keyData;
-    if (!ctx.walletdb || ctx.walletdb->ReadKey(keyId, keyData) != wallet::WalletError::OK) {
+    if (!ctx.walletdb) {
+        logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:dumpprivkey",
+            "Wallet database not available");
         throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Private key not available");
     }
+
+    auto readResult = ctx.walletdb->ReadKey(keyId, keyData);
+    if (readResult != wallet::WalletError::OK) {
+        logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:dumpprivkey",
+            "Failed to read key: " + std::string(wallet::WalletErrorString(readResult)));
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Private key not available");
+    }
+
+    logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:dumpprivkey",
+        "Private key exported: size=" + std::to_string(keyData.size()));
 
     return JSONValue{HexEncode(keyData.data(), keyData.size())};
 }

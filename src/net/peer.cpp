@@ -6,6 +6,7 @@
 
 #include <crypto/crypto.h>
 #include <crypto/interface/random.h>
+#include <util/logging.h>
 
 #include <chrono>
 #include <sstream>
@@ -97,9 +98,50 @@ PeerState Peer::GetState() const
     return m_state.load();
 }
 
+// Helper to convert PeerState to string for logging
+static const char* PeerStateToString(PeerState state) {
+    switch (state) {
+        case PeerState::DISCONNECTED: return "DISCONNECTED";
+        case PeerState::CONNECTING: return "CONNECTING";
+        case PeerState::CONNECTED: return "CONNECTED";
+        case PeerState::HANDSHAKING: return "HANDSHAKING";
+        case PeerState::READY: return "READY";
+        case PeerState::DISCONNECTING: return "DISCONNECTING";
+        default: return "UNKNOWN";
+    }
+}
+
+// Helper to convert DisconnectReason to string for logging
+static const char* DisconnectReasonToStr(DisconnectReason reason) {
+    switch (reason) {
+        case DisconnectReason::NONE: return "NONE";
+        case DisconnectReason::REQUESTED: return "REQUESTED";
+        case DisconnectReason::PEER_REQUESTED: return "PEER_REQUESTED";
+        case DisconnectReason::TIMEOUT_EXPIRED: return "TIMEOUT_EXPIRED";
+        case DisconnectReason::PROTOCOL_ERROR: return "PROTOCOL_ERROR";
+        case DisconnectReason::HANDSHAKE_FAILED: return "HANDSHAKE_FAILED";
+        case DisconnectReason::MISBEHAVING: return "MISBEHAVING";
+        case DisconnectReason::DUPLICATE_CONN: return "DUPLICATE_CONN";
+        case DisconnectReason::TOO_MANY_CONNECTIONS: return "TOO_MANY_CONNECTIONS";
+        case DisconnectReason::BANNED: return "BANNED";
+        case DisconnectReason::SOCK_ERROR: return "SOCK_ERROR";
+        case DisconnectReason::NETWORK_ERROR: return "NETWORK_ERROR";
+        case DisconnectReason::CONNECTION_FAILED: return "CONNECTION_FAILED";
+        case DisconnectReason::PEER_DISCONNECTED: return "PEER_DISCONNECTED";
+        default: return "UNKNOWN";
+    }
+}
+
 void Peer::SetState(PeerState state)
 {
+    PeerState oldState = m_state.load();
     m_state.store(state);
+
+    if (oldState != state) {
+        logging::GetLogger().Debug(logging::Category::NET, "peer.cpp:SetState",
+            "Peer " + std::to_string(m_id) + " (" + m_addr.ToString() + ") state: " +
+            PeerStateToString(oldState) + " -> " + PeerStateToString(state));
+    }
 }
 
 bool Peer::IsConnected() const
@@ -117,8 +159,13 @@ bool Peer::IsReady() const
 
 void Peer::RequestDisconnect(DisconnectReason reason)
 {
+    DisconnectReason oldReason = m_disconnectReason.load();
     m_disconnectReason.store(reason);
     m_state.store(PeerState::DISCONNECTING);
+
+    logging::GetLogger().Debug(logging::Category::NET, "peer.cpp:RequestDisconnect",
+        "Peer " + std::to_string(m_id) + " (" + m_addr.ToString() + ") disconnect requested: " +
+        DisconnectReasonToStr(reason) + " (was: " + DisconnectReasonToStr(oldReason) + ")");
 }
 
 bool Peer::ShouldDisconnect() const
@@ -151,8 +198,18 @@ bool Peer::QueueMessage(CNetMessage msg)
 
     // Check if adding this message would exceed the limit
     if (m_sendQueueBytes + msgSize > MAX_SEND_QUEUE_SIZE) {
+        logging::GetLogger().Debug(logging::Category::NET, "peer.cpp:QueueMessage",
+            "Peer " + std::to_string(m_id) + " send queue full: queueBytes=" +
+            std::to_string(m_sendQueueBytes) + " msgSize=" + std::to_string(msgSize) +
+            " limit=" + std::to_string(MAX_SEND_QUEUE_SIZE));
         return false;  // Queue full, reject message
     }
+
+    std::string cmdName = msg.header.GetCommand();
+    logging::GetLogger().Debug(logging::Category::NET, "peer.cpp:QueueMessage",
+        "Peer " + std::to_string(m_id) + " queued '" + cmdName + "' msg: size=" +
+        std::to_string(msgSize) + " queueDepth=" + std::to_string(m_sendQueue.size() + 1) +
+        " queueBytes=" + std::to_string(m_sendQueueBytes + msgSize));
 
     m_sendQueueBytes += msgSize;
     m_sendQueue.push(std::move(msg));
@@ -269,6 +326,10 @@ bool Peer::AppendRecvData(const uint8_t* data, size_t len)
 
     // Check if adding this data would exceed the limit
     if (currentSize + len > MAX_RECV_BUFFER_SIZE) {
+        logging::GetLogger().Debug(logging::Category::NET, "peer.cpp:AppendRecvData",
+            "Peer " + std::to_string(m_id) + " recv buffer overflow: currentSize=" +
+            std::to_string(currentSize) + " newLen=" + std::to_string(len) +
+            " limit=" + std::to_string(MAX_RECV_BUFFER_SIZE));
         return false;  // Buffer would overflow, reject data
     }
 
@@ -357,8 +418,13 @@ std::string Peer::ToString() const
 
 void Peer::StartHandshake()
 {
-    m_handshakeState.handshakeStartTime.store(GetTime());
+    int64_t now = GetTime();
+    m_handshakeState.handshakeStartTime.store(now);
     SetState(PeerState::HANDSHAKING);
+
+    logging::GetLogger().Debug(logging::Category::NET, "peer.cpp:StartHandshake",
+        "Peer " + std::to_string(m_id) + " (" + m_addr.ToString() + ") handshake started at t=" +
+        std::to_string(now));
 }
 
 void Peer::MarkVersionSent()
@@ -370,25 +436,40 @@ void Peer::MarkVersionSent()
     // Initialize handshake start time if not set (compare_exchange for atomicity)
     int64_t expected = 0;
     m_handshakeState.handshakeStartTime.compare_exchange_strong(expected, now);
+
+    logging::GetLogger().Debug(logging::Category::NET, "peer.cpp:MarkVersionSent",
+        "Peer " + std::to_string(m_id) + " (" + m_addr.ToString() + ") VERSION sent");
 }
 
 void Peer::MarkVersionReceived()
 {
     m_handshakeState.versionReceived.store(true);
     m_handshakeState.versionRecvTime.store(GetTime());
+
+    logging::GetLogger().Debug(logging::Category::NET, "peer.cpp:MarkVersionReceived",
+        "Peer " + std::to_string(m_id) + " (" + m_addr.ToString() + ") VERSION received");
 }
 
 void Peer::MarkVerackSent()
 {
     m_handshakeState.verackSent.store(true);
+
+    logging::GetLogger().Debug(logging::Category::NET, "peer.cpp:MarkVerackSent",
+        "Peer " + std::to_string(m_id) + " (" + m_addr.ToString() + ") VERACK sent");
 }
 
 void Peer::MarkVerackReceived()
 {
     m_handshakeState.verackReceived.store(true);
 
+    logging::GetLogger().Debug(logging::Category::NET, "peer.cpp:MarkVerackReceived",
+        "Peer " + std::to_string(m_id) + " (" + m_addr.ToString() + ") VERACK received");
+
     // If handshake is now complete, transition to READY state
     if (m_handshakeState.IsComplete()) {
+        logging::GetLogger().Debug(logging::Category::NET, "peer.cpp:MarkVerackReceived",
+            "Peer " + std::to_string(m_id) + " (" + m_addr.ToString() +
+            ") protocol handshake complete - transitioning to READY");
         SetState(PeerState::READY);
     }
 }
@@ -635,6 +716,11 @@ bool Peer::RecordBytesSent(uint64_t bytes, int64_t now)
         if (state.nBytesSentInWindow > m_stats.rateLimits.nMaxSendBytesPerSec) {
             state.fSendThrottled = true;
             state.nThrottledUntil = state.nWindowStart + RATE_WINDOW_SECONDS;
+
+            logging::GetLogger().Debug(logging::Category::NET, "peer.cpp:RecordBytesSent",
+                "Peer " + std::to_string(m_id) + " send throttled: bytes=" +
+                std::to_string(state.nBytesSentInWindow) + " limit=" +
+                std::to_string(m_stats.rateLimits.nMaxSendBytesPerSec));
             return false;
         }
     }
@@ -659,6 +745,11 @@ bool Peer::RecordBytesRecv(uint64_t bytes, int64_t now)
         if (state.nBytesRecvInWindow > m_stats.rateLimits.nMaxRecvBytesPerSec) {
             state.fRecvThrottled = true;
             state.nThrottledUntil = state.nWindowStart + RATE_WINDOW_SECONDS;
+
+            logging::GetLogger().Debug(logging::Category::NET, "peer.cpp:RecordBytesRecv",
+                "Peer " + std::to_string(m_id) + " recv throttled: bytes=" +
+                std::to_string(state.nBytesRecvInWindow) + " limit=" +
+                std::to_string(m_stats.rateLimits.nMaxRecvBytesPerSec));
             return false;
         }
     }
@@ -679,7 +770,15 @@ bool Peer::RecordAddrMessage(uint32_t count, int64_t now)
 
     state.nAddrCount += count;
 
-    return state.nAddrCount <= m_stats.rateLimits.nMaxAddrPerDay;
+    bool withinLimit = state.nAddrCount <= m_stats.rateLimits.nMaxAddrPerDay;
+    if (!withinLimit) {
+        logging::GetLogger().Debug(logging::Category::NET, "peer.cpp:RecordAddrMessage",
+            "Peer " + std::to_string(m_id) + " ADDR rate limit exceeded: count=" +
+            std::to_string(state.nAddrCount) + " limit=" +
+            std::to_string(m_stats.rateLimits.nMaxAddrPerDay) + "/day");
+    }
+
+    return withinLimit;
 }
 
 bool Peer::RecordInvItems(uint32_t count, int64_t now)
@@ -694,7 +793,15 @@ bool Peer::RecordInvItems(uint32_t count, int64_t now)
 
     state.nInvCount += count;
 
-    return state.nInvCount <= m_stats.rateLimits.nMaxInvPerSec;
+    bool withinLimit = state.nInvCount <= m_stats.rateLimits.nMaxInvPerSec;
+    if (!withinLimit) {
+        logging::GetLogger().Debug(logging::Category::NET, "peer.cpp:RecordInvItems",
+            "Peer " + std::to_string(m_id) + " INV rate limit exceeded: count=" +
+            std::to_string(state.nInvCount) + " limit=" +
+            std::to_string(m_stats.rateLimits.nMaxInvPerSec) + "/sec");
+    }
+
+    return withinLimit;
 }
 
 uint64_t Peer::GetSendRate() const

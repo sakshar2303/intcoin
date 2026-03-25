@@ -3,6 +3,7 @@
 // file LICENSE or http://opensource.org/licenses/MIT.
 
 #include <sync/ibd.h>
+#include <util/logging.h>
 
 #include <algorithm>
 #include <chrono>
@@ -18,6 +19,8 @@ IBDState::IBDState()
 void IBDState::SetMinimumChainWork(const uint256& work)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+    logging::GetLogger().Debug(logging::Category::NET, "ibd.cpp:SetMinimumChainWork",
+        "Setting minimum chain work to " + work.ToString().substr(0, 16) + "...");
     m_min_chain_work = work;
     Recalculate();
 }
@@ -34,6 +37,13 @@ void IBDState::UpdateTip(int height, int64_t time, const uint256& work)
     std::lock_guard<std::mutex> lock(m_mutex);
 
     int oldHeight = m_tip_height;
+
+    if (height != oldHeight) {
+        logging::GetLogger().Debug(logging::Category::NET, "ibd.cpp:UpdateTip",
+            "Tip updated: height=" + std::to_string(oldHeight) + " -> " + std::to_string(height) +
+            " time=" + std::to_string(time) +
+            " inIBD=" + std::to_string(m_in_ibd.load()));
+    }
 
     m_tip_height = height;
     m_tip_time = time;
@@ -64,6 +74,9 @@ void IBDState::UpdateBestPeerHeight(int height)
     std::lock_guard<std::mutex> lock(m_mutex);
     m_have_peer_heights = true;  // We've received peer height info
     if (height > m_best_peer_height) {
+        logging::GetLogger().Debug(logging::Category::NET, "ibd.cpp:UpdateBestPeerHeight",
+            "Best peer height updated: " + std::to_string(m_best_peer_height) + " -> " + std::to_string(height) +
+            " (ourHeight=" + std::to_string(m_tip_height) + " delta=" + std::to_string(height - m_tip_height) + ")");
         m_best_peer_height = height;
     }
     Recalculate();
@@ -72,6 +85,10 @@ void IBDState::UpdateBestPeerHeight(int height)
 void IBDState::SetHeadersSynced(bool synced)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_headers_synced != synced) {
+        logging::GetLogger().Debug(logging::Category::NET, "ibd.cpp:SetHeadersSynced",
+            "Headers synced changed: " + std::to_string(m_headers_synced) + " -> " + std::to_string(synced));
+    }
     m_headers_synced = synced;
     Recalculate();
 }
@@ -80,6 +97,9 @@ void IBDState::ForceExitIBD()
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_in_ibd.load()) {
+        logging::GetLogger().Debug(logging::Category::NET, "ibd.cpp:ForceExitIBD",
+            "Forcing IBD exit: tipHeight=" + std::to_string(m_tip_height) +
+            " bestPeerHeight=" + std::to_string(m_best_peer_height));
         m_in_ibd = false;
         m_ibd_end_time = std::chrono::steady_clock::now();
         m_ever_completed = true;
@@ -359,6 +379,10 @@ void IBDState::Reset()
 {
     std::lock_guard<std::mutex> lock(m_mutex);
 
+    logging::GetLogger().Debug(logging::Category::NET, "ibd.cpp:Reset",
+        "Resetting IBD state (was inIBD=" + std::to_string(m_in_ibd.load()) +
+        " everCompleted=" + std::to_string(m_ever_completed) + ")");
+
     // Reset state
     m_in_ibd = true;
     m_tip_time = 0;
@@ -438,8 +462,24 @@ void IBDState::Recalculate()
     bool shouldBeInIBD = !((tipRecent && meetsWork && caughtUp) ||
                            (freshChain && meetsWork));
 
+    logging::GetLogger().Debug(logging::Category::NET, "ibd.cpp:Recalculate",
+        "IBD check: wasInIBD=" + std::to_string(wasInIBD) +
+        " shouldBeInIBD=" + std::to_string(shouldBeInIBD) +
+        " tipRecent=" + std::to_string(tipRecent) +
+        " meetsWork=" + std::to_string(meetsWork) +
+        " caughtUp=" + std::to_string(caughtUp) +
+        " freshChain=" + std::to_string(freshChain) +
+        " tipHeight=" + std::to_string(m_tip_height) +
+        " bestPeerHeight=" + std::to_string(m_best_peer_height) +
+        " headersSynced=" + std::to_string(m_headers_synced) +
+        " havePeerHeights=" + std::to_string(m_have_peer_heights));
+
     // Only allow exiting IBD, never re-entering once completed
     if (wasInIBD && !shouldBeInIBD) {
+        logging::GetLogger().Info(logging::Category::NET, "ibd.cpp:Recalculate",
+            "Exiting IBD: tipHeight=" + std::to_string(m_tip_height) +
+            " bestPeerHeight=" + std::to_string(m_best_peer_height) +
+            " reason=" + (freshChain ? "freshChain" : "tipRecentAndCaughtUp"));
         m_in_ibd = false;
         m_ibd_end_time = std::chrono::steady_clock::now();
         m_ever_completed = true;
