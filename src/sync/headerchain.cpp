@@ -86,6 +86,9 @@ bool HeaderChain::Initialize(const CBlockHeader& genesis, const Consensus::Param
     // Initialize best chain cache
     UpdateBestChainCache();
 
+    logging::GetLogger().Info(logging::Category::NET, "headerchain.cpp:Initialize",
+        "HeaderChain initialized with genesis=" + genesisHash.ToString().substr(0, 16) + "...");
+
     return true;
 }
 
@@ -102,7 +105,8 @@ CBlockIndex* HeaderChain::AddHeader(const CBlockHeader& header, std::string& err
     // Check for previous block
     auto prevIt = m_blockIndex.find(header.hashPrevBlock);
     if (prevIt == m_blockIndex.end()) {
-        error = "Previous block not found";
+        error = "Previous block not found: " + header.hashPrevBlock.ToString().substr(0, 16) +
+                "... (chain has " + std::to_string(m_blockIndex.size()) + " blocks)";
         return nullptr;
     }
 

@@ -242,6 +242,14 @@ void SyncManager::ProcessHeaders(uint64_t peerId, const std::vector<CBlockHeader
 
     // Add headers to chain
     std::string error;
+
+    // Debug: Log first header's prev hash to diagnose sync issues
+    if (!headers.empty()) {
+        logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:ProcessHeaders",
+            "First header prevBlock=" + headers[0].hashPrevBlock.ToString().substr(0, 16) +
+            "... headerChainTip=" + m_headerChain.GetBestHash().ToString().substr(0, 16) + "...");
+    }
+
     size_t accepted = m_headerChain.AddHeaders(headers, error);
 
     logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:ProcessHeaders",

@@ -1112,6 +1112,12 @@ bool NetProcessing::ProcessGetHeadersMessage(uint64_t peerId, const std::vector<
 
         if (!pindex) {
             pindex = m_chainState->ActiveChain().Genesis();
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessGetHeadersMessage",
+                "Peer " + std::to_string(peerId) + " locator not found in chain, starting from genesis");
+        } else {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessGetHeadersMessage",
+                "Peer " + std::to_string(peerId) + " found locator at height " + std::to_string(pindex->nHeight) +
+                " hash=" + pindex->GetBlockHash().ToString().substr(0, 16) + "...");
         }
 
         std::vector<CBlockHeader> headers;
@@ -1123,6 +1129,13 @@ bool NetProcessing::ProcessGetHeadersMessage(uint64_t peerId, const std::vector<
             pLastSent = pindex;
             if (pindex->GetBlockHash() == hashStop) break;
             pindex = m_chainState->ActiveChain()[pindex->nHeight + 1];
+        }
+
+        if (!headers.empty()) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessGetHeadersMessage",
+                "Sending " + std::to_string(headers.size()) + " headers to peer " + std::to_string(peerId) +
+                " starting at height " + std::to_string(pindex ? pindex->nHeight - headers.size() + 1 : 1) +
+                " first.prevBlock=" + headers[0].hashPrevBlock.ToString().substr(0, 16) + "...");
         }
 
         SendHeaders(peerId, headers);
