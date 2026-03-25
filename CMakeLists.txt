@@ -17,34 +17,51 @@ set(CLIENT_VERSION_MAJOR ${PROJECT_VERSION_MAJOR})
 set(CLIENT_VERSION_MINOR ${PROJECT_VERSION_MINOR})
 set(CLIENT_VERSION_BUILD ${PROJECT_VERSION_PATCH})
 
-# Require minimum compiler versions for C++23/C23 support
-# GCC 15+ or Clang 18+ or MSVC 2022 17.10+
+# Check minimum compiler versions for C++23/C23 support
+# GCC 15+ recommended, GCC 13+ minimum (partial C++23)
+# Clang 18+ recommended, Clang 16+ minimum
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "15.0")
-        message(FATAL_ERROR "GCC 15+ required for C++23 support. "
-                            "Found GCC ${CMAKE_CXX_COMPILER_VERSION}. "
-                            "Run ./scripts/install-deps.sh to build GCC 15.2.")
+    if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "13.0")
+        message(FATAL_ERROR "GCC 13+ required for C++23 support. "
+                            "Found GCC ${CMAKE_CXX_COMPILER_VERSION}.")
+    elseif(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "15.0")
+        message(WARNING "GCC ${CMAKE_CXX_COMPILER_VERSION} has partial C++23 support. "
+                        "GCC 15+ recommended for full C++23 compliance. "
+                        "Run ./scripts/install-deps.sh to build GCC 15.")
+    else()
+        message(STATUS "GCC ${CMAKE_CXX_COMPILER_VERSION} - full C++23/C23 support")
     endif()
-    message(STATUS "GCC ${CMAKE_CXX_COMPILER_VERSION} - C++23/C23 supported")
 elseif(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-    if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "18.0")
-        message(FATAL_ERROR "Clang 18+ required for C++23 support. "
-                            "Found Clang ${CMAKE_CXX_COMPILER_VERSION}.")
-    endif()
-    message(STATUS "Clang ${CMAKE_CXX_COMPILER_VERSION} - C++23/C23 supported")
-elseif(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
-    if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "19.40")
-        message(FATAL_ERROR "MSVC 2022 17.10+ required for C++23 support. "
-                            "Found MSVC ${CMAKE_CXX_COMPILER_VERSION}.")
-    endif()
-    message(STATUS "MSVC ${CMAKE_CXX_COMPILER_VERSION} - C++23/C23 supported")
-elseif(CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
     if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "16.0")
-        message(FATAL_ERROR "Apple Clang 16+ required for C++23 support. "
+        message(FATAL_ERROR "Clang 16+ required for C++23 support. "
+                            "Found Clang ${CMAKE_CXX_COMPILER_VERSION}.")
+    elseif(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "18.0")
+        message(WARNING "Clang ${CMAKE_CXX_COMPILER_VERSION} has partial C++23 support. "
+                        "Clang 18+ recommended for full C++23 compliance.")
+    else()
+        message(STATUS "Clang ${CMAKE_CXX_COMPILER_VERSION} - full C++23/C23 support")
+    endif()
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "19.35")
+        message(FATAL_ERROR "MSVC 2022 17.5+ required for C++23 support. "
+                            "Found MSVC ${CMAKE_CXX_COMPILER_VERSION}.")
+    elseif(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "19.40")
+        message(WARNING "MSVC ${CMAKE_CXX_COMPILER_VERSION} has partial C++23 support. "
+                        "MSVC 2022 17.10+ recommended for full C++23 compliance.")
+    else()
+        message(STATUS "MSVC ${CMAKE_CXX_COMPILER_VERSION} - full C++23/C23 support")
+    endif()
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
+    if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "15.0")
+        message(FATAL_ERROR "Apple Clang 15+ required for C++23 support. "
                             "Found Apple Clang ${CMAKE_CXX_COMPILER_VERSION}. "
                             "Update Xcode or use Homebrew GCC/LLVM.")
+    elseif(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "16.0")
+        message(WARNING "Apple Clang ${CMAKE_CXX_COMPILER_VERSION} has partial C++23 support. "
+                        "Apple Clang 16+ (Xcode 16) recommended for full C++23 compliance.")
+    else()
+        message(STATUS "Apple Clang ${CMAKE_CXX_COMPILER_VERSION} - full C++23/C23 support")
     endif()
-    message(STATUS "Apple Clang ${CMAKE_CXX_COMPILER_VERSION} - C++23/C23 supported")
 endif()
 
 # Require C++23 standard

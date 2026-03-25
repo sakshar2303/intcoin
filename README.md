@@ -77,13 +77,13 @@
 
 - CMake 3.20+
 - C++23/C23 compiler:
-  - GCC 15+ (recommended)
-  - Clang 18+
-  - Apple Clang 16+ (Xcode 16+)
-  - MSVC 2022 17.10+
+  - GCC 13+ (GCC 15+ recommended for full C++23)
+  - Clang 16+ (Clang 18+ recommended)
+  - Apple Clang 15+ (Xcode 15+, 16+ recommended)
+  - MSVC 2022 17.5+ (17.10+ recommended)
 - Git
 
-If your system compiler is too old, the install script will build GCC 15 from source:
+For full C++23 compliance, the install script can build GCC 15 from source:
 
 ```bash
 ./scripts/install-deps.sh
