@@ -51,6 +51,29 @@ bool SyncManager::Initialize(const Consensus::Params& params, const CBlockHeader
     return true;
 }
 
+void SyncManager::SetInitialBlockHeight(int height) {
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:SetInitialBlockHeight",
+        "Setting initial block height to " + std::to_string(height));
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    // Validate the height
+    if (height < 0 || height > MAX_REASONABLE_HEIGHT) {
+        logging::GetLogger().Warning(logging::Category::NET, "syncman.cpp:SetInitialBlockHeight",
+            "Invalid height " + std::to_string(height) + " - ignoring");
+        return;
+    }
+
+    m_lastBlockHeight = height;
+
+    // Mark all blocks up to this height as already downloaded
+    // This prevents re-requesting blocks we already have
+    m_downloadedBlocks.clear();
+
+    logging::GetLogger().Info(logging::Category::NET, "syncman.cpp:SetInitialBlockHeight",
+        "Initial block height set to " + std::to_string(height));
+}
+
 void SyncManager::Shutdown() {
     logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:Shutdown",
         "About to acquire m_mutex");

@@ -4,6 +4,7 @@
 
 #include <node/node.h>
 #include <consensus/validation.h>
+#include <storage/chainstate.h>
 #include <crypto/crypto.h>
 #include <crypto/interface/random.h>
 #include <net/netbase.h>
@@ -340,6 +341,15 @@ bool Node::InitSync() {
 
     if (!m_syncManager->Initialize(m_params, genesis)) {
         return false;
+    }
+
+    // Set initial block height from chainstate so sync manager knows
+    // what blocks we already have (important after restart)
+    if (m_chainState) {
+        const storage::CBlockIndex* tip = m_chainState->ActiveTip();
+        if (tip) {
+            m_syncManager->SetInitialBlockHeight(tip->nHeight);
+        }
     }
 
     // Update NetProcessing with sync manager reference

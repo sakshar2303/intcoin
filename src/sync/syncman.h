@@ -244,6 +244,15 @@ public:
     void Shutdown();
 
     /**
+     * Set initial block height from chainstate.
+     * Call this after Initialize() and before StartSync() to set the
+     * starting point based on blocks already in the chainstate.
+     *
+     * @param height Current blockchain height from chainstate
+     */
+    void SetInitialBlockHeight(int height);
+
+    /**
      * Register a new peer.
      *
      * @param peerId    Peer identifier
