@@ -367,22 +367,10 @@ bool EmbeddedNode::InitializeNode()
                 Q_EMIT safeThis->transactionReceived(tx);
             });
 
-            // Rescan blockchain for wallet transactions
-            // This catches transactions in blocks mined before wallet was opened
-            int chainHeight = m_node->GetChainState().ActiveHeight();
-            if (chainHeight > 0) {
-                Q_EMIT logMessage(0, tr("Scanning blockchain for wallet transactions..."));
-                size_t txCount = m_wallet->RescanBlockchain(
-                    [this](int height, CBlock& block) {
-                        return m_node->GetBlockByHeight(height, block);
-                    },
-                    0,  // Start from genesis
-                    chainHeight
-                );
-                if (txCount > 0) {
-                    Q_EMIT logMessage(0, tr("Found %1 wallet transactions").arg(txCount));
-                }
-            }
+            // TODO: Rescan blockchain for wallet transactions after sync completes
+            // For now, skip rescan during initialization - it will happen on new blocks
+            logging::GetLogger().Info(logging::Category::WALLET, "embeddednode.cpp:InitializeNode",
+                "Wallet loaded - rescan deferred until sync completes");
 
             // Set up WalletContext for RPC commands
             m_walletContext = std::make_unique<rpc::WalletContext>();
