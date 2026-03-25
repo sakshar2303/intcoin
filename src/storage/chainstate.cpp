@@ -399,7 +399,12 @@ CBlockIndex* ChainStateManager::AddToBlockIndex(const CBlockHeader& header)
 bool ChainStateManager::HaveBlock(const uint256& hash) const
 {
     std::shared_lock lock(m_mutex);
-    return m_blockIndex.count(hash) > 0;
+    auto it = m_blockIndex.find(hash);
+    if (it == m_blockIndex.end()) {
+        return false;
+    }
+    // Must have actual block data, not just the header
+    return it->second->HasData();
 }
 
 bool ChainStateManager::AcceptBlockHeader(const CBlockHeader& header, CBlockIndex** ppindex)
