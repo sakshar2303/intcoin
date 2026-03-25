@@ -345,9 +345,10 @@ bool Node::InitSync() {
 
     // Set initial block height from chainstate so sync manager knows
     // what blocks we already have (important after restart)
+    // Only set if we actually have block DATA, not just headers
     if (m_chainState) {
         const storage::CBlockIndex* tip = m_chainState->ActiveTip();
-        if (tip) {
+        if (tip && tip->HasData()) {
             m_syncManager->SetInitialBlockHeight(tip->nHeight);
         }
     }
