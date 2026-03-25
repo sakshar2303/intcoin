@@ -17,55 +17,47 @@ set(CLIENT_VERSION_MAJOR ${PROJECT_VERSION_MAJOR})
 set(CLIENT_VERSION_MINOR ${PROJECT_VERSION_MINOR})
 set(CLIENT_VERSION_BUILD ${PROJECT_VERSION_PATCH})
 
-# Check for minimum compiler versions
-# GCC 15+ recommended for full C++23 support
+# Require minimum compiler versions for C++23/C23 support
+# GCC 15+ or Clang 18+ or MSVC 2022 17.10+
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "14.0")
-        message(WARNING "GCC ${CMAKE_CXX_COMPILER_VERSION} detected. GCC 15+ recommended for best C++23 support. "
-                        "Run ./scripts/install-deps.sh to build GCC 15.2.")
-    elseif(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "15.0")
-        message(STATUS "GCC ${CMAKE_CXX_COMPILER_VERSION} detected. GCC 15+ available for improved C++23 support.")
-    else()
-        message(STATUS "GCC ${CMAKE_CXX_COMPILER_VERSION} detected. Full C++23 support available.")
+    if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "15.0")
+        message(FATAL_ERROR "GCC 15+ required for C++23 support. "
+                            "Found GCC ${CMAKE_CXX_COMPILER_VERSION}. "
+                            "Run ./scripts/install-deps.sh to build GCC 15.2.")
     endif()
+    message(STATUS "GCC ${CMAKE_CXX_COMPILER_VERSION} - C++23/C23 supported")
 elseif(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-    if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "17.0")
-        message(WARNING "Clang ${CMAKE_CXX_COMPILER_VERSION} detected. Clang 17+ recommended for C++23 support.")
+    if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "18.0")
+        message(FATAL_ERROR "Clang 18+ required for C++23 support. "
+                            "Found Clang ${CMAKE_CXX_COMPILER_VERSION}.")
     endif()
+    message(STATUS "Clang ${CMAKE_CXX_COMPILER_VERSION} - C++23/C23 supported")
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "19.40")
+        message(FATAL_ERROR "MSVC 2022 17.10+ required for C++23 support. "
+                            "Found MSVC ${CMAKE_CXX_COMPILER_VERSION}.")
+    endif()
+    message(STATUS "MSVC ${CMAKE_CXX_COMPILER_VERSION} - C++23/C23 supported")
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
+    if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "16.0")
+        message(FATAL_ERROR "Apple Clang 16+ required for C++23 support. "
+                            "Found Apple Clang ${CMAKE_CXX_COMPILER_VERSION}. "
+                            "Update Xcode or use Homebrew GCC/LLVM.")
+    endif()
+    message(STATUS "Apple Clang ${CMAKE_CXX_COMPILER_VERSION} - C++23/C23 supported")
 endif()
 
-# C++23 with C++20 fallback for compatibility
-# Try C++23 first, fall back to C++20 if not available
-include(CheckCXXCompilerFlag)
-check_cxx_compiler_flag("-std=c++23" COMPILER_SUPPORTS_CXX23)
-check_cxx_compiler_flag("-std=c++2b" COMPILER_SUPPORTS_CXX2B)
-
-if(COMPILER_SUPPORTS_CXX23 OR COMPILER_SUPPORTS_CXX2B)
-    set(CMAKE_CXX_STANDARD 23)
-    message(STATUS "Using C++23 standard")
-else()
-    set(CMAKE_CXX_STANDARD 20)
-    message(STATUS "C++23 not available, using C++20 fallback")
-endif()
-
+# Require C++23 standard
+set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+message(STATUS "Using C++23 standard (required)")
 
-# C23 with C17 fallback (for any C code)
-include(CheckCCompilerFlag)
-check_c_compiler_flag("-std=c23" COMPILER_SUPPORTS_C23)
-check_c_compiler_flag("-std=c2x" COMPILER_SUPPORTS_C2X)
-
-if(COMPILER_SUPPORTS_C23 OR COMPILER_SUPPORTS_C2X)
-    set(CMAKE_C_STANDARD 23)
-    message(STATUS "Using C23 standard")
-else()
-    set(CMAKE_C_STANDARD 17)
-    message(STATUS "C23 not available, using C17 fallback")
-endif()
-
+# Require C23 standard
+set(CMAKE_C_STANDARD 23)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
+message(STATUS "Using C23 standard (required)")
 
 # C++23 feature detection macros
 if(CMAKE_CXX_STANDARD EQUAL 23)

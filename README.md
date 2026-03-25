@@ -75,8 +75,12 @@
 
 ### Prerequisites
 
-- CMake 3.16+
-- C++20 compiler (GCC 10+, Clang 12+, MSVC 2019+)
+- CMake 3.20+
+- C++23/C23 compiler:
+  - GCC 15+ (recommended)
+  - Clang 18+
+  - Apple Clang 16+ (Xcode 16+)
+  - MSVC 2022 17.10+
 - Git
 
 ### Build Dependencies
