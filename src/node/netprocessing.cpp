@@ -1554,6 +1554,9 @@ bool NetProcessing::ProcessBlockMessage(uint64_t peerId, const std::vector<uint8
 
             if (m_syncManager) {
                 m_syncManager->ProcessBlock(peerId, *block);
+                // Notify that block is fully processed (connected to chain)
+                // This clears it from m_processingBlocks to allow more downloads
+                m_syncManager->NotifyBlockProcessed(hash);
             }
 
             RelayBlock(hash);
