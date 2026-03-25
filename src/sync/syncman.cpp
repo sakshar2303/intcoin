@@ -66,6 +66,10 @@ void SyncManager::SetInitialBlockHeight(int height) {
 
     m_lastBlockHeight = height;
 
+    // Also set header chain height to match - we have these headers in chainstate
+    // This ensures progress calculation works correctly after restart
+    m_headerChain.SetInitialHeight(height);
+
     // Mark all blocks up to this height as already downloaded
     // This prevents re-requesting blocks we already have
     m_downloadedBlocks.clear();
@@ -418,8 +422,19 @@ SyncProgress SyncManager::GetProgress() const {
             progress.progress = static_cast<double>(progress.headerHeight) /
                                static_cast<double>(progress.targetHeight) * 0.5;
         } else if (m_state == SyncState::BLOCKS_DOWNLOAD) {
-            progress.progress = 0.5 + static_cast<double>(progress.blockHeight) /
-                               static_cast<double>(progress.headerHeight) * 0.5;
+            // Avoid division by zero and handle case where we already have all blocks
+            if (progress.headerHeight > 0) {
+                if (progress.blockHeight >= progress.headerHeight) {
+                    // We have all blocks, sync complete
+                    progress.progress = 1.0;
+                } else {
+                    progress.progress = 0.5 + static_cast<double>(progress.blockHeight) /
+                                       static_cast<double>(progress.headerHeight) * 0.5;
+                }
+            } else {
+                // No headers yet, just starting block download phase
+                progress.progress = 0.5;
+            }
         }
     }
 

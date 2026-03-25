@@ -198,7 +198,16 @@ CBlockIndex* HeaderChain::GetBlockIndex(const uint256& hash) const {
 
 int HeaderChain::GetHeight() const {
     std::lock_guard<std::mutex> lock(m_mutex);
-    return m_bestHeader ? m_bestHeader->nHeight : -1;
+    int headerHeight = m_bestHeader ? m_bestHeader->nHeight : 0;
+    // Return max of actual header height and initial height from chainstate
+    return std::max(headerHeight, m_initialHeight);
+}
+
+void HeaderChain::SetInitialHeight(int height) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_initialHeight = height;
+    logging::GetLogger().Debug(logging::Category::NET, "headerchain.cpp:SetInitialHeight",
+        "Set initial height to " + std::to_string(height));
 }
 
 const uint256& HeaderChain::GetChainWork() const {

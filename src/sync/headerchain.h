@@ -112,6 +112,13 @@ public:
     int GetHeight() const;
 
     /**
+     * Set initial height from existing chainstate.
+     * This allows GetHeight() to return the correct value after restart
+     * when we already have blocks but haven't re-downloaded headers yet.
+     */
+    void SetInitialHeight(int height);
+
+    /**
      * Get total chain work.
      */
     const uint256& GetChainWork() const;
@@ -256,6 +263,12 @@ private:
      * Updated whenever m_bestHeader changes via UpdateBestChainCache().
      */
     std::vector<const CBlockIndex*> m_bestChainCache;
+
+    /**
+     * Initial height from existing chainstate.
+     * Used to report correct height after restart before headers are re-downloaded.
+     */
+    int m_initialHeight{0};
 
     /**
      * Flag indicating if best chain cache is valid.
