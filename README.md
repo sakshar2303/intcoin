@@ -16,7 +16,7 @@
 ### Network & Consensus
 - **RandomX Proof-of-Work** - ASIC-resistant, CPU-optimized mining
 - **V2 Encrypted Transport** - All P2P connections use post-quantum encryption with forward secrecy
-- **30-second Block Time** - Fast confirmations with 6-block finality
+- **2-minute Block Time** - Balanced confirmations with 6-block finality
 - **221 Trillion INT Supply** - 4 decimal places (10,000 base units per INT)
 
 ### Wallet & Transactions
@@ -41,8 +41,9 @@
 | Property | Value |
 |----------|-------|
 | Algorithm | RandomX (CPU-optimized) |
-| Block Time | 30 seconds |
-| Block Reward | 50 INT (halving every 4 years) |
+| Block Time | 2 minutes (120 seconds) |
+| Block Reward | 105,113,636 INT (halving every ~4 years) |
+| Halving Interval | 1,051,200 blocks |
 | Max Supply | 221 trillion INT |
 | Decimals | 4 (1 INT = 10,000 base units) |
 | Signature | ML-DSA-87 (Dilithium5) |
