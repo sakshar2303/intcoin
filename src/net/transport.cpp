@@ -83,6 +83,9 @@ TransportResult V2Transport::ProcessPeerPublicKey(crypto::ByteSpan data, size_t&
 {
     if (data.size() < transport::V2_PUBKEY_SIZE) {
         consumed = 0;
+        logging::GetLogger().Debug(logging::Category::NET, "transport.cpp:ProcessPeerPublicKey",
+            "Need more data: have " + std::to_string(data.size()) + " bytes, need " +
+            std::to_string(transport::V2_PUBKEY_SIZE) + " for pubkey");
         return TransportResult::NEED_MORE_DATA;
     }
 
@@ -97,6 +100,9 @@ TransportResult V2Transport::ProcessPeerPublicKey(crypto::ByteSpan data, size_t&
     // Store peer's public key
     m_handshake.peerPublicKey.assign(data.begin(), data.begin() + transport::V2_PUBKEY_SIZE);
     consumed = transport::V2_PUBKEY_SIZE;
+
+    logging::GetLogger().Debug(logging::Category::NET, "transport.cpp:ProcessPeerPublicKey",
+        "Received valid " + std::to_string(transport::V2_PUBKEY_SIZE) + " byte Kyber pubkey");
 
     return TransportResult::SUCCESS;
 }

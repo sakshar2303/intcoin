@@ -562,6 +562,16 @@ size_t ConnectionManager::ProcessPeerMessages(PeerId id)
 
     // Process handshake if not ready
     if (!transport.IsReady()) {
+        std::string peerAddr = peer->GetAddress().ToString();
+        size_t bufferSize = peer->GetRecvBufferSize();
+
+        // Debug: Log handshake state
+        if (bufferSize > 0) {
+            logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:ProcessPeerMessages",
+                "Peer " + std::to_string(id) + " (" + peerAddr + ") processing handshake, buffer=" +
+                std::to_string(bufferSize) + " bytes, inbound=" + (peer->IsInbound() ? "yes" : "no"));
+        }
+
         size_t bytesConsumed;
         std::vector<uint8_t> response;
 
@@ -572,9 +582,16 @@ size_t ConnectionManager::ProcessPeerMessages(PeerId id)
 
         if (bytesConsumed > 0) {
             peer->ConsumeRecvData(bytesConsumed);
+            logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:ProcessPeerMessages",
+                "Peer " + std::to_string(id) + " (" + peerAddr + ") consumed " +
+                std::to_string(bytesConsumed) + " handshake bytes");
         }
 
         if (!response.empty()) {
+            logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:ProcessPeerMessages",
+                "Peer " + std::to_string(id) + " (" + peerAddr + ") sending " +
+                std::to_string(response.size()) + " byte handshake response");
+
             // Send handshake response over socket
             Socket* sock = nullptr;
             {
@@ -589,10 +606,15 @@ size_t ConnectionManager::ProcessPeerMessages(PeerId id)
 
                     if (err == SocketError::WOULD_BLOCK) {
                         // Can't send more now - for handshake this shouldn't happen
+                        logging::GetLogger().Warning(logging::Category::NET, "connman.cpp:ProcessPeerMessages",
+                            "Peer " + std::to_string(id) + " (" + peerAddr + ") send would block during handshake");
                         break;
                     }
 
                     if (err != SocketError::SUCCESS) {
+                        logging::GetLogger().Warning(logging::Category::NET, "connman.cpp:ProcessPeerMessages",
+                            "Peer " + std::to_string(id) + " (" + peerAddr + ") send error during handshake: " +
+                            std::to_string(static_cast<int>(err)));
                         peer->RequestDisconnect(DisconnectReason::NETWORK_ERROR);
                         return 0;
                     }
@@ -600,17 +622,28 @@ size_t ConnectionManager::ProcessPeerMessages(PeerId id)
                     offset += bytesSent;
                     m_totalBytesSent.fetch_add(bytesSent);
                 }
+
+                logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:ProcessPeerMessages",
+                    "Peer " + std::to_string(id) + " (" + peerAddr + ") sent handshake response successfully");
             }
         }
 
         if (result == TransportResult::SUCCESS && transport.IsReady()) {
             peer->SetState(PeerState::READY);
+            logging::GetLogger().Info(logging::Category::NET, "connman.cpp:ProcessPeerMessages",
+                "Peer " + std::to_string(id) + " (" + peerAddr + ") V2 handshake complete");
             // Transport handshake complete - notify for protocol-level handshake (VERSION/VERACK)
             if (m_transportReadyCallback) {
                 m_transportReadyCallback(id, peer->IsInbound());
             }
         } else if (result == TransportResult::HANDSHAKE_FAILED) {
+            logging::GetLogger().Warning(logging::Category::NET, "connman.cpp:ProcessPeerMessages",
+                "Peer " + std::to_string(id) + " (" + peerAddr + ") V2 handshake FAILED");
             peer->RequestDisconnect(DisconnectReason::HANDSHAKE_FAILED);
+        } else if (result == TransportResult::NEED_MORE_DATA && bufferSize > 0) {
+            logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:ProcessPeerMessages",
+                "Peer " + std::to_string(id) + " (" + peerAddr + ") waiting for more handshake data, have " +
+                std::to_string(peer->GetRecvBufferSize()) + " bytes");
         }
 
         return 0;
@@ -865,6 +898,10 @@ void ConnectionManager::OnPeerConnected(PeerId id)
         }
 
         if (!handshakeData.empty()) {
+            logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:OnPeerConnected",
+                "Sending " + std::to_string(handshakeData.size()) + " byte V2 pubkey to peer " +
+                std::to_string(id) + " (" + peerAddr + ")");
+
             // Send initial handshake data over socket
             Socket* sock = nullptr;
             {
@@ -879,12 +916,16 @@ void ConnectionManager::OnPeerConnected(PeerId id)
 
                     if (err == SocketError::WOULD_BLOCK) {
                         // Socket not ready - this shouldn't happen immediately after connect
+                        logging::GetLogger().Warning(logging::Category::NET, "connman.cpp:OnPeerConnected",
+                            "Send would block on initial handshake to peer " + std::to_string(id) + " (" + peerAddr + ") - sent " +
+                            std::to_string(offset) + "/" + std::to_string(handshakeData.size()) + " bytes");
                         break;
                     }
 
                     if (err != SocketError::SUCCESS) {
                         logging::GetLogger().Warning(logging::Category::NET, "connman.cpp:OnPeerConnected",
-                            "Failed to send handshake data to peer " + std::to_string(id) + " (" + peerAddr + ")");
+                            "Failed to send handshake data to peer " + std::to_string(id) + " (" + peerAddr + "): error " +
+                            std::to_string(static_cast<int>(err)));
                         peer->RequestDisconnect(DisconnectReason::NETWORK_ERROR);
                         return;
                     }
@@ -892,6 +933,9 @@ void ConnectionManager::OnPeerConnected(PeerId id)
                     offset += bytesSent;
                     m_totalBytesSent.fetch_add(bytesSent);
                 }
+
+                logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:OnPeerConnected",
+                    "Sent V2 pubkey to peer " + std::to_string(id) + " (" + peerAddr + ") - waiting for response");
             } else {
                 logging::GetLogger().Warning(logging::Category::NET, "connman.cpp:OnPeerConnected",
                     "No socket found for peer " + std::to_string(id));
@@ -1140,10 +1184,13 @@ void ConnectionManager::ProcessSocketRead(PeerId id)
     }
     if (!sock) return;
 
+    std::string peerAddr = peer->GetAddress().ToString();
+
     // SECURITY: Use thread-local buffer instead of stack allocation
     // 65KB on stack can cause overflow on systems with limited stack size
     static thread_local std::vector<uint8_t> buffer(65536);
     size_t bytesReceived;
+    size_t totalReceived = 0;
 
     while (true) {
         SocketError err = sock->Receive(buffer.data(), buffer.size(), bytesReceived);
@@ -1153,11 +1200,15 @@ void ConnectionManager::ProcessSocketRead(PeerId id)
         }
 
         if (err == SocketError::CONNECTION_RESET) {
+            logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:ProcessSocketRead",
+                "Peer " + std::to_string(id) + " (" + peerAddr + ") connection reset");
             peer->RequestDisconnect(DisconnectReason::PEER_DISCONNECTED);
             break;
         }
 
         if (err != SocketError::SUCCESS) {
+            logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:ProcessSocketRead",
+                "Peer " + std::to_string(id) + " (" + peerAddr + ") recv error: " + std::to_string(static_cast<int>(err)));
             peer->RequestDisconnect(DisconnectReason::NETWORK_ERROR);
             break;
         }
@@ -1165,6 +1216,8 @@ void ConnectionManager::ProcessSocketRead(PeerId id)
         if (bytesReceived == 0) {
             break;
         }
+
+        totalReceived += bytesReceived;
 
         // Add to peer's receive buffer (returns false if buffer limit exceeded)
         if (!peer->AppendRecvData(buffer.data(), bytesReceived)) {
@@ -1177,6 +1230,14 @@ void ConnectionManager::ProcessSocketRead(PeerId id)
         if (bytesReceived < buffer.size()) {
             break;  // Got less than requested, no more data
         }
+    }
+
+    // Log significant data reception (helps debug handshake issues)
+    if (totalReceived > 0 && !peer->GetTransport().IsReady()) {
+        logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:ProcessSocketRead",
+            "Peer " + std::to_string(id) + " (" + peerAddr + ") received " +
+            std::to_string(totalReceived) + " bytes (handshake), buffer=" +
+            std::to_string(peer->GetRecvBufferSize()) + " bytes");
     }
 }
 
