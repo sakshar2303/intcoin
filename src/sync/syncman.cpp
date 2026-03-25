@@ -438,6 +438,13 @@ SyncProgress SyncManager::GetProgress() const {
         }
     }
 
+    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:GetProgress",
+        "state=" + std::string(SyncStateToString(progress.state)) +
+        " headerHeight=" + std::to_string(progress.headerHeight) +
+        " blockHeight=" + std::to_string(progress.blockHeight) +
+        " targetHeight=" + std::to_string(progress.targetHeight) +
+        " progress=" + std::to_string(progress.progress));
+
     return progress;
 }
 

@@ -5,6 +5,7 @@
 #include <qt/embeddednode.h>
 
 #include <consensus/validation.h>
+#include <util/logging.h>
 #include <lightning/node.h>
 #include <net/banman.h>
 #include <net/connman.h>
@@ -414,15 +415,31 @@ void EmbeddedNode::PollUpdates()
 
     auto stats = m_node->GetStats();
 
+    // Debug logging for sync diagnostics
+    static int debugCounter = 0;
+    if (++debugCounter % 30 == 0) {  // Log every 30 seconds
+        logging::GetLogger().Debug(logging::Category::NET, "embeddednode.cpp:PollUpdates",
+            "height=" + std::to_string(stats.chainHeight) +
+            " syncProgress=" + std::to_string(stats.syncProgress) +
+            " isSyncing=" + std::to_string(stats.isSyncing) +
+            " peers=" + std::to_string(stats.connectionCount));
+    }
+
     // Check IBD state
     bool currentInIBD = blocksync::IsInitialBlockDownload();
     if (currentInIBD != m_lastInIBD) {
         m_lastInIBD = currentInIBD;
         Q_EMIT ibdStateChanged(currentInIBD);
+        logging::GetLogger().Info(logging::Category::NET, "embeddednode.cpp:PollUpdates",
+            "IBD state changed: " + std::string(currentInIBD ? "true" : "false"));
     }
 
     // Check for new blocks
     if (stats.chainHeight != m_lastBlockHeight) {
+        logging::GetLogger().Debug(logging::Category::NET, "embeddednode.cpp:PollUpdates",
+            "New block: height=" + std::to_string(stats.chainHeight) +
+            " progress=" + std::to_string(stats.syncProgress));
+
         m_lastBlockHeight = stats.chainHeight;
         m_lastBlockHash = QString::fromStdString(stats.bestBlockHash.ToString());
 
