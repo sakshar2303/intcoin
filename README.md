@@ -83,12 +83,27 @@
   - MSVC 2022 17.10+
 - Git
 
+If your system compiler is too old, the install script will build GCC 15 from source:
+
+```bash
+./scripts/install-deps.sh
+```
+
 ### Build Dependencies
 
 ```bash
 # Build all dependencies (~15 min first time)
 cd depends
 make -j$(nproc)
+cd ..
+```
+
+Or build GCC 15 via the depends system:
+
+```bash
+cd depends
+make gcc
+source $(./config.guess)/activate.sh
 cd ..
 ```
 
