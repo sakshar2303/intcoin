@@ -359,11 +359,26 @@ bool Node::InitSync() {
 
     // Set initial block height from chainstate so sync manager knows
     // what blocks we already have (important after restart)
-    // Only set if we actually have block DATA, not just headers
     if (m_chainState) {
         const storage::CBlockIndex* tip = m_chainState->ActiveTip();
-        if (tip && tip->HasData()) {
+        if (tip && tip->nHeight > 0) {
             m_syncManager->SetInitialBlockHeight(tip->nHeight);
+            logging::GetLogger().Info(logging::Category::NET, "node.cpp:InitSync",
+                "Set sync manager initial height to " + std::to_string(tip->nHeight));
+
+            // Load existing headers into header chain so new headers can build on them
+            std::vector<CBlockHeader> existingHeaders;
+            existingHeaders.reserve(tip->nHeight + 1);
+            const storage::CChain& chain = m_chainState->ActiveChain();
+            for (int h = 0; h <= tip->nHeight; ++h) {
+                const storage::CBlockIndex* pindex = chain[h];
+                if (pindex) {
+                    existingHeaders.push_back(pindex->GetBlockHeader());
+                }
+            }
+            size_t loaded = m_syncManager->LoadExistingHeaders(existingHeaders);
+            logging::GetLogger().Info(logging::Category::NET, "node.cpp:InitSync",
+                "Loaded " + std::to_string(loaded) + " existing headers into header chain");
         }
     }
 

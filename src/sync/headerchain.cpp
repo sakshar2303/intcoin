@@ -186,6 +186,64 @@ size_t HeaderChain::AddHeaders(const std::vector<CBlockHeader>& headers, std::st
     return accepted;
 }
 
+size_t HeaderChain::LoadExistingHeaders(const std::vector<CBlockHeader>& headers) {
+    // Load headers from existing chainstate on startup.
+    // This uses a simplified path that skips normal validation since
+    // these headers have already been validated during block acceptance.
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    size_t loaded = 0;
+
+    for (const auto& header : headers) {
+        uint256 hash = header.GetHash();
+
+        // Skip if we already have this header
+        if (m_blockIndex.find(hash) != m_blockIndex.end()) {
+            continue;
+        }
+
+        // Find previous block
+        auto prevIt = m_blockIndex.find(header.hashPrevBlock);
+        if (prevIt == m_blockIndex.end()) {
+            // Can't add header without its parent
+            // This shouldn't happen if headers are in order from genesis
+            logging::GetLogger().Warning(logging::Category::NET, "headerchain.cpp:LoadExistingHeaders",
+                "Skipping header " + hash.ToString().substr(0, 16) + "...: parent not found");
+            continue;
+        }
+
+        CBlockIndex* prev = prevIt->second.get();
+
+        // Create new index entry
+        auto index = std::make_unique<CBlockIndex>(header);
+        index->nHeight = prev->nHeight + 1;
+        index->pprev = prev;
+
+        // Add work from this block
+        uint256 work = GetBlockProof(header);
+        uint256 newWork;
+        AddUint256(newWork, prev->nChainWork, work);
+        index->nChainWork = newWork;
+
+        // Update best header if this has more work
+        if (!m_bestHeader || m_bestHeader->nChainWork < index->nChainWork) {
+            m_bestHeader = index.get();
+        }
+
+        m_blockIndex[hash] = std::move(index);
+        loaded++;
+    }
+
+    if (loaded > 0) {
+        UpdateBestChainCache();
+        logging::GetLogger().Info(logging::Category::NET, "headerchain.cpp:LoadExistingHeaders",
+            "Loaded " + std::to_string(loaded) + " existing headers, tip height=" +
+            std::to_string(m_bestHeader ? m_bestHeader->nHeight : 0));
+    }
+
+    return loaded;
+}
+
 CBlockIndex* HeaderChain::GetBlockIndex(const uint256& hash) const {
     std::lock_guard<std::mutex> lock(m_mutex);
 

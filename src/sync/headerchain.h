@@ -92,6 +92,16 @@ public:
     size_t AddHeaders(const std::vector<CBlockHeader>& headers, std::string& error);
 
     /**
+     * Load existing headers from chainstate on startup.
+     * This allows the header chain to know about already-downloaded blocks
+     * so it can accept new headers that build on them.
+     *
+     * @param headers   Headers to add in order (genesis to tip)
+     * @return Number of headers loaded
+     */
+    size_t LoadExistingHeaders(const std::vector<CBlockHeader>& headers);
+
+    /**
      * Get block index by hash.
      */
     CBlockIndex* GetBlockIndex(const uint256& hash) const;

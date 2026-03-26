@@ -253,6 +253,16 @@ public:
     void SetInitialBlockHeight(int height);
 
     /**
+     * Load existing headers from chainstate on startup.
+     * This populates the header chain with headers from already-downloaded
+     * blocks so that new headers can be accepted that build on them.
+     *
+     * @param headers Headers in order from genesis to tip
+     * @return Number of headers loaded
+     */
+    size_t LoadExistingHeaders(const std::vector<CBlockHeader>& headers);
+
+    /**
      * Register a new peer.
      *
      * @param peerId    Peer identifier

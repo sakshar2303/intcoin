@@ -78,6 +78,10 @@ void SyncManager::SetInitialBlockHeight(int height) {
         "Initial block height set to " + std::to_string(height));
 }
 
+size_t SyncManager::LoadExistingHeaders(const std::vector<CBlockHeader>& headers) {
+    return m_headerChain.LoadExistingHeaders(headers);
+}
+
 void SyncManager::Shutdown() {
     logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:Shutdown",
         "About to acquire m_mutex");

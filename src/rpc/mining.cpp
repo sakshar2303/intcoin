@@ -473,6 +473,13 @@ JSONValue submitblock(const JSONRPCRequest& request)
     logging::GetLogger().Info(logging::Category::NET, "rpc/mining.cpp:submitblock",
         "Block accepted: hash=" + blockHash.ToString() + " height=" + std::to_string(newHeight));
 
+    // Update IBD state - critical for block relay!
+    // Without this, IsInitialBlockDownload() stays true and blocks aren't relayed.
+    if (pindex) {
+        blocksync::GetIBDState().UpdateTip(pindex->nHeight, pindex->GetBlockTime(), uint256());
+        blocksync::GetIBDState().SetHeadersSynced(true);
+    }
+
     // Relay block to P2P network
     if (ctx.relayBlockCallback) {
         logging::GetLogger().Info(logging::Category::NET, "rpc/mining.cpp:submitblock",
