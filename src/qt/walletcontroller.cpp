@@ -208,12 +208,14 @@ void CreateWalletActivity::create(const QString& name, bool encrypt,
         options.disablePrivateKeys = m_disablePrivateKeys;
         options.makeBlank = m_makeBlank;
 
+        std::string mnemonic;
         std::string error;
-        bool success = node->createWallet(walletName, passphrase, options, error);
+        bool success = node->createWallet(walletName, passphrase, options, mnemonic, error);
 
         if (!success) {
             m_error = QString::fromStdString(error);
         } else {
+            m_mnemonic = QString::fromStdString(mnemonic);
             // Create wallet model
             m_walletModel = new WalletModel(node, m_controller->getOptionsModel());
         }
@@ -226,7 +228,7 @@ void CreateWalletActivity::finish()
 {
     if (m_error.isEmpty() && m_walletModel) {
         m_controller->addWallet(m_walletModel);
-        Q_EMIT created(m_walletModel);
+        Q_EMIT created(m_walletModel, m_mnemonic);
     } else {
         Q_EMIT failed(m_error);
     }

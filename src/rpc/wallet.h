@@ -13,6 +13,9 @@
 
 #include <memory>
 
+// Forward declaration (in global namespace)
+namespace node { class Node; }
+
 namespace rpc {
 
 // Forward declarations
@@ -47,6 +50,17 @@ void SetWalletContext(WalletContext* ctx);
  * Get the wallet context.
  */
 WalletContext* GetWalletContext();
+
+/**
+ * Set the node pointer for wallet RPC commands.
+ * Required for createwallet to access wallet directory and create new wallets.
+ */
+void SetWalletNode(node::Node* node);
+
+/**
+ * Get the node pointer.
+ */
+node::Node* GetWalletNode();
 
 // ============================================================================
 // Wallet RPC Commands

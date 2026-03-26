@@ -15,52 +15,39 @@ class QTextEdit;
 namespace gui {
 
 /**
- * Dialog for displaying a wallet's seed phrase (mnemonic).
+ * Dialog to display the wallet recovery seed phrase.
  *
- * Shown after wallet creation to allow the user to write down
- * their recovery phrase. The dialog requires explicit acknowledgment
- * that the phrase has been saved.
+ * This dialog is shown once when a wallet is created. The seed phrase
+ * allows the user to recover their wallet if they lose access.
+ *
+ * IMPORTANT: The seed phrase is only shown once and cannot be retrieved later.
  */
-class SeedPhraseDialog : public QDialog
-{
+class SeedPhraseDialog : public QDialog {
     Q_OBJECT
 
 public:
-    explicit SeedPhraseDialog(QWidget* parent = nullptr);
-    ~SeedPhraseDialog() override = default;
-
     /**
-     * Set the seed phrase to display.
-     * @param mnemonic Space-separated mnemonic words (IIP-39)
+     * Create seed phrase dialog.
+     *
+     * @param mnemonic The 24-word recovery phrase
+     * @param parent Parent widget
      */
-    void setSeedPhrase(const QString& mnemonic);
-
-    /**
-     * Set the wallet name for context.
-     */
-    void setWalletName(const QString& name);
-
-public Q_SLOTS:
-    void accept() override;
+    explicit SeedPhraseDialog(const QString& mnemonic, QWidget* parent = nullptr);
 
 private Q_SLOTS:
-    void onAcknowledgeToggled(bool checked);
-    void onCopyClicked();
+    void OnConfirmToggled(bool checked);
+    void OnCopyClicked();
 
 private:
-    void setupUI();
-    void formatSeedPhrase(const QString& mnemonic);
+    void SetupUI(const QString& mnemonic);
 
     QLabel* m_titleLabel{nullptr};
     QLabel* m_warningLabel{nullptr};
-    QLabel* m_instructionsLabel{nullptr};
-    QTextEdit* m_seedPhraseDisplay{nullptr};
-    QCheckBox* m_acknowledgeCheck{nullptr};
+    QTextEdit* m_seedDisplay{nullptr};
+    QCheckBox* m_confirmCheck{nullptr};
     QPushButton* m_copyButton{nullptr};
-    QPushButton* m_doneButton{nullptr};
-
-    QString m_seedPhrase;
-    QString m_walletName;
+    QPushButton* m_okButton{nullptr};
+    QString m_mnemonic;
 };
 
 } // namespace gui

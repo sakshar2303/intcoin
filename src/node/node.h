@@ -234,6 +234,18 @@ public:
     bool HasWallet() const { return m_walletManager != nullptr; }
 
     /**
+     * Create a new wallet.
+     *
+     * Creates the default wallet and returns the recovery mnemonic.
+     * The mnemonic is only returned once at creation time.
+     *
+     * @param mnemonic Output: the 24-word recovery phrase
+     * @param error Output: error message if failed
+     * @return true on success
+     */
+    bool CreateWallet(std::string& mnemonic, std::string& error);
+
+    /**
      * Get consensus parameters.
      */
     const Consensus::Params& GetConsensusParams() const { return m_params; }

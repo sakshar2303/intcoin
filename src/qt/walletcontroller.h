@@ -132,7 +132,12 @@ public:
                 bool makeBlank, const QString& passphrase);
 
 Q_SIGNALS:
-    void created(WalletModel* walletModel);
+    /**
+     * Emitted when wallet is created successfully.
+     * @param walletModel The new wallet model
+     * @param mnemonic The 24-word recovery phrase (only provided at creation)
+     */
+    void created(WalletModel* walletModel, const QString& mnemonic);
     void failed(const QString& error);
 
 private Q_SLOTS:
@@ -147,6 +152,7 @@ private:
     bool m_disablePrivateKeys{false};
     bool m_makeBlank{false};
     WalletModel* m_walletModel{nullptr};
+    QString m_mnemonic;
     QString m_error;
 };
 

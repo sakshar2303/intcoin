@@ -1268,22 +1268,32 @@ std::vector<std::string> RpcClient::listWalletDir()
 }
 
 bool RpcClient::createWallet(const std::string& name, const std::string& passphrase,
-                              const CreateWalletOptions& options, std::string& error)
+                              const CreateWalletOptions& options,
+                              std::string& mnemonic, std::string& error)
 {
+    // INTcoin uses a single wallet model - name is ignored
+    // Just call createwallet with no params to create the default wallet
     QJsonArray params;
-    params.append(QString::fromStdString(name));
-    params.append(options.disablePrivateKeys);
-    params.append(options.makeBlank);
-    params.append(QString::fromStdString(passphrase));
-    params.append(false);  // avoid_reuse
-    params.append(false);  // descriptors
-    params.append(false);  // load_on_startup
-    params.append(options.externalSigner);
 
     auto result = ExecuteRpc("createwallet", params);
     if (!result) {
         error = ErrorString(result);
         return false;
+    }
+
+    // Extract mnemonic from response
+    QJsonValue value = *result;
+    if (value.isObject()) {
+        QJsonObject obj = value.toObject();
+        if (obj.contains("mnemonic")) {
+            mnemonic = obj["mnemonic"].toString().toStdString();
+        }
+        // Check for warning about existing wallet
+        if (obj.contains("warning") && mnemonic.empty()) {
+            error = obj["warning"].toString().toStdString();
+            // Not a failure if wallet exists, but no mnemonic returned
+            return true;
+        }
     }
 
     return true;

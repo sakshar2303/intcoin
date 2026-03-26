@@ -418,8 +418,7 @@ void INTcoinGUI::SetNodeInterface(INodeInterface* node)
         nodeConnections_ << connect(node, &INodeInterface::walletCreated,
                 this, [this](const QString& mnemonic) {
             if (!mnemonic.isEmpty()) {
-                SeedPhraseDialog dlg(this);
-                dlg.setSeedPhrase(mnemonic);
+                SeedPhraseDialog dlg(mnemonic, this);
                 dlg.exec();
             }
         });
@@ -1044,7 +1043,13 @@ void INTcoinGUI::ShowCreateWalletDialog()
         // Activity is parented to walletController_ and calls deleteLater() in finish()
         CreateWalletActivity* activity = new CreateWalletActivity(walletController_, this);
 
-        connect(activity, &CreateWalletActivity::created, this, [this](WalletModel* model) {
+        connect(activity, &CreateWalletActivity::created, this, [this](WalletModel* model, const QString& mnemonic) {
+            // Show seed phrase dialog - this is the ONLY time the seed is displayed
+            if (!mnemonic.isEmpty()) {
+                SeedPhraseDialog seedDialog(mnemonic, this);
+                seedDialog.exec();  // Modal - user must acknowledge before continuing
+            }
+
             ShowNotification(tr("Wallet Created"),
                            tr("Wallet \"%1\" created successfully.").arg(model->getDisplayName()));
         });

@@ -4,8 +4,6 @@
 
 #include <qt/seedphrasedialog.h>
 #include <qt/guiconstants.h>
-#include <qt/guiutil.h>
-#include <qt/platformstyle.h>
 
 #include <QApplication>
 #include <QCheckBox>
@@ -19,167 +17,125 @@
 
 namespace gui {
 
-SeedPhraseDialog::SeedPhraseDialog(QWidget* parent)
+SeedPhraseDialog::SeedPhraseDialog(const QString& mnemonic, QWidget* parent)
     : QDialog(parent)
+    , m_mnemonic(mnemonic)
 {
-    setupUI();
+    SetupUI(mnemonic);
 }
 
-void SeedPhraseDialog::setupUI()
+void SeedPhraseDialog::SetupUI(const QString& mnemonic)
 {
-    const PlatformStyle* style = PlatformStyle::Instance();
-
-    setWindowTitle(tr("Recovery Seed Phrase"));
+    setWindowTitle(tr("Wallet Recovery Phrase"));
+    setMinimumWidth(550);
+    setMinimumHeight(400);
     setModal(true);
-    setMinimumSize(550, 450);
 
     QVBoxLayout* mainLayout = new QVBoxLayout(this);
-    mainLayout->setContentsMargins(style->Margin() * 2, style->Margin() * 2,
-                                   style->Margin() * 2, style->Margin() * 2);
-    mainLayout->setSpacing(style->Spacing() * 2);
+    mainLayout->setSpacing(15);
+    mainLayout->setContentsMargins(20, 20, 20, 20);
 
     // Title
-    m_titleLabel = new QLabel(tr("Your Recovery Seed Phrase"), this);
+    m_titleLabel = new QLabel(tr("Your Wallet Recovery Phrase"), this);
     QFont titleFont = m_titleLabel->font();
-    titleFont.setPointSize(fonts::SIZE_HEADER);
+    titleFont.setPointSize(18);
     titleFont.setBold(true);
     m_titleLabel->setFont(titleFont);
+    m_titleLabel->setAlignment(Qt::AlignCenter);
     mainLayout->addWidget(m_titleLabel);
 
-    // Warning
+    // Warning box
     m_warningLabel = new QLabel(this);
-    m_warningLabel->setWordWrap(true);
-    m_warningLabel->setStyleSheet(
-        QString("QLabel { background-color: %1; color: %2; padding: 12px; "
-                "border-radius: 6px; font-weight: bold; }")
-        .arg(colors::WARNING_BG, colors::WARNING));
     m_warningLabel->setText(
-        tr("IMPORTANT: Write down these 24 words in order and store them safely.\n\n"
-           "This is the ONLY time your seed phrase will be shown. If you lose it, "
-           "you will NOT be able to recover your wallet.\n\n"
-           "Never share your seed phrase with anyone. Never store it digitally."));
+        tr("<p><b>IMPORTANT - READ CAREFULLY:</b></p>"
+           "<ul>"
+           "<li>These 24 words are the ONLY way to recover your wallet</li>"
+           "<li>Write them down on paper and store in a safe place</li>"
+           "<li>Never share these words with anyone</li>"
+           "<li>Never store them digitally (no photos, no cloud storage)</li>"
+           "<li><b>This phrase will NOT be shown again</b></li>"
+           "</ul>"));
+    m_warningLabel->setWordWrap(true);
+    m_warningLabel->setStyleSheet(QString(
+        "background-color: %1; color: %2; padding: 15px; border-radius: 8px;")
+        .arg(colors::WARNING_BG, colors::WARNING));
     mainLayout->addWidget(m_warningLabel);
 
-    // Instructions
-    m_instructionsLabel = new QLabel(
-        tr("Write down each word in order (1-24). Verify you have written them correctly."),
-        this);
-    m_instructionsLabel->setObjectName("secondaryLabel");
-    mainLayout->addWidget(m_instructionsLabel);
-
-    // Seed phrase display
-    m_seedPhraseDisplay = new QTextEdit(this);
-    m_seedPhraseDisplay->setReadOnly(true);
-    m_seedPhraseDisplay->setMinimumHeight(150);
-    m_seedPhraseDisplay->setStyleSheet(
-        QString("QTextEdit { background-color: %1; color: %2; padding: 16px; "
-                "border: 2px solid %3; border-radius: 8px; "
-                "font-family: 'Menlo', 'Monaco', 'Consolas', monospace; "
-                "font-size: 14pt; line-height: 1.8; }")
-        .arg("#f8f9fa", "#212529", colors::INFO));
-    mainLayout->addWidget(m_seedPhraseDisplay);
+    // Seed phrase display - show words in a grid format
+    m_seedDisplay = new QTextEdit(this);
+    m_seedDisplay->setReadOnly(true);
+    m_seedDisplay->setMinimumHeight(120);
+    
+    // Format words in numbered grid (4 columns x 6 rows)
+    QStringList words = mnemonic.split(' ');
+    QString formattedText = "<table style='font-size: 14pt; font-family: monospace;' cellspacing='10'>";
+    for (int row = 0; row < 6; ++row) {
+        formattedText += "<tr>";
+        for (int col = 0; col < 4; ++col) {
+            int idx = row * 4 + col;
+            if (idx < words.size()) {
+                formattedText += QString("<td style='padding: 5px;'><b>%1.</b> %2</td>")
+                    .arg(idx + 1, 2)
+                    .arg(words[idx]);
+            }
+        }
+        formattedText += "</tr>";
+    }
+    formattedText += "</table>";
+    m_seedDisplay->setHtml(formattedText);
+    m_seedDisplay->setStyleSheet(QString(
+        "background-color: #1a1a2e; color: #ffffff; border: 2px solid %1; border-radius: 8px; padding: 10px;")
+        .arg(colors::PURPLE));
+    mainLayout->addWidget(m_seedDisplay);
 
     // Copy button
     QHBoxLayout* copyLayout = new QHBoxLayout();
     copyLayout->addStretch();
-    m_copyButton = new QPushButton(tr("Copy to Clipboard (use with caution)"), this);
-    m_copyButton->setToolTip(
-        tr("Copies the seed phrase to clipboard. Clear clipboard after use!"));
-    connect(m_copyButton, &QPushButton::clicked, this, &SeedPhraseDialog::onCopyClicked);
+    m_copyButton = new QPushButton(tr("Copy to Clipboard"), this);
+    m_copyButton->setToolTip(tr("Copy the recovery phrase (clear clipboard after writing down!)"));
+    connect(m_copyButton, &QPushButton::clicked, this, &SeedPhraseDialog::OnCopyClicked);
     copyLayout->addWidget(m_copyButton);
     copyLayout->addStretch();
     mainLayout->addLayout(copyLayout);
 
-    mainLayout->addSpacing(style->Spacing());
+    // Confirmation checkbox
+    m_confirmCheck = new QCheckBox(
+        tr("I have written down my recovery phrase and stored it safely"), this);
+    m_confirmCheck->setStyleSheet("font-weight: bold;");
+    connect(m_confirmCheck, &QCheckBox::toggled, this, &SeedPhraseDialog::OnConfirmToggled);
+    mainLayout->addWidget(m_confirmCheck);
 
-    // Acknowledgment checkbox
-    m_acknowledgeCheck = new QCheckBox(
-        tr("I have written down my seed phrase and stored it securely"), this);
-    m_acknowledgeCheck->setStyleSheet("QCheckBox { font-weight: bold; }");
-    connect(m_acknowledgeCheck, &QCheckBox::toggled,
-            this, &SeedPhraseDialog::onAcknowledgeToggled);
-    mainLayout->addWidget(m_acknowledgeCheck);
+    mainLayout->addStretch();
 
-    // Done button
+    // OK button
     QHBoxLayout* buttonLayout = new QHBoxLayout();
     buttonLayout->addStretch();
-    m_doneButton = new QPushButton(tr("I Have Saved My Seed Phrase"), this);
-    m_doneButton->setObjectName("primaryButton");
-    m_doneButton->setEnabled(false);
-    m_doneButton->setMinimumWidth(200);
-    connect(m_doneButton, &QPushButton::clicked, this, &SeedPhraseDialog::accept);
-    buttonLayout->addWidget(m_doneButton);
+    m_okButton = new QPushButton(tr("I Understand, Continue"), this);
+    m_okButton->setEnabled(false);  // Disabled until confirmation
+    m_okButton->setMinimumWidth(200);
+    m_okButton->setStyleSheet(QString(
+        "QPushButton { background: %1; color: white; border: none; border-radius: 4px; padding: 12px 24px; font-weight: bold; }"
+        "QPushButton:hover { background: %2; }"
+        "QPushButton:disabled { background: #666; }")
+        .arg(colors::PURPLE, colors::CYAN));
+    connect(m_okButton, &QPushButton::clicked, this, &QDialog::accept);
+    buttonLayout->addWidget(m_okButton);
+    buttonLayout->addStretch();
     mainLayout->addLayout(buttonLayout);
 }
 
-void SeedPhraseDialog::setSeedPhrase(const QString& mnemonic)
+void SeedPhraseDialog::OnConfirmToggled(bool checked)
 {
-    m_seedPhrase = mnemonic;
-    formatSeedPhrase(mnemonic);
+    m_okButton->setEnabled(checked);
 }
 
-void SeedPhraseDialog::setWalletName(const QString& name)
+void SeedPhraseDialog::OnCopyClicked()
 {
-    m_walletName = name;
-    if (!name.isEmpty()) {
-        m_titleLabel->setText(tr("Recovery Seed Phrase for \"%1\"").arg(name));
-    }
-}
-
-void SeedPhraseDialog::formatSeedPhrase(const QString& mnemonic)
-{
-    QStringList words = mnemonic.split(' ', Qt::SkipEmptyParts);
-
-    QString formatted;
-    for (int i = 0; i < words.size(); ++i) {
-        // Format: "1. word   2. word   3. word" with 4 words per line
-        formatted += QString("%1. %2").arg(i + 1, 2).arg(words[i]);
-
-        if ((i + 1) % 4 == 0) {
-            formatted += "\n";
-        } else if (i < words.size() - 1) {
-            formatted += "    ";
-        }
-    }
-
-    m_seedPhraseDisplay->setPlainText(formatted);
-}
-
-void SeedPhraseDialog::onAcknowledgeToggled(bool checked)
-{
-    m_doneButton->setEnabled(checked);
-}
-
-void SeedPhraseDialog::onCopyClicked()
-{
-    QMessageBox::StandardButton response = QMessageBox::warning(
-        this,
-        tr("Security Warning"),
-        tr("Copying your seed phrase to the clipboard is a security risk.\n\n"
-           "Make sure to clear your clipboard after pasting, and never paste "
-           "your seed phrase into any website or application.\n\n"
-           "Do you want to continue?"),
-        QMessageBox::Yes | QMessageBox::No,
-        QMessageBox::No);
-
-    if (response == QMessageBox::Yes) {
-        // Use auto-clear for sensitive data (clears after 60 seconds)
-        CopyToClipboardWithAutoClear(m_seedPhrase, 60000, this);
-        ShowInfo(this, tr("Copied"),
-                tr("Seed phrase copied to clipboard. It will be automatically cleared in 60 seconds."));
-    }
-}
-
-void SeedPhraseDialog::accept()
-{
-    if (!m_acknowledgeCheck->isChecked()) {
-        QMessageBox::warning(this, tr("Confirmation Required"),
-            tr("Please confirm that you have written down and safely stored "
-               "your seed phrase before continuing."));
-        return;
-    }
-
-    QDialog::accept();
+    QApplication::clipboard()->setText(m_mnemonic);
+    
+    QMessageBox::information(this, tr("Copied"),
+        tr("Recovery phrase copied to clipboard.\n\n"
+           "IMPORTANT: Clear your clipboard after writing down the phrase!"));
 }
 
 } // namespace gui

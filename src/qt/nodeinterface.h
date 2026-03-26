@@ -371,9 +371,17 @@ public:
 
     /**
      * Create a new wallet.
+     *
+     * @param name Wallet name (ignored - INTcoin uses single "default" wallet)
+     * @param passphrase Encryption passphrase (optional)
+     * @param options Creation options
+     * @param mnemonic Output: 24-word recovery phrase (only returned at creation)
+     * @param error Output: Error message if failed
+     * @return true on success
      */
     virtual bool createWallet(const std::string& name, const std::string& passphrase,
-                               const CreateWalletOptions& options, std::string& error) = 0;
+                               const CreateWalletOptions& options,
+                               std::string& mnemonic, std::string& error) = 0;
 
     /**
      * Load a wallet.

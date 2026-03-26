@@ -7,6 +7,7 @@
 #include <consensus/amount.h>
 #include <crypto/crypto.h>
 #include <net/params.h>
+#include <node/node.h>
 #include <policy/rbf.h>
 #include <primitives/address.h>
 #include <script/interpreter.h>
@@ -30,6 +31,9 @@ namespace rpc {
 static WalletContext* g_wallet_ctx = nullptr;
 static std::mutex g_wallet_ctx_mutex;
 
+// Node pointer for wallet creation
+static node::Node* g_wallet_node = nullptr;
+
 void SetWalletContext(WalletContext* ctx)
 {
     std::lock_guard<std::mutex> lock(g_wallet_ctx_mutex);
@@ -40,6 +44,16 @@ WalletContext* GetWalletContext()
 {
     std::lock_guard<std::mutex> lock(g_wallet_ctx_mutex);
     return g_wallet_ctx;
+}
+
+void SetWalletNode(node::Node* node)
+{
+    g_wallet_node = node;
+}
+
+node::Node* GetWalletNode()
+{
+    return g_wallet_node;
 }
 
 static WalletContext& EnsureWalletContext()
@@ -1283,13 +1297,17 @@ static JSONValue listwalletdir(const JSONRPCRequest& request)
 /**
  * createwallet - Create a new wallet.
  *
- * INTcoin uses a single wallet that is auto-created on first run.
- * This command returns success if wallet exists, or creates one if needed.
+ * Creates the default wallet and returns the recovery mnemonic.
+ * The mnemonic is only returned ONCE at creation time for security.
+ *
+ * Returns:
+ *   name: "default"
+ *   mnemonic: "word1 word2 ... word24" (24-word BIP39 recovery phrase)
+ *   warning: Instructions to write down the mnemonic
  */
 static JSONValue createwallet(const JSONRPCRequest& request)
 {
-    // INTcoin auto-creates the wallet on startup
-    // This RPC just confirms the wallet exists
+    // Check if wallet already exists
     auto* ctx = GetWalletContext();
     if (ctx && ctx->IsValid()) {
         JSONObject result;
@@ -1298,10 +1316,29 @@ static JSONValue createwallet(const JSONRPCRequest& request)
         return JSONValue{std::move(result)};
     }
 
-    // Wallet not available - return success anyway since Qt wallet just needs confirmation
+    // Get node to create wallet
+    node::Node* node = GetWalletNode();
+    if (!node) {
+        throw JSONRPCError(RPCErrorCode::INTERNAL_ERROR, "Node not available for wallet creation");
+    }
+
+    // Create the wallet
+    std::string mnemonic;
+    std::string error;
+    if (!node->CreateWallet(mnemonic, error)) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, error);
+    }
+
+    // Return mnemonic to user - this is the ONLY time it will be shown
     JSONObject result;
     result.emplace_back("name", JSONValue{"default"});
-    result.emplace_back("warning", JSONValue{"Wallet operations handled by Qt wallet. Use intcoin-qt for wallet functionality."});
+    result.emplace_back("mnemonic", JSONValue{mnemonic});
+    result.emplace_back("warning", JSONValue{
+        "IMPORTANT: Write down these 24 words and store them safely. "
+        "This recovery phrase is the ONLY way to restore your wallet. "
+        "It will NOT be shown again."
+    });
+
     return JSONValue{std::move(result)};
 }
 

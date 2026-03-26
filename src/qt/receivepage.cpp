@@ -107,7 +107,7 @@ void ReceivePage::SetupUI()
     QGroupBox* addressGroup = new QGroupBox(tr("Current Receiving Address"), this);
     QVBoxLayout* addressLayout = new QVBoxLayout(addressGroup);
 
-    currentAddressLabel_ = new QLabel(tr("Share this address to receive payments:"), addressGroup);
+    currentAddressLabel_ = new QLabel(tr("Share this address to receive payments or use as your mining address:"), addressGroup);
     currentAddressLabel_->setObjectName("secondaryLabel");
     addressLayout->addWidget(currentAddressLabel_);
 
@@ -126,7 +126,9 @@ void ReceivePage::SetupUI()
     connect(showQRButton_, &QPushButton::clicked, this, &ReceivePage::OnShowQRClicked);
     addressRow->addWidget(showQRButton_);
 
-    generateButton_ = new QPushButton(tr("New Address"), addressGroup);
+    generateButton_ = new QPushButton(tr("Generate Receive Address"), addressGroup);
+    generateButton_->setToolTip(tr("Generate a new one-time address for receiving payments or mining rewards.\n"
+                                   "Each address is derived from your wallet and can only be spent by you."));
     connect(generateButton_, &QPushButton::clicked, this, &ReceivePage::OnGenerateAddressClicked);
     addressRow->addWidget(generateButton_);
 
