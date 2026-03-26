@@ -276,6 +276,9 @@ private Q_SLOTS:
         // Add the initial wallet to the controller
         m_walletController->addWallet(m_walletModel);
 
+        // Load initial data from node (balance, transactions, etc.)
+        UpdateFromNode();
+
         m_mainWindow->show();
     }
 
@@ -320,6 +323,7 @@ private Q_SLOTS:
     void OnBlockConnected(int height, const QString& hash)
     {
         Q_UNUSED(hash);
+        Q_UNUSED(height);
         if (m_mainWindow && m_nodeManager->GetNode()) {
             auto node = m_nodeManager->GetNode();
             auto info = node->GetBlockchainInfo();
@@ -327,6 +331,14 @@ private Q_SLOTS:
                 int percent = static_cast<int>(info->verificationProgress * 100);
                 int remaining = info->headers - info->blocks;
                 m_mainWindow->UpdateSyncProgress(percent, remaining);
+            }
+
+            // Update balance when block connects (may have received mining reward)
+            if (node->HasWallet()) {
+                auto balance = node->GetBalance();
+                if (balance) {
+                    m_mainWindow->UpdateBalance(balance->confirmed, balance->unconfirmed, balance->immature);
+                }
             }
         }
     }
