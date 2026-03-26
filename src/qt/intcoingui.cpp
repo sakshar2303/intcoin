@@ -627,14 +627,6 @@ void INTcoinGUI::ShowDebugWindow()
     if (!rpcConsole_) {
         rpcConsole_ = new RPCConsole(this);
 
-        // Set the debug log path
-        if (nodeInterface_) {
-            auto result = nodeInterface_->ExecuteRpc("getblockchaininfo");
-            if (result) {
-                // datadir would be in node config, for now use default
-            }
-        }
-
         // Connect command execution to node interface
         connect(rpcConsole_, &RPCConsole::commandRequested,
                 this, [this](const QString& command) {

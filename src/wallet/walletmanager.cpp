@@ -824,7 +824,17 @@ bool WalletManager::IsMineLocked(const CTxDestination& dest) const
 
 Balance WalletManager::GetBalance(int currentHeight, int minConf) const
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    // Use try_lock to avoid blocking GUI thread during rescan
+    std::unique_lock<std::mutex> lock(m_mutex, std::try_to_lock);
+
+    if (!lock.owns_lock()) {
+        // Mutex is held (likely during rescan) - return cached balance
+        if (m_balanceCacheValid.load()) {
+            return m_cachedBalance;
+        }
+        // No cached balance yet, return empty
+        return Balance{};
+    }
 
     Balance balance;
 
@@ -844,6 +854,11 @@ Balance WalletManager::GetBalance(int currentHeight, int minConf) const
     });
 
     balance.total = balance.confirmed + balance.unconfirmed;
+
+    // Cache the balance for non-blocking access
+    m_cachedBalance = balance;
+    m_balanceCacheValid = true;
+
     return balance;
 }
 

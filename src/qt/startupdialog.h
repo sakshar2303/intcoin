@@ -5,7 +5,6 @@
 #ifndef INTCOIN_QT_STARTUPDIALOG_H
 #define INTCOIN_QT_STARTUPDIALOG_H
 
-#include <qt/embeddednode.h>
 #include <qt/nodedetector.h>
 #include <qt/nodeinterface.h>
 
@@ -22,12 +21,11 @@ class QStackedWidget;
 namespace gui {
 
 /**
- * Startup dialog for node selection.
+ * Startup dialog for RPC node connection.
  *
  * Shows during startup to let user:
- * - Connect to a detected running node
+ * - Connect to a detected running intcoind
  * - Enter custom RPC connection details
- * - Start a new embedded full node
  *
  * Also displays initialization progress.
  */
@@ -40,8 +38,7 @@ public:
      */
     enum class Result {
         CANCELLED,
-        CONNECT_RPC,
-        START_EMBEDDED
+        CONNECT_RPC
     };
 
     explicit StartupDialog(QWidget* parent = nullptr);
@@ -77,21 +74,11 @@ public:
      */
     DetectedNode GetSelectedNode() const;
 
-    /**
-     * Get embedded node config (if START_EMBEDDED result).
-     */
-    EmbeddedNodeConfig GetEmbeddedConfig() const;
-
 Q_SIGNALS:
     /**
      * User requested to connect to a node.
      */
     void connectRequested(const DetectedNode& node);
-
-    /**
-     * User requested to start embedded node.
-     */
-    void embeddedRequested();
 
     /**
      * User requested to cancel.
@@ -101,7 +88,6 @@ Q_SIGNALS:
 private Q_SLOTS:
     void OnModeChanged();
     void OnConnectClicked();
-    void OnStartClicked();
     void OnDetectedNodeChanged(int index);
 
 private:
@@ -118,7 +104,6 @@ private:
     // Selection page controls
     QRadioButton* m_detectRadio{nullptr};
     QRadioButton* m_customRadio{nullptr};
-    QRadioButton* m_embeddedRadio{nullptr};
 
     QComboBox* m_detectedCombo{nullptr};
     QLabel* m_detectedInfoLabel{nullptr};
@@ -129,7 +114,6 @@ private:
     QLineEdit* m_passwordEdit{nullptr};
 
     QPushButton* m_connectBtn{nullptr};
-    QPushButton* m_startBtn{nullptr};
     QPushButton* m_cancelBtn{nullptr};
 
     // Progress page controls

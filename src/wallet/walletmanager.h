@@ -15,6 +15,7 @@
 #include <primitives/transaction.h>
 #include <primitives/uint256.h>
 
+#include <atomic>
 #include <functional>
 #include <map>
 #include <memory>
@@ -553,6 +554,10 @@ public:
 
 private:
     mutable std::mutex m_mutex;
+
+    // Cached balance for non-blocking GUI access
+    mutable Balance m_cachedBalance;
+    mutable std::atomic<bool> m_balanceCacheValid{false};
 
     // State
     bool m_open{false};

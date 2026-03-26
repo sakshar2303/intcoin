@@ -5,7 +5,6 @@
 #ifndef INTCOIN_QT_NODEMANAGER_H
 #define INTCOIN_QT_NODEMANAGER_H
 
-#include <qt/embeddednode.h>
 #include <qt/nodedetector.h>
 #include <qt/nodeinterface.h>
 #include <qt/rpcclient.h>
@@ -17,27 +16,13 @@
 namespace gui {
 
 /**
- * Node startup mode.
- */
-enum class StartupMode {
-    AUTO_DETECT,     // Detect running node, fallback to embedded
-    RPC_ONLY,        // Only use RPC (fail if no node found)
-    EMBEDDED_ONLY,   // Only run embedded node
-    USER_CHOICE      // Show dialog and let user choose
-};
-
-/**
- * Node manager - coordinates node detection and connection.
+ * Node manager - coordinates RPC connection to intcoind.
  *
- * Handles the startup logic:
- * 1. Detect running nodes on localhost/network
- * 2. If found, offer to connect via RPC
- * 3. If not found (or user prefers), start embedded node
- * 4. Provides unified interface regardless of mode
+ * The Qt wallet connects to a running intcoind via RPC.
+ * This manager handles detection and connection.
  *
  * Usage:
  *   NodeManager manager;
- *   manager.SetStartupMode(StartupMode::AUTO_DETECT);
  *   manager.SetNetwork(NetworkType::MAINNET);
  *   manager.Initialize();  // Async - emits initialized() when ready
  */
@@ -53,32 +38,20 @@ public:
     // =========================================================================
 
     /**
-     * Set the startup mode.
-     */
-    void SetStartupMode(StartupMode mode) { m_startupMode = mode; }
-    StartupMode GetStartupMode() const { return m_startupMode; }
-
-    /**
      * Set the target network.
      */
     void SetNetwork(NetworkType network) { m_network = network; }
     NetworkType GetNetwork() const { return m_network; }
 
     /**
-     * Set data directory (for embedded mode).
-     */
-    void SetDataDir(const QString& dir) { m_dataDir = dir; }
-    QString GetDataDir() const { return m_dataDir; }
-
-    /**
-     * Set RPC credentials for connecting to external nodes.
+     * Set RPC credentials for connecting to intcoind.
      */
     void SetRpcCredentials(const QString& user, const QString& password);
 
     /**
-     * Enable/disable local network scanning.
+     * Set RPC host and port.
      */
-    void SetScanLocalNetwork(bool scan) { m_scanLocalNetwork = scan; }
+    void SetRpcHost(const QString& host, uint16_t port);
 
     // =========================================================================
     // Initialization
@@ -88,28 +61,24 @@ public:
      * Initialize the node manager.
      *
      * This is an async operation. The manager will:
-     * 1. Detect running nodes (if AUTO_DETECT or USER_CHOICE)
-     * 2. Connect to RPC or start embedded node based on mode
+     * 1. Detect running intcoind on localhost
+     * 2. Connect via RPC
      * 3. Emit initialized() when ready, or initFailed() on error
      */
     void Initialize();
 
     /**
-     * Connect to a specific detected node via RPC.
-     *
-     * Use this after receiving detectedNodes() signal and user selection.
+     * Connect to a specific node via RPC.
      */
     bool ConnectToNode(const DetectedNode& node);
 
     /**
-     * Start embedded node.
-     *
-     * Use this after user chooses embedded mode.
+     * Connect to RPC with current settings.
      */
-    bool StartEmbeddedNode();
+    bool Connect();
 
     /**
-     * Shutdown the current node connection.
+     * Shutdown the current connection.
      */
     void Shutdown();
 
@@ -118,16 +87,9 @@ public:
     // =========================================================================
 
     /**
-     * Check if initialized.
+     * Check if connected.
      */
     bool IsInitialized() const { return m_node != nullptr && m_node->IsConnected(); }
-
-    /**
-     * Get the current node mode.
-     */
-    NodeMode GetCurrentMode() const {
-        return m_node ? m_node->GetMode() : NodeMode::DISCONNECTED;
-    }
 
     /**
      * Get the current node interface.
@@ -152,17 +114,12 @@ Q_SIGNALS:
     void initFailed(const QString& error);
 
     /**
-     * Emitted when nodes are detected (for USER_CHOICE mode).
-     *
-     * UI should present options to user.
+     * Emitted when nodes are detected.
      */
     void detectedNodes(const std::vector<DetectedNode>& nodes);
 
     /**
-     * Emitted when no running nodes are found.
-     *
-     * For AUTO_DETECT mode, embedded node will start automatically.
-     * For USER_CHOICE mode, UI should confirm starting embedded.
+     * Emitted when no running intcoind is found.
      */
     void noNodesFound();
 
@@ -182,7 +139,6 @@ Q_SIGNALS:
     void balanceChanged(const WalletBalance& balance);
     void peersChanged(int count);
     void miningStatusChanged(bool mining, double hashRate, int blocksFound);
-    void walletCreated(const QString& mnemonic);
 
 private Q_SLOTS:
     void OnNodesDetected(const std::vector<DetectedNode>& nodes);
@@ -191,12 +147,11 @@ private Q_SLOTS:
 private:
     void ConnectNodeSignals();
 
-    StartupMode m_startupMode{StartupMode::AUTO_DETECT};
     NetworkType m_network{NetworkType::MAINNET};
-    QString m_dataDir;
+    QString m_rpcHost{"127.0.0.1"};
+    uint16_t m_rpcPort{2211};
     QString m_rpcUser;
     QString m_rpcPassword;
-    bool m_scanLocalNetwork{false};
 
     std::unique_ptr<NodeDetector> m_detector;
     std::unique_ptr<INodeInterface> m_node;

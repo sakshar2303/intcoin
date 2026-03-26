@@ -36,12 +36,12 @@ void StartupDialog::SetDetectedNodes(const std::vector<DetectedNode>& nodes)
     m_detectedCombo->clear();
 
     if (nodes.empty()) {
-        m_detectedCombo->addItem(tr("No running nodes found"));
+        m_detectedCombo->addItem(tr("No running intcoind found"));
         m_detectedCombo->setEnabled(false);
         m_detectRadio->setEnabled(false);
 
-        // Default to embedded mode
-        m_embeddedRadio->setChecked(true);
+        // Default to custom mode when no nodes found
+        m_customRadio->setChecked(true);
     } else {
         for (const auto& node : nodes) {
             m_detectedCombo->addItem(node.DisplayString());
@@ -98,18 +98,9 @@ DetectedNode StartupDialog::GetSelectedNode() const
     return DetectedNode();
 }
 
-EmbeddedNodeConfig StartupDialog::GetEmbeddedConfig() const
-{
-    EmbeddedNodeConfig config;
-    config.network = m_network;
-    config.port = NodeDetector::GetDefaultP2PPort(m_network);
-    config.rpcPort = NodeDetector::GetDefaultRpcPort(m_network);
-    return config;
-}
-
 void StartupDialog::SetupUI()
 {
-    setWindowTitle(tr("INTcoin - Startup"));
+    setWindowTitle(tr("INTcoin - Connect to Node"));
     setMinimumWidth(500);
     setModal(true);
 
@@ -146,14 +137,23 @@ void StartupDialog::SetupSelectionPage()
     m_selectionPage = new QWidget(this);
     QVBoxLayout* layout = new QVBoxLayout(m_selectionPage);
 
+    // Info label
+    QLabel* infoLabel = new QLabel(
+        tr("This wallet connects to a running intcoind node via RPC.\n"
+           "Please ensure intcoind is running before connecting."),
+        m_selectionPage);
+    infoLabel->setWordWrap(true);
+    infoLabel->setStyleSheet(QString("color: %1; margin-bottom: 10px;").arg(colors::INFO));
+    layout->addWidget(infoLabel);
+
     // Status label for errors
     m_progressLabel = new QLabel(this);
     m_progressLabel->setWordWrap(true);
     layout->addWidget(m_progressLabel);
 
     // === Detected Nodes Option ===
-    m_detectRadio = new QRadioButton(tr("Connect to running node"), m_selectionPage);
-    m_detectRadio->setToolTip(tr("Connect to an INTcoin node already running on your network"));
+    m_detectRadio = new QRadioButton(tr("Connect to detected intcoind"), m_selectionPage);
+    m_detectRadio->setToolTip(tr("Connect to an intcoind already running on localhost"));
     layout->addWidget(m_detectRadio);
 
     QWidget* detectWidget = new QWidget(m_selectionPage);
@@ -161,7 +161,7 @@ void StartupDialog::SetupSelectionPage()
     detectLayout->setContentsMargins(30, 5, 0, 10);
 
     m_detectedCombo = new QComboBox(detectWidget);
-    m_detectedCombo->addItem(tr("Scanning for nodes..."));
+    m_detectedCombo->addItem(tr("Scanning for intcoind..."));
     m_detectedCombo->setEnabled(false);
     connect(m_detectedCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &StartupDialog::OnDetectedNodeChanged);
@@ -175,7 +175,7 @@ void StartupDialog::SetupSelectionPage()
 
     // === Custom Connection Option ===
     m_customRadio = new QRadioButton(tr("Connect to custom node"), m_selectionPage);
-    m_customRadio->setToolTip(tr("Enter connection details for a remote node"));
+    m_customRadio->setToolTip(tr("Enter connection details for a remote intcoind"));
     layout->addWidget(m_customRadio);
 
     QWidget* customWidget = new QWidget(m_selectionPage);
@@ -198,19 +198,6 @@ void StartupDialog::SetupSelectionPage()
     customLayout->addRow(tr("Password:"), m_passwordEdit);
 
     layout->addWidget(customWidget);
-
-    // === Embedded Node Option ===
-    m_embeddedRadio = new QRadioButton(tr("Start standalone full node"), m_selectionPage);
-    m_embeddedRadio->setToolTip(tr("Run a full INTcoin node within this application"));
-    layout->addWidget(m_embeddedRadio);
-
-    QLabel* embeddedInfo = new QLabel(
-        tr("This will download the blockchain and participate in the network. "
-           "Requires disk space and network bandwidth."),
-        m_selectionPage);
-    embeddedInfo->setWordWrap(true);
-    embeddedInfo->setStyleSheet(QString("color: %1; font-size: 10pt; margin-left: 30px;").arg(colors::INFO));
-    layout->addWidget(embeddedInfo);
 
     layout->addStretch();
 
@@ -236,20 +223,11 @@ void StartupDialog::SetupSelectionPage()
     connect(m_connectBtn, &QPushButton::clicked, this, &StartupDialog::OnConnectClicked);
     buttonLayout->addWidget(m_connectBtn);
 
-    m_startBtn = new QPushButton(tr("Start Node"), m_selectionPage);
-    m_startBtn->setStyleSheet(QString(
-        "QPushButton { background: %1; color: white; border: none; border-radius: 4px; padding: 8px 20px; }"
-        "QPushButton:hover { background: %2; }"
-    ).arg(colors::SUCCESS, colors::INFO));
-    connect(m_startBtn, &QPushButton::clicked, this, &StartupDialog::OnStartClicked);
-    buttonLayout->addWidget(m_startBtn);
-
     layout->addLayout(buttonLayout);
 
     // Connect radio buttons
     connect(m_detectRadio, &QRadioButton::toggled, this, &StartupDialog::OnModeChanged);
     connect(m_customRadio, &QRadioButton::toggled, this, &StartupDialog::OnModeChanged);
-    connect(m_embeddedRadio, &QRadioButton::toggled, this, &StartupDialog::OnModeChanged);
 
     // Set default
     m_detectRadio->setChecked(true);
@@ -264,7 +242,7 @@ void StartupDialog::SetupProgressPage()
     QVBoxLayout* layout = new QVBoxLayout(m_progressPage);
     layout->setAlignment(Qt::AlignCenter);
 
-    QLabel* spinnerLabel = new QLabel(tr("Initializing..."), m_progressPage);
+    QLabel* spinnerLabel = new QLabel(tr("Connecting..."), m_progressPage);
     spinnerLabel->setAlignment(Qt::AlignCenter);
     QFont font = spinnerLabel->font();
     font.setPointSize(14);
@@ -301,7 +279,6 @@ void StartupDialog::OnModeChanged()
 {
     bool detectMode = m_detectRadio->isChecked();
     bool customMode = m_customRadio->isChecked();
-    bool embeddedMode = m_embeddedRadio->isChecked();
 
     // Enable/disable controls
     m_detectedCombo->setEnabled(detectMode && !m_detectedNodes.empty());
@@ -309,10 +286,6 @@ void StartupDialog::OnModeChanged()
     m_portEdit->setEnabled(customMode);
     m_userEdit->setEnabled(customMode);
     m_passwordEdit->setEnabled(customMode);
-
-    // Show/hide buttons
-    m_connectBtn->setVisible(detectMode || customMode);
-    m_startBtn->setVisible(embeddedMode);
 
     UpdateConnectButton();
 }
@@ -329,13 +302,6 @@ void StartupDialog::OnConnectClicked()
     m_result = Result::CONNECT_RPC;
     ShowProgress(0, tr("Connecting to %1:%2...").arg(node.host).arg(node.rpcPort));
     Q_EMIT connectRequested(node);
-}
-
-void StartupDialog::OnStartClicked()
-{
-    m_result = Result::START_EMBEDDED;
-    ShowProgress(0, tr("Starting embedded node..."));
-    Q_EMIT embeddedRequested();
 }
 
 void StartupDialog::OnDetectedNodeChanged(int index)

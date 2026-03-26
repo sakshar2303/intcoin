@@ -104,10 +104,6 @@ RPCConsole::RPCConsole(QWidget* parent)
     m_statsTimer = new QTimer(this);
     connect(m_statsTimer, &QTimer::timeout, this, &RPCConsole::statsUpdateRequested);
     m_statsTimer->start(1000);
-
-    // Debug log update timer (refresh every 2 seconds when tab is visible)
-    m_debugLogTimer = new QTimer(this);
-    connect(m_debugLogTimer, &QTimer::timeout, this, &RPCConsole::OnRefreshDebugLog);
 }
 
 RPCConsole::~RPCConsole() = default;
@@ -127,7 +123,6 @@ void RPCConsole::SetupUI()
     SetupNetworkTab();
     SetupPeersTab();
     SetupBansTab();
-    SetupDebugLogTab();
 
     mainLayout->addWidget(m_tabWidget);
 

@@ -391,13 +391,21 @@ void SyncManager::ProcessBlock(uint64_t peerId, const CBlock& block) {
 }
 
 SyncProgress SyncManager::GetProgress() const {
-    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:GetProgress",
-        "About to acquire m_mutex");
+    // Use try_lock to avoid blocking the GUI thread
+    // If we can't get the lock, return cached progress
+    std::unique_lock<std::mutex> lock(m_mutex, std::try_to_lock);
 
-    std::lock_guard<std::mutex> lock(m_mutex);
-
-    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:GetProgress",
-        "Acquired m_mutex");
+    if (!lock.owns_lock()) {
+        // Mutex is held by network thread - return cached value to avoid blocking GUI
+        if (m_progressCacheValid.load()) {
+            return m_cachedProgress;
+        }
+        // No cached value yet, return minimal progress info from atomics
+        SyncProgress fallback;
+        fallback.state = m_state.load();
+        fallback.progress = 0.0;
+        return fallback;
+    }
 
     SyncProgress progress;
     progress.state = m_state.load();
@@ -438,12 +446,9 @@ SyncProgress SyncManager::GetProgress() const {
         }
     }
 
-    logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:GetProgress",
-        "state=" + std::string(SyncStateToString(progress.state)) +
-        " headerHeight=" + std::to_string(progress.headerHeight) +
-        " blockHeight=" + std::to_string(progress.blockHeight) +
-        " targetHeight=" + std::to_string(progress.targetHeight) +
-        " progress=" + std::to_string(progress.progress));
+    // Cache the progress for non-blocking access
+    m_cachedProgress = progress;
+    m_progressCacheValid = true;
 
     return progress;
 }

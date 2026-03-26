@@ -717,6 +717,10 @@ private:
     std::atomic<SyncState> m_state{SyncState::IDLE};
     mutable std::mutex m_mutex;
 
+    // Cached progress for non-blocking access from GUI thread
+    mutable SyncProgress m_cachedProgress;
+    mutable std::atomic<bool> m_progressCacheValid{false};
+
     // Header chain
     HeaderChain m_headerChain;
 

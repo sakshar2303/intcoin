@@ -167,15 +167,13 @@ set(DIALOG_SOURCES
     paymentcodedialog.cpp
 )
 
-# Node management sources
+# Node management sources (RPC-only mode)
 set(NODE_SOURCES
     nodeinterface.h
     nodedetector.h
     nodedetector.cpp
     rpcclient.h
     rpcclient.cpp
-    embeddednode.h
-    embeddednode.cpp
     nodemanager.h
     nodemanager.cpp
 )
@@ -211,14 +209,8 @@ target_link_libraries(intcoin_qt PUBLIC
     Qt6::Gui
     Qt6::Widgets
     Qt6::Network
-    intcoin_consensus
     intcoin_primitives
     intcoin_util
-    intcoin_net
-    intcoin_node
-    intcoin_wallet
-    intcoin_rpc
-    intcoin_pst
     intcoin_script
 )
 

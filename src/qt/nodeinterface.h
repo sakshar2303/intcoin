@@ -27,8 +27,7 @@ namespace gui {
  */
 enum class NodeMode {
     DISCONNECTED,   // Not connected to any node
-    RPC_CLIENT,     // Connected to external node via RPC
-    EMBEDDED        // Running embedded full node
+    RPC_CLIENT      // Connected to external node via RPC
 };
 
 /**
@@ -211,8 +210,8 @@ struct CreateWalletOptions {
 /**
  * Abstract interface for node operations.
  *
- * Provides a unified API for both RPC client mode and embedded node mode.
- * The GUI code uses this interface without knowing the underlying implementation.
+ * Provides a unified API for RPC client operations.
+ * The GUI code uses this interface to communicate with intcoind.
  */
 class INodeInterface : public QObject {
     Q_OBJECT
@@ -556,12 +555,12 @@ public:
     virtual util::Result<void> SubmitBlock(const QString& hexData) = 0;
 
     /**
-     * Start mining (embedded mode only).
+     * Start mining via RPC.
      */
     virtual util::Result<void> StartMining(const QString& address, int threads) = 0;
 
     /**
-     * Stop mining (embedded mode only).
+     * Stop mining via RPC.
      */
     virtual util::Result<void> StopMining() = 0;
 

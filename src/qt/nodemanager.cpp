@@ -4,26 +4,7 @@
 
 #include <qt/nodemanager.h>
 
-#include <util/logging.h>
-
 #include <QStandardPaths>
-#include <QTcpSocket>
-
-namespace {
-
-// Check if Tor SOCKS5 proxy is available
-bool IsTorAvailable(uint16_t port = 9050)
-{
-    QTcpSocket socket;
-    socket.connectToHost("127.0.0.1", port);
-    bool connected = socket.waitForConnected(1000);  // 1 second timeout
-    if (connected) {
-        socket.disconnectFromHost();
-    }
-    return connected;
-}
-
-} // anonymous namespace
 
 namespace gui {
 
@@ -53,69 +34,45 @@ void NodeManager::SetRpcCredentials(const QString& user, const QString& password
     m_rpcPassword = password;
 }
 
+void NodeManager::SetRpcHost(const QString& host, uint16_t port)
+{
+    m_rpcHost = host;
+    m_rpcPort = port;
+}
+
 void NodeManager::Initialize()
 {
-    // Initialize logging with file output
-    QString dataPath = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-    std::string logPath = (dataPath + "/debug.log").toStdString();
-    auto& logger = logging::Logger::Instance();
-    logger.Initialize(logging::Level::DBG, logging::Category::ALL);
-    logger.AddSink(std::make_shared<logging::FileSink>(logPath));
-    logger.AddSink(std::make_shared<logging::ConsoleSink>());
-    logger.Info(logging::Category::NET, "NodeManager", "Logging initialized to " + logPath);
-
     Q_EMIT progress(0, tr("Starting initialization..."));
+    Q_EMIT progress(5, tr("Detecting running intcoind..."));
 
-    switch (m_startupMode) {
-        case StartupMode::AUTO_DETECT:
-        case StartupMode::USER_CHOICE:
-            // Detect running nodes first
-            Q_EMIT progress(5, tr("Detecting running nodes..."));
-            {
-                DetectionConfig config;
-                config.targetNetwork = m_network;
-                config.scanLocalNetwork = m_scanLocalNetwork;
-                config.dataDir = m_dataDir;
-                m_detector->SetConfig(config);
-                m_detector->DetectNodesAsync();
-            }
-            break;
+    // Try localhost first
+    DetectionConfig config;
+    config.targetNetwork = m_network;
+    config.scanLocalNetwork = false;
+    m_detector->SetConfig(config);
+    m_detector->DetectNodesAsync();
+}
 
-        case StartupMode::RPC_ONLY:
-            // Try localhost only
-            {
-                Q_EMIT progress(10, tr("Connecting to local node..."));
-                DetectedNode localNode;
-                localNode.host = "127.0.0.1";
-                localNode.rpcPort = NodeDetector::GetDefaultRpcPort(m_network);
-                localNode.network = m_network;
-                localNode.rpcUser = m_rpcUser;
-                localNode.rpcPassword = m_rpcPassword;
+bool NodeManager::Connect()
+{
+    DetectedNode node;
+    node.host = m_rpcHost;
+    node.rpcPort = m_rpcPort;
+    node.network = m_network;
+    node.rpcUser = m_rpcUser;
+    node.rpcPassword = m_rpcPassword;
 
-                // Try to read cookie if no credentials provided
-                if (localNode.rpcUser.isEmpty()) {
-                    QString cookieUser, cookiePass;
-                    QString dataDir = m_dataDir.isEmpty()
-                        ? NodeDetector::GetDefaultDataDir(m_network)
-                        : m_dataDir;
-                    if (NodeDetector::ReadCookie(dataDir, cookieUser, cookiePass)) {
-                        localNode.rpcUser = cookieUser;
-                        localNode.rpcPassword = cookiePass;
-                    }
-                }
-
-                if (!ConnectToNode(localNode)) {
-                    Q_EMIT initFailed(tr("No running node found on localhost"));
-                }
-            }
-            break;
-
-        case StartupMode::EMBEDDED_ONLY:
-            // Start embedded node directly
-            Q_EMIT progress(10, tr("Starting embedded node..."));
-            StartEmbeddedNode();
-            break;
+    // Try to read cookie if no credentials provided
+    if (node.rpcUser.isEmpty()) {
+        QString cookieUser, cookiePass;
+        QString dataDir = NodeDetector::GetDefaultDataDir(m_network);
+        if (NodeDetector::ReadCookie(dataDir, cookieUser, cookiePass)) {
+            node.rpcUser = cookieUser;
+            node.rpcPassword = cookiePass;
+        }
     }
+
+    return ConnectToNode(node);
 }
 
 bool NodeManager::ConnectToNode(const DetectedNode& node)
@@ -125,67 +82,16 @@ bool NodeManager::ConnectToNode(const DetectedNode& node)
     auto rpcClient = std::make_unique<RpcClient>(this);
 
     if (!rpcClient->Connect(node)) {
-        Q_EMIT initFailed(tr("Failed to connect to %1:%2").arg(node.host).arg(node.rpcPort));
+        Q_EMIT initFailed(tr("Failed to connect to %1:%2\n\nMake sure intcoind is running.").arg(node.host).arg(node.rpcPort));
         return false;
     }
 
     m_node = std::move(rpcClient);
     ConnectNodeSignals();
 
-    Q_EMIT progress(100, tr("Connected to external node"));
+    Q_EMIT progress(100, tr("Connected to intcoind"));
     Q_EMIT connectionStateChanged(true);
     Q_EMIT initialized();
-
-    return true;
-}
-
-bool NodeManager::StartEmbeddedNode()
-{
-    Q_EMIT progress(10, tr("Starting embedded full node..."));
-
-    auto embeddedNode = std::make_unique<EmbeddedNode>(this);
-
-    // Connect progress signals
-    connect(embeddedNode.get(), &EmbeddedNode::initProgress,
-            this, [this](double progress, const QString& message) {
-                // Scale 10-100
-                Q_EMIT this->progress(10 + progress * 90, message);
-            });
-
-    connect(embeddedNode.get(), &EmbeddedNode::initFailed,
-            this, [this](const QString& error) {
-                Q_EMIT initFailed(error);
-            });
-
-    // Connect walletCreated BEFORE Start() since it's emitted during initialization
-    connect(embeddedNode.get(), &EmbeddedNode::walletCreated,
-            this, &NodeManager::walletCreated);
-
-    EmbeddedNodeConfig config;
-    config.network = m_network;
-    config.dataDir = m_dataDir;
-    config.port = NodeDetector::GetDefaultP2PPort(m_network);
-    config.rpcPort = NodeDetector::GetDefaultRpcPort(m_network);
-
-    // Auto-detect Tor and use it if available
-    // This provides privacy and bypasses IP-based connection limits
-    if (IsTorAvailable()) {
-        config.proxy = "127.0.0.1:9050";
-        config.useTor = true;
-        config.randomizeCredentials = true;  // Stream isolation
-        Q_EMIT progress(12, tr("Tor detected - using SOCKS5 proxy for connections..."));
-    }
-
-    if (!embeddedNode->Start(config)) {
-        Q_EMIT initFailed(tr("Failed to start embedded node"));
-        return false;
-    }
-
-    m_node = std::move(embeddedNode);
-    ConnectNodeSignals();
-
-    // Note: initialized() will be emitted when node finishes starting
-    // (via connectionStateChanged signal from EmbeddedNode)
 
     return true;
 }
@@ -210,36 +116,17 @@ void NodeManager::OnNodesDetected(const std::vector<DetectedNode>& nodes)
 
     if (nodes.empty()) {
         Q_EMIT noNodesFound();
-
-        if (m_startupMode == StartupMode::AUTO_DETECT) {
-            // Auto-start embedded node
-            Q_EMIT progress(20, tr("No running nodes found, starting embedded node..."));
-            StartEmbeddedNode();
-        } else if (m_startupMode == StartupMode::USER_CHOICE) {
-            // Let UI handle it
-            Q_EMIT detectedNodes(nodes);
-        }
+        Q_EMIT initFailed(tr("No running intcoind found.\n\nPlease start intcoind first:\n  ./intcoind -daemon"));
     } else {
-        if (m_startupMode == StartupMode::AUTO_DETECT) {
-            // Auto-connect to first (best) node
-            Q_EMIT progress(30, tr("Found running node, connecting..."));
-            ConnectToNode(nodes[0]);
-        } else if (m_startupMode == StartupMode::USER_CHOICE) {
-            // Let UI present options
-            Q_EMIT detectedNodes(nodes);
-        }
+        Q_EMIT progress(30, tr("Found running intcoind, connecting..."));
+        Q_EMIT detectedNodes(nodes);
+        ConnectToNode(nodes[0]);
     }
 }
 
 void NodeManager::OnDetectionError(const QString& error)
 {
-    if (m_startupMode == StartupMode::AUTO_DETECT) {
-        // Fall back to embedded node
-        Q_EMIT progress(20, tr("Detection failed, starting embedded node..."));
-        StartEmbeddedNode();
-    } else {
-        Q_EMIT initFailed(tr("Node detection failed: %1").arg(error));
-    }
+    Q_EMIT initFailed(tr("Failed to detect intcoind: %1\n\nPlease start intcoind first.").arg(error));
 }
 
 void NodeManager::ConnectNodeSignals()
@@ -247,14 +134,7 @@ void NodeManager::ConnectNodeSignals()
     if (!m_node) return;
 
     connect(m_node.get(), &INodeInterface::connectionStateChanged,
-            this, [this](bool connected) {
-                Q_EMIT connectionStateChanged(connected);
-                if (connected && GetCurrentMode() == NodeMode::EMBEDDED) {
-                    // Embedded node finished initializing
-                    Q_EMIT progress(100, tr("Embedded node ready"));
-                    Q_EMIT initialized();
-                }
-            });
+            this, &NodeManager::connectionStateChanged);
 
     connect(m_node.get(), &INodeInterface::blockConnected,
             this, &NodeManager::blockConnected);
@@ -270,9 +150,6 @@ void NodeManager::ConnectNodeSignals()
 
     connect(m_node.get(), &INodeInterface::miningStatusChanged,
             this, &NodeManager::miningStatusChanged);
-
-    // Note: walletCreated is connected in StartEmbeddedNode() before Start()
-    // to ensure we catch the signal during wallet initialization
 }
 
 } // namespace gui

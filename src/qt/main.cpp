@@ -40,9 +40,8 @@ void InitResources() {
  */
 struct CommandLineOptions {
     gui::NetworkType network{gui::NetworkType::MAINNET};
-    gui::StartupMode startupMode{gui::StartupMode::AUTO_DETECT};
-    QString dataDir;
-    QString rpcConnect;
+    QString rpcConnect{"127.0.0.1"};
+    uint16_t rpcPort{2211};
     QString rpcUser;
     QString rpcPassword;
     bool testnet{false};
@@ -65,23 +64,15 @@ CommandLineOptions ParseCommandLine(const QApplication& app)
     parser.addOption(signetOption);
     parser.addOption(regtestOption);
 
-    // Data directory
-    QCommandLineOption datadirOption("datadir", "Data directory path", "path");
-    parser.addOption(datadirOption);
-
     // RPC connection
-    QCommandLineOption rpcconnectOption("rpcconnect", "Connect to RPC server", "host");
+    QCommandLineOption rpcconnectOption("rpcconnect", "Connect to RPC server", "host", "127.0.0.1");
+    QCommandLineOption rpcportOption("rpcport", "RPC port", "port");
     QCommandLineOption rpcuserOption("rpcuser", "RPC username", "user");
     QCommandLineOption rpcpasswordOption("rpcpassword", "RPC password", "password");
     parser.addOption(rpcconnectOption);
+    parser.addOption(rpcportOption);
     parser.addOption(rpcuserOption);
     parser.addOption(rpcpasswordOption);
-
-    // Startup mode
-    QCommandLineOption embeddedOption("embedded", "Force embedded node mode");
-    QCommandLineOption rpcOnlyOption("rpconly", "RPC client only (no embedded node)");
-    parser.addOption(embeddedOption);
-    parser.addOption(rpcOnlyOption);
 
     parser.process(app);
 
@@ -91,22 +82,23 @@ CommandLineOptions ParseCommandLine(const QApplication& app)
     if (parser.isSet(testnetOption)) {
         opts.network = gui::NetworkType::TESTNET;
         opts.testnet = true;
+        opts.rpcPort = 12211;
     } else if (parser.isSet(signetOption)) {
         opts.network = gui::NetworkType::SIGNET;
         opts.signet = true;
+        opts.rpcPort = 22211;
     } else if (parser.isSet(regtestOption)) {
         opts.network = gui::NetworkType::REGTEST;
         opts.regtest = true;
-    }
-
-    // Data directory
-    if (parser.isSet(datadirOption)) {
-        opts.dataDir = parser.value(datadirOption);
+        opts.rpcPort = 12211;
     }
 
     // RPC
     if (parser.isSet(rpcconnectOption)) {
         opts.rpcConnect = parser.value(rpcconnectOption);
+    }
+    if (parser.isSet(rpcportOption)) {
+        opts.rpcPort = parser.value(rpcportOption).toUShort();
     }
     if (parser.isSet(rpcuserOption)) {
         opts.rpcUser = parser.value(rpcuserOption);
@@ -115,21 +107,9 @@ CommandLineOptions ParseCommandLine(const QApplication& app)
         opts.rpcPassword = parser.value(rpcpasswordOption);
     }
 
-    // Startup mode
-    if (parser.isSet(embeddedOption)) {
-        opts.startupMode = gui::StartupMode::EMBEDDED_ONLY;
-    } else if (parser.isSet(rpcOnlyOption)) {
-        opts.startupMode = gui::StartupMode::RPC_ONLY;
-    } else if (!opts.rpcConnect.isEmpty()) {
-        opts.startupMode = gui::StartupMode::RPC_ONLY;
-    }
-
     return opts;
 }
 
-/**
- * Application class that handles startup and node management.
- */
 /**
  * Event filter to handle macOS file open events (intcoin: URIs).
  */
@@ -161,7 +141,7 @@ private:
 };
 
 /**
- * Application class that handles startup and node management.
+ * Application class that handles startup and RPC connection management.
  */
 class INTcoinApplication : public QObject {
     Q_OBJECT
@@ -181,13 +161,10 @@ public:
         // Connect payment server signals
         connect(m_paymentServer, &PaymentServer::receivedPaymentRequest,
                 this, &INTcoinApplication::OnPaymentRequest);
-        // Configure node manager
-        m_nodeManager->SetNetwork(opts.network);
-        m_nodeManager->SetStartupMode(opts.startupMode);
 
-        if (!opts.dataDir.isEmpty()) {
-            m_nodeManager->SetDataDir(opts.dataDir);
-        }
+        // Configure node manager for RPC connection
+        m_nodeManager->SetNetwork(opts.network);
+        m_nodeManager->SetRpcHost(opts.rpcConnect, opts.rpcPort);
 
         if (!opts.rpcUser.isEmpty()) {
             m_nodeManager->SetRpcCredentials(opts.rpcUser, opts.rpcPassword);
@@ -210,8 +187,6 @@ public:
                 this, &INTcoinApplication::OnBlockConnected);
         connect(m_nodeManager, &gui::NodeManager::peersChanged,
                 this, &INTcoinApplication::OnPeersChanged);
-        connect(m_nodeManager, &gui::NodeManager::walletCreated,
-                this, &INTcoinApplication::OnWalletCreated);
         connect(m_nodeManager, &gui::NodeManager::miningStatusChanged,
                 this, &INTcoinApplication::OnMiningStatusChanged);
     }
@@ -250,30 +225,22 @@ public:
         // Start payment server IPC for single-instance detection
         m_paymentServer->startLocalServer();
 
-        // Show startup dialog or auto-detect
-        if (m_opts.startupMode == gui::StartupMode::USER_CHOICE ||
-            m_opts.startupMode == gui::StartupMode::AUTO_DETECT) {
+        // Show startup dialog for node selection
+        m_startupDialog = new gui::StartupDialog();
+        m_startupDialog->SetNetwork(m_opts.network);
 
-            m_startupDialog = new gui::StartupDialog();
-            m_startupDialog->SetNetwork(m_opts.network);
+        connect(m_startupDialog, &gui::StartupDialog::connectRequested,
+                this, [this](const gui::DetectedNode& node) {
+                    m_nodeManager->ConnectToNode(node);
+                });
+        connect(m_startupDialog, &gui::StartupDialog::cancelRequested,
+                this, []() {
+                    QApplication::quit();
+                });
+        connect(m_nodeManager, &gui::NodeManager::progress,
+                m_startupDialog, &gui::StartupDialog::ShowProgress);
 
-            connect(m_startupDialog, &gui::StartupDialog::connectRequested,
-                    this, [this](const gui::DetectedNode& node) {
-                        m_nodeManager->ConnectToNode(node);
-                    });
-            connect(m_startupDialog, &gui::StartupDialog::embeddedRequested,
-                    this, [this]() {
-                        m_nodeManager->StartEmbeddedNode();
-                    });
-            connect(m_startupDialog, &gui::StartupDialog::cancelRequested,
-                    this, []() {
-                        QApplication::quit();
-                    });
-            connect(m_nodeManager, &gui::NodeManager::progress,
-                    m_startupDialog, &gui::StartupDialog::ShowProgress);
-
-            m_startupDialog->show();
-        }
+        m_startupDialog->show();
 
         // Start node detection/initialization
         m_nodeManager->Initialize();
@@ -311,12 +278,6 @@ private Q_SLOTS:
         // Add the initial wallet to the controller
         m_walletController->addWallet(m_walletModel);
 
-        // Update initial state (loads addresses into model)
-        UpdateFromNode();
-
-        // Refresh mining page addresses after model is populated
-        m_mainWindow->RefreshMiningAddresses();
-
         m_mainWindow->show();
     }
 
@@ -325,7 +286,7 @@ private Q_SLOTS:
         if (m_startupDialog) {
             m_startupDialog->ShowError(error);
         } else {
-            QMessageBox::critical(nullptr, tr("Initialization Failed"), error);
+            QMessageBox::critical(nullptr, tr("Connection Failed"), error);
             QApplication::quit();
         }
     }
@@ -339,7 +300,7 @@ private Q_SLOTS:
 
     void OnNoNodesFound()
     {
-        if (m_startupDialog && m_opts.startupMode == gui::StartupMode::USER_CHOICE) {
+        if (m_startupDialog) {
             m_startupDialog->SetDetectedNodes({});
         }
     }
@@ -390,32 +351,6 @@ private Q_SLOTS:
                 m_mainWindow->UpdateNetworkInfo(count, 0, count);
             }
         }
-    }
-
-    void OnWalletCreated(const QString& mnemonic)
-    {
-        // Format mnemonic as numbered list
-        QStringList words = mnemonic.split(' ', Qt::SkipEmptyParts);
-        QString numberedList;
-        for (int i = 0; i < words.size(); ++i) {
-            numberedList += QString("%1.  %2\n").arg(i + 1, 2).arg(words[i]);
-        }
-
-        // Show mnemonic seed phrase in a dialog
-        QMessageBox msgBox;
-        msgBox.setIcon(QMessageBox::Warning);
-        msgBox.setWindowTitle(tr("New Wallet Created - SAVE YOUR SEED PHRASE"));
-        msgBox.setText(tr("<b>IMPORTANT: Write down your recovery seed phrase!</b><br><br>"
-                         "This is the <b>ONLY</b> time it will be shown.<br>"
-                         "Anyone with this phrase can access your funds.<br>"
-                         "Store it safely offline."));
-        msgBox.setInformativeText(numberedList);
-        msgBox.setStandardButtons(QMessageBox::Ok);
-
-        // Make the dialog wider to show the seed phrase clearly
-        msgBox.setStyleSheet("QLabel{min-width: 400px; font-family: monospace;}");
-
-        msgBox.exec();
     }
 
     void OnPaymentRequest(const SendCoinsRecipient& recipient)

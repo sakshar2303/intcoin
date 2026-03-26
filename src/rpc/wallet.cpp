@@ -1248,6 +1248,90 @@ JSONValue getwalletinfo(const JSONRPCRequest& request)
 }
 
 // ============================================================================
+// Wallet Management
+// ============================================================================
+
+/**
+ * listwallets - List loaded wallets.
+ *
+ * INTcoin uses a single wallet model, so this always returns ["default"].
+ */
+static JSONValue listwallets(const JSONRPCRequest& request)
+{
+    JSONArray wallets;
+    wallets.push_back(JSONValue{"default"});
+    return JSONValue{std::move(wallets)};
+}
+
+/**
+ * listwalletdir - List wallets in the wallet directory.
+ *
+ * INTcoin uses a single wallet model.
+ */
+static JSONValue listwalletdir(const JSONRPCRequest& request)
+{
+    JSONArray wallets;
+    JSONObject wallet;
+    wallet.emplace_back("name", JSONValue{"default"});
+    wallets.push_back(JSONValue{std::move(wallet)});
+
+    JSONObject result;
+    result.emplace_back("wallets", JSONValue{std::move(wallets)});
+    return JSONValue{std::move(result)};
+}
+
+/**
+ * createwallet - Create a new wallet.
+ *
+ * INTcoin uses a single wallet that is auto-created on first run.
+ * This command returns success if wallet exists, or creates one if needed.
+ */
+static JSONValue createwallet(const JSONRPCRequest& request)
+{
+    // INTcoin auto-creates the wallet on startup
+    // This RPC just confirms the wallet exists
+    auto* ctx = GetWalletContext();
+    if (ctx && ctx->IsValid()) {
+        JSONObject result;
+        result.emplace_back("name", JSONValue{"default"});
+        result.emplace_back("warning", JSONValue{"Wallet already exists. INTcoin uses a single wallet model."});
+        return JSONValue{std::move(result)};
+    }
+
+    throw JSONRPCError(RPCErrorCode::WALLET_ERROR,
+        "Wallet not initialized. Restart intcoind to create wallet.");
+}
+
+/**
+ * loadwallet - Load a wallet.
+ *
+ * INTcoin wallet is always loaded on startup.
+ */
+static JSONValue loadwallet(const JSONRPCRequest& request)
+{
+    auto* ctx = GetWalletContext();
+    if (ctx && ctx->IsValid()) {
+        JSONObject result;
+        result.emplace_back("name", JSONValue{"default"});
+        result.emplace_back("warning", JSONValue{"Wallet is already loaded."});
+        return JSONValue{std::move(result)};
+    }
+
+    throw JSONRPCError(RPCErrorCode::WALLET_NOT_FOUND, "Wallet not available");
+}
+
+/**
+ * unloadwallet - Unload a wallet.
+ *
+ * INTcoin does not support unloading the wallet.
+ */
+static JSONValue unloadwallet(const JSONRPCRequest& request)
+{
+    throw JSONRPCError(RPCErrorCode::WALLET_ERROR,
+        "Cannot unload wallet. INTcoin uses a single wallet that remains loaded.");
+}
+
+// ============================================================================
 // Fee Bumping (RBF)
 // ============================================================================
 
@@ -2177,6 +2261,64 @@ void RegisterWalletRPCCommands(RPCServer& server)
             {RPCResult::Type::OBJ, "wallet info"},
             {"getwalletinfo"},
             getwalletinfo
+        },
+        {
+            "listwallets",
+            RPCCategory::WALLET,
+            "List loaded wallets.\n"
+            "INTcoin uses a single wallet model.",
+            {},
+            {RPCResult::Type::ARR, "wallet names"},
+            {"listwallets"},
+            listwallets
+        },
+        {
+            "listwalletdir",
+            RPCCategory::WALLET,
+            "List wallets in the wallet directory.",
+            {},
+            {RPCResult::Type::OBJ, "wallets"},
+            {"listwalletdir"},
+            listwalletdir
+        },
+        {
+            "createwallet",
+            RPCCategory::WALLET,
+            "Create a new wallet.\n"
+            "INTcoin uses a single wallet that is auto-created on startup.",
+            {
+                {"wallet_name", RPCArg::Type::STR, RPCArg::Flags::NONE, "Wallet name (ignored)"},
+                {"disable_private_keys", RPCArg::Type::BOOL, RPCArg::Flags::OPT, "Disable private keys (ignored)"},
+                {"blank", RPCArg::Type::BOOL, RPCArg::Flags::OPT, "Create blank wallet (ignored)"},
+                {"passphrase", RPCArg::Type::STR, RPCArg::Flags::OPT, "Passphrase (ignored)"},
+            },
+            {RPCResult::Type::OBJ, "wallet info"},
+            {"createwallet \"mywallet\""},
+            createwallet
+        },
+        {
+            "loadwallet",
+            RPCCategory::WALLET,
+            "Load a wallet.\n"
+            "INTcoin wallet is always loaded on startup.",
+            {
+                {"filename", RPCArg::Type::STR, RPCArg::Flags::NONE, "Wallet name (ignored)"},
+            },
+            {RPCResult::Type::OBJ, "wallet info"},
+            {"loadwallet \"default\""},
+            loadwallet
+        },
+        {
+            "unloadwallet",
+            RPCCategory::WALLET,
+            "Unload a wallet.\n"
+            "Not supported - INTcoin uses a single wallet model.",
+            {
+                {"wallet_name", RPCArg::Type::STR, RPCArg::Flags::OPT, "Wallet name (ignored)"},
+            },
+            {RPCResult::Type::OBJ, "result"},
+            {"unloadwallet"},
+            unloadwallet
         },
         {
             "bumpfee",
