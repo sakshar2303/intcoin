@@ -967,15 +967,30 @@ std::string Explorer::HandleBlockRequest(const std::string& blockId) const {
     json << R"("bits": ")" << std::hex << pindex->nBits << std::dec << R"(",)";
     json << R"("difficulty": )" << std::fixed << std::setprecision(8)
          << mining::GetDifficulty(pindex->nBits) << ",";
-    json << R"("merkleroot": ")" << pindex->hashMerkleRoot.ToString() << R"(",)";
+    json << R"("merkle_root": ")" << pindex->hashMerkleRoot.ToString() << R"(",)";
     json << R"("confirmations": )" << confirmations << ",";
     json << R"("chainwork": ")" << pindex->nChainWork << R"(",)";
 
+    // Get block size/weight from disk
+    CBlock block;
+    size_t blockSize = 0;
+    size_t blockWeight = 0;
+    size_t txCount = 0;
+    if (m_chainstate->GetBlockStore().ReadBlock(pindex->location, block)) {
+        blockSize = ::GetSerializeSize(block);
+        // Weight = size * 4 (no segwit discount in INTcoin)
+        blockWeight = blockSize * 4;
+        txCount = block.vtx.size();
+    }
+    json << R"("size": )" << blockSize << ",";
+    json << R"("weight": )" << blockWeight << ",";
+    json << R"("tx_count": )" << txCount << ",";
+
     // Previous block hash (null for genesis)
     if (pindex->pprev) {
-        json << R"("previousblockhash": ")" << pindex->hashPrev.ToString() << R"(",)";
+        json << R"("prev_block": ")" << pindex->hashPrev.ToString() << R"(",)";
     } else {
-        json << R"("previousblockhash": null,)";
+        json << R"("prev_block": null,)";
     }
 
     // Next block hash (if not tip) - using locked activeHeight
@@ -984,9 +999,9 @@ std::string Explorer::HandleBlockRequest(const std::string& blockId) const {
         pnext = m_chainstate->ActiveChain()[pindex->nHeight + 1];
     }
     if (pnext) {
-        json << R"("nextblockhash": ")" << pnext->GetBlockHash().ToString() << R"(")";
+        json << R"("next_block": ")" << pnext->GetBlockHash().ToString() << R"(")";
     } else {
-        json << R"("nextblockhash": null)";
+        json << R"("next_block": null)";
     }
 
     json << "}";
@@ -1038,10 +1053,95 @@ std::string Explorer::HandleTxRequest(const std::string& txid) const {
         }
     }
 
-    // Not in mempool - without a tx index we cannot efficiently look up
-    // arbitrary transactions. Return a specific error.
-    // Note: A full implementation would maintain a tx index or search recent blocks.
-    return R"({"error": "Transaction not found in mempool. On-chain lookup requires tx index.", "code": 404, "in_mempool": false})";
+    // Not in mempool - try txindex for on-chain lookup
+    if (m_txindex && m_txindex->IsInitialized()) {
+        auto txInfo = m_txindex->GetTxInfo(hash);
+        if (txInfo && m_chainstate) {
+            // Found in txindex - get the block and transaction
+            const storage::CBlockIndex* pindex = m_chainstate->GetBlockIndex(txInfo->block_hash);
+            if (pindex) {
+                CBlock block;
+                if (m_chainstate->GetBlockStore().ReadBlock(pindex->location, block)) {
+                    // Find transaction in block
+                    if (txInfo->tx_index < block.vtx.size()) {
+                        const CTransaction& tx = *block.vtx[txInfo->tx_index];
+
+                        // Calculate confirmations
+                        int32_t confirmations = m_chainstate->ActiveHeight() - txInfo->block_height + 1;
+
+                        // Calculate total output value
+                        CAmount totalValue = 0;
+                        for (const auto& out : tx.vout) {
+                            totalValue += out.nValue;
+                        }
+
+                        // Check if coinbase
+                        bool isCoinbase = tx.IsCoinBase();
+
+                        // Calculate fee (for non-coinbase)
+                        // Note: For full fee calculation we'd need spent outputs
+                        // This is a simplification - show fee as 0 for confirmed txs
+                        CAmount fee = 0;
+
+                        std::ostringstream json;
+                        json << "{";
+                        json << R"("txid": ")" << tx.GetHash().ToString() << R"(",)";
+                        json << R"("block_hash": ")" << txInfo->block_hash.ToString() << R"(",)";
+                        json << R"("block_height": )" << txInfo->block_height << ",";
+                        json << R"("confirmations": )" << confirmations << ",";
+                        json << R"("timestamp": )" << txInfo->timestamp << ",";
+                        json << R"("size": )" << ::GetSerializeSize(tx) << ",";
+                        json << R"("is_coinbase": )" << (isCoinbase ? "true" : "false") << ",";
+
+                        // Inputs
+                        json << R"("vin": [)";
+                        bool firstIn = true;
+                        for (const auto& vin : tx.vin) {
+                            if (!firstIn) json << ",";
+                            firstIn = false;
+                            json << "{";
+                            if (isCoinbase) {
+                                json << R"("coinbase": true)";
+                            } else {
+                                json << R"("txid": ")" << vin.prevout.hash.ToString() << R"(",)";
+                                json << R"("vout": )" << vin.prevout.n;
+                                // Note: value requires looking up the spent output
+                            }
+                            json << "}";
+                        }
+                        json << "],";
+
+                        // Outputs
+                        json << R"("vout": [)";
+                        bool firstOut = true;
+                        for (size_t i = 0; i < tx.vout.size(); ++i) {
+                            if (!firstOut) json << ",";
+                            firstOut = false;
+                            json << "{";
+                            json << R"("value": )" << tx.vout[i].nValue << ",";
+                            json << R"("n": )" << i << ",";
+                            std::string addr = GetAddressFromScript(tx.vout[i].scriptPubKey);
+                            if (!addr.empty()) {
+                                json << R"("address": ")" << addr << R"(")";
+                            } else {
+                                json << R"("address": null)";
+                            }
+                            json << "}";
+                        }
+                        json << "],";
+
+                        json << R"("value": )" << totalValue << ",";
+                        json << R"("fee": )" << fee << ",";
+                        json << R"("in_mempool": false)";
+                        json << "}";
+                        return json.str();
+                    }
+                }
+            }
+        }
+    }
+
+    return R"({"error": "Transaction not found", "code": 404, "in_mempool": false})";
 }
 
 std::string Explorer::HandleAddressRequest(const std::string& address) const {
@@ -1131,10 +1231,34 @@ std::string Explorer::HandleAddressRequest(const std::string& address) const {
         return R"({"error": "Balance overflow detected", "code": 500})";
     }
 
+    // Get additional data from address index if available
+    CAmount totalReceived = 0;
+    CAmount totalSent = 0;
+    uint64_t txCount = 0;
+    bool hasAddressIndex = false;
+
+    if (m_addrindex && m_addrindex->IsInitialized()) {
+        auto addrBalance = m_addrindex->GetAddressBalanceByHash(addrHash);
+        if (addrBalance) {
+            totalReceived = addrBalance->total_received;
+            totalSent = addrBalance->total_sent;
+            txCount = addrBalance->tx_count;
+            hasAddressIndex = true;
+        }
+    }
+
     std::ostringstream json;
     json << "{";
     json << R"("address": ")" << address << R"(",)";
     json << R"("balance": )" << balance << ",";
+
+    // Add total_received, total_sent, tx_count if address index available
+    if (hasAddressIndex) {
+        json << R"("total_received": )" << totalReceived << ",";
+        json << R"("total_sent": )" << totalSent << ",";
+        json << R"("tx_count": )" << txCount << ",";
+    }
+
     json << R"("utxo_count": )" << utxoCount << ",";
     // Convert to display format (4 decimal places, COIN = 10000)
     json << R"("balance_display": ")" << std::fixed << std::setprecision(4)
@@ -1201,18 +1325,19 @@ void Explorer::NotifyNewBlock(const CBlock& block) {
         return;
     }
 
-    // Build notification JSON
-    std::ostringstream json;
-    json << "{";
-    json << R"("type": "new_block",)";
-    json << R"("hash": ")" << block.GetHash().ToString() << R"(",)";
-    json << R"("time": )" << block.nTime << ",";
-    json << R"("tx_count": )" << block.vtx.size();
-    json << "}";
+    // Build notification data JSON
+    std::ostringstream data;
+    data << "{";
+    data << R"("hash": ")" << block.GetHash().ToString() << R"(",)";
+    data << R"("prev_block": ")" << block.hashPrevBlock.ToString() << R"(",)";
+    data << R"("time": )" << block.nTime << ",";
+    data << R"("tx_count": )" << block.vtx.size();
+    data << "}";
 
-    // WebSocket broadcast would happen here when implemented
-    // For now, just log the notification
-    (void)json.str();
+    // Broadcast to WebSocket clients
+    if (m_ws_server) {
+        m_ws_server->BroadcastJson("new_block", data.str());
+    }
 }
 
 void Explorer::NotifyNewTransaction(const CTransaction& tx) {
@@ -1220,23 +1345,26 @@ void Explorer::NotifyNewTransaction(const CTransaction& tx) {
         return;
     }
 
-    // Build notification JSON
-    std::ostringstream json;
-    json << "{";
-    json << R"("type": "new_tx",)";
-    json << R"("txid": ")" << tx.GetHash().ToString() << R"(",)";
-    json << R"("is_coinbase": )" << (tx.IsCoinBase() ? "true" : "false") << ",";
+    // Build notification data JSON
+    std::ostringstream data;
+    data << "{";
+    data << R"("txid": ")" << tx.GetHash().ToString() << R"(",)";
+    data << R"("is_coinbase": )" << (tx.IsCoinBase() ? "true" : "false") << ",";
+    data << R"("vin_count": )" << tx.vin.size() << ",";
+    data << R"("vout_count": )" << tx.vout.size() << ",";
 
     // Calculate total output value
     CAmount totalValue = 0;
     for (const auto& out : tx.vout) {
         totalValue += out.nValue;
     }
-    json << R"("value": )" << totalValue;
-    json << "}";
+    data << R"("value": )" << totalValue;
+    data << "}";
 
-    // WebSocket broadcast would happen here when implemented
-    (void)json.str();
+    // Broadcast to WebSocket clients
+    if (m_ws_server) {
+        m_ws_server->BroadcastJson("new_tx", data.str());
+    }
 }
 
 // ============================================================================

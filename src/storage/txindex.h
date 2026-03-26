@@ -206,6 +206,26 @@ private:
  */
 std::unique_ptr<TxIndex> CreateTxIndex(bool useMemoryDb = false);
 
+/**
+ * Global transaction index instance.
+ */
+TxIndex& GetTxIndex();
+
+/**
+ * Initialize the global transaction index.
+ */
+bool InitializeTxIndex(const std::filesystem::path& datadir, bool useMemoryDb = false);
+
+/**
+ * Shutdown the global transaction index.
+ */
+void ShutdownTxIndex();
+
+/**
+ * Check if the global transaction index is enabled and initialized.
+ */
+bool IsTxIndexEnabled();
+
 } // namespace storage
 
 #endif // INTCOIN_STORAGE_TXINDEX_H

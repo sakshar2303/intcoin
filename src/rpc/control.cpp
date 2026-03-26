@@ -4,6 +4,9 @@
 
 #include <rpc/control.h>
 
+#include <storage/addrindex.h>
+#include <storage/txindex.h>
+
 #include <algorithm>
 #include <chrono>
 #include <sstream>
@@ -196,20 +199,53 @@ JSONValue getrpcinfo(const JSONRPCRequest& request)
 
 JSONValue getindexinfo(const JSONRPCRequest& request)
 {
-    // Return index status (simplified - no indexes implemented yet)
+    // Check for optional index_name parameter
+    std::string indexName;
+    if (request.paramCount() > 0 && request.getParam(0).isString()) {
+        indexName = request.getParam(0).getString();
+    }
+
     JSONObject result;
 
     // Transaction index
-    JSONObject txindex;
-    txindex.emplace_back("synced", JSONValue{false});
-    txindex.emplace_back("best_block_height", JSONValue{0});
-    result.emplace_back("txindex", JSONValue{std::move(txindex)});
+    if (indexName.empty() || indexName == "txindex") {
+        JSONObject txindex;
+        if (storage::IsTxIndexEnabled()) {
+            auto& index = storage::GetTxIndex();
+            txindex.emplace_back("synced", JSONValue{true});
+            txindex.emplace_back("best_block_height", JSONValue{static_cast<int64_t>(index.GetBestBlockHeight())});
+            txindex.emplace_back("tx_count", JSONValue{static_cast<int64_t>(index.GetTxCount())});
+        } else {
+            txindex.emplace_back("synced", JSONValue{false});
+            txindex.emplace_back("best_block_height", JSONValue{0});
+        }
+        result.emplace_back("txindex", JSONValue{std::move(txindex)});
+    }
 
-    // Block filter index
-    JSONObject blockfilterindex;
-    blockfilterindex.emplace_back("synced", JSONValue{false});
-    blockfilterindex.emplace_back("best_block_height", JSONValue{0});
-    result.emplace_back("basic block filter index", JSONValue{std::move(blockfilterindex)});
+    // Address index
+    if (indexName.empty() || indexName == "addrindex") {
+        JSONObject addrindex;
+        auto& index = storage::GetAddressIndex();
+        if (index.IsInitialized()) {
+            auto stats = index.GetStats();
+            addrindex.emplace_back("synced", JSONValue{true});
+            addrindex.emplace_back("best_block_height", JSONValue{static_cast<int64_t>(stats.best_height)});
+            addrindex.emplace_back("address_count", JSONValue{static_cast<int64_t>(stats.address_count)});
+            addrindex.emplace_back("entry_count", JSONValue{static_cast<int64_t>(stats.entry_count)});
+        } else {
+            addrindex.emplace_back("synced", JSONValue{false});
+            addrindex.emplace_back("best_block_height", JSONValue{0});
+        }
+        result.emplace_back("addrindex", JSONValue{std::move(addrindex)});
+    }
+
+    // Block filter index (stub - not yet implemented)
+    if (indexName.empty() || indexName == "basic block filter index") {
+        JSONObject blockfilterindex;
+        blockfilterindex.emplace_back("synced", JSONValue{false});
+        blockfilterindex.emplace_back("best_block_height", JSONValue{0});
+        result.emplace_back("basic block filter index", JSONValue{std::move(blockfilterindex)});
+    }
 
     return JSONValue{std::move(result)};
 }

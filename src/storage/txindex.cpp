@@ -434,4 +434,54 @@ std::unique_ptr<TxIndex> CreateTxIndex(bool useMemoryDb)
     return std::make_unique<TxIndex>(useMemoryDb);
 }
 
+// ============================================================================
+// Global TxIndex instance
+// ============================================================================
+
+static std::unique_ptr<TxIndex> g_txIndex;
+static std::mutex g_txIndexMutex;
+static bool g_txIndexEnabled = false;
+
+TxIndex& GetTxIndex()
+{
+    std::lock_guard<std::mutex> lock(g_txIndexMutex);
+    if (!g_txIndex) {
+        g_txIndex = std::make_unique<TxIndex>();
+    }
+    return *g_txIndex;
+}
+
+bool InitializeTxIndex(const std::filesystem::path& datadir, bool useMemoryDb)
+{
+    std::lock_guard<std::mutex> lock(g_txIndexMutex);
+
+    if (g_txIndex && g_txIndex->IsInitialized()) {
+        g_txIndexEnabled = true;
+        return true;
+    }
+
+    g_txIndex = std::make_unique<TxIndex>(useMemoryDb);
+    if (g_txIndex->Initialize(datadir)) {
+        g_txIndexEnabled = true;
+        return true;
+    }
+    return false;
+}
+
+void ShutdownTxIndex()
+{
+    std::lock_guard<std::mutex> lock(g_txIndexMutex);
+    if (g_txIndex) {
+        g_txIndex->Shutdown();
+        g_txIndex.reset();
+    }
+    g_txIndexEnabled = false;
+}
+
+bool IsTxIndexEnabled()
+{
+    std::lock_guard<std::mutex> lock(g_txIndexMutex);
+    return g_txIndexEnabled && g_txIndex && g_txIndex->IsInitialized();
+}
+
 } // namespace storage
