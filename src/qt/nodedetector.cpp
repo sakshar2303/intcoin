@@ -216,18 +216,14 @@ QStringList NodeDetector::BuildHostList() const
 {
     QStringList hosts;
 
-    // Always check localhost first
+    // Only check localhost - public seed nodes are P2P nodes, not RPC servers
+    // RPC ports are typically blocked at the router level for security
     hosts << "127.0.0.1" << "localhost" << "::1";
 
-    // Check public seed nodes (official INTcoin infrastructure)
-    hosts << "51.155.97.192"   // UK server
-           << "74.208.112.43"   // US server
-           << "87.106.23.239";  // EU server
-
-    // Add any custom hosts
+    // Add any custom hosts (user-configured RPC servers)
     hosts << m_config.additionalHosts;
 
-    // Optionally scan local network
+    // Optionally scan local network (for LAN intcoind instances)
     if (m_config.scanLocalNetwork) {
         for (const QHostAddress& addr : GetLocalNetworkAddresses()) {
             hosts << addr.toString();
