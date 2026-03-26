@@ -17,8 +17,10 @@
 #include <rpc/httpserver.h>
 #include <rpc/mining.h>
 #include <rpc/server.h>
+#include <rpc/wallet.h>
 #include <storage/chainstate.h>
 #include <sync/syncman.h>
+#include <wallet/walletmanager.h>
 
 #include <atomic>
 #include <chrono>
@@ -94,6 +96,10 @@ struct NodeConfig {
     std::string lightningAlias;
     uint16_t lightningPort{9735};
     bool lightningAutopilot{false};
+
+    // Wallet
+    bool disableWallet{false};
+    std::string walletDir;  // Empty = default (datadir/wallets)
 };
 
 /**
@@ -215,6 +221,17 @@ public:
      */
     lightning::LightningNode* GetLightningNode() { return m_lightningNode.get(); }
     const lightning::LightningNode* GetLightningNode() const { return m_lightningNode.get(); }
+
+    /**
+     * Get wallet manager (may be null if wallet disabled).
+     */
+    wallet::WalletManager* GetWalletManager() { return m_walletManager.get(); }
+    const wallet::WalletManager* GetWalletManager() const { return m_walletManager.get(); }
+
+    /**
+     * Check if wallet is available.
+     */
+    bool HasWallet() const { return m_walletManager != nullptr; }
 
     /**
      * Get consensus parameters.
@@ -385,6 +402,8 @@ private:
     bool InitSync();
     bool InitForkProtection();
     bool InitRPC();
+    bool InitWallet();
+    void ShutdownWallet();
     bool InitLightning();
     void ShutdownRPC();
     bool InitExplorer();
@@ -431,6 +450,10 @@ private:
 
     // Lightning Network (optional)
     std::unique_ptr<lightning::LightningNode> m_lightningNode;
+
+    // Wallet (optional)
+    std::unique_ptr<wallet::WalletManager> m_walletManager;
+    rpc::WalletContext m_walletCtx;
 
     // Invalidated blocks
     std::set<uint256> m_invalidatedBlocks;

@@ -156,7 +156,20 @@ bool Node::Initialize(const NodeConfig& config) {
         return false;
     }
 
+    // Initialize wallet (after RPC so wallet context is set)
+    if (!InitWallet()) {
+        ShutdownRPC();
+        m_syncManager.reset();
+        m_connman.reset();
+        m_mempool.reset();
+        m_chainState.reset();
+        crypto::Shutdown();
+        m_state.store(NodeState::SHUTDOWN);
+        return false;
+    }
+
     if (m_config.enableExplorer && !InitExplorer()) {
+        ShutdownWallet();
         ShutdownRPC();
         m_syncManager.reset();
         m_connman.reset();
@@ -170,6 +183,7 @@ bool Node::Initialize(const NodeConfig& config) {
     // Initialize Lightning Network if enabled
     if (m_config.enableLightning && !InitLightning()) {
         ShutdownExplorer();
+        ShutdownWallet();
         ShutdownRPC();
         m_syncManager.reset();
         m_connman.reset();
@@ -537,6 +551,116 @@ void Node::ShutdownRPC() {
     rpc::SetNode(nullptr);
 }
 
+bool Node::InitWallet() {
+    if (m_config.disableWallet) {
+        LOG_INFO(logging::Category::WALLET, "Wallet disabled");
+        return true;
+    }
+
+    // Determine wallet directory
+    std::filesystem::path walletDir;
+    if (!m_config.walletDir.empty()) {
+        walletDir = m_config.walletDir;
+    } else {
+        walletDir = m_config.datadir / "wallets";
+    }
+
+    // Create wallet directory if it doesn't exist
+    std::error_code ec;
+    std::filesystem::create_directories(walletDir, ec);
+    if (ec) {
+        LOG_ERROR(logging::Category::WALLET, "Failed to create wallet directory: " + ec.message());
+        return false;
+    }
+
+    // Create wallet manager
+    m_walletManager = std::make_unique<wallet::WalletManager>();
+
+    // Try to open existing wallet or create new one
+    std::filesystem::path walletPath = walletDir / "default";
+    wallet::WalletError err;
+
+    if (std::filesystem::exists(walletPath / "wallet.ldb", ec)) {
+        // Open existing wallet
+        err = m_walletManager->Open(walletPath.string());
+        if (err != wallet::WalletError::OK) {
+            LOG_ERROR(logging::Category::WALLET, "Failed to open wallet: error " + std::to_string(static_cast<int>(err)));
+            m_walletManager.reset();
+            return false;
+        }
+        LOG_INFO(logging::Category::WALLET, "Opened wallet at " + walletPath.string());
+    } else {
+        // Create new wallet
+        std::string mnemonic;
+        err = m_walletManager->Create(walletPath.string(), mnemonic);
+        if (err != wallet::WalletError::OK) {
+            LOG_ERROR(logging::Category::WALLET, "Failed to create wallet: error " + std::to_string(static_cast<int>(err)));
+            m_walletManager.reset();
+            return false;
+        }
+        LOG_INFO(logging::Category::WALLET, "Created new wallet at " + walletPath.string());
+        LOG_INFO(logging::Category::WALLET, "Seed phrase: " + mnemonic);
+        // Note: In production, the seed phrase should be shown to user securely
+    }
+
+    // Set up wallet RPC context
+    m_walletCtx.manager = m_walletManager.get();
+    m_walletCtx.walletdb = m_walletManager->GetDatabase();
+    m_walletCtx.getChainHeight = [this]() -> int {
+        if (m_chainState && m_chainState->ActiveTip()) {
+            return m_chainState->ActiveTip()->nHeight;
+        }
+        return 0;
+    };
+    m_walletCtx.getChangeAddress = [this]() -> wallet::CTxDestination {
+        if (m_walletManager) {
+            std::string addr = m_walletManager->GetNewChangeAddress();
+            auto dest = wallet::WalletManager::ParseAddress(addr);
+            if (dest) return *dest;
+        }
+        return wallet::CKeyID{};
+    };
+
+    // Set RPC wallet context
+    rpc::SetWalletContext(&m_walletCtx);
+
+    // Register wallet for block notifications
+    RegisterBlockConnected([this](const CBlock& block, int height) {
+        if (m_walletManager) {
+            m_walletManager->BlockConnected(block, height);
+        }
+    });
+
+    RegisterBlockDisconnected([this](const CBlock& block, int height) {
+        if (m_walletManager) {
+            m_walletManager->BlockDisconnected(height, block.GetHash());
+        }
+    });
+
+    // Register for mempool notifications
+    RegisterTransactionAdded([this](const CTransactionRef& tx) {
+        if (m_walletManager) {
+            m_walletManager->TransactionAddedToMempool(tx);
+        }
+    });
+
+    LOG_INFO(logging::Category::WALLET, "Wallet initialized");
+    return true;
+}
+
+void Node::ShutdownWallet() {
+    // Clear RPC wallet context first
+    rpc::SetWalletContext(nullptr);
+
+    // Close wallet
+    if (m_walletManager) {
+        m_walletManager->Close();
+        m_walletManager.reset();
+    }
+
+    LOG_INFO(logging::Category::WALLET, "Wallet shutdown complete");
+}
+
 bool Node::InitExplorer() {
     if (!m_config.enableExplorer) {
         return true;  // Explorer disabled, nothing to do
@@ -759,6 +883,9 @@ void Node::Shutdown() {
 
     // Shutdown explorer
     ShutdownExplorer();
+
+    // Shutdown wallet (before RPC so wallet context is cleared properly)
+    ShutdownWallet();
 
     // Shutdown RPC (before clearing context pointers)
     ShutdownRPC();
