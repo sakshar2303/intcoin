@@ -201,14 +201,6 @@ void WalletFrame::gotoHistoryPage()
     }
 }
 
-void WalletFrame::gotoMiningPage()
-{
-    WalletView* view = currentWalletView();
-    if (view) {
-        view->gotoMiningPage();
-    }
-}
-
 void WalletFrame::encryptWallet()
 {
     WalletView* view = currentWalletView();

@@ -33,7 +33,6 @@ struct SendCoinsRecipient;
 
 class AddressTableModel;
 class INodeInterface;
-class MiningPage;
 class OverviewPage;
 class ReceivePage;
 class RPCConsole;
@@ -78,11 +77,6 @@ public:
      * Set the display unit.
      */
     void SetDisplayUnit(UnitDisplayType unit);
-
-    /**
-     * Refresh the mining page address list.
-     */
-    void RefreshMiningAddresses();
 
     /**
      * Show send page with a pre-filled recipient.
@@ -144,21 +138,6 @@ public Q_SLOTS:
     void UpdateNetworkInfo(int connections, int inbound, int outbound);
 
     /**
-     * Update mining status.
-     */
-    void UpdateMiningStatus(bool mining, double hashRate, int blocksFound);
-
-    /**
-     * Update network hashrate for mining page.
-     */
-    void UpdateNetworkHashRate(double networkHashRate);
-
-    /**
-     * Update chain tip (for mining page tip change detection).
-     */
-    void UpdateChainTip(int height, const uint256& hash, int64_t time);
-
-    /**
      * Show a notification message.
      */
     void ShowNotification(const QString& title, const QString& message);
@@ -185,16 +164,6 @@ Q_SIGNALS:
     void settingsChanged(const AppSettings& settings);
 
     /**
-     * Emitted when mining status should change.
-     */
-    void miningToggled(bool enable);
-
-    /**
-     * Emitted when user requests mining with specific parameters.
-     */
-    void miningRequested(bool enable, const QString& address, int threads);
-
-    /**
      * Emitted when privacy mode changes.
      */
     void setPrivacy(bool privacy);
@@ -208,7 +177,6 @@ private Q_SLOTS:
     void GotoSendCoinsPage();
     void GotoReceivePage();
     void GotoTransactionsPage();
-    void GotoMiningPage();
 
     void ShowAboutDialog();
     void ShowSettingsDialog();
@@ -225,7 +193,6 @@ private Q_SLOTS:
     void OnWalletSelectorChanged(int index);
     void OnPrivacyModeToggled(bool enabled);
 
-    void ToggleMining();
     void ToggleHideWindow();
 
 private:
@@ -245,14 +212,12 @@ private:
     OverviewPage* overviewPage_{nullptr};
     SendCoinsPage* sendPage_{nullptr};
     ReceivePage* receivePage_{nullptr};
-    MiningPage* miningPage_{nullptr};
     QWidget* transactionsPage_{nullptr};
 
     // Actions
     QAction* overviewAction_{nullptr};
     QAction* sendAction_{nullptr};
     QAction* receiveAction_{nullptr};
-    QAction* miningPageAction_{nullptr};
     QAction* transactionsAction_{nullptr};
     QAction* settingsAction_{nullptr};
     QAction* aboutAction_{nullptr};
@@ -261,7 +226,6 @@ private:
     QAction* backupWalletAction_{nullptr};
     QAction* changePassphraseAction_{nullptr};
     QAction* debugWindowAction_{nullptr};
-    QAction* miningAction_{nullptr};
     QAction* signMessageAction_{nullptr};
     QAction* verifyMessageAction_{nullptr};
     QAction* paymentCodeAction_{nullptr};
@@ -275,7 +239,6 @@ private:
     QLabel* connectionCountLabel_{nullptr};
     QLabel* blocksLabel_{nullptr};
     QProgressBar* syncProgressBar_{nullptr};
-    QLabel* miningLabel_{nullptr};
 
     // System tray
     QSystemTrayIcon* trayIcon_{nullptr};
@@ -300,7 +263,6 @@ private:
     // State
     AppSettings settings_;
     UnitDisplayType displayUnit_{UnitDisplayType::INT};
-    bool isMining_{false};
     CAmount currentBalance_{0};
     bool privacyMode_{false};
 

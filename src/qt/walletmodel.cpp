@@ -54,9 +54,10 @@ WalletModel::WalletModel(gui::INodeInterface* node, OptionsModel* optionsModel, 
     // Subscribe to core signals
     subscribeToCoreSignals();
 
-    // Initial balance fetch (only if node is connected and has wallet)
+    // Initial data fetch (only if node is connected and has wallet)
     if (m_node && m_node->IsConnected() && m_node->HasWallet()) {
         updateBalance();
+        loadAddresses();
     }
 }
 
@@ -932,6 +933,28 @@ void WalletModel::updateBalance()
         newBalance.immature != oldBalance.immature) {
         setBalance(newBalance);  // Thread-safe setter
         Q_EMIT balanceChanged(newBalance);
+    }
+}
+
+void WalletModel::loadAddresses()
+{
+    if (!m_node || !m_node->HasWallet() || !m_addressTableModel) return;
+
+    auto result = m_node->ListAddresses();
+    if (!result) return;
+
+    for (const auto& val : *result) {
+        QJsonObject info = val.toObject();
+        QString address = info["address"].toString();
+        QString label = info["label"].toString();
+        QString purpose = info["purpose"].toString();
+
+        // Determine address type based on purpose field
+        gui::AddressTableModel::AddressType type =
+            (purpose == "receive") ? gui::AddressTableModel::AddressType::Receiving
+                                   : gui::AddressTableModel::AddressType::Sending;
+
+        m_addressTableModel->AddAddress(label, address, type);
     }
 }
 

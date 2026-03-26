@@ -505,6 +505,11 @@ public Q_SLOTS:
     void updateBalance();
 
     /**
+     * Load addresses from wallet into address table model.
+     */
+    void loadAddresses();
+
+    /**
      * Handle new transaction notification.
      */
     void onTransactionReceived(const gui::WalletTransaction& tx);

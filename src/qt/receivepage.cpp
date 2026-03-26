@@ -19,6 +19,8 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QTableView>
 #include <QUrl>
@@ -180,18 +182,31 @@ void ReceivePage::SetupUI()
     requestLayout->setColumnStretch(1, 1);
     mainLayout->addWidget(requestGroup);
 
-    // Address list
+    // Address list header with delete button
+    QHBoxLayout* addressHeaderLayout = new QHBoxLayout();
     QLabel* historyLabel = new QLabel(tr("Your Receiving Addresses"), this);
     historyLabel->setObjectName("titleLabel");
     QFont histFont = historyLabel->font();
     histFont.setPointSize(fonts::SIZE_LARGE);
     historyLabel->setFont(histFont);
-    mainLayout->addWidget(historyLabel);
+    addressHeaderLayout->addWidget(historyLabel);
+    addressHeaderLayout->addStretch();
+
+    deleteButton_ = new QPushButton(tr("Delete Selected"), this);
+    deleteButton_->setEnabled(false);
+    deleteButton_->setToolTip(tr("Remove the selected address from the list"));
+    connect(deleteButton_, &QPushButton::clicked, this, &ReceivePage::OnDeleteAddressClicked);
+    addressHeaderLayout->addWidget(deleteButton_);
+    mainLayout->addLayout(addressHeaderLayout);
 
     addressTable_ = new QTableView(this);
     SetupTableView(addressTable_);
     addressTable_->setMinimumHeight(150);
+    addressTable_->setContextMenuPolicy(Qt::CustomContextMenu);
+    addressTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
     connect(addressTable_, &QTableView::clicked, this, &ReceivePage::OnAddressSelected);
+    connect(addressTable_, &QWidget::customContextMenuRequested,
+            this, &ReceivePage::OnAddressContextMenu);
     mainLayout->addWidget(addressTable_, 1);
 
     setLayout(mainLayout);
@@ -215,6 +230,12 @@ void ReceivePage::SetAddressTableModel(AddressTableModel* model)
             AddressTableModel::Address, QHeaderView::ResizeToContents);
         addressTable_->horizontalHeader()->setSectionResizeMode(
             AddressTableModel::Type, QHeaderView::ResizeToContents);
+
+        // Connect selection model for delete button state
+        connect(addressTable_->selectionModel(), &QItemSelectionModel::selectionChanged,
+                this, [this]() {
+                    deleteButton_->setEnabled(addressTable_->selectionModel()->hasSelection());
+                });
     }
 }
 
@@ -366,6 +387,80 @@ void ReceivePage::UpdateCurrentAddress()
     } else {
         addressDisplay_->setText(currentAddress_);
     }
+}
+
+void ReceivePage::OnDeleteAddressClicked()
+{
+    if (!addressModel_ || !addressTable_->selectionModel()->hasSelection()) {
+        return;
+    }
+
+    QModelIndexList selected = addressTable_->selectionModel()->selectedRows();
+    if (selected.isEmpty()) {
+        return;
+    }
+
+    // Get the address to delete
+    int row = selected.first().row();
+    QString address = addressModel_->GetAddress(row);
+    QString label = addressModel_->GetLabel(row);
+
+    // Confirm deletion
+    QMessageBox::StandardButton reply = QMessageBox::question(
+        this,
+        tr("Delete Address"),
+        tr("Are you sure you want to remove address \"%1\" (%2) from the list?\n\n"
+           "Note: This only removes it from the display. The address remains valid "
+           "and any funds sent to it are still yours.")
+            .arg(label.isEmpty() ? tr("Unlabeled") : label)
+            .arg(address),
+        QMessageBox::Yes | QMessageBox::No,
+        QMessageBox::No);
+
+    if (reply == QMessageBox::Yes) {
+        addressModel_->RemoveAddress(address);
+
+        // Clear current address display if it was the deleted one
+        if (currentAddress_ == address) {
+            currentAddress_.clear();
+            UpdateCurrentAddress();
+        }
+    }
+}
+
+void ReceivePage::OnAddressContextMenu(const QPoint& pos)
+{
+    QModelIndex index = addressTable_->indexAt(pos);
+    if (!index.isValid() || !addressModel_) {
+        return;
+    }
+
+    QString address = addressModel_->GetAddress(index.row());
+
+    QMenu menu(this);
+
+    QAction* copyAction = menu.addAction(tr("Copy Address"));
+    connect(copyAction, &QAction::triggered, this, [this, address]() {
+        CopyToClipboard(address, this);
+        ShowInfo(this, tr("Copied"), tr("Address copied to clipboard."));
+    });
+
+    QAction* copyLabelAction = menu.addAction(tr("Copy Label"));
+    connect(copyLabelAction, &QAction::triggered, this, [this, index]() {
+        QString label = addressModel_->GetLabel(index.row());
+        CopyToClipboard(label, this);
+        ShowInfo(this, tr("Copied"), tr("Label copied to clipboard."));
+    });
+
+    menu.addSeparator();
+
+    QAction* deleteAction = menu.addAction(tr("Delete"));
+    connect(deleteAction, &QAction::triggered, this, [this, index]() {
+        addressTable_->selectRow(index.row());
+        OnDeleteAddressClicked();
+    });
+
+    menu.exec(addressTable_->viewport()->mapToGlobal(pos));
 }
 
 } // namespace gui

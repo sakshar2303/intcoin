@@ -102,7 +102,9 @@ private Q_SLOTS:
     void OnCreateRequestClicked();
     void OnCopyAddressClicked();
     void OnShowQRClicked();
+    void OnDeleteAddressClicked();
     void OnAddressSelected(const QModelIndex& index);
+    void OnAddressContextMenu(const QPoint& pos);
 
 private:
     void SetupUI();
@@ -123,6 +125,7 @@ private:
 
     // UI elements - Address list
     QTableView* addressTable_{nullptr};
+    QPushButton* deleteButton_{nullptr};
 
     // Data
     ::WalletModel* walletModel_{nullptr};

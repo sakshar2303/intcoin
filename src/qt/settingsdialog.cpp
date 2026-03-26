@@ -46,7 +46,6 @@ void SettingsDialog::SetupUI()
     tabWidget_->addTab(CreateDisplayPage(), tr("Display"));
     tabWidget_->addTab(CreateNetworkPage(), tr("Network"));
     tabWidget_->addTab(CreateFeePage(), tr("Fees"));
-    tabWidget_->addTab(CreateMiningPage(), tr("Mining"));
     tabWidget_->addTab(CreateWalletPage(), tr("Wallet"));
     mainLayout->addWidget(tabWidget_, 1);
 
@@ -298,45 +297,6 @@ void SettingsDialog::UpdateFeeDisplay()
     feeTargetLabel_->setText(tr("Target: %1 blocks (%2)").arg(target).arg(timeEstimate));
 }
 
-QWidget* SettingsDialog::CreateMiningPage()
-{
-    const PlatformStyle* style = PlatformStyle::Instance();
-
-    QWidget* page = new QWidget(this);
-    QVBoxLayout* layout = new QVBoxLayout(page);
-    layout->setContentsMargins(style->Padding(), style->Padding(),
-                               style->Padding(), style->Padding());
-
-    QGroupBox* miningGroup = new QGroupBox(tr("Mining Settings"), page);
-    QVBoxLayout* miningLayout = new QVBoxLayout(miningGroup);
-
-    miningCheckbox_ = new QCheckBox(tr("Enable mining"), miningGroup);
-    miningLayout->addWidget(miningCheckbox_);
-
-    QHBoxLayout* threadsLayout = new QHBoxLayout();
-    QLabel* threadsLabel = new QLabel(tr("Mining threads:"), miningGroup);
-    miningThreadsSpinBox_ = new QSpinBox(miningGroup);
-    miningThreadsSpinBox_->setRange(1, QThread::idealThreadCount());
-    miningThreadsSpinBox_->setValue(1);
-    threadsLayout->addWidget(threadsLabel);
-    threadsLayout->addWidget(miningThreadsSpinBox_);
-    threadsLayout->addStretch();
-    miningLayout->addLayout(threadsLayout);
-
-    QLabel* infoLabel = new QLabel(
-        tr("Mining uses RandomX algorithm. Each thread requires approximately 2GB RAM."),
-        miningGroup);
-    infoLabel->setObjectName("secondaryLabel");
-    infoLabel->setWordWrap(true);
-    miningLayout->addWidget(infoLabel);
-
-    layout->addWidget(miningGroup);
-
-    layout->addStretch();
-    page->setLayout(layout);
-    return page;
-}
-
 QWidget* SettingsDialog::CreateWalletPage()
 {
     const PlatformStyle* style = PlatformStyle::Instance();
@@ -380,10 +340,6 @@ AppSettings SettingsDialog::GetSettings() const
     settings.proxyAddress = proxyAddressEdit_->text();
     settings.proxyPort = proxyPortSpinBox_->value();
 
-    // Mining
-    settings.enableMining = miningCheckbox_->isChecked();
-    settings.miningThreads = miningThreadsSpinBox_->value();
-
     // Wallet
     settings.spendUnconfirmed = spendUnconfirmedCheckbox_->isChecked();
     settings.coinControl = coinControlCheckbox_->isChecked();
@@ -414,10 +370,6 @@ void SettingsDialog::SetSettings(const AppSettings& settings)
     proxyCheckbox_->setChecked(settings.enableProxy);
     proxyAddressEdit_->setText(settings.proxyAddress);
     proxyPortSpinBox_->setValue(settings.proxyPort);
-
-    // Mining
-    miningCheckbox_->setChecked(settings.enableMining);
-    miningThreadsSpinBox_->setValue(settings.miningThreads);
 
     // Wallet
     spendUnconfirmedCheckbox_->setChecked(settings.spendUnconfirmed);

@@ -188,8 +188,6 @@ public:
                 this, &INTcoinApplication::OnBlockConnected);
         connect(m_nodeManager, &gui::NodeManager::peersChanged,
                 this, &INTcoinApplication::OnPeersChanged);
-        connect(m_nodeManager, &gui::NodeManager::miningStatusChanged,
-                this, &INTcoinApplication::OnMiningStatusChanged);
     }
 
     ~INTcoinApplication()
@@ -198,27 +196,24 @@ public:
         CoinControlState::SaveLocked();
 
         // Ensure proper shutdown order
-        // 1. Delete main window first (stops UI updates)
-        if (m_mainWindow) {
-            delete m_mainWindow;
-            m_mainWindow = nullptr;
-        }
-
-        // 2. Delete wallet controller (manages wallet models)
+        // 1. Close all wallets first (cleanly disconnects signals)
         if (m_walletController) {
-            m_walletController->closeAllWallets();
-            delete m_walletController;
-            m_walletController = nullptr;
+            m_walletController->closeAllWallets(nullptr);
         }
 
-        // 3. Delete wallet model (disconnects from node)
-        if (m_walletModel) {
-            delete m_walletModel;
-            m_walletModel = nullptr;
+        // 2. Shutdown node manager (stops polling, disconnects RPC)
+        if (m_nodeManager) {
+            m_nodeManager->Shutdown();
         }
 
-        // 4. NodeManager will be deleted by Qt parent-child mechanism
-        // and will call Shutdown() in its destructor
+        // 3. Delete main window (stops UI updates)
+        delete m_mainWindow;
+        m_mainWindow = nullptr;
+
+        // Note: m_walletController, m_walletModel, m_nodeManager, etc.
+        // are children of this QObject and will be deleted automatically
+        // by Qt's parent-child mechanism. Do NOT delete them explicitly
+        // to avoid double-delete crashes.
     }
 
     void Start()
@@ -274,7 +269,8 @@ private Q_SLOTS:
         m_mainWindow->setWalletController(m_walletController);
 
         m_mainWindow->SetWalletModel(m_walletModel);
-        m_mainWindow->SetModels(m_addressModel, m_txModel);
+        // Use wallet model's address table (populated by loadAddresses)
+        m_mainWindow->SetModels(m_walletModel->getAddressTableModel(), m_txModel);
         m_mainWindow->SetNodeInterface(m_nodeManager->GetNode());
 
         // Add the initial wallet to the controller
@@ -331,12 +327,6 @@ private Q_SLOTS:
                 int percent = static_cast<int>(info->verificationProgress * 100);
                 int remaining = info->headers - info->blocks;
                 m_mainWindow->UpdateSyncProgress(percent, remaining);
-
-                // Update network hashrate on new blocks (for mining page)
-                auto networkHashPS = node->GetNetworkHashPS(120);
-                if (networkHashPS) {
-                    m_mainWindow->UpdateNetworkHashRate(*networkHashPS);
-                }
             }
         }
     }
@@ -363,21 +353,6 @@ private Q_SLOTS:
         }
     }
 
-    void OnMiningStatusChanged(bool mining, double hashRate, int blocksFound)
-    {
-        if (m_mainWindow) {
-            m_mainWindow->UpdateMiningStatus(mining, hashRate, blocksFound);
-
-            // Also update network hashrate for mining page estimated earnings
-            if (m_nodeManager && m_nodeManager->GetNode()) {
-                auto networkHashPS = m_nodeManager->GetNode()->GetNetworkHashPS(120);
-                if (networkHashPS) {
-                    m_mainWindow->UpdateNetworkHashRate(*networkHashPS);
-                }
-            }
-        }
-    }
-
 private:
     void UpdateFromNode()
     {
@@ -399,12 +374,6 @@ private:
             m_mainWindow->UpdateNetworkInfo(netInfo->connections, netInfo->connectionsIn, netInfo->connectionsOut);
         }
 
-        // Update network hashrate for mining page
-        auto networkHashPS = node->GetNetworkHashPS(120);
-        if (networkHashPS) {
-            m_mainWindow->UpdateNetworkHashRate(*networkHashPS);
-        }
-
         // Update wallet balance
         if (node->HasWallet()) {
             auto balance = node->GetBalance();
@@ -412,18 +381,9 @@ private:
                 m_mainWindow->UpdateBalance(balance->confirmed, balance->unconfirmed, balance->immature);
             }
 
-            // Load addresses
-            auto addresses = node->ListAddresses();
-            if (addresses) {
-                for (const auto& addr : *addresses) {
-                    auto obj = addr.toObject();
-                    QString address = obj["address"].toString();
-                    QString label = obj["label"].toString();
-                    bool isReceiving = obj["purpose"].toString() == "receive";
-                    m_addressModel->AddAddress(label, address,
-                        isReceiving ? gui::AddressTableModel::AddressType::Receiving
-                                    : gui::AddressTableModel::AddressType::Sending);
-                }
+            // Load addresses into wallet model's address table
+            if (m_walletModel) {
+                m_walletModel->loadAddresses();
             }
 
             // Load transactions

@@ -685,34 +685,23 @@ util::Result<void> RpcClient::SubmitBlock(const QString& hexData)
 
 util::Result<void> RpcClient::StartMining(const QString& address, int threads)
 {
-    // Remote node mining via generatetoaddress (for regtest) or setgenerate
-    // Most production nodes don't support internal mining, so this is limited
+    Q_UNUSED(address);
+    Q_UNUSED(threads);
 
-    // Try setgenerate first
-    QJsonArray params;
-    params.append(true);
-    params.append(threads);
-
-    auto result = ExecuteRpc("setgenerate", params);
-    if (!result) {
-        return util::Error<void>("Remote node does not support internal mining. "
-                                  "Use standalone miner with -rpcconnect instead.");
-    }
-
-    return util::Ok();
+    // intcoind does not support internal mining via RPC.
+    // Mining must be done via the standalone intcoin-miner binary.
+    return util::Error<void>(
+        "Internal mining not supported via RPC.\n\n"
+        "Use the standalone miner:\n"
+        "  intcoin-miner -address=<your_address> -threads=4\n\n"
+        "Or connect to remote intcoind:\n"
+        "  intcoin-miner -rpcconnect=<host> -rpcport=2211 -address=<addr>");
 }
 
 util::Result<void> RpcClient::StopMining()
 {
-    QJsonArray params;
-    params.append(false);
-
-    auto result = ExecuteRpc("setgenerate", params);
-    if (!result) {
-        return util::Error<void>(ErrorString(result));
-    }
-
-    return util::Ok();
+    // Mining is controlled by the standalone miner, not via RPC
+    return util::Error<void>("Mining is controlled by the standalone intcoin-miner, not via RPC.");
 }
 
 util::Result<QJsonObject> RpcClient::GetRawTransaction(const QString& txid, bool verbose)

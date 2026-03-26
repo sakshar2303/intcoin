@@ -123,11 +123,6 @@ public Q_SLOTS:
     void gotoHistoryPage();
 
     /**
-     * Navigate to mining page for current wallet.
-     */
-    void gotoMiningPage();
-
-    /**
      * Encrypt current wallet.
      */
     void encryptWallet();

@@ -107,8 +107,6 @@ set(PAGE_SOURCES
     sendcoinspage.cpp
     receivepage.h
     receivepage.cpp
-    miningpage.h
-    miningpage.cpp
     qrimagewidget.h
     qrimagewidget.cpp
     modaloverlay.h

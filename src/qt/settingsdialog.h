@@ -36,10 +36,6 @@ struct AppSettings {
     QString proxyAddress;
     int proxyPort{9050};
 
-    // Mining
-    bool enableMining{false};
-    int miningThreads{1};
-
     // Wallet
     bool spendUnconfirmed{false};
     bool coinControl{false};
@@ -94,7 +90,6 @@ private:
     void SetupUI();
     QWidget* CreateDisplayPage();
     QWidget* CreateNetworkPage();
-    QWidget* CreateMiningPage();
     QWidget* CreateWalletPage();
     QWidget* CreateFeePage();
     void UpdateFeeDisplay();
@@ -112,10 +107,6 @@ private:
     QCheckBox* proxyCheckbox_{nullptr};
     QLineEdit* proxyAddressEdit_{nullptr};
     QSpinBox* proxyPortSpinBox_{nullptr};
-
-    // Mining settings
-    QCheckBox* miningCheckbox_{nullptr};
-    QSpinBox* miningThreadsSpinBox_{nullptr};
 
     // Wallet settings
     QCheckBox* spendUnconfirmedCheckbox_{nullptr};

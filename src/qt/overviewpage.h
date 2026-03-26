@@ -84,15 +84,6 @@ public Q_SLOTS:
     void SetNetworkStatus(int connected, int inbound, int outbound);
 
     /**
-     * Update mining status (if mining is enabled).
-     *
-     * @param mining True if currently mining
-     * @param hashRate Current hash rate in H/s
-     * @param blocksMined Number of blocks mined
-     */
-    void SetMiningStatus(bool mining, double hashRate, int blocksMined);
-
-    /**
      * Refresh all displayed data.
      */
     void Refresh();
@@ -135,7 +126,6 @@ private:
     // Status section
     QLabel* syncStatusLabel_{nullptr};
     QLabel* networkStatusLabel_{nullptr};
-    QLabel* miningStatusLabel_{nullptr};
 
     // Data
     TransactionTableModel* txModel_{nullptr};

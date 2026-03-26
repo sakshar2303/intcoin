@@ -8,7 +8,6 @@
 #include <qt/askpassphrasedialog.h>
 #include <qt/clientmodel.h>
 #include <qt/guiutil.h>
-#include <qt/miningpage.h>
 #include <qt/nodeinterface.h>
 #include <qt/optionsmodel.h>
 #include <qt/overviewpage.h>
@@ -48,9 +47,6 @@ void WalletView::setupUI()
 
     m_transactionView = new gui::TransactionView(this);
     addWidget(m_transactionView);
-
-    m_miningPage = new gui::MiningPage(this);
-    addWidget(m_miningPage);
 
     // Start on overview page
     setCurrentWidget(m_overviewPage);
@@ -127,9 +123,6 @@ void WalletView::setWalletModel(WalletModel* walletModel)
     if (m_transactionView) {
         m_transactionView->SetModel(walletModel ? walletModel->getTransactionTableModel() : nullptr);
         m_transactionView->SetWalletModel(walletModel);
-    }
-    if (m_miningPage) {
-        m_miningPage->SetAddressTableModel(walletModel ? walletModel->getAddressTableModel() : nullptr);
     }
     if (m_overviewPage && walletModel) {
         m_overviewPage->SetTransactionModel(walletModel->getTransactionTableModel());
@@ -236,11 +229,6 @@ void WalletView::gotoReceiveCoinsPage()
 void WalletView::gotoHistoryPage()
 {
     setCurrentWidget(m_transactionView);
-}
-
-void WalletView::gotoMiningPage()
-{
-    setCurrentWidget(m_miningPage);
 }
 
 void WalletView::encryptWallet()

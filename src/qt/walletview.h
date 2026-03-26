@@ -16,7 +16,6 @@ class WalletModel;
 
 namespace gui {
 class AddressBookPage;
-class MiningPage;
 class OverviewPage;
 class ReceivePage;
 class SendCoinsPage;
@@ -26,7 +25,7 @@ class TransactionView;
 /**
  * View for a single wallet.
  *
- * Contains the wallet's pages (overview, send, receive, transactions, mining)
+ * Contains the wallet's pages (overview, send, receive, transactions)
  * and manages navigation between them.
  */
 class WalletView : public QStackedWidget
@@ -84,11 +83,6 @@ public Q_SLOTS:
     void gotoHistoryPage();
 
     /**
-     * Switch to mining page.
-     */
-    void gotoMiningPage();
-
-    /**
      * Encrypt the wallet.
      */
     void encryptWallet();
@@ -104,7 +98,7 @@ public Q_SLOTS:
     void changePassphrase();
 
     /**
-     * Unlock wallet for staking or mining.
+     * Unlock wallet for staking.
      */
     void unlockWallet();
 
@@ -165,7 +159,6 @@ private:
     gui::SendCoinsPage* m_sendCoinsPage{nullptr};
     gui::ReceivePage* m_receivePage{nullptr};
     gui::TransactionView* m_transactionView{nullptr};
-    gui::MiningPage* m_miningPage{nullptr};
     gui::AddressBookPage* m_usedSendingAddresses{nullptr};
     gui::AddressBookPage* m_usedReceivingAddresses{nullptr};
 

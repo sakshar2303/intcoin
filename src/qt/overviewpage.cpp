@@ -131,13 +131,8 @@ void OverviewPage::SetupUI()
     networkStatusLabel_ = new QLabel(tr("0 connections"), this);
     networkStatusLabel_->setObjectName("secondaryLabel");
 
-    miningStatusLabel_ = new QLabel(this);
-    miningStatusLabel_->setObjectName("secondaryLabel");
-    miningStatusLabel_->setVisible(false);
-
     statusLayout->addWidget(syncStatusLabel_);
     statusLayout->addWidget(networkStatusLabel_);
-    statusLayout->addWidget(miningStatusLabel_);
     statusLayout->addStretch();
 
     mainLayout_->addLayout(statusLayout);
@@ -213,20 +208,6 @@ void OverviewPage::SetNetworkStatus(int connected, int inbound, int outbound)
                 .arg(outbound)
         );
         networkStatusLabel_->setStyleSheet("");
-    }
-}
-
-void OverviewPage::SetMiningStatus(bool mining, double hashRate, int blocksMined)
-{
-    if (mining) {
-        miningStatusLabel_->setText(
-            tr("Mining: %1 | %2 blocks found")
-                .arg(FormatHashRate(hashRate))
-                .arg(blocksMined)
-        );
-        miningStatusLabel_->setVisible(true);
-    } else {
-        miningStatusLabel_->setVisible(false);
     }
 }
 

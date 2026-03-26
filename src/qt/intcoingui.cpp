@@ -10,7 +10,6 @@
 #include <qt/guiconstants.h>
 #include <qt/guiutil.h>
 #include <qt/intcoinamount.h>
-#include <qt/miningpage.h>
 #include <qt/nodeinterface.h>
 #include <qt/openuridialog.h>
 #include <qt/overviewpage.h>
@@ -113,12 +112,6 @@ void INTcoinGUI::CreatePages()
     receivePage_ = new ReceivePage(this);
     centralStack_->addWidget(receivePage_);
 
-    // Mining page
-    miningPage_ = new MiningPage(this);
-    connect(miningPage_, &MiningPage::miningRequested,
-            this, &INTcoinGUI::miningRequested);
-    centralStack_->addWidget(miningPage_);
-
     // Transactions page (simple table view for now)
     transactionsPage_ = new QWidget(this);
     QVBoxLayout* txLayout = new QVBoxLayout(transactionsPage_);
@@ -219,13 +212,6 @@ void INTcoinGUI::CreateMenuBar()
     settingsAction_->setShortcut(QKeySequence::Preferences);
     connect(settingsAction_, &QAction::triggered, this, &INTcoinGUI::ShowSettingsDialog);
 
-    // Mining menu
-    QMenu* miningMenu = menuBar()->addMenu(tr("&Mining"));
-
-    miningAction_ = miningMenu->addAction(tr("&Start Mining"));
-    miningAction_->setCheckable(true);
-    connect(miningAction_, &QAction::triggered, this, &INTcoinGUI::ToggleMining);
-
     // Window menu
     QMenu* windowMenu = menuBar()->addMenu(tr("&Window"));
 
@@ -265,11 +251,6 @@ void INTcoinGUI::CreateToolBar()
     receiveAction_->setCheckable(true);
     receiveAction_->setActionGroup(navGroup);
     connect(receiveAction_, &QAction::triggered, this, &INTcoinGUI::GotoReceivePage);
-
-    miningPageAction_ = toolbar->addAction(QIcon(":/icons/icons/mining/start.svg"), tr("Mining"));
-    miningPageAction_->setCheckable(true);
-    miningPageAction_->setActionGroup(navGroup);
-    connect(miningPageAction_, &QAction::triggered, this, &INTcoinGUI::GotoMiningPage);
 
     transactionsAction_ = toolbar->addAction(QIcon(":/icons/icons/sidebar/transactions.svg"), tr("Transactions"));
     transactionsAction_->setCheckable(true);
@@ -317,11 +298,6 @@ void INTcoinGUI::CreateStatusBar()
     // Block count
     blocksLabel_ = new QLabel(tr("Synchronizing..."), this);
     status->addWidget(blocksLabel_);
-
-    // Mining status (right side)
-    miningLabel_ = new QLabel(this);
-    miningLabel_->setVisible(false);
-    status->addPermanentWidget(miningLabel_);
 }
 
 void INTcoinGUI::CreateTrayIcon()
@@ -373,7 +349,6 @@ void INTcoinGUI::SetModels(AddressTableModel* addressModel, TransactionTableMode
     overviewPage_->SetTransactionModel(txModel);
     sendPage_->SetAddressTableModel(addressModel);
     receivePage_->SetAddressTableModel(addressModel);
-    miningPage_->SetAddressTableModel(addressModel);
 
     // Set up transaction table
     QTableView* txTable = transactionsPage_->property("txTable").value<QTableView*>();
@@ -392,29 +367,8 @@ void INTcoinGUI::SetNodeInterface(INodeInterface* node)
 
     nodeInterface_ = node;
 
-    // Connect mining signals if node supports it
+    // Connect wallet creation signal to show seed phrase dialog
     if (node) {
-        nodeConnections_ << connect(this, &INTcoinGUI::miningRequested,
-                this, [this, node](bool enable, const QString& address, int threads) {
-            if (enable) {
-                auto result = node->StartMining(address, threads);
-                if (!result) {
-                    ShowNotification(tr("Mining Error"),
-                                     QString::fromStdString(ErrorString(result)));
-                }
-            } else {
-                node->StopMining();
-            }
-        });
-
-        // Connect IBD state changes to mining page
-        nodeConnections_ << connect(node, &INodeInterface::ibdStateChanged,
-                miningPage_, &MiningPage::SetIBDState);
-
-        // Initialize mining page with current IBD state
-        miningPage_->SetIBDState(node->IsInIBD());
-
-        // Connect wallet creation signal to show seed phrase dialog
         nodeConnections_ << connect(node, &INodeInterface::walletCreated,
                 this, [this](const QString& mnemonic) {
             if (!mnemonic.isEmpty()) {
@@ -431,20 +385,12 @@ void INTcoinGUI::SetDisplayUnit(UnitDisplayType unit)
     overviewPage_->SetDisplayUnit(unit);
     sendPage_->SetDisplayUnit(unit);
     receivePage_->SetDisplayUnit(unit);
-    miningPage_->SetDisplayUnit(unit);
 
     if (txModel_) {
         txModel_->SetDisplayUnit(unit);
     }
 
     UpdateWindowTitle();
-}
-
-void INTcoinGUI::RefreshMiningAddresses()
-{
-    if (miningPage_) {
-        miningPage_->RefreshAddresses();
-    }
 }
 
 void INTcoinGUI::ShowSendPage(const ::SendCoinsRecipient& recipient)
@@ -498,34 +444,6 @@ void INTcoinGUI::UpdateNetworkInfo(int connections, int inbound, int outbound)
     }
 
     overviewPage_->SetNetworkStatus(connections, inbound, outbound);
-}
-
-void INTcoinGUI::UpdateMiningStatus(bool mining, double hashRate, int blocksFound)
-{
-    isMining_ = mining;
-    miningAction_->setChecked(mining);
-
-    if (mining) {
-        miningAction_->setText(tr("&Stop Mining"));
-        miningLabel_->setText(tr("Mining: %1").arg(FormatHashRate(hashRate)));
-        miningLabel_->setVisible(true);
-    } else {
-        miningAction_->setText(tr("&Start Mining"));
-        miningLabel_->setVisible(false);
-    }
-
-    overviewPage_->SetMiningStatus(mining, hashRate, blocksFound);
-    miningPage_->SetMiningStatus(mining, hashRate, blocksFound);
-}
-
-void INTcoinGUI::UpdateNetworkHashRate(double networkHashRate)
-{
-    miningPage_->SetNetworkHashRate(networkHashRate);
-}
-
-void INTcoinGUI::UpdateChainTip(int height, const uint256& hash, int64_t time)
-{
-    miningPage_->SetChainTip(height, hash, time);
 }
 
 void INTcoinGUI::ShowNotification(const QString& title, const QString& message)
@@ -593,12 +511,6 @@ void INTcoinGUI::GotoTransactionsPage()
 {
     centralStack_->setCurrentWidget(transactionsPage_);
     transactionsAction_->setChecked(true);
-}
-
-void INTcoinGUI::GotoMiningPage()
-{
-    centralStack_->setCurrentWidget(miningPage_);
-    miningPageAction_->setChecked(true);
 }
 
 void INTcoinGUI::ShowAboutDialog()
@@ -900,11 +812,6 @@ void INTcoinGUI::setPrivacyMode(bool enabled)
         // Notify other components that may need to mask values
         Q_EMIT setPrivacy(enabled);
     }
-}
-
-void INTcoinGUI::ToggleMining()
-{
-    Q_EMIT miningToggled(!isMining_);
 }
 
 void INTcoinGUI::ToggleHideWindow()

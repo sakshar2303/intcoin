@@ -137,10 +137,14 @@ void WalletController::addWallet(WalletModel* walletModel)
     {
         QMutexLocker locker(&m_mutex);
 
-        // Check if already added
-        auto it = std::find(m_wallets.begin(), m_wallets.end(), walletModel);
-        if (it != m_wallets.end()) {
-            return;
+        // Check if already added (by pointer or by name)
+        for (WalletModel* existing : m_wallets) {
+            if (existing == walletModel) {
+                return;  // Same pointer
+            }
+            if (existing->getWalletName() == walletModel->getWalletName()) {
+                return;  // Same wallet name - don't add duplicate
+            }
         }
 
         m_wallets.push_back(walletModel);
