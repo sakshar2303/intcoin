@@ -7,6 +7,8 @@
 
 #include <storage/chainstate.h>
 #include <storage/utxo.h>
+#include <storage/txindex.h>
+#include <storage/addrindex.h>
 #include <mempool/mempool.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -183,7 +185,9 @@ public:
     bool Initialize(const ExplorerConfig& config,
                     std::shared_ptr<storage::ChainStateManager> chainstate,
                     std::shared_ptr<storage::UTXOSet> utxo_set,
-                    std::shared_ptr<mempool::Mempool> mempool = nullptr);
+                    std::shared_ptr<mempool::Mempool> mempool = nullptr,
+                    std::shared_ptr<storage::TxIndex> txindex = nullptr,
+                    std::shared_ptr<storage::AddressIndex> addrindex = nullptr);
 
     /**
      * Start the explorer server
@@ -220,12 +224,37 @@ private:
     void HttpServerLoop();
     std::string RenderHomePage() const;
 
+    // HTML page renderers
+    std::string RenderBlocksPage(int page, int limit) const;
+    std::string RenderBlockPage(const std::string& blockId) const;
+    std::string RenderTxPage(const std::string& txid) const;
+    std::string RenderAddressPage(const std::string& address) const;
+    std::string RenderMempoolPage() const;
+    std::string RenderRichListPage() const;
+    std::string RenderSearchPage(const std::string& query) const;
+
     // API request handlers
     std::string HandleStatusRequest() const;
     std::string HandleStatsRequest() const;
     std::string HandleBlockRequest(const std::string& blockId) const;
     std::string HandleTxRequest(const std::string& txid) const;
     std::string HandleAddressRequest(const std::string& address) const;
+    std::string HandleBlocksRequest(int page, int limit) const;
+    std::string HandleBlockTxsRequest(const std::string& blockId) const;
+    std::string HandleMempoolRequest() const;
+    std::string HandleRichListRequest(int limit = 100) const;
+    std::string HandleSearchRequest(const std::string& query) const;
+    std::string HandleAddressTxsRequest(const std::string& address, int page, int limit) const;
+    std::string HandleAddressUtxosRequest(const std::string& address) const;
+    std::string HandleSupplyRequest() const;
+
+    // Helper methods
+    std::string FormatAmount(CAmount amount) const;
+    std::string FormatRelativeTime(int64_t timestamp) const;
+    std::string GetAddressFromScript(const std::vector<uint8_t>& script) const;
+    CBlock GetBlockByHeight(int height) const;
+    std::vector<RichListEntry> ComputeRichList(size_t limit) const;
+    SearchResult PerformSearch(const std::string& query) const;
 
     // Configuration
     ExplorerConfig m_config;
@@ -234,6 +263,16 @@ private:
     std::shared_ptr<storage::ChainStateManager> m_chainstate;
     std::shared_ptr<storage::UTXOSet> m_utxo_set;
     std::shared_ptr<mempool::Mempool> m_mempool;
+    std::shared_ptr<storage::TxIndex> m_txindex;
+    std::shared_ptr<storage::AddressIndex> m_addrindex;
+
+    // WebSocket server
+    std::unique_ptr<WebSocketServer> m_ws_server;
+
+    // Rich list cache
+    mutable std::mutex m_richlist_mutex;
+    mutable std::vector<RichListEntry> m_richlist_cache;
+    mutable int64_t m_richlist_cache_time{0};
 
     // Server state
     std::atomic<bool> m_running{false};

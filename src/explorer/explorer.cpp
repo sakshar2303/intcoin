@@ -207,6 +207,42 @@ HttpRequest ParseHttpRequest(const char* data, size_t len) {
     return req;
 }
 
+/**
+ * Parse query string into key-value pairs.
+ * Handles URL-encoded values.
+ */
+std::map<std::string, std::string> ParseQueryString(const std::string& query) {
+    std::map<std::string, std::string> params;
+    if (query.empty()) return params;
+
+    std::string key, value;
+    bool readingValue = false;
+    for (size_t i = 0; i < query.size(); ++i) {
+        char c = query[i];
+        if (c == '=') {
+            readingValue = true;
+        } else if (c == '&') {
+            if (!key.empty()) {
+                params[key] = UrlDecode(value);
+            }
+            key.clear();
+            value.clear();
+            readingValue = false;
+        } else {
+            if (readingValue) {
+                value += c;
+            } else {
+                key += c;
+            }
+        }
+    }
+    // Don't forget the last pair
+    if (!key.empty()) {
+        params[key] = UrlDecode(value);
+    }
+    return params;
+}
+
 // HTML template components with INTcoin branding
 const char* HTML_HEADER = R"(<!DOCTYPE html>
 <html lang="en">
@@ -360,7 +396,9 @@ Explorer::~Explorer() {
 bool Explorer::Initialize(const ExplorerConfig& config,
                           std::shared_ptr<storage::ChainStateManager> chainstate,
                           std::shared_ptr<storage::UTXOSet> utxo_set,
-                          std::shared_ptr<mempool::Mempool> mempool) {
+                          std::shared_ptr<mempool::Mempool> mempool,
+                          std::shared_ptr<storage::TxIndex> txindex,
+                          std::shared_ptr<storage::AddressIndex> addrindex) {
     if (m_initialized) {
         return false;
     }
@@ -369,6 +407,8 @@ bool Explorer::Initialize(const ExplorerConfig& config,
     m_chainstate = std::move(chainstate);
     m_utxo_set = std::move(utxo_set);
     m_mempool = std::move(mempool);
+    m_txindex = std::move(txindex);
+    m_addrindex = std::move(addrindex);
 
     m_initialized = true;
     return true;
@@ -579,6 +619,61 @@ void Explorer::ProcessRequest(int client_socket) {
         } else if (req.path == "/" || req.path.empty()) {
             // Home page
             response = RenderHomePage();
+        } else if (req.path == "/blocks" || req.path.substr(0, 8) == "/blocks?") {
+            // Blocks list page with pagination
+            int page = 1, limit = 25;
+            if (!req.query.empty()) {
+                // Parse query params: page=X&limit=Y
+                auto params = ParseQueryString(req.query);
+                auto pit = params.find("page");
+                if (pit != params.end()) {
+                    page = std::max(1, std::atoi(pit->second.c_str()));
+                }
+                auto lit = params.find("limit");
+                if (lit != params.end()) {
+                    limit = std::min(100, std::max(1, std::atoi(lit->second.c_str())));
+                }
+            }
+            response = RenderBlocksPage(page, limit);
+        } else if (req.path.substr(0, 7) == "/block/") {
+            // Block detail page
+            std::string blockId = req.path.substr(7);
+            // Remove trailing slash if present
+            if (!blockId.empty() && blockId.back() == '/') {
+                blockId.pop_back();
+            }
+            response = RenderBlockPage(blockId);
+        } else if (req.path.substr(0, 4) == "/tx/") {
+            // Transaction detail page
+            std::string txid = req.path.substr(4);
+            if (!txid.empty() && txid.back() == '/') {
+                txid.pop_back();
+            }
+            response = RenderTxPage(txid);
+        } else if (req.path.substr(0, 9) == "/address/") {
+            // Address detail page
+            std::string address = req.path.substr(9);
+            if (!address.empty() && address.back() == '/') {
+                address.pop_back();
+            }
+            response = RenderAddressPage(address);
+        } else if (req.path == "/mempool" || req.path == "/mempool/") {
+            // Mempool page
+            response = RenderMempoolPage();
+        } else if (req.path == "/richlist" || req.path == "/richlist/") {
+            // Rich list page
+            response = RenderRichListPage();
+        } else if (req.path == "/search" || req.path.substr(0, 8) == "/search?") {
+            // Search page/handler
+            std::string query;
+            if (!req.query.empty()) {
+                auto params = ParseQueryString(req.query);
+                auto qit = params.find("q");
+                if (qit != params.end()) {
+                    query = qit->second;
+                }
+            }
+            response = RenderSearchPage(query);
         } else if (req.path.substr(0, 5) == "/api/") {
             // API request
             contentType = "application/json";
@@ -708,15 +803,63 @@ std::string Explorer::HandleApiRequest(const std::string& method,
         return HandleStatusRequest();
     } else if (endpoint == "stats" || endpoint == "stats/") {
         return HandleStatsRequest();
+    } else if (endpoint == "supply" || endpoint == "supply/") {
+        return HandleSupplyRequest();
+    } else if (endpoint == "blocks" || endpoint == "blocks/") {
+        return HandleBlocksRequest(1, 25);
+    } else if (endpoint.substr(0, 7) == "blocks?") {
+        // Parse page/limit from query string
+        int page = 1, limit = 25;
+        std::string query = endpoint.substr(7);
+        auto params = ParseQueryString(query);
+        auto pit = params.find("page");
+        if (pit != params.end()) page = std::max(1, std::atoi(pit->second.c_str()));
+        auto lit = params.find("limit");
+        if (lit != params.end()) limit = std::min(100, std::max(1, std::atoi(lit->second.c_str())));
+        return HandleBlocksRequest(page, limit);
     } else if (endpoint.find("block/") == 0) {
-        std::string blockId = endpoint.substr(6);
-        return HandleBlockRequest(blockId);
+        std::string blockPath = endpoint.substr(6);
+        // Check for /block/{id}/txs
+        size_t txsPos = blockPath.find("/txs");
+        if (txsPos != std::string::npos) {
+            std::string blockId = blockPath.substr(0, txsPos);
+            return HandleBlockTxsRequest(blockId);
+        }
+        return HandleBlockRequest(blockPath);
+    } else if (endpoint == "mempool" || endpoint == "mempool/") {
+        return HandleMempoolRequest();
+    } else if (endpoint == "richlist" || endpoint == "richlist/") {
+        return HandleRichListRequest(100);
+    } else if (endpoint.substr(0, 9) == "richlist?") {
+        int limit = 100;
+        std::string query = endpoint.substr(9);
+        auto params = ParseQueryString(query);
+        auto lit = params.find("limit");
+        if (lit != params.end()) limit = std::min(1000, std::max(1, std::atoi(lit->second.c_str())));
+        return HandleRichListRequest(limit);
+    } else if (endpoint.find("search") == 0) {
+        std::string query;
+        size_t qpos = endpoint.find("?q=");
+        if (qpos != std::string::npos) {
+            query = UrlDecode(endpoint.substr(qpos + 3));
+        }
+        return HandleSearchRequest(query);
     } else if (endpoint.find("tx/") == 0) {
         std::string txid = endpoint.substr(3);
         return HandleTxRequest(txid);
     } else if (endpoint.find("address/") == 0) {
-        std::string address = endpoint.substr(8);
-        return HandleAddressRequest(address);
+        std::string addrPath = endpoint.substr(8);
+        // Check for /address/{addr}/txs or /address/{addr}/utxos
+        size_t txsPos = addrPath.find("/txs");
+        size_t utxosPos = addrPath.find("/utxos");
+        if (txsPos != std::string::npos) {
+            std::string address = addrPath.substr(0, txsPos);
+            return HandleAddressTxsRequest(address, 100, 0);
+        } else if (utxosPos != std::string::npos) {
+            std::string address = addrPath.substr(0, utxosPos);
+            return HandleAddressUtxosRequest(address);
+        }
+        return HandleAddressRequest(addrPath);
     }
 
     return R"({"error": "Unknown endpoint", "code": 404})";
@@ -1526,6 +1669,1016 @@ void WebSocketServer::BroadcastJson(const std::string& event_type, const std::st
 size_t WebSocketServer::GetConnectionCount() const {
     std::lock_guard<std::mutex> lock(m_clients_mutex);
     return m_client_sockets.size();
+}
+
+// ============================================================================
+// Helper Functions
+// ============================================================================
+
+std::string Explorer::FormatAmount(CAmount amount) const {
+    double value = static_cast<double>(amount) / 10000.0;
+    std::ostringstream ss;
+    ss << std::fixed << std::setprecision(4) << value << " INT";
+    return ss.str();
+}
+
+std::string Explorer::FormatRelativeTime(int64_t timestamp) const {
+    auto now = std::chrono::system_clock::now();
+    auto blockTime = std::chrono::system_clock::from_time_t(timestamp);
+    auto diff = std::chrono::duration_cast<std::chrono::seconds>(now - blockTime).count();
+
+    if (diff < 0) return "in the future";
+    if (diff < 60) return std::to_string(diff) + " seconds ago";
+    if (diff < 3600) return std::to_string(diff / 60) + " minutes ago";
+    if (diff < 86400) return std::to_string(diff / 3600) + " hours ago";
+    return std::to_string(diff / 86400) + " days ago";
+}
+
+std::string Explorer::GetAddressFromScript(const std::vector<uint8_t>& script) const {
+    // Extract address from P2PKH or P2SH script
+    if (script.size() == 25 && script[0] == 0x76 && script[1] == 0xa9 &&
+        script[2] == 20 && script[23] == 0x88 && script[24] == 0xac) {
+        // P2PKH
+        uint160 hash;
+        std::memcpy(hash.begin(), &script[3], 20);
+        return EncodeHash160(hash, "int1q");
+    } else if (script.size() == 23 && script[0] == 0xa9 && script[1] == 20 && script[22] == 0x87) {
+        // P2SH
+        uint160 hash;
+        std::memcpy(hash.begin(), &script[2], 20);
+        return EncodeHash160(hash, "int1s");
+    }
+    return "";
+}
+
+CBlock Explorer::GetBlockByHeight(int height) const {
+    CBlock block;
+    if (!m_chainstate) return block;
+
+    const storage::CBlockIndex* pindex = m_chainstate->ActiveChain()[height];
+    if (pindex) {
+        m_chainstate->GetBlockStore().ReadBlock(pindex->location, block);
+    }
+    return block;
+}
+
+SearchResult Explorer::PerformSearch(const std::string& query) const {
+    SearchResult result;
+
+    // Check if it's a block height
+    if (std::all_of(query.begin(), query.end(), ::isdigit)) {
+        int height = std::stoi(query);
+        if (m_chainstate && height <= m_chainstate->ActiveHeight()) {
+            result.type = SearchResultType::BLOCK_HEIGHT;
+            result.value = query;
+            result.display_name = "Block #" + query;
+            return result;
+        }
+    }
+
+    // Check if it's a hash (64 hex chars)
+    if (query.length() == 64 &&
+        std::all_of(query.begin(), query.end(), [](char c) { return std::isxdigit(c); })) {
+        uint256 hash;
+        hash.SetHex(query);
+
+        // Check if it's a block hash
+        if (m_chainstate && m_chainstate->GetBlockIndex(hash)) {
+            result.type = SearchResultType::BLOCK_HASH;
+            result.value = query;
+            result.display_name = "Block";
+            return result;
+        }
+
+        // Check if it's a transaction (via txindex)
+        if (m_txindex) {
+            auto txinfo = m_txindex->GetTxInfo(hash);
+            if (txinfo) {
+                result.type = SearchResultType::TRANSACTION;
+                result.value = query;
+                result.display_name = "Transaction";
+                return result;
+            }
+        }
+
+        // Check mempool
+        if (m_mempool && m_mempool->GetEntry(hash)) {
+            result.type = SearchResultType::TRANSACTION;
+            result.value = query;
+            result.display_name = "Transaction (unconfirmed)";
+            return result;
+        }
+    }
+
+    // Check if it's an address
+    if (IsValidAddress(query)) {
+        result.type = SearchResultType::ADDRESS;
+        result.value = query;
+        result.display_name = "Address";
+        return result;
+    }
+
+    return result;
+}
+
+std::vector<RichListEntry> Explorer::ComputeRichList(size_t limit) const {
+    std::map<std::string, CAmount> balances;
+
+    if (m_utxo_set) {
+        m_utxo_set->ForEachCoin([&](const COutPoint& outpoint, const storage::Coin& coin) {
+            std::string addr = GetAddressFromScript(
+                std::vector<uint8_t>(coin.out.scriptPubKey.begin(), coin.out.scriptPubKey.end()));
+            if (!addr.empty()) {
+                balances[addr] += coin.out.nValue;
+            }
+            return true;
+        });
+    }
+
+    // Sort by balance
+    std::vector<std::pair<std::string, CAmount>> sorted(balances.begin(), balances.end());
+    std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) {
+        return a.second > b.second;
+    });
+
+    // Calculate total supply
+    CAmount totalSupply = 0;
+    for (const auto& [addr, balance] : sorted) {
+        totalSupply += balance;
+    }
+
+    // Build result
+    std::vector<RichListEntry> result;
+    size_t count = std::min(limit, sorted.size());
+    for (size_t i = 0; i < count; ++i) {
+        RichListEntry entry;
+        entry.address = sorted[i].first;
+        entry.balance = sorted[i].second;
+        entry.percentage = totalSupply > 0 ? (static_cast<double>(sorted[i].second) / totalSupply) * 100.0 : 0.0;
+        result.push_back(entry);
+    }
+
+    return result;
+}
+
+// ============================================================================
+// New API Handlers
+// ============================================================================
+
+std::string Explorer::HandleBlocksRequest(int page, int limit) const {
+    if (!m_chainstate) {
+        return R"({"error": "Chainstate not available", "code": 503})";
+    }
+
+    limit = std::min(std::max(limit, 1), 100);
+    int height = m_chainstate->ActiveHeight();
+    int start = height - (page * limit);
+    int end = start - limit + 1;
+    if (end < 0) end = 0;
+
+    std::ostringstream json;
+    json << R"({"blocks": [)";
+
+    bool first = true;
+    for (int h = start; h >= end; --h) {
+        const storage::CBlockIndex* pindex = m_chainstate->ActiveChain()[h];
+        if (!pindex) continue;
+
+        if (!first) json << ",";
+        first = false;
+
+        json << "{";
+        json << R"("height": )" << h << ",";
+        json << R"("hash": ")" << pindex->GetBlockHash().ToString() << R"(",)";
+        json << R"("time": )" << pindex->nTime << ",";
+        json << R"("difficulty": )" << std::fixed << std::setprecision(8)
+             << mining::GetDifficulty(pindex->nBits);
+        json << "}";
+    }
+
+    json << R"(], "page": )" << page;
+    json << R"(, "limit": )" << limit;
+    json << R"(, "total": )" << (height + 1);
+    json << "}";
+
+    return json.str();
+}
+
+std::string Explorer::HandleBlockTxsRequest(const std::string& blockId) const {
+    if (!m_chainstate) {
+        return R"({"error": "Chainstate not available", "code": 503})";
+    }
+
+    const storage::CBlockIndex* pindex = nullptr;
+
+    if (std::all_of(blockId.begin(), blockId.end(), ::isdigit)) {
+        int height = std::stoi(blockId);
+        pindex = m_chainstate->ActiveChain()[height];
+    } else if (blockId.length() == 64) {
+        uint256 hash;
+        hash.SetHex(blockId);
+        pindex = m_chainstate->GetBlockIndex(hash);
+    }
+
+    if (!pindex) {
+        return R"({"error": "Block not found", "code": 404})";
+    }
+
+    CBlock block;
+    if (!m_chainstate->GetBlockStore().ReadBlock(pindex->location, block)) {
+        return R"({"error": "Could not read block", "code": 500})";
+    }
+
+    std::ostringstream json;
+    json << R"({"txs": [)";
+
+    bool first = true;
+    for (const auto& tx : block.vtx) {
+        if (!first) json << ",";
+        first = false;
+
+        CAmount value = 0;
+        for (const auto& out : tx->vout) value += out.nValue;
+
+        json << "{";
+        json << R"("txid": ")" << tx->GetHash().ToString() << R"(",)";
+        json << R"("is_coinbase": )" << (tx->IsCoinBase() ? "true" : "false") << ",";
+        json << R"("vin_count": )" << tx->vin.size() << ",";
+        json << R"("vout_count": )" << tx->vout.size() << ",";
+        json << R"("value": )" << value;
+        json << "}";
+    }
+
+    json << R"(], "count": )" << block.vtx.size();
+    json << "}";
+
+    return json.str();
+}
+
+std::string Explorer::HandleMempoolRequest() const {
+    if (!m_mempool) {
+        return R"({"error": "Mempool not available", "code": 503})";
+    }
+
+    auto txids = m_mempool->GetAllTxIds(100);
+
+    std::ostringstream json;
+    json << R"({"txs": [)";
+
+    bool first = true;
+    for (const auto& txid : txids) {
+        const auto* entry = m_mempool->GetEntry(txid);
+        if (!entry) continue;
+
+        if (!first) json << ",";
+        first = false;
+
+        const auto& tx = entry->GetTx();
+        CAmount value = 0;
+        for (const auto& out : tx->vout) value += out.nValue;
+
+        json << "{";
+        json << R"("txid": ")" << tx->GetHash().ToString() << R"(",)";
+        json << R"("size": )" << entry->GetTxSize() << ",";
+        json << R"("fee": )" << entry->GetFee() << ",";
+        json << R"("time": )" << entry->GetTime() << ",";
+        json << R"("value": )" << value;
+        json << "}";
+    }
+
+    json << R"(], "size": )" << m_mempool->Size();
+    json << R"(, "bytes": )" << m_mempool->Bytes();
+    json << "}";
+
+    return json.str();
+}
+
+std::string Explorer::HandleRichListRequest(int limit) const {
+    // Use cached rich list if recent
+    auto now = std::chrono::system_clock::now().time_since_epoch().count() / 1000000000;
+    size_t actualLimit = static_cast<size_t>(limit > 0 ? limit : m_config.rich_list_size);
+
+    {
+        std::lock_guard<std::mutex> lock(m_richlist_mutex);
+        if (now - m_richlist_cache_time < 60 && !m_richlist_cache.empty() &&
+            m_richlist_cache.size() >= actualLimit) {
+            // Use cache
+            std::ostringstream json;
+            json << R"({"addresses": [)";
+            bool first = true;
+            size_t count = 0;
+            for (const auto& entry : m_richlist_cache) {
+                if (count >= actualLimit) break;
+                if (!first) json << ",";
+                first = false;
+                json << R"({"address": ")" << entry.address << R"(",)";
+                json << R"("balance": )" << entry.balance << ",";
+                json << R"("percentage": )" << std::fixed << std::setprecision(2) << entry.percentage;
+                json << "}";
+                ++count;
+            }
+            json << R"(], "cached": true})";
+            return json.str();
+        }
+    }
+
+    auto richList = ComputeRichList(actualLimit);
+
+    {
+        std::lock_guard<std::mutex> lock(m_richlist_mutex);
+        m_richlist_cache = richList;
+        m_richlist_cache_time = now;
+    }
+
+    std::ostringstream json;
+    json << R"({"addresses": [)";
+    bool first = true;
+    for (const auto& entry : richList) {
+        if (!first) json << ",";
+        first = false;
+        json << R"({"address": ")" << entry.address << R"(",)";
+        json << R"("balance": )" << entry.balance << ",";
+        json << R"("percentage": )" << std::fixed << std::setprecision(2) << entry.percentage;
+        json << "}";
+    }
+    json << R"(], "cached": false})";
+
+    return json.str();
+}
+
+std::string Explorer::HandleSearchRequest(const std::string& query) const {
+    auto result = PerformSearch(query);
+
+    std::ostringstream json;
+    json << "{";
+    json << R"("found": )" << (result.type != SearchResultType::NONE ? "true" : "false") << ",";
+    json << R"("type": ")";
+    switch (result.type) {
+        case SearchResultType::BLOCK_HASH: json << "block"; break;
+        case SearchResultType::BLOCK_HEIGHT: json << "block"; break;
+        case SearchResultType::TRANSACTION: json << "transaction"; break;
+        case SearchResultType::ADDRESS: json << "address"; break;
+        default: json << "none"; break;
+    }
+    json << R"(",)";
+    json << R"("value": ")" << result.value << R"(",)";
+    json << R"("display": ")" << result.display_name << R"(")";
+    json << "}";
+
+    return json.str();
+}
+
+std::string Explorer::HandleAddressTxsRequest(const std::string& address, int page, int limit) const {
+    if (!IsValidAddress(address)) {
+        return R"({"error": "Invalid address", "code": 400})";
+    }
+
+    if (!m_addrindex) {
+        return R"({"error": "Address index not available", "code": 503})";
+    }
+
+    limit = std::min(std::max(limit, 1), 100);
+    size_t offset = page * limit;
+
+    auto history = m_addrindex->GetAddressHistory(address, limit, offset);
+
+    std::ostringstream json;
+    json << R"({"txs": [)";
+
+    bool first = true;
+    for (const auto& entry : history) {
+        if (!first) json << ",";
+        first = false;
+
+        json << "{";
+        json << R"("txid": ")" << entry.txid.ToString() << R"(",)";
+        json << R"("height": )" << entry.block_height << ",";
+        json << R"("time": )" << entry.timestamp << ",";
+        json << R"("is_input": )" << (entry.is_input ? "true" : "false") << ",";
+        json << R"("value": )" << entry.value;
+        json << "}";
+    }
+
+    json << R"(], "page": )" << page;
+    json << R"(, "limit": )" << limit;
+    json << "}";
+
+    return json.str();
+}
+
+std::string Explorer::HandleAddressUtxosRequest(const std::string& address) const {
+    if (!IsValidAddress(address)) {
+        return R"({"error": "Invalid address", "code": 400})";
+    }
+
+    uint160 addrHash;
+    bool isPubkeyHash;
+    if (!DecodeHash160(address, addrHash, isPubkeyHash)) {
+        return R"({"error": "Failed to decode address", "code": 400})";
+    }
+
+    if (!m_utxo_set) {
+        return R"({"error": "UTXO set not available", "code": 503})";
+    }
+
+    std::ostringstream json;
+    json << R"({"utxos": [)";
+
+    bool first = true;
+    size_t count = 0;
+
+    m_utxo_set->ForEachCoin([&](const COutPoint& outpoint, const storage::Coin& coin) {
+        if (count >= 100) return false;
+
+        const auto& script = coin.out.scriptPubKey;
+        uint160 scriptHash;
+
+        // Check P2PKH
+        if (isPubkeyHash && script.size() == 25 && script[0] == 0x76) {
+            std::memcpy(scriptHash.begin(), &script[3], 20);
+            if (scriptHash == addrHash) {
+                if (!first) json << ",";
+                first = false;
+                json << "{";
+                json << R"("txid": ")" << outpoint.hash.ToString() << R"(",)";
+                json << R"("vout": )" << outpoint.n << ",";
+                json << R"("value": )" << coin.out.nValue << ",";
+                json << R"("height": )" << coin.nHeight;
+                json << "}";
+                count++;
+            }
+        }
+        // Check P2SH
+        else if (!isPubkeyHash && script.size() == 23 && script[0] == 0xa9) {
+            std::memcpy(scriptHash.begin(), &script[2], 20);
+            if (scriptHash == addrHash) {
+                if (!first) json << ",";
+                first = false;
+                json << "{";
+                json << R"("txid": ")" << outpoint.hash.ToString() << R"(",)";
+                json << R"("vout": )" << outpoint.n << ",";
+                json << R"("value": )" << coin.out.nValue << ",";
+                json << R"("height": )" << coin.nHeight;
+                json << "}";
+                count++;
+            }
+        }
+
+        return true;
+    });
+
+    json << R"(], "count": )" << count << "}";
+
+    return json.str();
+}
+
+std::string Explorer::HandleSupplyRequest() const {
+    CAmount totalSupply = 0;
+
+    if (m_utxo_set) {
+        m_utxo_set->ForEachCoin([&](const COutPoint& outpoint, const storage::Coin& coin) {
+            totalSupply += coin.out.nValue;
+            return true;
+        });
+    }
+
+    int height = m_chainstate ? m_chainstate->ActiveHeight() : 0;
+
+    std::ostringstream json;
+    json << "{";
+    json << R"("total_supply": )" << totalSupply << ",";
+    json << R"("total_supply_display": ")" << FormatAmount(totalSupply) << R"(",)";
+    json << R"("max_supply": 2210000000000000000,)";  // 221 trillion * 10000
+    json << R"("block_height": )" << height;
+    json << "}";
+
+    return json.str();
+}
+
+// ============================================================================
+// HTML Page Renderers
+// ============================================================================
+
+std::string Explorer::RenderBlocksPage(int page, int limit) const {
+    std::ostringstream html;
+    html << ReplaceAll(HTML_HEADER, "%TITLE%", "Blocks");
+
+    // Search bar
+    html << R"(<div class="card" style="margin-bottom: 20px;">)";
+    html << R"(<form action="/search" method="GET" style="display: flex; gap: 10px;">)";
+    html << R"(<input type="text" name="q" placeholder="Search by block hash, tx, or address..." )";
+    html << R"(style="flex: 1; padding: 12px; border-radius: 8px; border: 1px solid var(--border-color); )";
+    html << R"(background: var(--bg-secondary); color: var(--text-primary);">)";
+    html << R"(<button type="submit" style="padding: 12px 24px; border-radius: 8px; )";
+    html << R"(background: linear-gradient(135deg, var(--accent-cyan), var(--accent-purple)); )";
+    html << R"(border: none; color: white; cursor: pointer; font-weight: bold;">Search</button>)";
+    html << R"(</form></div>)";
+
+    html << R"(<div class="card">)";
+    html << R"(<h2 style="margin-bottom: 20px; color: var(--accent-cyan);">Recent Blocks</h2>)";
+    html << R"(<div style="overflow-x: auto;">)";
+    html << R"(<table style="width: 100%; border-collapse: collapse;">)";
+    html << R"(<thead><tr style="border-bottom: 1px solid var(--border-color);">)";
+    html << R"(<th style="text-align: left; padding: 12px; color: var(--text-secondary);">Height</th>)";
+    html << R"(<th style="text-align: left; padding: 12px; color: var(--text-secondary);">Hash</th>)";
+    html << R"(<th style="text-align: left; padding: 12px; color: var(--text-secondary);">Age</th>)";
+    html << R"(<th style="text-align: right; padding: 12px; color: var(--text-secondary);">Txs</th>)";
+    html << R"(</tr></thead><tbody>)";
+
+    if (m_chainstate) {
+        int height = m_chainstate->ActiveHeight();
+        int start = height - (page * limit);
+        int end = start - limit + 1;
+        if (end < 0) end = 0;
+
+        for (int h = start; h >= end; --h) {
+            const storage::CBlockIndex* pindex = m_chainstate->ActiveChain()[h];
+            if (!pindex) continue;
+
+            // Get tx count from block
+            CBlock block;
+            size_t txCount = 0;
+            if (m_chainstate->GetBlockStore().ReadBlock(pindex->location, block)) {
+                txCount = block.vtx.size();
+            }
+
+            html << R"(<tr style="border-bottom: 1px solid var(--border-color);">)";
+            html << R"(<td style="padding: 12px;"><a href="/block/)" << h << R"(">)" << h << R"(</a></td>)";
+            html << R"(<td style="padding: 12px;" class="mono hash">)";
+            html << R"(<a href="/block/)" << pindex->GetBlockHash().ToString() << R"(">)";
+            html << pindex->GetBlockHash().ToString().substr(0, 16) << "...";
+            html << R"(</a></td>)";
+            html << R"(<td style="padding: 12px; color: var(--text-secondary);">)" << FormatRelativeTime(pindex->nTime) << R"(</td>)";
+            html << R"(<td style="padding: 12px; text-align: right;">)" << txCount << R"(</td>)";
+            html << R"(</tr>)";
+        }
+    }
+
+    html << R"(</tbody></table></div>)";
+
+    // Pagination
+    html << R"(<div style="margin-top: 20px; display: flex; justify-content: center; gap: 10px;">)";
+    if (page > 0) {
+        html << R"(<a href="/blocks?page=)" << (page - 1) << R"(" style="padding: 8px 16px; )";
+        html << R"(background: var(--bg-secondary); border-radius: 4px;">&laquo; Previous</a>)";
+    }
+    html << R"(<span style="padding: 8px 16px;">Page )" << (page + 1) << R"(</span>)";
+    html << R"(<a href="/blocks?page=)" << (page + 1) << R"(" style="padding: 8px 16px; )";
+    html << R"(background: var(--bg-secondary); border-radius: 4px;">Next &raquo;</a>)";
+    html << R"(</div></div>)";
+
+    html << HTML_FOOTER;
+    return html.str();
+}
+
+std::string Explorer::RenderBlockPage(const std::string& blockId) const {
+    std::ostringstream html;
+
+    if (!m_chainstate) {
+        html << ReplaceAll(HTML_HEADER, "%TITLE%", "Error");
+        html << R"(<div class="card"><h2>Error</h2><p>Chainstate not available</p></div>)";
+        html << HTML_FOOTER;
+        return html.str();
+    }
+
+    const storage::CBlockIndex* pindex = nullptr;
+    if (std::all_of(blockId.begin(), blockId.end(), ::isdigit)) {
+        pindex = m_chainstate->ActiveChain()[std::stoi(blockId)];
+    } else if (blockId.length() == 64) {
+        uint256 hash;
+        hash.SetHex(blockId);
+        pindex = m_chainstate->GetBlockIndex(hash);
+    }
+
+    if (!pindex) {
+        html << ReplaceAll(HTML_HEADER, "%TITLE%", "Block Not Found");
+        html << R"(<div class="card"><h2>Block Not Found</h2></div>)";
+        html << HTML_FOOTER;
+        return html.str();
+    }
+
+    CBlock block;
+    m_chainstate->GetBlockStore().ReadBlock(pindex->location, block);
+
+    html << ReplaceAll(HTML_HEADER, "%TITLE%", "Block #" + std::to_string(pindex->nHeight));
+
+    // Block details card
+    html << R"(<div class="card">)";
+    html << R"(<h2 style="color: var(--accent-cyan); margin-bottom: 20px;">Block #)" << pindex->nHeight << R"(</h2>)";
+
+    html << R"(<div style="display: grid; grid-template-columns: auto 1fr; gap: 10px 20px;">)";
+    html << R"(<div style="color: var(--text-secondary);">Hash:</div>)";
+    html << R"(<div class="mono hash" style="word-break: break-all;">)" << pindex->GetBlockHash().ToString();
+    html << R"( <button onclick="navigator.clipboard.writeText(')" << pindex->GetBlockHash().ToString();
+    html << "')" << R"( style="background: var(--accent-purple); border: none; padding: 2px 8px; border-radius: 4px; color: white; cursor: pointer; font-size: 0.8em;">Copy</button></div>)";
+
+    html << R"(<div style="color: var(--text-secondary);">Time:</div>)";
+    html << R"(<div>)" << FormatRelativeTime(pindex->nTime) << R"( <span style="color: var(--text-secondary);">()" << pindex->nTime << R"()</span></div>)";
+
+    html << R"(<div style="color: var(--text-secondary);">Difficulty:</div>)";
+    html << R"(<div>)" << std::fixed << std::setprecision(8) << mining::GetDifficulty(pindex->nBits) << R"(</div>)";
+
+    html << R"(<div style="color: var(--text-secondary);">Merkle Root:</div>)";
+    html << R"(<div class="mono hash" style="word-break: break-all;">)" << pindex->hashMerkleRoot.ToString() << R"(</div>)";
+
+    html << R"(<div style="color: var(--text-secondary);">Transactions:</div>)";
+    html << R"(<div>)" << block.vtx.size() << R"(</div>)";
+
+    if (pindex->pprev) {
+        html << R"(<div style="color: var(--text-secondary);">Previous Block:</div>)";
+        html << R"(<div><a href="/block/)" << pindex->hashPrev.ToString() << R"(">)" << pindex->hashPrev.ToString().substr(0, 16) << R"(...</a></div>)";
+    }
+
+    html << R"(</div></div>)";
+
+    // Transactions card
+    html << R"(<div class="card">)";
+    html << R"(<h3 style="color: var(--accent-cyan); margin-bottom: 15px;">Transactions</h3>)";
+    html << R"(<table style="width: 100%; border-collapse: collapse;">)";
+    html << R"(<thead><tr style="border-bottom: 1px solid var(--border-color);">)";
+    html << R"(<th style="text-align: left; padding: 10px; color: var(--text-secondary);">TxID</th>)";
+    html << R"(<th style="text-align: center; padding: 10px; color: var(--text-secondary);">Inputs</th>)";
+    html << R"(<th style="text-align: center; padding: 10px; color: var(--text-secondary);">Outputs</th>)";
+    html << R"(<th style="text-align: right; padding: 10px; color: var(--text-secondary);">Value</th>)";
+    html << R"(</tr></thead><tbody>)";
+
+    for (const auto& tx : block.vtx) {
+        CAmount value = 0;
+        for (const auto& out : tx->vout) value += out.nValue;
+
+        html << R"(<tr style="border-bottom: 1px solid var(--border-color);">)";
+        html << R"(<td style="padding: 10px;"><a href="/tx/)" << tx->GetHash().ToString() << R"(" class="mono">)";
+        html << tx->GetHash().ToString().substr(0, 16) << R"(...</a>)";
+        if (tx->IsCoinBase()) html << R"( <span class="badge badge-success">Coinbase</span>)";
+        html << R"(</td>)";
+        html << R"(<td style="padding: 10px; text-align: center;">)" << tx->vin.size() << R"(</td>)";
+        html << R"(<td style="padding: 10px; text-align: center;">)" << tx->vout.size() << R"(</td>)";
+        html << R"(<td style="padding: 10px; text-align: right;">)" << FormatAmount(value) << R"(</td>)";
+        html << R"(</tr>)";
+    }
+
+    html << R"(</tbody></table></div>)";
+    html << HTML_FOOTER;
+
+    return html.str();
+}
+
+std::string Explorer::RenderTxPage(const std::string& txid) const {
+    std::ostringstream html;
+
+    if (txid.length() != 64) {
+        html << ReplaceAll(HTML_HEADER, "%TITLE%", "Invalid Transaction");
+        html << R"(<div class="card"><h2>Invalid Transaction ID</h2></div>)";
+        html << HTML_FOOTER;
+        return html.str();
+    }
+
+    uint256 hash;
+    hash.SetHex(txid);
+
+    // Check mempool first
+    CTransactionRef tx;
+    int32_t blockHeight = -1;
+    int64_t timestamp = 0;
+
+    if (m_mempool) {
+        const auto* entry = m_mempool->GetEntry(hash);
+        if (entry) {
+            tx = entry->GetTx();
+            timestamp = entry->GetTime();
+        }
+    }
+
+    // Check txindex
+    if (!tx && m_txindex && m_chainstate) {
+        auto info = m_txindex->GetTxInfo(hash);
+        if (info) {
+            const storage::CBlockIndex* pindex = m_chainstate->GetBlockIndex(info->block_hash);
+            if (pindex) {
+                CBlock block;
+                if (m_chainstate->GetBlockStore().ReadBlock(pindex->location, block)) {
+                    for (const auto& btx : block.vtx) {
+                        if (btx->GetHash() == hash) {
+                            tx = btx;
+                            blockHeight = info->block_height;
+                            timestamp = info->timestamp;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (!tx) {
+        html << ReplaceAll(HTML_HEADER, "%TITLE%", "Transaction Not Found");
+        html << R"(<div class="card"><h2>Transaction Not Found</h2>)";
+        html << R"(<p>Transaction not found. It may not be indexed yet.</p></div>)";
+        html << HTML_FOOTER;
+        return html.str();
+    }
+
+    CAmount totalOut = 0;
+    for (const auto& out : tx->vout) totalOut += out.nValue;
+
+    html << ReplaceAll(HTML_HEADER, "%TITLE%", "Transaction");
+
+    html << R"(<div class="card">)";
+    html << R"(<h2 style="color: var(--accent-cyan); margin-bottom: 20px;">Transaction</h2>)";
+
+    html << R"(<div style="display: grid; grid-template-columns: auto 1fr; gap: 10px 20px;">)";
+    html << R"(<div style="color: var(--text-secondary);">TxID:</div>)";
+    html << R"(<div class="mono hash" style="word-break: break-all;">)" << txid;
+    html << R"( <button onclick="navigator.clipboard.writeText(')" << txid;
+    html << "')" << R"( style="background: var(--accent-purple); border: none; padding: 2px 8px; border-radius: 4px; color: white; cursor: pointer; font-size: 0.8em;">Copy</button></div>)";
+
+    html << R"(<div style="color: var(--text-secondary);">Status:</div>)";
+    if (blockHeight >= 0) {
+        int confirmations = m_chainstate->ActiveHeight() - blockHeight + 1;
+        html << R"(<div><span class="badge badge-success">Confirmed</span> )" << confirmations << R"( confirmations</div>)";
+    } else {
+        html << R"(<div><span class="badge badge-warning">Unconfirmed</span></div>)";
+    }
+
+    if (blockHeight >= 0) {
+        html << R"(<div style="color: var(--text-secondary);">Block:</div>)";
+        html << R"(<div><a href="/block/)" << blockHeight << R"(">)" << blockHeight << R"(</a></div>)";
+    }
+
+    html << R"(<div style="color: var(--text-secondary);">Time:</div>)";
+    html << R"(<div>)" << FormatRelativeTime(timestamp) << R"(</div>)";
+
+    html << R"(<div style="color: var(--text-secondary);">Total Output:</div>)";
+    html << R"(<div style="color: var(--accent-cyan); font-weight: bold;">)" << FormatAmount(totalOut) << R"(</div>)";
+
+    html << R"(</div></div>)";
+
+    // Outputs
+    html << R"(<div class="card">)";
+    html << R"(<h3 style="color: var(--accent-cyan); margin-bottom: 15px;">Outputs ()" << tx->vout.size() << R"()</h3>)";
+
+    for (size_t i = 0; i < tx->vout.size(); ++i) {
+        const auto& out = tx->vout[i];
+        std::string addr = GetAddressFromScript(
+            std::vector<uint8_t>(out.scriptPubKey.begin(), out.scriptPubKey.end()));
+
+        html << R"(<div style="display: flex; justify-content: space-between; padding: 10px; border-bottom: 1px solid var(--border-color);">)";
+        html << R"(<div>)";
+        if (!addr.empty()) {
+            html << R"(<a href="/address/)" << addr << R"(" class="mono">)" << addr << R"(</a>)";
+        } else {
+            html << R"(<span class="mono" style="color: var(--text-secondary);">Non-standard output</span>)";
+        }
+        html << R"(</div>)";
+        html << R"(<div style="color: var(--accent-cyan);">)" << FormatAmount(out.nValue) << R"(</div>)";
+        html << R"(</div>)";
+    }
+
+    html << R"(</div>)";
+    html << HTML_FOOTER;
+
+    return html.str();
+}
+
+std::string Explorer::RenderAddressPage(const std::string& address) const {
+    std::ostringstream html;
+
+    if (!IsValidAddress(address)) {
+        html << ReplaceAll(HTML_HEADER, "%TITLE%", "Invalid Address");
+        html << R"(<div class="card"><h2>Invalid Address</h2></div>)";
+        html << HTML_FOOTER;
+        return html.str();
+    }
+
+    // Get balance from UTXO set
+    CAmount balance = 0;
+    uint64_t utxoCount = 0;
+
+    uint160 addrHash;
+    bool isPubkeyHash;
+    DecodeHash160(address, addrHash, isPubkeyHash);
+
+    if (m_utxo_set) {
+        m_utxo_set->ForEachCoin([&](const COutPoint& outpoint, const storage::Coin& coin) {
+            const auto& script = coin.out.scriptPubKey;
+            uint160 scriptHash;
+
+            if (isPubkeyHash && script.size() == 25 && script[0] == 0x76) {
+                std::memcpy(scriptHash.begin(), &script[3], 20);
+                if (scriptHash == addrHash) {
+                    balance += coin.out.nValue;
+                    utxoCount++;
+                }
+            } else if (!isPubkeyHash && script.size() == 23 && script[0] == 0xa9) {
+                std::memcpy(scriptHash.begin(), &script[2], 20);
+                if (scriptHash == addrHash) {
+                    balance += coin.out.nValue;
+                    utxoCount++;
+                }
+            }
+            return utxoCount < 10000;  // Limit
+        });
+    }
+
+    html << ReplaceAll(HTML_HEADER, "%TITLE%", "Address");
+
+    html << R"(<div class="card">)";
+    html << R"(<h2 style="color: var(--accent-cyan); margin-bottom: 20px;">Address</h2>)";
+
+    html << R"(<div style="display: grid; grid-template-columns: auto 1fr; gap: 10px 20px;">)";
+    html << R"(<div style="color: var(--text-secondary);">Address:</div>)";
+    html << R"(<div class="mono hash" style="word-break: break-all;">)" << address;
+    html << R"( <button onclick="navigator.clipboard.writeText(')" << address;
+    html << "')" << R"( style="background: var(--accent-purple); border: none; padding: 2px 8px; border-radius: 4px; color: white; cursor: pointer; font-size: 0.8em;">Copy</button></div>)";
+
+    html << R"(<div style="color: var(--text-secondary);">Balance:</div>)";
+    html << R"(<div style="color: var(--accent-cyan); font-size: 1.5em; font-weight: bold;">)" << FormatAmount(balance) << R"(</div>)";
+
+    html << R"(<div style="color: var(--text-secondary);">UTXOs:</div>)";
+    html << R"(<div>)" << utxoCount << R"(</div>)";
+
+    html << R"(</div></div>)";
+
+    // Transaction history
+    if (m_addrindex) {
+        auto history = m_addrindex->GetAddressHistory(address, 50, 0);
+
+        if (!history.empty()) {
+            html << R"(<div class="card">)";
+            html << R"(<h3 style="color: var(--accent-cyan); margin-bottom: 15px;">Transaction History</h3>)";
+            html << R"(<table style="width: 100%; border-collapse: collapse;">)";
+            html << R"(<thead><tr style="border-bottom: 1px solid var(--border-color);">)";
+            html << R"(<th style="text-align: left; padding: 10px; color: var(--text-secondary);">TxID</th>)";
+            html << R"(<th style="text-align: center; padding: 10px; color: var(--text-secondary);">Type</th>)";
+            html << R"(<th style="text-align: right; padding: 10px; color: var(--text-secondary);">Amount</th>)";
+            html << R"(<th style="text-align: right; padding: 10px; color: var(--text-secondary);">Block</th>)";
+            html << R"(</tr></thead><tbody>)";
+
+            for (const auto& entry : history) {
+                html << R"(<tr style="border-bottom: 1px solid var(--border-color);">)";
+                html << R"(<td style="padding: 10px;"><a href="/tx/)" << entry.txid.ToString() << R"(" class="mono">)";
+                html << entry.txid.ToString().substr(0, 16) << R"(...</a></td>)";
+                html << R"(<td style="padding: 10px; text-align: center;">)";
+                if (entry.is_input) {
+                    html << R"(<span style="color: var(--error);">Sent</span>)";
+                } else {
+                    html << R"(<span style="color: var(--success);">Received</span>)";
+                }
+                html << R"(</td>)";
+                html << R"(<td style="padding: 10px; text-align: right;">)" << FormatAmount(entry.value) << R"(</td>)";
+                html << R"(<td style="padding: 10px; text-align: right;"><a href="/block/)" << entry.block_height << R"(">)";
+                html << entry.block_height << R"(</a></td>)";
+                html << R"(</tr>)";
+            }
+
+            html << R"(</tbody></table></div>)";
+        }
+    }
+
+    html << HTML_FOOTER;
+    return html.str();
+}
+
+std::string Explorer::RenderMempoolPage() const {
+    std::ostringstream html;
+    html << ReplaceAll(HTML_HEADER, "%TITLE%", "Mempool");
+
+    html << R"(<div class="card">)";
+    html << R"(<h2 style="color: var(--accent-cyan); margin-bottom: 20px;">Mempool</h2>)";
+
+    if (!m_mempool) {
+        html << R"(<p>Mempool not available</p></div>)";
+        html << HTML_FOOTER;
+        return html.str();
+    }
+
+    auto stats = m_mempool->GetStats();
+
+    html << R"(<div class="grid" style="margin-bottom: 20px;">)";
+    html << R"(<div class="card card-centered"><div class="stat-value">)" << m_mempool->Size() << R"(</div>)";
+    html << R"(<div class="stat-label">Transactions</div></div>)";
+    html << R"(<div class="card card-centered"><div class="stat-value">)" << (m_mempool->Bytes() / 1024) << R"( KB</div>)";
+    html << R"(<div class="stat-label">Size</div></div>)";
+    html << R"(<div class="card card-centered"><div class="stat-value">)" << FormatAmount(stats.total_fee) << R"(</div>)";
+    html << R"(<div class="stat-label">Total Fees</div></div>)";
+    html << R"(</div>)";
+
+    auto txids = m_mempool->GetAllTxIds(50);
+
+    if (!txids.empty()) {
+        html << R"(<table style="width: 100%; border-collapse: collapse;">)";
+        html << R"(<thead><tr style="border-bottom: 1px solid var(--border-color);">)";
+        html << R"(<th style="text-align: left; padding: 10px; color: var(--text-secondary);">TxID</th>)";
+        html << R"(<th style="text-align: right; padding: 10px; color: var(--text-secondary);">Size</th>)";
+        html << R"(<th style="text-align: right; padding: 10px; color: var(--text-secondary);">Fee</th>)";
+        html << R"(<th style="text-align: right; padding: 10px; color: var(--text-secondary);">Age</th>)";
+        html << R"(</tr></thead><tbody>)";
+
+        for (const auto& txid : txids) {
+            const auto* entry = m_mempool->GetEntry(txid);
+            if (!entry) continue;
+
+            const auto& tx = entry->GetTx();
+            html << R"(<tr style="border-bottom: 1px solid var(--border-color);">)";
+            html << R"(<td style="padding: 10px;"><a href="/tx/)" << tx->GetHash().ToString() << R"(" class="mono">)";
+            html << tx->GetHash().ToString().substr(0, 20) << R"(...</a></td>)";
+            html << R"(<td style="padding: 10px; text-align: right;">)" << entry->GetTxSize() << R"( bytes</td>)";
+            html << R"(<td style="padding: 10px; text-align: right;">)" << FormatAmount(entry->GetFee()) << R"(</td>)";
+            html << R"(<td style="padding: 10px; text-align: right;">)" << FormatRelativeTime(entry->GetTime()) << R"(</td>)";
+            html << R"(</tr>)";
+        }
+
+        html << R"(</tbody></table>)";
+    } else {
+        html << R"(<p style="color: var(--text-secondary);">Mempool is empty</p>)";
+    }
+
+    html << R"(</div>)";
+    html << HTML_FOOTER;
+
+    return html.str();
+}
+
+std::string Explorer::RenderRichListPage() const {
+    std::ostringstream html;
+    html << ReplaceAll(HTML_HEADER, "%TITLE%", "Rich List");
+
+    html << R"(<div class="card">)";
+    html << R"(<h2 style="color: var(--accent-cyan); margin-bottom: 20px;">Top Addresses by Balance</h2>)";
+
+    auto richList = ComputeRichList(100);
+
+    html << R"(<table style="width: 100%; border-collapse: collapse;">)";
+    html << R"(<thead><tr style="border-bottom: 1px solid var(--border-color);">)";
+    html << R"(<th style="text-align: center; padding: 10px; color: var(--text-secondary);">#</th>)";
+    html << R"(<th style="text-align: left; padding: 10px; color: var(--text-secondary);">Address</th>)";
+    html << R"(<th style="text-align: right; padding: 10px; color: var(--text-secondary);">Balance</th>)";
+    html << R"(<th style="text-align: right; padding: 10px; color: var(--text-secondary);">% of Supply</th>)";
+    html << R"(</tr></thead><tbody>)";
+
+    int rank = 1;
+    for (const auto& entry : richList) {
+        html << R"(<tr style="border-bottom: 1px solid var(--border-color);">)";
+        html << R"(<td style="padding: 10px; text-align: center;">)" << rank++ << R"(</td>)";
+        html << R"(<td style="padding: 10px;"><a href="/address/)" << entry.address << R"(" class="mono">)";
+        html << entry.address << R"(</a></td>)";
+        html << R"(<td style="padding: 10px; text-align: right; color: var(--accent-cyan);">)" << FormatAmount(entry.balance) << R"(</td>)";
+        html << R"(<td style="padding: 10px; text-align: right;">)" << std::fixed << std::setprecision(2) << entry.percentage << R"(%</td>)";
+        html << R"(</tr>)";
+    }
+
+    html << R"(</tbody></table></div>)";
+    html << HTML_FOOTER;
+
+    return html.str();
+}
+
+std::string Explorer::RenderSearchPage(const std::string& query) const {
+    auto result = PerformSearch(query);
+
+    // If found, redirect
+    if (result.type != SearchResultType::NONE) {
+        std::string redirect;
+        switch (result.type) {
+            case SearchResultType::BLOCK_HASH:
+            case SearchResultType::BLOCK_HEIGHT:
+                redirect = "/block/" + result.value;
+                break;
+            case SearchResultType::TRANSACTION:
+                redirect = "/tx/" + result.value;
+                break;
+            case SearchResultType::ADDRESS:
+                redirect = "/address/" + result.value;
+                break;
+            default:
+                break;
+        }
+
+        if (!redirect.empty()) {
+            std::ostringstream html;
+            html << R"(<!DOCTYPE html><html><head>)";
+            html << R"(<meta http-equiv="refresh" content="0; url=)" << redirect << R"(">)";
+            html << R"(</head><body>Redirecting...</body></html>)";
+            return html.str();
+        }
+    }
+
+    std::ostringstream html;
+    html << ReplaceAll(HTML_HEADER, "%TITLE%", "Search Results");
+
+    html << R"(<div class="card">)";
+    html << R"(<h2 style="color: var(--accent-cyan); margin-bottom: 20px;">Search Results</h2>)";
+    html << R"(<p>No results found for: <strong>)" << query << R"(</strong></p>)";
+    html << R"(<p style="color: var(--text-secondary);">Try searching for:</p>)";
+    html << R"(<ul style="color: var(--text-secondary); margin-left: 20px;">)";
+    html << R"(<li>Block height (e.g., 12345)</li>)";
+    html << R"(<li>Block hash (64 hex characters)</li>)";
+    html << R"(<li>Transaction ID (64 hex characters)</li>)";
+    html << R"(<li>Address (int1q... format)</li>)";
+    html << R"(</ul></div>)";
+
+    html << HTML_FOOTER;
+    return html.str();
 }
 
 } // namespace explorer

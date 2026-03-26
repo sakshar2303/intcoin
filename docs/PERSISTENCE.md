@@ -98,6 +98,154 @@ See `src/test/net_tests.cpp`:
 
 ---
 
+## Ban List Persistence
+
+### Overview
+
+IP bans are persisted to disk and survive node restarts. This ensures that misbehaving peers remain banned even after restarting the node.
+
+### File Format
+
+Bans are stored in JSON format in `banlist.json`:
+
+```json
+{
+  "banned_nets": [
+    {
+      "subnet": "192.168.1.100/32",
+      "ban_until": 1711584000,
+      "create_time": 1711497600,
+      "reason": "misbehaving"
+    },
+    {
+      "subnet": "10.0.0.0/16",
+      "ban_until": 0,
+      "create_time": 1711500000,
+      "reason": "manual"
+    }
+  ]
+}
+```
+
+**Fields**:
+- `subnet`: IP address with CIDR prefix (/32 for single IP, /128 for IPv6)
+- `ban_until`: Unix timestamp when ban expires (0 = permanent)
+- `create_time`: Unix timestamp when ban was created
+- `reason`: Ban reason string (manual, misbehaving, invalid-block, invalid-tx, dos-attack)
+
+### API
+
+**CBanDB** (`src/net/addrdb.h`):
+
+```cpp
+class CBanDB {
+public:
+    explicit CBanDB(const std::filesystem::path& ban_list_path);
+
+    // Write bans to disk
+    bool Write(const banmap_t& banSet);
+
+    // Read bans from disk
+    bool Read(banmap_t& banSet);
+};
+```
+
+**BanMan** (`src/net/banman.h`):
+
+```cpp
+class BanMan {
+public:
+    // Ban operations
+    void Ban(const CNetAddr& addr, BanReason reason, int64_t duration);
+    void Ban(const CSubNet& subnet, BanReason reason, int64_t duration);
+    bool Unban(const CNetAddr& addr);
+    bool Unban(const CSubNet& subnet);
+
+    // Query operations
+    bool IsBanned(const CNetAddr& addr) const;
+    std::map<CSubNet, BanEntry> GetBanned() const;
+
+    // Dirty tracking for persistence
+    bool IsDirty() const;
+    void ClearDirty();
+};
+```
+
+### Default Paths
+
+- **Mainnet**: `~/.intcoin/banlist.json`
+- **Testnet**: `~/.intcoin/testnet/banlist.json`
+- **Regtest**: `~/.intcoin/regtest/banlist.json`
+
+### Integration
+
+On startup (in `Node::InitNetwork()`):
+```cpp
+m_banman = std::make_unique<net::BanMan>();
+m_bandb = std::make_unique<net::CBanDB>(datadir / "banlist");
+
+net::banmap_t bans;
+if (m_bandb->Read(bans)) {
+    for (const auto& [subnet, entry] : bans) {
+        if (!entry.IsExpired(now)) {
+            m_banman->Ban(subnet, entry.banReason, duration);
+        }
+    }
+}
+
+m_connman = std::make_unique<net::ConnectionManager>(options, m_banman.get());
+```
+
+On shutdown (in `Node::Shutdown()`):
+```cpp
+if (m_banman && m_bandb) {
+    auto bans = m_banman->GetBanned();
+    if (!bans.empty()) {
+        m_bandb->Write(bans);
+    }
+}
+```
+
+### IP-Only Banning
+
+**Important**: Bans operate on IP addresses only, not IP:port combinations. This ensures peers cannot evade bans by changing ports:
+
+```cpp
+// These all result in the same ban (192.168.1.100/32)
+banman.Ban(CService("192.168.1.100", 2210), reason);
+banman.Ban(CService("192.168.1.100", 8080), reason);
+banman.Ban(CNetAddr("192.168.1.100"), reason);
+```
+
+### RPC Commands
+
+```bash
+# Ban single IP for 24 hours
+intcoin-cli setban "192.168.1.100" "add" 86400
+
+# Ban subnet permanently
+intcoin-cli setban "10.0.0.0/16" "add" 0
+
+# Remove ban
+intcoin-cli setban "192.168.1.100" "remove"
+
+# List all bans
+intcoin-cli listbanned
+
+# Clear all bans
+intcoin-cli clearbanned
+```
+
+### Testing
+
+See `src/test/net_tests.cpp`:
+- `bandb_write_read`
+- `bandb_missing_file`
+- `banman_ban_unban`
+- `banman_subnet_matching`
+
+---
+
 ## Mempool Persistence
 
 ### Overview

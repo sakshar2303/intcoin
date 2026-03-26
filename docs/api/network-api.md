@@ -772,15 +772,18 @@ std::string GetUserAgent();  // "/INTcoin Core:1.0.0/"
 
 **Header:** `<net/banman.h>`
 
+The ban system works at the **IP address level only**, not IP:port. This ensures that a peer connecting from different ports is still blocked if their IP is banned. Bans are persisted to `banlist.json` in the data directory.
+
 ### BanReason
 
 ```cpp
 enum class BanReason {
-    UNKNOWN,
-    NODE_MISBEHAVING,
-    INVALID_BLOCK,
-    INVALID_TRANSACTION,
-    MANUAL,
+    UNKNOWN = 0,
+    MANUAL,           // Manually banned by user via RPC
+    NODE_MISBEHAVING, // Protocol violation or misbehavior
+    INVALID_BLOCK,    // Sent invalid block
+    INVALID_TX,       // Sent invalid transaction
+    DOS_ATTACK,       // Suspected DoS attack
 };
 ```
 
@@ -788,45 +791,96 @@ enum class BanReason {
 
 ```cpp
 struct BanEntry {
-    int64_t nBanUntil;       // Unix timestamp
-    int64_t nCreateTime;
-    BanReason banReason;
+    int64_t nBanUntil;       // Unix timestamp (0 = permanent)
+    int64_t nCreateTime;     // When ban was created
+    BanReason banReason;     // Reason for the ban
+
+    bool IsExpired(int64_t now) const;
 };
 ```
 
 ### BanMan
 
-Subnet-based ban management.
+Subnet-based ban management. Bans are stored by `CSubNet`, allowing both individual IP bans (/32 for IPv4, /128 for IPv6) and subnet bans.
 
 ```cpp
 class BanMan {
 public:
+    // Ban by IP address (creates /32 or /128 subnet internally)
     void Ban(const CNetAddr& addr, BanReason reason, int64_t duration = DEFAULT_MISBEHAVING_BANTIME);
+
+    // Ban by subnet (e.g., 192.168.0.0/24)
     void Ban(const CSubNet& subnet, BanReason reason, int64_t duration = DEFAULT_MISBEHAVING_BANTIME);
-    void Unban(const CNetAddr& addr);
-    void Unban(const CSubNet& subnet);
+
+    // Unban
+    bool Unban(const CNetAddr& addr);
+    bool Unban(const CSubNet& subnet);
+
+    // Check ban status
     bool IsBanned(const CNetAddr& addr) const;
     bool IsBanned(const CSubNet& subnet) const;
     bool GetBanEntry(const CNetAddr& addr, BanEntry& entry) const;
+
+    // Management
+    std::map<CSubNet, BanEntry> GetBanned() const;
     void ClearBanned();
-    void GetBanned(std::map<CSubNet, BanEntry>& banMap) const;
     void SweepBanned();  // Remove expired bans
+
+    // Dirty flag for persistence
+    bool IsDirty() const;
+    void ClearDirty();
 };
+```
+
+### Ban Persistence
+
+**Header:** `<net/addrdb.h>`
+
+Bans are persisted to `{datadir}/banlist.json` for durability across restarts.
+
+```cpp
+class CBanDB {
+public:
+    explicit CBanDB(const std::filesystem::path& ban_list_path);
+
+    // Write bans to disk
+    bool Write(const banmap_t& banSet);
+
+    // Read bans from disk
+    bool Read(banmap_t& banSet);
+};
+```
+
+**banlist.json Format:**
+
+```json
+{
+  "banned_nets": [
+    {
+      "subnet": "192.168.1.100/32",
+      "ban_until": 1711584000,
+      "create_time": 1711497600,
+      "reason": "misbehaving"
+    }
+  ]
+}
 ```
 
 ### MisbehaviorTracker
 
-Score-based misbehavior tracking.
+Score-based misbehavior tracking. When a peer's score exceeds the threshold, they are automatically banned.
 
 ```cpp
 class MisbehaviorTracker {
 public:
-    static constexpr int DEFAULT_BANSCORE_THRESHOLD = 100;
+    static constexpr int BAN_THRESHOLD = 100;
 
-    void Misbehaving(const CNetAddr& addr, int howmuch, const std::string& reason = "");
-    int GetMisbehaviorScore(const CNetAddr& addr) const;
-    void ClearMisbehavior(const CNetAddr& addr);
-    std::vector<CNetAddr> GetOffenders() const;
+    // Returns true if ban threshold exceeded
+    bool Misbehaving(const CNetAddr& addr, int howmuch);
+
+    int GetScore(const CNetAddr& addr) const;
+    void ClearScore(const CNetAddr& addr);
+    void ClearAll();
 };
 ```
 
@@ -834,8 +888,31 @@ public:
 
 | Constant | Value | Description |
 |----------|-------|-------------|
-| `DEFAULT_MISBEHAVING_BANTIME` | 24 hours | Default ban duration |
-| `DEFAULT_BANSCORE_THRESHOLD` | 100 | Score to trigger auto-ban |
+| `DEFAULT_MISBEHAVING_BANTIME` | 24 hours | Auto-ban duration for misbehavior |
+| `DEFAULT_MANUAL_BANTIME` | 1 year | Default ban duration for manual bans |
+| `BAN_THRESHOLD` | 100 | Score to trigger auto-ban |
+
+### RPC Commands
+
+| Command | Description |
+|---------|-------------|
+| `setban <ip/subnet> add [bantime]` | Ban an IP or subnet |
+| `setban <ip/subnet> remove` | Unban an IP or subnet |
+| `listbanned` | List all banned IPs/subnets |
+| `clearbanned` | Clear all bans |
+
+### Important: IP-Only Banning
+
+When a `CService` (IP:port) is passed to ban functions, only the IP portion is used:
+
+```cpp
+// These are equivalent - port is ignored
+banman.Ban(CService("192.168.1.1", 2210), BanReason::MANUAL);
+banman.Ban(CService("192.168.1.1", 8080), BanReason::MANUAL);
+banman.Ban(CNetAddr("192.168.1.1"), BanReason::MANUAL);
+```
+
+This ensures that peers cannot evade bans by simply changing their port.
 
 ---
 

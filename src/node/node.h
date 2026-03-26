@@ -10,7 +10,9 @@
 #include <explorer/explorer.h>
 #include <lightning/node.h>
 #include <mempool/mempool.h>
+#include <net/addrdb.h>
 #include <net/addrman.h>
+#include <net/banman.h>
 #include <net/connman.h>
 #include <net/params.h>
 #include <node/netprocessing.h>
@@ -193,6 +195,21 @@ public:
     NodeStats GetStats() const;
 
     /**
+     * Get node configuration.
+     */
+    const NodeConfig& GetConfig() const { return m_config; }
+
+    /**
+     * Get detailed sync progress.
+     */
+    blocksync::SyncProgress GetSyncProgress() const {
+        if (m_syncManager) {
+            return m_syncManager->GetProgress();
+        }
+        return blocksync::SyncProgress{};
+    }
+
+    /**
      * Get chain state manager.
      */
     storage::ChainStateManager& GetChainState() { return *m_chainState; }
@@ -244,6 +261,15 @@ public:
      * @return true on success
      */
     bool CreateWallet(std::string& mnemonic, std::string& error);
+
+    /**
+     * Restore wallet from mnemonic seed phrase.
+     *
+     * @param mnemonic 24-word BIP39 mnemonic
+     * @param error Output: error message if failed
+     * @return true on success
+     */
+    bool RestoreWallet(const std::string& mnemonic, std::string& error);
 
     /**
      * Get consensus parameters.
@@ -452,6 +478,8 @@ private:
     std::unique_ptr<mempool::Mempool> m_mempool;
     std::unique_ptr<net::ConnectionManager> m_connman;
     std::unique_ptr<net::AddrMan> m_addrman;
+    std::unique_ptr<net::BanMan> m_banman;
+    std::unique_ptr<net::CBanDB> m_bandb;
     std::unique_ptr<NetProcessing> m_netProcessing;
     std::unique_ptr<blocksync::SyncManager> m_syncManager;
     consensus::ForkProtection m_forkProtection;

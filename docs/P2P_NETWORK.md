@@ -1022,6 +1022,8 @@ int rep = node.GetAddressReputation(address);
 
 ## Ban System
 
+The ban system operates at the **IP address level only** (not IP:port), ensuring that peers cannot evade bans by changing ports. Bans are persisted to `{datadir}/banlist.json` and survive node restarts.
+
 ### Ban Scores
 
 | Violation | Penalty |
@@ -1040,9 +1042,47 @@ int rep = node.GetAddressReputation(address);
 Default ban threshold is 100 points. When reached, peer is banned for 24 hours.
 
 ```cpp
-node.SetBanThreshold(100);
-node.BanPeer(address, std::chrono::hours(24));
+// Automatic ban via misbehavior score
+if (misbehaviorTracker.Misbehaving(addr, 100)) {
+    banman.Ban(addr, BanReason::NODE_MISBEHAVING);
+}
+
+// Manual ban via RPC
+// intcoin-cli setban 192.168.1.100 add 86400
 ```
+
+### Ban Persistence
+
+Bans are automatically saved to `banlist.json` on node shutdown and loaded on startup:
+
+```json
+{
+  "banned_nets": [
+    {
+      "subnet": "192.168.1.100/32",
+      "ban_until": 1711584000,
+      "create_time": 1711497600,
+      "reason": "misbehaving"
+    }
+  ]
+}
+```
+
+### IP-Only Banning
+
+Bans are stored by subnet (IP range), not by IP:port. When checking if a connection should be rejected:
+
+```cpp
+// Both inbound and outbound connections are checked against the ban list
+// Only the IP address is used - port is ignored
+if (banman.IsBanned(addr)) {  // addr can be CNetAddr or CService
+    RejectConnection();
+}
+```
+
+This prevents peers from evading bans by:
+- Connecting from a different source port
+- Connecting to a different destination port on our node
 
 ### Ban Decay
 
@@ -1058,6 +1098,16 @@ Peers can actively reduce their ban score through positive contributions:
 | Relay valid transaction | -1 point |
 
 This complements passive decay by rewarding peers that actively contribute valid data to the network.
+
+### Ban Management RPC
+
+| Command | Description |
+|---------|-------------|
+| `setban <ip> add [bantime]` | Ban IP address |
+| `setban <ip/mask> add [bantime]` | Ban subnet (e.g., 192.168.0.0/24) |
+| `setban <ip> remove` | Remove ban |
+| `listbanned` | List all bans |
+| `clearbanned` | Remove all bans |
 
 ## Message Protocol
 

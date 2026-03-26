@@ -292,7 +292,29 @@ bool Node::InitNetwork() {
         }
     }
 
-    m_connman = std::make_unique<net::ConnectionManager>(options);
+    // Create ban manager and load bans from disk
+    m_banman = std::make_unique<net::BanMan>();
+    m_bandb = std::make_unique<net::CBanDB>(m_config.datadir / "banlist");
+
+    // Load existing bans
+    net::banmap_t bans;
+    if (m_bandb->Read(bans)) {
+        int64_t now = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()
+        ).count();
+        size_t loadedCount = 0;
+        for (const auto& [subnet, entry] : bans) {
+            // Re-add non-expired bans to banman
+            if (!entry.IsExpired(now)) {
+                int64_t duration = (entry.nBanUntil == 0) ? 0 : entry.nBanUntil - now;
+                m_banman->Ban(subnet, entry.banReason, duration);
+                ++loadedCount;
+            }
+        }
+        LogNet(logging::Level::INFO, "Loaded " + std::to_string(loadedCount) + " active bans from banlist.json");
+    }
+
+    m_connman = std::make_unique<net::ConnectionManager>(options, m_banman.get());
 
     // Create address manager for peer address storage
     net::AddrManConfig addrmanConfig;
@@ -1006,6 +1028,15 @@ void Node::Shutdown() {
         }
     }
 
+    // Save bans to disk
+    if (m_banman && m_bandb) {
+        auto bans = m_banman->GetBanned();
+        if (!bans.empty()) {
+            m_bandb->Write(bans);
+            LogNet(logging::Level::INFO, "Saved " + std::to_string(bans.size()) + " bans to banlist.json");
+        }
+    }
+
     // Flush chain state
     if (m_chainState) {
         m_chainState->Flush();
@@ -1022,6 +1053,8 @@ void Node::Shutdown() {
     m_mempool.reset();
     m_netProcessing.reset();
     m_connman.reset();
+    m_banman.reset();
+    m_bandb.reset();
     m_syncManager.reset();
 
     m_state.store(NodeState::SHUTDOWN);
