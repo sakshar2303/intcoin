@@ -1547,6 +1547,13 @@ bool NetProcessing::ProcessBlockMessage(uint64_t peerId, const std::vector<uint8
 
             m_chainState->ActivateBestChain();
 
+            // Update IBD state - critical for block relay!
+            // Without this, IsInitialBlockDownload() stays true and blocks aren't relayed.
+            if (pindex) {
+                blocksync::GetIBDState().UpdateTip(pindex->nHeight, pindex->GetBlockTime(), uint256());
+                blocksync::GetIBDState().SetHeadersSynced(true);
+            }
+
             // Update stale tip detector
             if (pindex) {
                 UpdateStaleTipDetector(pindex->nHeight, pindex->GetBlockTime());
@@ -3265,7 +3272,10 @@ bool NetProcessing::ProcessBlockTxnMessage(uint64_t peerId, const std::vector<ui
                 if (m_chainState->AcceptBlock(std::make_shared<CBlock>(*block), &pindex)) {
                     m_chainState->ActivateBestChain();
 
+                    // Update IBD state - critical for block relay
                     if (pindex) {
+                        blocksync::GetIBDState().UpdateTip(pindex->nHeight, pindex->GetBlockTime(), uint256());
+                        blocksync::GetIBDState().SetHeadersSynced(true);
                         UpdateStaleTipDetector(pindex->nHeight, pindex->GetBlockTime());
                     }
 
@@ -3352,7 +3362,10 @@ void NetProcessing::ProcessOrphanBlocks(const uint256& parentHash) {
 
                 m_chainState->ActivateBestChain();
 
+                // Update IBD state - critical for block relay
                 if (pindex) {
+                    blocksync::GetIBDState().UpdateTip(pindex->nHeight, pindex->GetBlockTime(), uint256());
+                    blocksync::GetIBDState().SetHeadersSynced(true);
                     UpdateStaleTipDetector(pindex->nHeight, pindex->GetBlockTime());
                 }
 
@@ -3462,7 +3475,10 @@ bool NetProcessing::TryReconstructBlock(const blocksync::CompactBlock& cmpct, ui
             if (m_chainState->AcceptBlock(std::make_shared<CBlock>(*block), &pindex)) {
                 m_chainState->ActivateBestChain();
 
+                // Update IBD state - critical for block relay
                 if (pindex) {
+                    blocksync::GetIBDState().UpdateTip(pindex->nHeight, pindex->GetBlockTime(), uint256());
+                    blocksync::GetIBDState().SetHeadersSynced(true);
                     UpdateStaleTipDetector(pindex->nHeight, pindex->GetBlockTime());
                 }
 
