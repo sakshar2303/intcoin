@@ -109,6 +109,7 @@ private Q_SLOTS:
 private:
     void SetupUI();
     void UpdateCurrentAddress();
+    void InitializeCurrentAddress();
 
     // UI elements - Request section
     QLineEdit* labelEdit_{nullptr};

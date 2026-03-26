@@ -165,6 +165,12 @@ public:
     int SendingAddressCount() const;
 
     /**
+     * Get the first (most recent) receiving address.
+     * Returns empty string if no receiving addresses exist.
+     */
+    QString GetFirstReceivingAddress() const;
+
+    /**
      * Refresh the model data.
      */
     void Refresh();

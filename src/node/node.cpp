@@ -583,7 +583,7 @@ bool Node::InitWallet() {
     std::filesystem::path walletPath = walletDir / "default";
     wallet::WalletError err;
 
-    if (std::filesystem::exists(walletPath / "wallet.ldb", ec)) {
+    if (std::filesystem::exists(walletPath / "CURRENT", ec)) {
         // Open existing wallet
         err = m_walletManager->Open(walletPath.string());
         if (err != wallet::WalletError::OK) {

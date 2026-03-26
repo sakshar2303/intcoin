@@ -215,6 +215,11 @@ void ReceivePage::SetupUI()
 void ReceivePage::SetWalletModel(WalletModel* model)
 {
     walletModel_ = model;
+
+    // Try to initialize address if we have both models now
+    if (walletModel_ && addressModel_ && currentAddress_.isEmpty()) {
+        InitializeCurrentAddress();
+    }
 }
 
 void ReceivePage::SetAddressTableModel(AddressTableModel* model)
@@ -236,6 +241,9 @@ void ReceivePage::SetAddressTableModel(AddressTableModel* model)
                 this, [this]() {
                     deleteButton_->setEnabled(addressTable_->selectionModel()->hasSelection());
                 });
+
+        // Initialize current address display
+        InitializeCurrentAddress();
     }
 }
 
@@ -386,6 +394,40 @@ void ReceivePage::UpdateCurrentAddress()
         addressDisplay_->setPlaceholderText(tr("No address generated"));
     } else {
         addressDisplay_->setText(currentAddress_);
+    }
+}
+
+void ReceivePage::InitializeCurrentAddress()
+{
+    // If we already have a current address, don't change it
+    if (!currentAddress_.isEmpty()) {
+        return;
+    }
+
+    // Try to get an existing receiving address from the model
+    if (addressModel_) {
+        QString existingAddress = addressModel_->GetFirstReceivingAddress();
+        if (!existingAddress.isEmpty()) {
+            currentAddress_ = existingAddress;
+            UpdateCurrentAddress();
+            return;
+        }
+    }
+
+    // No existing addresses - auto-generate one if we have a wallet model
+    if (walletModel_) {
+        QString newAddress = walletModel_->getNewAddress(QString());
+        if (!newAddress.isEmpty()) {
+            currentAddress_ = newAddress;
+            UpdateCurrentAddress();
+
+            // Add to address table model
+            if (addressModel_) {
+                addressModel_->AddAddress(QString(), newAddress, AddressTableModel::AddressType::Receiving);
+            }
+
+            Q_EMIT newAddressGenerated(currentAddress_);
+        }
     }
 }
 

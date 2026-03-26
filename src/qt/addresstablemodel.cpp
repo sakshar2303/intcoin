@@ -289,6 +289,17 @@ int AddressTableModel::SendingAddressCount() const
     return count;
 }
 
+QString AddressTableModel::GetFirstReceivingAddress() const
+{
+    // Return the first (most recently added) receiving address
+    for (const auto& entry : entries_) {
+        if (entry.isReceiving) {
+            return entry.address;
+        }
+    }
+    return QString();
+}
+
 void AddressTableModel::Refresh()
 {
     beginResetModel();
