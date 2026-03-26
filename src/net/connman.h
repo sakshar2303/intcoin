@@ -36,6 +36,14 @@ static constexpr size_t MAX_MESSAGES_PER_SOCKET_WRITE = 100;  // Limit messages 
 static constexpr int MAX_ACCEPT_CONNECTIONS_PER_SECOND = 10;  // Rate limit accept()
 static constexpr int64_t HANDSHAKE_TIMEOUT_SECONDS = 60;      // Handshake timeout
 
+// Mesh network maintenance constants
+static constexpr int64_t OUTBOUND_MAINTENANCE_INTERVAL = 10;  // Check outbound connections every 10 seconds
+static constexpr int MIN_OUTBOUND_CONNECTIONS = 8;            // Minimum outbound peers to maintain
+static constexpr int INBOUND_EVICTION_THRESHOLD = 125;        // Start evicting when inbound reaches this
+static constexpr int INBOUND_EVICTION_COUNT = 5;              // Number of stale inbound to evict at once
+static constexpr int64_t STALE_CONNECTION_TIMEOUT = 90;       // Seconds without activity = stale
+static constexpr int MIN_PEERS_FOR_IP_CONSENSUS = 3;          // Peers needed to confirm external IP
+
 // Connection type constants
 static constexpr int MAX_BLOCK_RELAY_ONLY_CONNECTIONS = 2;    // Block-relay-only outbound
 static constexpr int MAX_FEELER_CONNECTIONS = 1;              // Feeler connections
@@ -399,6 +407,16 @@ public:
      * Disconnects all peers and stops listening.
      */
     void Stop();
+
+    /**
+     * Graceful shutdown with disconnect notification.
+     *
+     * Sends GOODBYE message to all peers, flushes send queues,
+     * then disconnects. This allows peers to clean up state.
+     *
+     * @param timeout_ms  Maximum time to wait for queue flush (default 5 seconds)
+     */
+    void GracefulShutdown(int timeout_ms = 5000);
 
     /**
      * Check if running.
@@ -794,6 +812,57 @@ public:
      * Seed addresses from DNS if needed.
      */
     void SeedFromDNS();
+
+    /**
+     * Evict stale inbound connections to make room for new ones.
+     *
+     * Called when inbound connections approach the limit. Selects peers
+     * based on staleness (time since last message) and evicts the stalest.
+     *
+     * @param count  Number of connections to evict (default INBOUND_EVICTION_COUNT)
+     * @return Number of connections evicted
+     */
+    size_t EvictStaleInbound(size_t count = INBOUND_EVICTION_COUNT);
+
+    /**
+     * Get list of stale inbound connections.
+     *
+     * @param timeout  Seconds of inactivity to consider stale
+     * @return Vector of peer IDs sorted by staleness (stalest first)
+     */
+    std::vector<PeerId> GetStaleInboundPeers(int64_t timeout = STALE_CONNECTION_TIMEOUT) const;
+
+    /**
+     * Flush all pending send queues.
+     *
+     * Attempts to send all queued messages before returning.
+     * Used during graceful shutdown.
+     *
+     * @param timeout_ms  Maximum time to wait
+     * @return true if all queues flushed
+     */
+    bool FlushSendQueues(int timeout_ms = 3000);
+
+    /**
+     * Broadcast GOODBYE message to all connected peers.
+     *
+     * Notifies peers that we are disconnecting gracefully.
+     */
+    void BroadcastGoodbye();
+
+    /**
+     * Check if external IP has been determined by peer consensus.
+     *
+     * @return true if MIN_PEERS_FOR_IP_CONSENSUS peers have reported same IP
+     */
+    bool HasExternalIPConsensus() const;
+
+    /**
+     * Get the external IP determined by peer consensus.
+     *
+     * @return External IP, or empty CNetAddr if no consensus yet
+     */
+    CNetAddr GetExternalIPFromConsensus() const;
 
     // =========================================================================
     // Connection Type Management
@@ -1230,6 +1299,10 @@ private:
     std::thread m_ioThread;
     std::atomic<bool> m_ioThreadRunning{false};
 
+    // Maintenance thread (outbound connection maintenance, inbound eviction)
+    std::thread m_maintenanceThread;
+    std::atomic<bool> m_maintenanceThreadRunning{false};
+
     // Address management
     mutable std::mutex m_addrMutex;
     std::vector<CAddress> m_addressBook;
@@ -1348,6 +1421,7 @@ private:
 
     // Socket I/O methods
     void IOThreadFunc();
+    void MaintenanceThreadFunc();  // Background mesh network maintenance
     void HandleSocketEvent(PeerId id, SocketEvent events);
     void HandleListenEvent();
     void ProcessSocketRead(PeerId id);

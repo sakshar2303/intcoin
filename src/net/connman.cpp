@@ -150,6 +150,10 @@ bool ConnectionManager::Start()
     m_ioThreadRunning.store(true);
     m_ioThread = std::thread(&ConnectionManager::IOThreadFunc, this);
 
+    // Start maintenance thread (outbound connection maintenance, inbound eviction)
+    m_maintenanceThreadRunning.store(true);
+    m_maintenanceThread = std::thread(&ConnectionManager::MaintenanceThreadFunc, this);
+
     return true;
 }
 
@@ -161,6 +165,12 @@ void ConnectionManager::Stop()
 
     m_running.store(false);
     m_listening.store(false);
+
+    // Stop maintenance thread
+    m_maintenanceThreadRunning.store(false);
+    if (m_maintenanceThread.joinable()) {
+        m_maintenanceThread.join();
+    }
 
     // Stop I/O thread
     m_ioThreadRunning.store(false);
@@ -1674,6 +1684,220 @@ size_t ConnectionManager::MaintainOutboundConnections()
     }
 
     return connectionsMade;
+}
+
+void ConnectionManager::MaintenanceThreadFunc()
+{
+    logging::GetLogger().Info(logging::Category::NET, "connman.cpp:MaintenanceThreadFunc",
+        "Mesh network maintenance thread started");
+
+    while (m_maintenanceThreadRunning.load()) {
+        // Sleep for maintenance interval
+        std::this_thread::sleep_for(std::chrono::seconds(OUTBOUND_MAINTENANCE_INTERVAL));
+
+        if (!m_maintenanceThreadRunning.load() || !m_running.load()) {
+            break;
+        }
+
+        // 1. Maintain minimum outbound connections
+        size_t outbound = GetOutboundCount();
+        if (outbound < static_cast<size_t>(MIN_OUTBOUND_CONNECTIONS)) {
+            logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:MaintenanceThreadFunc",
+                "Outbound connections (" + std::to_string(outbound) +
+                ") below minimum (" + std::to_string(MIN_OUTBOUND_CONNECTIONS) + "), attempting new connections");
+            MaintainOutboundConnections();
+        }
+
+        // 2. Evict stale inbound connections if approaching limit
+        size_t inbound = GetConnectionCount(ConnectionType::INBOUND);
+        if (inbound >= static_cast<size_t>(INBOUND_EVICTION_THRESHOLD)) {
+            logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:MaintenanceThreadFunc",
+                "Inbound connections (" + std::to_string(inbound) +
+                ") at eviction threshold, evicting stale connections");
+            EvictStaleInbound();
+        }
+
+        // 3. Check handshake timeouts
+        CheckHandshakeTimeouts();
+
+        // 4. Process reconnection queue for added nodes
+        ProcessReconnections();
+
+        // 5. Check external IP consensus if not already established
+        if (!HasExternalIPConsensus() && m_options.fDiscoverLocalAddress) {
+            // External IP will be established via RecordPeerReportedAddress
+            // which is called when we receive our address in VERSION messages
+        }
+
+        // 6. Cleanup disconnected peers
+        CleanupDisconnectedPeers();
+    }
+
+    logging::GetLogger().Info(logging::Category::NET, "connman.cpp:MaintenanceThreadFunc",
+        "Mesh network maintenance thread stopped");
+}
+
+void ConnectionManager::GracefulShutdown(int timeout_ms)
+{
+    logging::GetLogger().Info(logging::Category::NET, "connman.cpp:GracefulShutdown",
+        "Initiating graceful shutdown");
+
+    // 1. Broadcast GOODBYE to all peers
+    BroadcastGoodbye();
+
+    // 2. Flush all send queues (try to send pending messages)
+    FlushSendQueues(timeout_ms);
+
+    // 3. Regular stop
+    Stop();
+
+    logging::GetLogger().Info(logging::Category::NET, "connman.cpp:GracefulShutdown",
+        "Graceful shutdown complete");
+}
+
+void ConnectionManager::BroadcastGoodbye()
+{
+    auto peerIds = m_peerManager.GetPeerIds();
+
+    // Create GOODBYE message with empty payload
+    CNetMessage goodbyeMsg(m_chainParams.pchMessageStart, msg::GOODBYE, std::vector<uint8_t>{});
+
+    size_t sentCount = 0;
+    for (PeerId id : peerIds) {
+        auto* peer = m_peerManager.GetPeer(id);
+        if (peer && peer->IsReady()) {
+            if (SendMessage(id, goodbyeMsg)) {
+                ++sentCount;
+            }
+        }
+    }
+
+    logging::GetLogger().Info(logging::Category::NET, "connman.cpp:BroadcastGoodbye",
+        "Sent GOODBYE to " + std::to_string(sentCount) + " peers");
+}
+
+bool ConnectionManager::FlushSendQueues(int timeout_ms)
+{
+    auto startTime = std::chrono::steady_clock::now();
+    auto timeout = std::chrono::milliseconds(timeout_ms);
+
+    while (std::chrono::steady_clock::now() - startTime < timeout) {
+        bool pendingData = false;
+
+        auto peerIds = m_peerManager.GetPeerIds();
+        for (PeerId id : peerIds) {
+            auto* peer = m_peerManager.GetPeer(id);
+            if (!peer) continue;
+
+            // Check if peer has pending send data
+            if (peer->HasPendingSendData()) {
+                pendingData = true;
+                ProcessSocketWrite(id);
+            }
+        }
+
+        if (!pendingData) {
+            // All queues flushed
+            return true;
+        }
+
+        // Brief sleep to allow I/O
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+
+    logging::GetLogger().Warning(logging::Category::NET, "connman.cpp:FlushSendQueues",
+        "Timeout waiting for send queues to flush");
+    return false;
+}
+
+size_t ConnectionManager::EvictStaleInbound(size_t count)
+{
+    auto stalePeers = GetStaleInboundPeers(STALE_CONNECTION_TIMEOUT);
+
+    size_t evicted = 0;
+    for (PeerId id : stalePeers) {
+        if (evicted >= count) break;
+
+        auto* peer = m_peerManager.GetPeer(id);
+        if (peer) {
+            logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:EvictStaleInbound",
+                "Evicting stale inbound peer " + std::to_string(id) +
+                " (" + peer->GetAddress().ToString() + ")");
+            Disconnect(id, DisconnectReason::TOO_MANY_CONNECTIONS);
+            ++evicted;
+        }
+    }
+
+    if (evicted > 0) {
+        logging::GetLogger().Info(logging::Category::NET, "connman.cpp:EvictStaleInbound",
+            "Evicted " + std::to_string(evicted) + " stale inbound connections");
+    }
+
+    return evicted;
+}
+
+std::vector<PeerId> ConnectionManager::GetStaleInboundPeers(int64_t timeout) const
+{
+    std::vector<std::pair<PeerId, int64_t>> staleList;  // peer ID, seconds since last activity
+    int64_t now = GetTime();
+
+    auto peerIds = m_peerManager.GetPeerIds();
+    for (PeerId id : peerIds) {
+        auto* peer = m_peerManager.GetPeer(id);
+        if (!peer || !peer->IsInbound() || !peer->IsReady()) continue;
+
+        // Calculate time since last activity
+        const auto& stats = peer->GetStats();
+        int64_t lastActivity = std::max(stats.nLastRecv, stats.nLastSend);
+        int64_t idleTime = now - lastActivity;
+
+        if (idleTime > timeout) {
+            staleList.push_back({id, idleTime});
+        }
+    }
+
+    // Sort by staleness (longest idle first)
+    std::sort(staleList.begin(), staleList.end(),
+        [](const auto& a, const auto& b) { return a.second > b.second; });
+
+    // Extract just the peer IDs
+    std::vector<PeerId> result;
+    result.reserve(staleList.size());
+    for (const auto& [id, _] : staleList) {
+        result.push_back(id);
+    }
+
+    return result;
+}
+
+bool ConnectionManager::HasExternalIPConsensus() const
+{
+    std::lock_guard<std::mutex> lock(m_localAddrMutex);
+    for (const auto& [addr, count] : m_peerReportedAddresses) {
+        if (count >= MIN_PEERS_FOR_IP_CONSENSUS) {
+            return true;
+        }
+    }
+    return false;
+}
+
+CNetAddr ConnectionManager::GetExternalIPFromConsensus() const
+{
+    std::lock_guard<std::mutex> lock(m_localAddrMutex);
+    CService bestAddr;
+    int bestCount = 0;
+
+    for (const auto& [addr, count] : m_peerReportedAddresses) {
+        if (count > bestCount && count >= MIN_PEERS_FOR_IP_CONSENSUS) {
+            bestAddr = addr;
+            bestCount = count;
+        }
+    }
+
+    if (bestCount >= MIN_PEERS_FOR_IP_CONSENSUS) {
+        return static_cast<CNetAddr>(bestAddr);
+    }
+    return CNetAddr{};
 }
 
 // ============================================================================

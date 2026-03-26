@@ -462,6 +462,54 @@ public:
      */
     void RelayTransaction(const uint256& txid, uint64_t excludePeer = 0);
 
+    // ========================================================================
+    // Transaction Relay Tracking (for graceful shutdown)
+    // ========================================================================
+
+    /**
+     * Minimum peers a transaction must be relayed to before graceful shutdown.
+     */
+    static constexpr size_t MIN_TX_RELAY_PEERS = 2;
+
+    /**
+     * Get number of peers a transaction has been relayed to.
+     *
+     * @param txid Transaction ID
+     * @return Number of peers that have been sent this transaction
+     */
+    size_t GetTxRelayCount(const uint256& txid) const;
+
+    /**
+     * Check if a transaction has been sufficiently relayed.
+     *
+     * @param txid Transaction ID
+     * @return true if relayed to MIN_TX_RELAY_PEERS or more
+     */
+    bool IsTxSufficientlyRelayed(const uint256& txid) const;
+
+    /**
+     * Get all mempool transactions that haven't been relayed to enough peers.
+     *
+     * @return Vector of txids that need more relay
+     */
+    std::vector<uint256> GetUnderRelayedTxs() const;
+
+    /**
+     * Ensure all mempool transactions are relayed to at least MIN_TX_RELAY_PEERS.
+     * Used during graceful shutdown to prevent transactions from being "stuck".
+     *
+     * @param timeout Maximum time to wait for relay completion
+     * @return Number of transactions that couldn't be fully relayed
+     */
+    size_t EnsureMempoolRelayed(std::chrono::milliseconds timeout = std::chrono::seconds(30));
+
+    /**
+     * Clear relay tracking for a transaction (called when tx confirmed/removed).
+     *
+     * @param txid Transaction ID to clear
+     */
+    void ClearTxRelayTracking(const uint256& txid);
+
     /**
      * Relay a block to peers.
      */
@@ -736,6 +784,11 @@ private:
     // Note: Block announcements use per-peer vBlocksToAnnounce queues (BIP-130)
     std::mutex m_relayMutex;
     std::set<uint256> m_txsToRelay;
+
+    // Transaction relay tracking (for graceful shutdown)
+    // Maps txid -> set of peer IDs that have been sent the transaction
+    mutable std::mutex m_txRelayMutex;
+    std::unordered_map<uint256, std::set<uint64_t>, mempool::Uint256Hasher> m_txRelayedTo;
 
 public:
     // ========================================================================

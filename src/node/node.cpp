@@ -965,6 +965,20 @@ bool Node::Start() {
         m_connman->MaintainOutboundConnections();
     }
 
+    // Re-broadcast mempool transactions loaded from disk
+    // This ensures transactions that were pending when we last shut down
+    // get propagated to the network when we come back online
+    if (m_netProcessing && m_mempool && m_mempool->Size() > 0) {
+        auto mempoolTxs = m_mempool->GetAllTxIds();
+        if (!mempoolTxs.empty()) {
+            LOG_INFO(logging::Category::NET, "Re-broadcasting " + std::to_string(mempoolTxs.size()) +
+                " mempool transactions from previous session");
+            for (const auto& txid : mempoolTxs) {
+                m_netProcessing->RelayTransaction(txid, 0);
+            }
+        }
+    }
+
     return true;
 }
 
@@ -976,7 +990,18 @@ void Node::Stop() {
     m_state.store(NodeState::SHUTTING_DOWN);
     m_stopRequested.store(true);
 
-    // Stop connection manager
+    // Ensure mempool transactions are relayed to at least 2 peers before shutdown
+    // This prevents transactions from being "stuck" on a single node
+    if (m_netProcessing && m_mempool && m_mempool->Size() > 0) {
+        LOG_INFO(logging::Category::NET, "Graceful shutdown: Ensuring mempool transactions are propagated...");
+        size_t failed = m_netProcessing->EnsureMempoolRelayed(std::chrono::seconds(30));
+        if (failed > 0) {
+            LOG_WARNING(logging::Category::NET, "Graceful shutdown: " + std::to_string(failed) +
+                " transactions could not be fully relayed");
+        }
+    }
+
+    // Stop connection manager (sends GOODBYE to all peers)
     if (m_connman) {
         m_connman->Stop();
     }

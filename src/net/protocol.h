@@ -160,6 +160,9 @@ namespace msg {
     inline constexpr std::string_view REJECT = "reject";
     inline constexpr std::string_view SENDHEADERS = "sendheaders";
     inline constexpr std::string_view SENDCMPCT = "sendcmpct";
+
+    // Connection management
+    inline constexpr std::string_view GOODBYE = "goodbye";  // Graceful disconnect notification
 }
 
 /**

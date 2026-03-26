@@ -329,6 +329,14 @@ void NetProcessing::SendMessages() {
                 logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:SendMessages",
                     "Relaying " + std::to_string(toSend.size()) + " txs to peer " + std::to_string(peerId));
                 SendInv(peerId, toSend);
+
+                // Track relay status for graceful shutdown
+                {
+                    std::lock_guard<std::mutex> relayTrackLock(m_txRelayMutex);
+                    for (const auto& inv : toSend) {
+                        m_txRelayedTo[inv.hash].insert(peerId);
+                    }
+                }
             }
         }
 
@@ -3969,6 +3977,108 @@ bool NetProcessing::PassesFeeFilter(uint64_t peerId, const CTransaction& tx) con
 
     // Compare against peer's minimum fee filter
     return feeRateSatPerKB >= static_cast<double>(minFeeFilter);
+}
+
+// ============================================================================
+// Transaction Relay Tracking (for graceful shutdown)
+// ============================================================================
+
+size_t NetProcessing::GetTxRelayCount(const uint256& txid) const {
+    std::lock_guard<std::mutex> lock(m_txRelayMutex);
+    auto it = m_txRelayedTo.find(txid);
+    if (it == m_txRelayedTo.end()) {
+        return 0;
+    }
+    return it->second.size();
+}
+
+bool NetProcessing::IsTxSufficientlyRelayed(const uint256& txid) const {
+    return GetTxRelayCount(txid) >= MIN_TX_RELAY_PEERS;
+}
+
+std::vector<uint256> NetProcessing::GetUnderRelayedTxs() const {
+    std::vector<uint256> underRelayed;
+
+    if (!m_mempool) {
+        return underRelayed;
+    }
+
+    // Get all mempool transaction IDs
+    auto mempoolTxs = m_mempool->GetAllTxIds();
+
+    std::lock_guard<std::mutex> lock(m_txRelayMutex);
+    for (const auto& txid : mempoolTxs) {
+        auto it = m_txRelayedTo.find(txid);
+        size_t relayCount = (it != m_txRelayedTo.end()) ? it->second.size() : 0;
+        if (relayCount < MIN_TX_RELAY_PEERS) {
+            underRelayed.push_back(txid);
+        }
+    }
+
+    return underRelayed;
+}
+
+size_t NetProcessing::EnsureMempoolRelayed(std::chrono::milliseconds timeout) {
+    if (!m_mempool || !m_connman) {
+        return 0;
+    }
+
+    auto startTime = std::chrono::steady_clock::now();
+    size_t failedToRelay = 0;
+    size_t totalUnderRelayed = 0;
+
+    logging::GetLogger().Info(logging::Category::NET, "netprocessing.cpp:EnsureMempoolRelayed",
+        "Ensuring mempool transactions are relayed to at least " +
+        std::to_string(MIN_TX_RELAY_PEERS) + " peers before shutdown");
+
+    while (true) {
+        // Get under-relayed transactions
+        auto underRelayed = GetUnderRelayedTxs();
+
+        if (underRelayed.empty()) {
+            logging::GetLogger().Info(logging::Category::NET, "netprocessing.cpp:EnsureMempoolRelayed",
+                "All mempool transactions sufficiently relayed");
+            break;
+        }
+
+        if (totalUnderRelayed == 0) {
+            totalUnderRelayed = underRelayed.size();
+        }
+
+        // Check timeout
+        auto elapsed = std::chrono::steady_clock::now() - startTime;
+        if (elapsed >= timeout) {
+            failedToRelay = underRelayed.size();
+            logging::GetLogger().Warning(logging::Category::NET, "netprocessing.cpp:EnsureMempoolRelayed",
+                "Timeout reached with " + std::to_string(failedToRelay) +
+                " transactions still under-relayed");
+            break;
+        }
+
+        // Queue under-relayed transactions for relay
+        for (const auto& txid : underRelayed) {
+            RelayTransaction(txid, 0);
+        }
+
+        // Trigger message sending
+        SendMessages();
+
+        // Brief sleep to allow network I/O
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+
+    if (totalUnderRelayed > 0) {
+        logging::GetLogger().Info(logging::Category::NET, "netprocessing.cpp:EnsureMempoolRelayed",
+            "Relay check complete: " + std::to_string(totalUnderRelayed - failedToRelay) +
+            "/" + std::to_string(totalUnderRelayed) + " transactions successfully relayed");
+    }
+
+    return failedToRelay;
+}
+
+void NetProcessing::ClearTxRelayTracking(const uint256& txid) {
+    std::lock_guard<std::mutex> lock(m_txRelayMutex);
+    m_txRelayedTo.erase(txid);
 }
 
 } // namespace node
