@@ -3,6 +3,7 @@
 // file LICENSE or http://opensource.org/licenses/MIT.
 
 #include <qt/coincontroldialog.h>
+#include <qt/coincontroltreewidget.h>
 #include <qt/guiutil.h>
 #include <qt/intcoinamount.h>
 #include <qt/platformstyle.h>
@@ -301,8 +302,8 @@ void CoinControlDialog::createUI()
 
     mainLayout->addLayout(actionLayout);
 
-    // Tree widget
-    m_treeWidget = new QTreeWidget(this);
+    // Tree widget (custom widget with keyboard shortcuts)
+    m_treeWidget = new CoinControlTreeWidget(this);
     m_treeWidget->setColumnCount(8);
     m_treeWidget->setHeaderLabels({
         "",                 // Checkbox

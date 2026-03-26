@@ -15,6 +15,7 @@
 #include <QMainWindow>
 #include <QSystemTrayIcon>
 
+class ClientModel;
 class QAction;
 class QComboBox;
 class QLabel;
@@ -256,6 +257,9 @@ private:
 
     // Node interface
     INodeInterface* nodeInterface_{nullptr};
+
+    // Client model (wraps node interface for Qt)
+    ClientModel* clientModel_{nullptr};
 
     // Debug window (lazy created)
     RPCConsole* rpcConsole_{nullptr};

@@ -16,6 +16,7 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 class QDoubleSpinBox;
+class QValidatedLineEdit;
 class WalletModel;
 
 namespace gui {
@@ -124,7 +125,7 @@ private:
     void UpdateAddressLabel();
 
     // UI elements
-    QLineEdit* addressEdit_{nullptr};
+    QValidatedLineEdit* addressEdit_{nullptr};
     QLabel* addressLabel_{nullptr};
     QLineEdit* labelEdit_{nullptr};
     QDoubleSpinBox* amountSpinBox_{nullptr};

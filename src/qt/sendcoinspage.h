@@ -12,6 +12,7 @@
 
 #include <QWidget>
 #include <QList>
+#include <QTimer>
 
 class QLabel;
 class QPushButton;
@@ -19,6 +20,7 @@ class QScrollArea;
 class QVBoxLayout;
 class QSlider;
 class QCheckBox;
+class QButtonGroup;
 class WalletModel;
 
 namespace gui {
@@ -124,12 +126,21 @@ private Q_SLOTS:
     void OnEntryRemoved(SendCoinsEntry* entry);
     void OnAmountChanged();
     void OnFeeSliderChanged(int value);
+    void OnFeePresetClicked(int presetId);
+    void OnUseRecommendedFeeToggled(bool checked);
+    void OnSmartFeeUpdated();
 
 private:
     void SetupUI();
     void UpdateTotalDisplay();
+    void UpdateFeeDisplay();
+    void UpdateSmartFeeEstimate();
+    void UpdateConfirmationTimeLabel();
     CAmount CalculateTotalAmount() const;
     CAmount CalculateFee() const;
+    int GetConfirmationTarget() const;
+    int EstimateTransactionSize() const;
+    QString FormatConfirmationTime(int blocks) const;
 
     // UI elements
     QVBoxLayout* mainLayout_{nullptr};
@@ -145,9 +156,20 @@ private:
     QLabel* feeLabel_{nullptr};
     QLabel* totalWithFeeLabel_{nullptr};
 
+    // Fee section UI
     QSlider* feeSlider_{nullptr};
     QLabel* feeRateLabel_{nullptr};
+    QLabel* confirmTimeLabel_{nullptr};
+    QLabel* estimatedFeeLabel_{nullptr};
+    QLabel* txSizeLabel_{nullptr};
     QCheckBox* subtractFeeCheckbox_{nullptr};
+    QCheckBox* useRecommendedFeeCheckbox_{nullptr};
+
+    // Fee preset buttons
+    QPushButton* economyButton_{nullptr};
+    QPushButton* normalButton_{nullptr};
+    QPushButton* priorityButton_{nullptr};
+    QButtonGroup* feePresetGroup_{nullptr};
 
     QPushButton* sendButton_{nullptr};
     QPushButton* cancelButton_{nullptr};
@@ -160,6 +182,11 @@ private:
     CAmount balance_{0};
     int feeLevel_{5};  // 1-10 scale
     bool isSending_{false};  // Prevents double-click during send
+
+    // Smart fee state
+    CAmount smartFeeRate_{0};  // Fee rate from estimatesmartfee (base units per KB)
+    bool useRecommendedFee_{true};  // Use fee from estimatesmartfee
+    QTimer* smartFeeTimer_{nullptr};  // Timer to refresh fee estimates
 };
 
 } // namespace gui

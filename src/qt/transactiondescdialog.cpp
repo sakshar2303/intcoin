@@ -4,182 +4,200 @@
 
 #include <qt/transactiondescdialog.h>
 #include <qt/intcoinamount.h>
+#include <qt/nodeinterface.h>
 #include <qt/transactiontablemodel.h>
-#include <qt/unitdisplaytype.h>
 
-#include <QDateTime>
+#include <QApplication>
+#include <QClipboard>
+#include <QDesktopServices>
 #include <QDialogButtonBox>
-#include <QLocale>
+#include <QHBoxLayout>
+#include <QMessageBox>
 #include <QModelIndex>
-#include <QTextEdit>
+#include <QPushButton>
+#include <QTextBrowser>
+#include <QUrl>
 #include <QVBoxLayout>
 
 // ============================================================================
 // TransactionDescDialog
 // ============================================================================
 
-TransactionDescDialog::TransactionDescDialog(const QModelIndex& index, QWidget* parent)
+TransactionDescDialog::TransactionDescDialog(const QModelIndex& index,
+                                               gui::INodeInterface* node,
+                                               gui::UnitDisplayType unit,
+                                               QWidget* parent)
     : QDialog(parent)
+    , m_node(node)
+    , m_unit(unit)
 {
-    setWindowTitle(tr("Transaction Details"));
-    setMinimumSize(500, 400);
+    // Extract txid from model
+    m_txid = index.data(gui::TransactionTableModel::TxIdRole).toString();
 
-    auto* layout = new QVBoxLayout(this);
+    setupUI();
+    loadTransaction(m_txid);
+}
 
-    m_detailText = new QTextEdit(this);
-    m_detailText->setReadOnly(true);
-    layout->addWidget(m_detailText);
-
-    auto* buttonBox = new QDialogButtonBox(QDialogButtonBox::Close, this);
-    connect(buttonBox, &QDialogButtonBox::rejected, this, &QDialog::close);
-    layout->addWidget(buttonBox);
-
-    // Extract data from model
-    QString txid = index.data(gui::TransactionTableModel::TxIdRole).toString();
-    int confirmations = index.data(gui::TransactionTableModel::ConfirmationsRole).toInt();
-    int64_t timestamp = index.data(gui::TransactionTableModel::DateRole).toLongLong();
-    int64_t amount = index.data(gui::TransactionTableModel::AmountRole).toLongLong();
-    QString address = index.data(gui::TransactionTableModel::AddressRole).toString();
-    QString label = index.data(gui::TransactionTableModel::LabelRole).toString();
-
-    // Generate HTML description
-    QString html = TransactionDesc::toHTML(
-        txid,
-        confirmations,
-        0,  // block height - would need additional model role
-        timestamp,
-        amount,
-        0,  // fee - would need additional model role
-        address,
-        label,
-        false  // isCoinbase - would need additional model role
-    );
-
-    m_detailText->setHtml(html);
+TransactionDescDialog::TransactionDescDialog(const QString& txid,
+                                               gui::INodeInterface* node,
+                                               gui::UnitDisplayType unit,
+                                               QWidget* parent)
+    : QDialog(parent)
+    , m_node(node)
+    , m_unit(unit)
+    , m_txid(txid)
+{
+    setupUI();
+    loadTransaction(m_txid);
 }
 
 TransactionDescDialog::~TransactionDescDialog() = default;
 
-// ============================================================================
-// TransactionDesc
-// ============================================================================
-
-QString TransactionDesc::toHTML(const QString& txid,
-                                int confirmations,
-                                int blockHeight,
-                                int64_t timestamp,
-                                int64_t amount,
-                                int64_t fee,
-                                const QString& address,
-                                const QString& label,
-                                bool isCoinbase)
+void TransactionDescDialog::setupUI()
 {
-    QString html;
-    html += "<html><head/><body>";
+    setWindowTitle(tr("Transaction Details"));
+    setMinimumSize(650, 500);
+    resize(700, 600);
 
-    // Status section
-    html += "<h3>" + QObject::tr("Status") + "</h3>";
-    html += "<table>";
-    html += "<tr><td><b>" + QObject::tr("Status:") + "</b></td><td>";
-    html += getStatusDescription(confirmations);
-    html += "</td></tr>";
+    auto* mainLayout = new QVBoxLayout(this);
+    mainLayout->setContentsMargins(10, 10, 10, 10);
+    mainLayout->setSpacing(8);
 
-    if (confirmations > 0) {
-        html += "<tr><td><b>" + QObject::tr("Confirmations:") + "</b></td><td>";
-        html += QString::number(confirmations);
-        html += "</td></tr>";
-    }
+    // Text browser for HTML content
+    m_textBrowser = new QTextBrowser(this);
+    m_textBrowser->setOpenLinks(false);
+    m_textBrowser->setOpenExternalLinks(false);
+    connect(m_textBrowser, &QTextBrowser::anchorClicked,
+            this, &TransactionDescDialog::onLinkClicked);
+    mainLayout->addWidget(m_textBrowser, 1);
 
-    if (blockHeight > 0) {
-        html += "<tr><td><b>" + QObject::tr("Block Height:") + "</b></td><td>";
-        html += QString::number(blockHeight);
-        html += "</td></tr>";
-    }
+    // Button row
+    auto* buttonLayout = new QHBoxLayout();
+    buttonLayout->setSpacing(8);
 
-    html += "<tr><td><b>" + QObject::tr("Date:") + "</b></td><td>";
-    html += formatDate(timestamp);
-    html += "</td></tr>";
-    html += "</table>";
+    m_copyTxIdButton = new QPushButton(tr("Copy Transaction ID"), this);
+    m_copyTxIdButton->setToolTip(tr("Copy the transaction ID to clipboard"));
+    connect(m_copyTxIdButton, &QPushButton::clicked, this, &TransactionDescDialog::copyTxId);
+    buttonLayout->addWidget(m_copyTxIdButton);
 
-    // Transaction details section
-    html += "<h3>" + QObject::tr("Transaction") + "</h3>";
-    html += "<table>";
+    m_copyRawTxButton = new QPushButton(tr("Copy Raw Transaction"), this);
+    m_copyRawTxButton->setToolTip(tr("Copy the raw transaction hex to clipboard"));
+    connect(m_copyRawTxButton, &QPushButton::clicked, this, &TransactionDescDialog::copyRawTx);
+    buttonLayout->addWidget(m_copyRawTxButton);
 
-    html += "<tr><td><b>" + QObject::tr("Transaction ID:") + "</b></td><td>";
-    html += "<span style='font-family: monospace;'>" + txid + "</span>";
-    html += "</td></tr>";
+    m_refreshButton = new QPushButton(tr("Refresh"), this);
+    m_refreshButton->setToolTip(tr("Refresh transaction details from the node"));
+    connect(m_refreshButton, &QPushButton::clicked, this, &TransactionDescDialog::refresh);
+    buttonLayout->addWidget(m_refreshButton);
 
-    if (!address.isEmpty()) {
-        QString addrLabel = amount > 0 ? QObject::tr("From:") : QObject::tr("To:");
-        html += "<tr><td><b>" + addrLabel + "</b></td><td>";
-        html += "<span style='font-family: monospace;'>" + address + "</span>";
-        if (!label.isEmpty()) {
-            html += " (" + label + ")";
-        }
-        html += "</td></tr>";
-    }
+    buttonLayout->addStretch();
 
-    html += "</table>";
+    auto* closeButton = new QPushButton(tr("Close"), this);
+    connect(closeButton, &QPushButton::clicked, this, &QDialog::close);
+    buttonLayout->addWidget(closeButton);
 
-    // Amount section
-    html += "<h3>" + QObject::tr("Amount") + "</h3>";
-    html += "<table>";
-
-    QString amountStr = gui::INTcoinAmount::FormatWithUnit(amount, gui::UnitDisplayType::INT);
-    QString amountLabel = amount > 0 ? QObject::tr("Credit:") : QObject::tr("Debit:");
-
-    html += "<tr><td><b>" + amountLabel + "</b></td><td>";
-    if (amount > 0) {
-        html += "<span style='color: green;'>" + amountStr + "</span>";
-    } else {
-        html += "<span style='color: red;'>" + amountStr + "</span>";
-    }
-    html += "</td></tr>";
-
-    if (fee != 0 && amount < 0) {
-        html += "<tr><td><b>" + QObject::tr("Transaction Fee:") + "</b></td><td>";
-        html += gui::INTcoinAmount::FormatWithUnit(-fee, gui::UnitDisplayType::INT);
-        html += "</td></tr>";
-
-        int64_t netAmount = amount + fee;
-        html += "<tr><td><b>" + QObject::tr("Net Amount:") + "</b></td><td>";
-        html += gui::INTcoinAmount::FormatWithUnit(netAmount, gui::UnitDisplayType::INT);
-        html += "</td></tr>";
-    }
-
-    html += "</table>";
-
-    // Additional info for coinbase
-    if (isCoinbase) {
-        html += "<h3>" + QObject::tr("Coinbase") + "</h3>";
-        html += "<p>" + QObject::tr("Generated coins must mature 100 blocks before they can be spent.") + "</p>";
-
-        if (confirmations < 100) {
-            int remaining = 100 - confirmations;
-            html += "<p>" + QObject::tr("Matures in %n block(s)", "", remaining) + "</p>";
-        }
-    }
-
-    html += "</body></html>";
-
-    return html;
+    mainLayout->addLayout(buttonLayout);
 }
 
-QString TransactionDesc::getStatusDescription(int confirmations, int maturity)
+void TransactionDescDialog::loadTransaction(const QString& txid)
 {
-    if (confirmations < 0) {
-        return QObject::tr("Conflicted");
-    } else if (confirmations == 0) {
-        return QObject::tr("Unconfirmed, in memory pool");
-    } else if (confirmations < 6) {
-        return QObject::tr("%n confirmation(s)", "", confirmations);
-    } else {
-        return QObject::tr("Confirmed (%n confirmations)", "", confirmations);
+    if (txid.isEmpty()) {
+        m_textBrowser->setHtml(
+            "<html><body><p style='color: #cb2431;'>" +
+            tr("No transaction ID specified.") +
+            "</p></body></html>");
+        m_copyRawTxButton->setEnabled(false);
+        return;
     }
+
+    if (!m_node || !m_node->IsConnected()) {
+        m_textBrowser->setHtml(
+            "<html><body><p style='color: #cb2431;'>" +
+            tr("Not connected to node. Cannot fetch transaction details.") +
+            "</p></body></html>");
+        m_copyRawTxButton->setEnabled(false);
+        m_refreshButton->setEnabled(false);
+        return;
+    }
+
+    // Fetch details from node
+    m_details = gui::TransactionDesc::fetchDetails(m_node, txid);
+
+    updateDisplay();
 }
 
-QString TransactionDesc::formatDate(int64_t timestamp)
+void TransactionDescDialog::updateDisplay()
 {
-    QDateTime dateTime = QDateTime::fromSecsSinceEpoch(timestamp);
-    return QLocale::system().toString(dateTime, QLocale::LongFormat);
+    if (!m_details) {
+        m_textBrowser->setHtml(
+            "<html><body><p style='color: #cb2431;'>" +
+            tr("Failed to fetch transaction details for: %1").arg(m_txid) +
+            "</p><p>" +
+            tr("The transaction may not exist or the node is not responding.") +
+            "</p></body></html>");
+        m_copyRawTxButton->setEnabled(false);
+        return;
+    }
+
+    // Generate HTML
+    QString html = gui::TransactionDesc::toHTML(*m_details, m_unit);
+    m_textBrowser->setHtml(html);
+
+    // Enable/disable raw tx button
+    m_copyRawTxButton->setEnabled(!m_details->txHex.isEmpty());
+
+    // Update window title with txid
+    setWindowTitle(tr("Transaction Details - %1...%2")
+                       .arg(m_txid.left(8), m_txid.right(8)));
+}
+
+void TransactionDescDialog::refresh()
+{
+    loadTransaction(m_txid);
+}
+
+void TransactionDescDialog::copyTxId()
+{
+    QApplication::clipboard()->setText(m_txid);
+
+    // Show brief feedback
+    QMessageBox::information(this, tr("Copied"),
+                             tr("Transaction ID copied to clipboard."),
+                             QMessageBox::Ok);
+}
+
+void TransactionDescDialog::copyRawTx()
+{
+    if (!m_details || m_details->txHex.isEmpty()) {
+        QMessageBox::warning(this, tr("Error"),
+                             tr("Raw transaction data not available."),
+                             QMessageBox::Ok);
+        return;
+    }
+
+    QApplication::clipboard()->setText(m_details->txHex);
+
+    // Show brief feedback
+    QMessageBox::information(this, tr("Copied"),
+                             tr("Raw transaction hex copied to clipboard."),
+                             QMessageBox::Ok);
+}
+
+void TransactionDescDialog::onLinkClicked(const QUrl& url)
+{
+    // Handle special links
+    QString scheme = url.scheme();
+
+    if (scheme == "copy") {
+        // copy:txid or copy:address
+        QString what = url.host();
+        if (what == "txid") {
+            copyTxId();
+        } else if (what == "rawtx") {
+            copyRawTx();
+        }
+    } else if (scheme == "http" || scheme == "https") {
+        // Open external links in browser
+        QDesktopServices::openUrl(url);
+    }
 }

@@ -3,6 +3,7 @@
 // file LICENSE or http://opensource.org/licenses/MIT.
 
 #include <qt/transactionview.h>
+#include <qt/csvmodelwriter.h>
 #include <qt/transactionfilterproxy.h>
 #include <qt/transactiontablemodel.h>
 #include <qt/transactionrecord.h>
@@ -585,67 +586,44 @@ void TransactionView::OnDateToChanged(const QDateTime& date)
 
 void TransactionView::OnExportClicked()
 {
-    if (!m_model) return;
+    if (!m_filterProxy) {
+        Q_EMIT messageRequested(tr("Export Error"),
+            tr("No transaction data available to export."), 0);
+        return;
+    }
 
     QString filename = QFileDialog::getSaveFileName(this,
         tr("Export Transaction History"),
         QString(),
-        tr("CSV (*.csv);;All Files (*)"));
+        tr("Comma separated file (*.csv)"));
 
     if (filename.isEmpty()) return;
 
-    // Add .csv if not present
-    if (!filename.endsWith(".csv", Qt::CaseInsensitive)) {
-        filename += ".csv";
+    // Add .csv extension if not present
+    if (!filename.endsWith(QLatin1String(".csv"), Qt::CaseInsensitive)) {
+        filename += QLatin1String(".csv");
     }
 
-    QFile file(filename);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        Q_EMIT messageRequested(tr("Export Error"),
-            tr("Could not open file for writing."), 0);
-        return;
+    CSVModelWriter writer(filename, this);
+    writer.setModel(m_filterProxy);
+
+    // Add columns to export
+    // Note: We use the filter proxy model, so column indices match the source model
+    writer.addColumn(tr("Confirmed"), TransactionTableModel::Status, Qt::DisplayRole);
+    writer.addColumn(tr("Date"), TransactionTableModel::Date, Qt::DisplayRole);
+    writer.addColumn(tr("Type"), TransactionTableModel::Type, Qt::DisplayRole);
+    writer.addColumn(tr("Label"), TransactionTableModel::ToAddress, TransactionTableModel::LabelRole);
+    writer.addColumn(tr("Address"), TransactionTableModel::ToAddress, TransactionTableModel::AddressRole);
+    writer.addColumn(tr("Amount"), TransactionTableModel::Amount, Qt::DisplayRole);
+    writer.addColumn(tr("ID"), TransactionTableModel::Status, TransactionTableModel::TxHashRole);
+
+    if (writer.write()) {
+        Q_EMIT messageRequested(tr("Export Successful"),
+            tr("Transaction history was successfully exported to %1.").arg(filename), 0);
+    } else {
+        Q_EMIT messageRequested(tr("Export Failed"),
+            tr("There was an error trying to save the transaction history to %1.").arg(filename), 0);
     }
-
-    QTextStream out(&file);
-
-    // Check model is available
-    if (!m_filterProxy) {
-        Q_EMIT messageRequested(tr("Export Error"),
-            tr("No transaction data available to export."), 0);
-        file.close();
-        return;
-    }
-
-    // Header
-    out << "\"Date\",\"Type\",\"Address\",\"Label\",\"Amount\",\"TxID\"\n";
-
-    // Export filtered rows
-    for (int row = 0; row < m_filterProxy->rowCount(); ++row) {
-        QModelIndex idx = m_filterProxy->index(row, 0);
-
-        QString date = idx.sibling(row, TransactionTableModel::Date).data(Qt::DisplayRole).toString();
-        QString type = idx.sibling(row, TransactionTableModel::Type).data(Qt::DisplayRole).toString();
-        QString address = idx.data(TransactionTableModel::AddressRole).toString();
-        QString label = idx.data(TransactionTableModel::LabelRole).toString();
-        QString amount = idx.sibling(row, TransactionTableModel::Amount).data(Qt::DisplayRole).toString();
-        QString txid = idx.data(TransactionTableModel::TxHashRole).toString();
-
-        // Escape quotes in strings
-        label.replace("\"", "\"\"");
-        address.replace("\"", "\"\"");
-
-        out << "\"" << date << "\","
-            << "\"" << type << "\","
-            << "\"" << address << "\","
-            << "\"" << label << "\","
-            << "\"" << amount << "\","
-            << "\"" << txid << "\"\n";
-    }
-
-    file.close();
-
-    Q_EMIT messageRequested(tr("Export Complete"),
-        tr("Transaction history exported to %1").arg(filename), 0);
 }
 
 void TransactionView::OnDoubleClicked(const QModelIndex& index)

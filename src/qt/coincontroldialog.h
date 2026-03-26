@@ -14,6 +14,7 @@
 
 #include <set>
 
+class CoinControlTreeWidget;
 class PlatformStyle;
 class WalletModel;
 
@@ -238,7 +239,7 @@ private:
     bool m_treeMode{true};
 
     // UI elements
-    QTreeWidget* m_treeWidget{nullptr};
+    CoinControlTreeWidget* m_treeWidget{nullptr};
     QButtonGroup* m_viewModeGroup{nullptr};
     QPushButton* m_selectAllButton{nullptr};
     QPushButton* m_toggleLockButton{nullptr};

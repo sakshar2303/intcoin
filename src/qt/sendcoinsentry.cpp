@@ -7,8 +7,10 @@
 #include <qt/addresstablemodel.h>
 #include <qt/guiconstants.h>
 #include <qt/guiutil.h>
+#include <qt/intcoinaddressvalidator.h>
 #include <qt/intcoinamount.h>
 #include <qt/platformstyle.h>
+#include <qt/qvalidatedlineedit.h>
 #include <qt/walletmodel.h>
 
 #include <QApplication>
@@ -17,7 +19,6 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QLineEdit>
 #include <QPushButton>
 #include <QVBoxLayout>
 
@@ -44,10 +45,11 @@ void SendCoinsEntry::SetupUI()
     QHBoxLayout* addressLayout = new QHBoxLayout();
     addressLayout->setSpacing(style->Spacing());
 
-    addressEdit_ = new QLineEdit(this);
+    addressEdit_ = new QValidatedLineEdit(this);
     addressEdit_->setPlaceholderText(tr("Enter an INTcoin address (e.g., int1q...)"));
     addressEdit_->setFont(GetMonospaceFont());
-    connect(addressEdit_, &QLineEdit::textChanged, this, &SendCoinsEntry::OnAddressChanged);
+    addressEdit_->setCheckValidator(new INTcoinAddressValidator(this));
+    connect(addressEdit_, &QValidatedLineEdit::textChanged, this, &SendCoinsEntry::OnAddressChanged);
     addressLayout->addWidget(addressEdit_, 1);
 
     addressBookButton_ = new QPushButton(tr("..."), this);
@@ -168,16 +170,11 @@ bool SendCoinsEntry::Validate()
 {
     bool valid = true;
 
-    // Validate address
+    // Validate address using QValidatedLineEdit
     QString address = addressEdit_->text().trimmed();
-    if (address.isEmpty()) {
-        addressEdit_->setStyleSheet(QString("border-color: %1;").arg(colors::COLOR_ERROR));
+    if (address.isEmpty() || !addressEdit_->isValid()) {
+        addressEdit_->setValid(false);
         valid = false;
-    } else if (!IsValidAddress(address)) {
-        addressEdit_->setStyleSheet(QString("border-color: %1;").arg(colors::COLOR_ERROR));
-        valid = false;
-    } else {
-        addressEdit_->setStyleSheet("");
     }
 
     // Validate amount

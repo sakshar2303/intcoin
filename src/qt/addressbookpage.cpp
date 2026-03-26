@@ -4,6 +4,7 @@
 
 #include <qt/addressbookpage.h>
 #include <qt/addresstablemodel.h>
+#include <qt/csvmodelwriter.h>
 #include <qt/editaddressdialog.h>
 #include <qt/guiutil.h>
 #include <qt/platformstyle.h>
@@ -280,6 +281,12 @@ void AddressBookPage::on_exportButton_clicked()
 
 void AddressBookPage::exportClicked()
 {
+    if (!m_proxyModel) {
+        QMessageBox::warning(this, tr("Exporting Failed"),
+            tr("No address data available to export."));
+        return;
+    }
+
     QString filename = QFileDialog::getSaveFileName(this,
         tr("Export Address List"),
         QString(),
@@ -287,24 +294,26 @@ void AddressBookPage::exportClicked()
 
     if (filename.isEmpty()) return;
 
-    QFile file(filename);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+    // Add .csv extension if not present
+    if (!filename.endsWith(QLatin1String(".csv"), Qt::CaseInsensitive)) {
+        filename += QLatin1String(".csv");
+    }
+
+    gui::CSVModelWriter writer(filename, this);
+    writer.setModel(m_proxyModel);
+
+    // Add columns to export
+    writer.addColumn(tr("Label"), gui::AddressTableModel::Label, Qt::EditRole);
+    writer.addColumn(tr("Address"), gui::AddressTableModel::Address, Qt::EditRole);
+
+    if (writer.write()) {
+        QMessageBox::information(this, tr("Export Successful"),
+            tr("Address list was successfully exported to %1.").arg(filename));
+    } else {
         QMessageBox::warning(this, tr("Exporting Failed"),
-            tr("Could not write to file '%1'.").arg(filename));
-        return;
+            tr("There was an error trying to save the address list to %1.\n"
+               "Please check that you have write access to this location.").arg(filename));
     }
-
-    QTextStream out(&file);
-    out << "\"Label\",\"Address\"\n";
-
-    for (int i = 0; i < m_proxyModel->rowCount(); ++i) {
-        QString label = m_proxyModel->index(i, gui::AddressTableModel::Label).data().toString();
-        QString address = m_proxyModel->index(i, gui::AddressTableModel::Address).data().toString();
-        out << "\"" << label.replace("\"", "\"\"") << "\","
-            << "\"" << address << "\"\n";
-    }
-
-    file.close();
 }
 
 void AddressBookPage::onSelectionChanged(const QItemSelection& selected,

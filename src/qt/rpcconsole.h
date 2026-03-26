@@ -21,6 +21,10 @@ class QTableView;
 class QTextEdit;
 class QTimer;
 
+class ClientModel;
+class PeerTableModel;
+class PeerTableSortProxy;
+
 namespace gui {
 
 class TrafficGraphWidget;
@@ -69,6 +73,9 @@ public:
 
     //! Add command to history
     void AddCommandToHistory(const QString& command);
+
+    //! Set the client model (enables PeerTableModel)
+    void SetClientModel(ClientModel* clientModel);
 
 Q_SIGNALS:
     //! RPC command execution requested
@@ -158,6 +165,9 @@ private:
     QWidget* m_peersTab;
     QTableView* m_peersTable;
     QLabel* m_peerCountLabel;
+    ClientModel* m_clientModel{nullptr};
+    PeerTableModel* m_peerTableModel{nullptr};
+    PeerTableSortProxy* m_peerTableSortProxy{nullptr};
 
     // Bans tab
     QWidget* m_bansTab;

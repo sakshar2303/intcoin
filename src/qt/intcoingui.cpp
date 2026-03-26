@@ -5,6 +5,7 @@
 #include <qt/intcoingui.h>
 #include <qt/aboutdialog.h>
 #include <qt/addresstablemodel.h>
+#include <qt/clientmodel.h>
 #include <qt/createwalletdialog.h>
 #include <qt/seedphrasedialog.h>
 #include <qt/guiconstants.h>
@@ -365,10 +366,19 @@ void INTcoinGUI::SetNodeInterface(INodeInterface* node)
     }
     nodeConnections_.clear();
 
+    // Clean up old client model
+    if (clientModel_) {
+        delete clientModel_;
+        clientModel_ = nullptr;
+    }
+
     nodeInterface_ = node;
 
-    // Connect wallet creation signal to show seed phrase dialog
+    // Create client model wrapper
     if (node) {
+        clientModel_ = new ClientModel(node, this);
+
+        // Connect wallet creation signal to show seed phrase dialog
         nodeConnections_ << connect(node, &INodeInterface::walletCreated,
                 this, [this](const QString& mnemonic) {
             if (!mnemonic.isEmpty()) {
@@ -537,6 +547,11 @@ void INTcoinGUI::ShowDebugWindow()
     // Create RPCConsole on first use (lazy initialization)
     if (!rpcConsole_) {
         rpcConsole_ = new RPCConsole(this);
+
+        // Set client model for peer table
+        if (clientModel_) {
+            rpcConsole_->SetClientModel(clientModel_);
+        }
 
         // Connect command execution to node interface
         connect(rpcConsole_, &RPCConsole::commandRequested,

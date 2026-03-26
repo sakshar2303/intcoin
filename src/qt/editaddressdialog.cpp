@@ -4,6 +4,8 @@
 
 #include <qt/editaddressdialog.h>
 #include <qt/addresstablemodel.h>
+#include <qt/intcoinaddressvalidator.h>
+#include <qt/qvalidatedlineedit.h>
 
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -50,7 +52,7 @@ void EditAddressDialog::createUI()
     formLayout->addRow(m_labelLabel, m_labelEdit);
 
     m_addressLabel = new QLabel(tr("&Address:"), this);
-    m_addressEdit = new QLineEdit(this);
+    m_addressEdit = new QValidatedLineEdit(this);
     m_addressLabel->setBuddy(m_addressEdit);
 
     // Address is read-only for receiving addresses, editable for sending
@@ -59,6 +61,8 @@ void EditAddressDialog::createUI()
         m_addressEdit->setPlaceholderText(tr("Address will be generated automatically"));
     } else {
         m_addressEdit->setPlaceholderText(tr("Enter the INTcoin address"));
+        // Set validator for sending addresses
+        m_addressEdit->setCheckValidator(new INTcoinAddressValidator(this));
     }
 
     formLayout->addRow(m_addressLabel, m_addressEdit);

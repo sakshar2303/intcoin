@@ -11,6 +11,8 @@ namespace gui {
 class AddressTableModel;
 }
 
+class QValidatedLineEdit;
+
 QT_BEGIN_NAMESPACE
 class QDialogButtonBox;
 class QLabel;
@@ -69,7 +71,7 @@ private:
     QLabel* m_labelLabel{nullptr};
     QLineEdit* m_labelEdit{nullptr};
     QLabel* m_addressLabel{nullptr};
-    QLineEdit* m_addressEdit{nullptr};
+    QValidatedLineEdit* m_addressEdit{nullptr};
     QDialogButtonBox* m_buttonBox{nullptr};
 
     QString m_address;

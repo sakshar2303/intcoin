@@ -5,6 +5,9 @@
 #include <qt/rpcconsole.h>
 #include <qt/trafficgraphwidget.h>
 #include <qt/guiconstants.h>
+#include <qt/clientmodel.h>
+#include <qt/peertablemodel.h>
+#include <qt/peertablesortproxy.h>
 
 #include <QApplication>
 #include <QCheckBox>
@@ -351,10 +354,8 @@ void RPCConsole::SetupPeersTab()
     m_peersTable->horizontalHeader()->setStretchLastSection(true);
     m_peersTable->setContextMenuPolicy(Qt::CustomContextMenu);
 
-    // Create model
-    QStandardItemModel* model = new QStandardItemModel(0, 5, m_peersTable);
-    model->setHorizontalHeaderLabels({tr("ID"), tr("Address"), tr("User Agent"), tr("Ping (ms)"), tr("Ban Score")});
-    m_peersTable->setModel(model);
+    // Note: PeerTableModel will be created in SetClientModel() when client model is available.
+    // Until then, the table will be empty.
 
     connect(m_peersTable, &QTableView::customContextMenuRequested,
             this, &RPCConsole::OnPeerContextMenu);
@@ -456,57 +457,68 @@ void RPCConsole::UpdateTraffic(quint64 totalBytesIn, quint64 totalBytesOut)
     m_trafficGraph->UpdateRates(totalBytesIn, totalBytesOut);
 }
 
+void RPCConsole::SetClientModel(ClientModel* clientModel)
+{
+    m_clientModel = clientModel;
+
+    if (m_clientModel) {
+        // Create the peer table model
+        m_peerTableModel = new PeerTableModel(m_clientModel, this);
+
+        // Create and configure the sort proxy
+        m_peerTableSortProxy = new PeerTableSortProxy(this);
+        m_peerTableSortProxy->setSourceModel(m_peerTableModel);
+        m_peerTableSortProxy->setDynamicSortFilter(true);
+        m_peerTableSortProxy->setSortCaseSensitivity(Qt::CaseInsensitive);
+
+        // Set the proxy model on the table view
+        m_peersTable->setModel(m_peerTableSortProxy);
+
+        // Configure column widths
+        m_peersTable->setColumnWidth(PeerTableModel::NodeId, 60);
+        m_peersTable->setColumnWidth(PeerTableModel::Address, 200);
+        m_peersTable->setColumnWidth(PeerTableModel::Network, 70);
+        m_peersTable->setColumnWidth(PeerTableModel::Ping, 80);
+        m_peersTable->setColumnWidth(PeerTableModel::Sent, 90);
+        m_peersTable->setColumnWidth(PeerTableModel::Received, 90);
+
+        // Sort by Node ID by default
+        m_peersTable->sortByColumn(PeerTableModel::NodeId, Qt::AscendingOrder);
+
+        // Update peer count when model changes
+        connect(m_peerTableModel, &QAbstractItemModel::modelReset, this, [this]() {
+            if (m_peerTableModel) {
+                m_peerCountLabel->setText(QString::number(m_peerTableModel->rowCount()));
+            }
+        });
+
+        // Initial peer count update
+        m_peerCountLabel->setText(QString::number(m_peerTableModel->rowCount()));
+    }
+}
+
 void RPCConsole::AddPeer(int id, const QString& address, const QString& subver, int ping, int ban_score)
 {
-    QStandardItemModel* model = qobject_cast<QStandardItemModel*>(m_peersTable->model());
-    if (!model) return;
-
-    // Check if peer already exists
-    for (int row = 0; row < model->rowCount(); ++row) {
-        if (model->item(row, 0)->text().toInt() == id) {
-            // Update existing
-            model->item(row, 1)->setText(address);
-            model->item(row, 2)->setText(subver);
-            model->item(row, 3)->setText(QString::number(ping));
-            model->item(row, 4)->setText(QString::number(ban_score));
-            return;
-        }
-    }
-
-    // Add new peer
-    int row = model->rowCount();
-    model->insertRow(row);
-    model->setItem(row, 0, new QStandardItem(QString::number(id)));
-    model->setItem(row, 1, new QStandardItem(address));
-    model->setItem(row, 2, new QStandardItem(subver));
-    model->setItem(row, 3, new QStandardItem(QString::number(ping)));
-    model->setItem(row, 4, new QStandardItem(QString::number(ban_score)));
-
-    m_peerCountLabel->setText(QString::number(model->rowCount()));
+    // Legacy method - no longer used when PeerTableModel is active
+    // PeerTableModel auto-refreshes from the node interface
+    Q_UNUSED(id);
+    Q_UNUSED(address);
+    Q_UNUSED(subver);
+    Q_UNUSED(ping);
+    Q_UNUSED(ban_score);
 }
 
 void RPCConsole::RemovePeer(int id)
 {
-    QStandardItemModel* model = qobject_cast<QStandardItemModel*>(m_peersTable->model());
-    if (!model) return;
-
-    for (int row = 0; row < model->rowCount(); ++row) {
-        if (model->item(row, 0)->text().toInt() == id) {
-            model->removeRow(row);
-            break;
-        }
-    }
-
-    m_peerCountLabel->setText(QString::number(model->rowCount()));
+    // Legacy method - no longer used when PeerTableModel is active
+    // PeerTableModel auto-refreshes from the node interface
+    Q_UNUSED(id);
 }
 
 void RPCConsole::ClearPeers()
 {
-    QStandardItemModel* model = qobject_cast<QStandardItemModel*>(m_peersTable->model());
-    if (model) {
-        model->removeRows(0, model->rowCount());
-    }
-    m_peerCountLabel->setText("0");
+    // Legacy method - no longer used when PeerTableModel is active
+    // PeerTableModel auto-refreshes from the node interface
 }
 
 void RPCConsole::AddCommandToHistory(const QString& command)
@@ -607,7 +619,7 @@ void RPCConsole::OnPeerContextMenu(const QPoint& point)
     } else if (selected == banAction) {
         OnBanPeer();
     } else if (selected == copyAddressAction) {
-        QModelIndex addrIndex = index.sibling(index.row(), 1);
+        QModelIndex addrIndex = index.sibling(index.row(), PeerTableModel::Address);
         QApplication::clipboard()->setText(addrIndex.data().toString());
     }
 }
@@ -617,7 +629,9 @@ void RPCConsole::OnDisconnectPeer()
     QModelIndex index = m_peersTable->currentIndex();
     if (!index.isValid()) return;
 
-    int peerId = index.sibling(index.row(), 0).data().toInt();
+    // Get the node ID from the model (column 0 = NodeId)
+    QModelIndex nodeIdIndex = index.sibling(index.row(), PeerTableModel::NodeId);
+    int peerId = nodeIdIndex.data().toInt();
     Q_EMIT disconnectPeerRequested(peerId);
 }
 
@@ -626,7 +640,9 @@ void RPCConsole::OnBanPeer()
     QModelIndex index = m_peersTable->currentIndex();
     if (!index.isValid()) return;
 
-    int peerId = index.sibling(index.row(), 0).data().toInt();
+    // Get the node ID from the model (column 0 = NodeId)
+    QModelIndex nodeIdIndex = index.sibling(index.row(), PeerTableModel::NodeId);
+    int peerId = nodeIdIndex.data().toInt();
     Q_EMIT banPeerRequested(peerId);
 }
 

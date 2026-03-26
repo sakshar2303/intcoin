@@ -117,6 +117,11 @@ public Q_SLOTS:
      */
     void updateDisplayUnit();
 
+    /**
+     * Show transaction details dialog.
+     */
+    void showTransactionDetails(const QString& txid);
+
 Q_SIGNALS:
     /**
      * Emitted when a message should be displayed.

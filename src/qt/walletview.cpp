@@ -14,6 +14,7 @@
 #include <qt/platformstyle.h>
 #include <qt/receivepage.h>
 #include <qt/sendcoinspage.h>
+#include <qt/transactiondescdialog.h>
 #include <qt/transactionview.h>
 #include <qt/walletmodel.h>
 
@@ -98,6 +99,10 @@ void WalletView::setupUI()
 
     connect(m_sendCoinsPage, &gui::SendCoinsPage::cancelled,
             this, &WalletView::gotoOverviewPage);
+
+    // Connect transaction view signals
+    connect(m_transactionView, &gui::TransactionView::showDetailsRequested,
+            this, &WalletView::showTransactionDetails);
 }
 
 void WalletView::setClientModel(ClientModel* clientModel)
@@ -326,4 +331,28 @@ void WalletView::updateDisplayUnit()
         // Update all pages with new display unit
         // This is handled via signals from options model
     }
+}
+
+void WalletView::showTransactionDetails(const QString& txid)
+{
+    if (!m_walletModel) return;
+
+    gui::INodeInterface* node = m_walletModel->node();
+    if (!node) {
+        QMessageBox::warning(this, tr("Error"),
+            tr("Not connected to node. Cannot fetch transaction details."));
+        return;
+    }
+
+    // Get display unit from options model
+    gui::UnitDisplayType unit = gui::UnitDisplayType::INT;
+    if (m_walletModel->getOptionsModel()) {
+        // Use default unit for now
+        // In future, could get from options: unit = m_walletModel->getOptionsModel()->getDisplayUnit();
+    }
+
+    // Create and show the transaction details dialog
+    TransactionDescDialog* dlg = new TransactionDescDialog(txid, node, unit, this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->show();
 }

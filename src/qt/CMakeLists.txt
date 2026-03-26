@@ -67,10 +67,14 @@ set(GUI_UTIL_SOURCES
     networkstyle.cpp
     intcoinaddressvalidator.h
     intcoinaddressvalidator.cpp
+    qvalidatedlineedit.h
+    qvalidatedlineedit.cpp
     notificator.h
     notificator.cpp
     paymentserver.h
     paymentserver.cpp
+    csvmodelwriter.h
+    csvmodelwriter.cpp
 )
 
 # Model sources
@@ -79,6 +83,8 @@ set(MODEL_SOURCES
     addresstablemodel.cpp
     transactionrecord.h
     transactionrecord.cpp
+    transactiondesc.h
+    transactiondesc.cpp
     transactiontablemodel.h
     transactiontablemodel.cpp
     walletmodel.h
@@ -91,6 +97,8 @@ set(MODEL_SOURCES
     optionsmodel.cpp
     peertablemodel.h
     peertablemodel.cpp
+    peertablesortproxy.h
+    peertablesortproxy.cpp
     bantablemodel.h
     bantablemodel.cpp
     recentrequeststablemodel.h
@@ -153,6 +161,8 @@ set(DIALOG_SOURCES
     editaddressdialog.cpp
     coincontroldialog.h
     coincontroldialog.cpp
+    coincontroltreewidget.h
+    coincontroltreewidget.cpp
     transactiondescdialog.h
     transactiondescdialog.cpp
     backupwalledialog.h
