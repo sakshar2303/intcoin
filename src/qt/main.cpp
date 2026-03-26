@@ -4,6 +4,7 @@
 
 #include <qt/addresstablemodel.h>
 #include <qt/coincontroldialog.h>
+#include <qt/credentialstore.h>
 #include <qt/guiconstants.h>
 #include <qt/intcoingui.h>
 #include <qt/nodemanager.h>
@@ -249,8 +250,9 @@ public:
 private Q_SLOTS:
     void OnNodeInitialized()
     {
-        // Close startup dialog
+        // Save connection if "Remember" was checked
         if (m_startupDialog) {
+            m_startupDialog->SaveConnection(m_startupDialog->GetSelectedNode());
             m_startupDialog->accept();
             m_startupDialog->deleteLater();
             m_startupDialog = nullptr;

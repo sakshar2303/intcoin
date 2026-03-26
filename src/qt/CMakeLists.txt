@@ -172,6 +172,8 @@ set(NODE_SOURCES
     nodeinterface.h
     nodedetector.h
     nodedetector.cpp
+    credentialstore.h
+    credentialstore.cpp
     rpcclient.h
     rpcclient.cpp
     nodemanager.h
@@ -326,6 +328,8 @@ if(BUILD_GUI)
 
     # macOS-specific settings
     if(APPLE)
+        # Security framework for Keychain access (credential storage)
+        target_link_libraries(intcoin-qt PRIVATE "-framework Security")
         set(MACOSX_BUNDLE_ICON_FILE intcoin.icns)
         set(MACOSX_BUNDLE_EXECUTABLE_NAME intcoin-qt)
         set(APP_ICON_MACOS ${CMAKE_CURRENT_SOURCE_DIR}/res/icons/intcoin.icns)

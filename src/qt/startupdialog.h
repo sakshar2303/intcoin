@@ -7,9 +7,11 @@
 
 #include <qt/nodedetector.h>
 #include <qt/nodeinterface.h>
+#include <qt/credentialstore.h>
 
 #include <QDialog>
 
+class QCheckBox;
 class QComboBox;
 class QLabel;
 class QLineEdit;
@@ -74,6 +76,21 @@ public:
      */
     DetectedNode GetSelectedNode() const;
 
+    /**
+     * Check if saved connection exists.
+     */
+    bool HasSavedConnection() const;
+
+    /**
+     * Get saved connection settings.
+     */
+    CredentialStore::ConnectionSettings GetSavedConnection() const;
+
+    /**
+     * Save connection after successful connect.
+     */
+    void SaveConnection(const DetectedNode& node);
+
 Q_SIGNALS:
     /**
      * User requested to connect to a node.
@@ -95,6 +112,7 @@ private:
     void SetupSelectionPage();
     void SetupProgressPage();
     void UpdateConnectButton();
+    void LoadSavedConnection();
 
     // Pages
     QStackedWidget* m_stack{nullptr};
@@ -112,6 +130,7 @@ private:
     QLineEdit* m_portEdit{nullptr};
     QLineEdit* m_userEdit{nullptr};
     QLineEdit* m_passwordEdit{nullptr};
+    QCheckBox* m_rememberCheck{nullptr};
 
     QPushButton* m_connectBtn{nullptr};
     QPushButton* m_cancelBtn{nullptr};

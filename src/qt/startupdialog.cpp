@@ -3,9 +3,11 @@
 // file LICENSE or http://opensource.org/licenses/MIT.
 
 #include <qt/startupdialog.h>
+#include <qt/credentialstore.h>
 #include <qt/guiconstants.h>
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QFormLayout>
 #include <QGridLayout>
@@ -25,6 +27,7 @@ StartupDialog::StartupDialog(QWidget* parent)
     : QDialog(parent)
 {
     SetupUI();
+    LoadSavedConnection();
 }
 
 StartupDialog::~StartupDialog() = default;
@@ -197,6 +200,11 @@ void StartupDialog::SetupSelectionPage()
     m_passwordEdit->setEchoMode(QLineEdit::Password);
     customLayout->addRow(tr("Password:"), m_passwordEdit);
 
+    m_rememberCheck = new QCheckBox(tr("Remember connection (password stored securely)"), customWidget);
+    m_rememberCheck->setToolTip(tr("Save connection details for automatic reconnection.\n"
+                                    "Password is stored in macOS Keychain."));
+    customLayout->addRow("", m_rememberCheck);
+
     layout->addWidget(customWidget);
 
     layout->addStretch();
@@ -329,6 +337,60 @@ void StartupDialog::UpdateConnectButton()
     }
 
     m_connectBtn->setEnabled(canConnect);
+}
+
+void StartupDialog::LoadSavedConnection()
+{
+    if (!CredentialStore::HasSavedConnection()) {
+        return;
+    }
+
+    auto saved = CredentialStore::LoadConnection();
+    if (!saved.isValid()) {
+        return;
+    }
+
+    // Populate custom connection fields with saved values
+    m_hostEdit->setText(saved.host);
+    m_portEdit->setText(QString::number(saved.port));
+    m_userEdit->setText(saved.user);
+    m_passwordEdit->setText(saved.password);
+
+    // Check "remember" box if we have saved credentials
+    if (m_rememberCheck) {
+        m_rememberCheck->setChecked(true);
+    }
+
+    // If we have a complete saved connection (with password), switch to custom mode
+    if (!saved.password.isEmpty()) {
+        m_customRadio->setChecked(true);
+        OnModeChanged();
+    }
+}
+
+void StartupDialog::SaveConnection(const DetectedNode& node)
+{
+    if (!m_rememberCheck || !m_rememberCheck->isChecked()) {
+        return;
+    }
+
+    CredentialStore::ConnectionSettings settings;
+    settings.host = node.host;
+    settings.port = node.rpcPort;
+    settings.user = node.rpcUser;
+    settings.password = node.rpcPassword;
+
+    CredentialStore::SaveConnection(settings);
+}
+
+bool StartupDialog::HasSavedConnection() const
+{
+    return CredentialStore::HasSavedConnection();
+}
+
+CredentialStore::ConnectionSettings StartupDialog::GetSavedConnection() const
+{
+    return CredentialStore::LoadConnection();
 }
 
 } // namespace gui
