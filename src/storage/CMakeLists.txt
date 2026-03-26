@@ -7,6 +7,8 @@
 set(STORAGE_HEADERS
     db.h
     blockstore.h
+    txindex.h
+    addrindex.h
     utxo.h
     chainstate.h
 )
@@ -14,6 +16,8 @@ set(STORAGE_HEADERS
 set(STORAGE_SOURCES
     db.cpp
     blockstore.cpp
+    txindex.cpp
+    addrindex.cpp
     utxo.cpp
     chainstate.cpp
 )
