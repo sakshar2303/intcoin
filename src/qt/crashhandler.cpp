@@ -327,7 +327,7 @@ std::string CrashHandler::GenerateCrashReport(const std::string& type, const std
     report += QString("Kernel: %1\n").arg(QSysInfo::kernelVersion());
     report += QString("Architecture: %1\n").arg(QSysInfo::currentCpuArchitecture());
     report += QString("Qt Version: %1\n").arg(qVersion());
-    report += QString("Application: %1 %2\n").arg(gui::APP_NAME).arg(version::GetVersionString());
+    report += QString("Application: %1 %2\n").arg(gui::APP_NAME).arg(QString::fromStdString(version::GetVersionString()));
     report += "\n";
 
     // Node info if available

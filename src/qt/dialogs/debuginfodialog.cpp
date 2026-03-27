@@ -153,7 +153,7 @@ QString DebugInfoDialog::getSystemInfo() const
     info += QString("Kernel: %1\n").arg(QSysInfo::kernelVersion());
     info += QString("CPU Architecture: %1\n").arg(QSysInfo::currentCpuArchitecture());
     info += QString("Qt Version: %1\n").arg(qVersion());
-    info += QString("Application: %1 %2\n").arg(gui::APP_NAME).arg(version::GetVersionString());
+    info += QString("Application: %1 %2\n").arg(gui::APP_NAME).arg(QString::fromStdString(version::GetVersionString()));
     return info;
 }
 
