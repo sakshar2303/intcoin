@@ -547,6 +547,74 @@ std::pair<ChannelResult, std::vector<uint8_t>> Channel::SignCommitment()
         return {ChannelResult::INTERNAL_ERROR, {}};
     }
 
+    // Generate HTLC signatures for the remote's commitment
+    // For each HTLC output, we sign the second-stage transaction that allows
+    // the remote to claim the HTLC output:
+    // - RECEIVED_HTLC (their perspective): Sign HTLC-success tx (they claim with preimage)
+    // - OFFERED_HTLC (their perspective): Sign HTLC-timeout tx (they claim after timeout)
+    m_last_sent_htlc_signatures.clear();
+
+    // Derive our HTLC private key for this commitment
+    // We use our htlc basepoint secret + their per_commitment_point
+    const wallet::CKey& htlc_basepoint_secret = m_key_manager.GetSecrets().htlc;
+    wallet::CKey htlc_key = LightningKeyDerivation::DerivePrivateKey(
+        htlc_basepoint_secret, m_remote_current_per_commitment_point);
+
+    if (!htlc_key.IsValid()) {
+        return {ChannelResult::INTERNAL_ERROR, {}};
+    }
+
+    // Get the per-commitment keys for the remote's commitment
+    auto keys = m_key_manager.DeriveRemoteCommitmentKeys(
+        m_remote_commitment_number, m_remote_current_per_commitment_point);
+
+    // Get the commitment transaction ID
+    uint256 commitment_txid = m_current_remote_commitment.tx.GetHash();
+
+    // Sign each HTLC output
+    for (const auto& output : m_current_remote_commitment.outputs) {
+        if (output.type != CommitmentOutputType::OFFERED_HTLC &&
+            output.type != CommitmentOutputType::RECEIVED_HTLC) {
+            continue;
+        }
+
+        uint256 htlc_sighash;
+        if (output.type == CommitmentOutputType::RECEIVED_HTLC) {
+            // They received this HTLC (our offered) - build HTLC-success tx
+            // Use empty preimage for signing (actual preimage provided when spending)
+            CTransaction htlc_tx = SecondStageTxBuilder::BuildHtlcSuccess(
+                output,
+                commitment_txid,
+                uint256(),  // Empty preimage for sighash computation
+                keys.local_delayed_pubkey,
+                keys.revocation_pubkey,
+                m_remote_config.to_self_delay,
+                m_feerate_per_kw);
+            htlc_sighash = SecondStageTxBuilder::ComputeHtlcSighash(
+                htlc_tx, output.witness_script, output.amount_base);
+        } else {
+            // They offered this HTLC (our received) - build HTLC-timeout tx
+            CTransaction htlc_tx = SecondStageTxBuilder::BuildHtlcTimeout(
+                output,
+                commitment_txid,
+                keys.local_delayed_pubkey,
+                keys.revocation_pubkey,
+                m_remote_config.to_self_delay,
+                output.cltv_expiry.value_or(0),
+                m_feerate_per_kw);
+            htlc_sighash = SecondStageTxBuilder::ComputeHtlcSighash(
+                htlc_tx, output.witness_script, output.amount_base);
+        }
+
+        // Sign the HTLC transaction
+        std::vector<uint8_t> htlc_sig;
+        if (!htlc_key.Sign(htlc_sighash, htlc_sig)) {
+            return {ChannelResult::INTERNAL_ERROR, {}};
+        }
+
+        m_last_sent_htlc_signatures.push_back(htlc_sig);
+    }
+
     // Update HTLC states
     m_htlc_manager.OnCommitmentSigned(m_remote_commitment_number, false);
 
@@ -1028,41 +1096,16 @@ std::vector<std::vector<uint8_t>> Channel::GetLastSentHtlcSignatures() const
 {
     // Return the HTLC signatures from our last sent commitment_signed message.
     //
-    // In a complete implementation, when we call SignCommitment(), we would:
+    // These signatures are generated in SignCommitment() when we:
     // 1. Build the remote's commitment transaction
-    // 2. Sign the main commitment output (currently done)
-    // 3. Sign each HTLC output in the commitment (TODO)
+    // 2. Sign the main commitment output
+    // 3. Sign each HTLC output's second-stage transaction
     // 4. Store those signatures in m_last_sent_htlc_signatures
     //
     // For channel reestablishment (BOLT #2), we need to retransmit our last
     // commitment_signed with the same signatures if the remote hasn't ACKed it.
-    //
-    // Currently, SignCommitment() doesn't generate HTLC signatures because
-    // INTcoin uses simplified commitment transactions. When HTLC signature
-    // generation is added to SignCommitment(), this method should return
-    // those stored signatures.
-    //
-    // For now, return signatures for the HTLCs in the remote's commitment.
-    // The actual signature generation happens in the commitment signing flow.
 
-    std::vector<std::vector<uint8_t>> signatures;
-
-    // Get HTLCs that should be in the remote's current commitment
-    auto htlcs = m_htlc_manager.GetHtlcsForCommitment(m_remote_commitment_number, false);
-
-    // Each HTLC needs a signature. In a full implementation, we would sign
-    // each HTLC output here. For now, we generate placeholder signatures
-    // that will be replaced when proper HTLC signing is implemented.
-    for (const auto* htlc : htlcs) {
-        if (htlc && htlc->IsPending()) {
-            // TODO: Replace with actual stored HTLC signatures when
-            // SignCommitment() is updated to generate them
-            std::vector<uint8_t> placeholder_sig;
-            signatures.push_back(placeholder_sig);
-        }
-    }
-
-    return signatures;
+    return m_last_sent_htlc_signatures;
 }
 
 uint256 Channel::GetNextPerCommitmentPoint() const
