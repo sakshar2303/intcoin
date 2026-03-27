@@ -31,7 +31,15 @@ add_subdirectory(mining)
 add_subdirectory(policy)
 
 # Layer 10: GUI (requires Qt6)
-add_subdirectory(qt)
+if(BUILD_GUI OR BUILD_WALLET_QT)
+    # Check if Qt6 is available before adding the subdirectory
+    find_package(Qt6 QUIET COMPONENTS Core)
+    if(Qt6_FOUND)
+        add_subdirectory(qt)
+    else()
+        message(STATUS "Qt6 not found - Qt wallet will not be built")
+    endif()
+endif()
 
 # Wallet (key management, address generation, signing)
 add_subdirectory(wallet)

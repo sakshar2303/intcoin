@@ -129,9 +129,18 @@ endif()
 # Build options
 option(BUILD_TESTS "Build unit tests" ON)
 option(BUILD_GUI "Build Qt GUI" ON)
+option(BUILD_WALLET_QT "Build Qt wallet (alias for BUILD_GUI)" ON)
 option(BUILD_MINER "Build standalone miner" ON)
 option(ENABLE_WALLET "Enable wallet functionality" ON)
 option(ENABLE_FUZZING "Build fuzz testing targets (requires Clang)" OFF)
+
+# Synchronize BUILD_GUI and BUILD_WALLET_QT
+if(NOT BUILD_WALLET_QT)
+    set(BUILD_GUI OFF)
+endif()
+if(NOT BUILD_GUI)
+    set(BUILD_WALLET_QT OFF)
+endif()
 
 # Output directories
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
