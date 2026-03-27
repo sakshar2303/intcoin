@@ -36,6 +36,30 @@ struct UTXOInfo {
 using UTXOLookupCallback = std::function<UTXOInfo(const COutPoint&)>;
 
 /**
+ * Result of an input signing request.
+ */
+struct InputSigningResult {
+    bool success{false};
+    std::vector<uint8_t> signature;
+    std::string error;
+};
+
+/**
+ * Callback to sign an input in a splice transaction.
+ *
+ * @param tx The transaction to sign
+ * @param input_index The index of the input to sign
+ * @param prevout The previous output being spent
+ * @param amount The value of the input
+ * @return Signing result with signature or error
+ */
+using InputSigningCallback = std::function<InputSigningResult(
+    const CTransaction& tx,
+    size_t input_index,
+    const COutPoint& prevout,
+    CAmount amount)>;
+
+/**
  * Input validation result.
  */
 enum class InputValidationResult {

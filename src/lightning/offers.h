@@ -11,6 +11,7 @@
 #include <primitives/uint256.h>
 #include <wallet/wallet.h>
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -36,13 +37,19 @@ namespace lightning {
 // Blinded Paths (BOLT #12)
 // ============================================================================
 
+/** Size of blinded node identifier (SHA3-256 output) */
+constexpr size_t OFFERS_BLINDED_ID_SIZE = 32;
+
 /**
  * Blinded hop in a path.
  *
  * Contains encrypted data for a single hop in a blinded route.
+ * For post-quantum security, we use a 32-byte blinded identifier derived
+ * from SHA3-256(shared_secret || SHA3-256(node_pubkey)) rather than a
+ * full Dilithium public key, which would be 2592 bytes.
  */
 struct BlindedHop {
-    wallet::CPubKey blinded_node_id;   // Blinded node public key
+    std::array<uint8_t, OFFERS_BLINDED_ID_SIZE> blinded_node_id;  // Blinded node identifier
     std::vector<uint8_t> encrypted_recipient_data;
 };
 

@@ -2621,8 +2621,8 @@ bool PeerManager::SendOnionMessage(const BlindedPath& path, const uint8_t* data,
 
     // Add each blinded hop's data
     for (const auto& hop : path.hops) {
-        const auto& blinded_id = hop.blinded_node_id.GetVch();
-        message.insert(message.end(), blinded_id.begin(), blinded_id.end());
+        // Blinded node ID is a 32-byte compact identifier
+        message.insert(message.end(), hop.blinded_node_id.begin(), hop.blinded_node_id.end());
 
         // Encrypted data length (2 bytes, big-endian)
         uint16_t data_size = static_cast<uint16_t>(hop.encrypted_recipient_data.size());

@@ -981,6 +981,18 @@ uint256 Channel::GetNextPerCommitmentPoint() const
     return m_key_manager.GetPerCommitmentPoint(m_local_commitment_number);
 }
 
+std::optional<uint256> Channel::GetLastReceivedSecret() const
+{
+    // If we haven't received any revocations yet, return nullopt
+    if (m_remote_commitment_number == 0) {
+        return std::nullopt;
+    }
+
+    // The last secret received is for commitment number (m_remote_commitment_number - 1)
+    // because they reveal the secret for commitment N when sending revoke_and_ack for N
+    return m_key_manager.GetRemoteSecret(m_remote_commitment_number - 1);
+}
+
 wallet::CKey Channel::DeriveRevocationKey(const uint256& per_commitment_secret) const
 {
     // Get our revocation basepoint secret
@@ -2027,11 +2039,35 @@ std::pair<ChannelResult, std::vector<std::vector<uint8_t>>> Channel::SignSpliceT
             signatures.push_back(sig);
             tx_state.AddWitness(serial_id, sig);
         } else {
-            // For other inputs, we would need the corresponding private key
-            // This is a placeholder - in a real implementation, the wallet
-            // would provide the signing capability
-            std::vector<uint8_t> placeholder_sig;
-            signatures.push_back(placeholder_sig);
+            // For other inputs, use the signing callback to sign with wallet keys
+            if (!m_splice_input_signer) {
+                // No signer configured - cannot sign non-funding inputs
+                return {ChannelResult::INTERNAL_ERROR, {}};
+            }
+
+            // Build the transaction for signing
+            CTransaction tx_for_sign(splice_tx.vin, splice_tx.vout,
+                                     splice_tx.nVersion, splice_tx.nLockTime);
+
+            // Find the input index in the final transaction
+            size_t input_index = 0;
+            for (size_t i = 0; i < splice_tx.vin.size(); ++i) {
+                if (splice_tx.vin[i].prevout == input.prevout) {
+                    input_index = i;
+                    break;
+                }
+            }
+
+            // Request signature from wallet via callback
+            auto sign_result = m_splice_input_signer(
+                tx_for_sign, input_index, input.prevout, input.value);
+
+            if (!sign_result.success) {
+                return {ChannelResult::INTERNAL_ERROR, {}};
+            }
+
+            signatures.push_back(sign_result.signature);
+            tx_state.AddWitness(serial_id, sign_result.signature);
         }
     }
 
@@ -2108,6 +2144,10 @@ void Channel::SetSpliceUTXOLookup(UTXOLookupCallback callback) {
     if (m_splice_state) {
         m_splice_state->GetTxState().SetUTXOLookup(m_splice_utxo_lookup);
     }
+}
+
+void Channel::SetSpliceInputSigner(InputSigningCallback callback) {
+    m_splice_input_signer = std::move(callback);
 }
 
 // ============================================================================

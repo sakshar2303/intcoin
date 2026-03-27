@@ -543,6 +543,17 @@ public:
     uint256 GetNextPerCommitmentPoint() const;
 
     /**
+     * Get the last per-commitment secret received from the remote party.
+     *
+     * This is used in channel_reestablish to prove we have stored
+     * their revealed secrets. Returns std::nullopt if no secrets have
+     * been received yet (commitment number 0).
+     *
+     * @return The last received secret, or std::nullopt if none
+     */
+    std::optional<uint256> GetLastReceivedSecret() const;
+
+    /**
      * Derive the revocation private key from a per-commitment secret.
      *
      * Used by watchtower to sign penalty transactions when a revoked
@@ -871,6 +882,15 @@ public:
     void SetSpliceUTXOLookup(UTXOLookupCallback callback);
 
     /**
+     * Set input signing callback for splice transaction signing.
+     *
+     * This callback is invoked to sign non-funding inputs added during
+     * the splice operation. The callback should sign the input using the
+     * appropriate private key from the wallet.
+     */
+    void SetSpliceInputSigner(InputSigningCallback callback);
+
+    /**
      * Get minimum channel capacity after splice-out.
      */
     static constexpr CAmount MIN_CHANNEL_CAPACITY_AFTER_SPLICE = 10000;  // 1 INT
@@ -945,6 +965,7 @@ private:
     bool m_splice_remote_locked{false}; // They sent splice_locked
     FundingInfo m_pending_splice_funding;  // New funding info after splice
     UTXOLookupCallback m_splice_utxo_lookup;  // UTXO validation callback
+    InputSigningCallback m_splice_input_signer;  // Input signing callback for splice
 
     // Callbacks
     EventCallback m_event_callback;

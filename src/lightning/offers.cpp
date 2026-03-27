@@ -255,18 +255,24 @@ BlindedPath BlindedPath::Create(
         uint256 shared_secret;
         HashSHA3_256(ss_input.data(), ss_input.size(), shared_secret.begin());
 
-        // Blind the node ID
-        // blinded_node_id = hop_pubkey + SHA3(shared_secret || "blinded_node_id")
-        // For Dilithium5, we use a simpler approach: hash the pubkey with shared secret
+        // Compute blinded node identifier
+        // blinded_id = SHA3-256(shared_secret || SHA3-256(node_pubkey))
+        // This creates a compact 32-byte identifier that:
+        // 1. Is deterministic (same inputs produce same output)
+        // 2. Is unlinkable to node_pubkey without shared_secret
+        // 3. Can be verified by the receiving node
+
+        // First, hash the pubkey to a fixed 32-byte value
+        uint256 pubkey_hash;
+        HashSHA3_256(hop_bytes.data(), hop_bytes.size(), pubkey_hash.begin());
+
+        // Then combine with shared secret for the blinded ID
         std::vector<uint8_t> blind_input;
         blind_input.insert(blind_input.end(), shared_secret.begin(), shared_secret.end());
-        blind_input.insert(blind_input.end(), hop_bytes.begin(), hop_bytes.end());
+        blind_input.insert(blind_input.end(), pubkey_hash.begin(), pubkey_hash.end());
 
-        std::vector<uint8_t> blinded_id(32);
-        HashSHA3_256(blind_input.data(), blind_input.size(), blinded_id.data());
-
-        // Store blinded hop (simplified - real impl would properly blind Dilithium keys)
-        hop.blinded_node_id = real_path[i];  // Placeholder
+        // Compute the blinded node identifier
+        HashSHA3_256(blind_input.data(), blind_input.size(), hop.blinded_node_id.data());
 
         // Encrypt recipient data
         BlindedRecipientData recipient_data;

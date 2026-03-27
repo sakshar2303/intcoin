@@ -30,11 +30,9 @@ ReestablishData ChannelReestablisher::GenerateReestablishData(const Channel& cha
     // this is all zeros. Otherwise, it's the last secret we received.
     // For commitment number N, the secret is revealed in revoke_and_ack for N.
     // So if remote_commitment_number > 0, we have the secret for N-1.
-    if (channel.GetRemoteCommitmentNumber() > 0) {
-        // We would retrieve from our secret store
-        // For now, use zeros as placeholder - actual implementation
-        // would call channel.GetLastReceivedSecret()
-        data.your_last_per_commitment_secret.SetNull();
+    auto last_secret = channel.GetLastReceivedSecret();
+    if (last_secret) {
+        data.your_last_per_commitment_secret = *last_secret;
     } else {
         data.your_last_per_commitment_secret.SetNull();
     }
