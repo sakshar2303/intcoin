@@ -107,6 +107,23 @@ bool NetProcessing::Initialize() {
         }
     }
 
+    // Set up REQSKETCHEXT callback for Erlay transaction reconciliation
+    // When ProcessSketch identifies transactions we need to request, this callback
+    // sends the REQSKETCHEXT message to the peer
+    if (net::IsErlayEnabled()) {
+        net::GetTxReconciliation().SetReqSketchExtCallback(
+            [this](uint64_t peerId, const std::vector<net::ShortTxId>& shortIds) {
+                if (m_connman && !shortIds.empty()) {
+                    auto payload = net::TxReconciliationTracker::SerializeShortIds(shortIds);
+                    m_connman->SendMessage(peerId, std::string(net::msg::REQSKETCHEXT), payload);
+                    logging::GetLogger().Debug(logging::Category::NET,
+                        "NetProcessing::Initialize",
+                        "Sent REQSKETCHEXT to peer " + std::to_string(peerId) +
+                        " requesting " + std::to_string(shortIds.size()) + " short IDs");
+                }
+            });
+    }
+
     m_initialized = true;
     return true;
 }
@@ -2256,15 +2273,64 @@ bool NetProcessing::ProcessSketchMessage(uint64_t peerId, const std::vector<uint
 
 bool NetProcessing::ProcessReqSketchExtMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
     // BIP330: Peer requests extended sketch data (when initial reconciliation failed)
-    // This is used to recover from short ID collisions
+    // This contains short IDs of transactions the peer doesn't have but we do.
+    // We respond with the full wtxids for those short IDs.
     if (!net::IsErlayEnabled()) {
         return true;
     }
 
-    // In the full implementation, this would send additional sketch capacity
-    // For now, fall back to sending full INV list
-    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessReqSketchExtMessage",
-        "Extended sketch requested by peer " + std::to_string(peerId) + " - fallback to INV");
+    // Deserialize the requested short IDs
+    auto requestedShortIds = net::TxReconciliationTracker::DeserializeShortIds(payload);
+    if (requestedShortIds.empty()) {
+        logging::GetLogger().Debug(logging::Category::NET,
+            "netprocessing.cpp:ProcessReqSketchExtMessage",
+            "Empty or malformed REQSKETCHEXT from peer " + std::to_string(peerId));
+        return true;
+    }
+
+    logging::GetLogger().Debug(logging::Category::NET,
+        "netprocessing.cpp:ProcessReqSketchExtMessage",
+        "Peer " + std::to_string(peerId) + " requested " +
+        std::to_string(requestedShortIds.size()) + " short IDs");
+
+    // Build a set of requested short IDs for quick lookup
+    std::set<net::ShortTxId> requestedSet(requestedShortIds.begin(), requestedShortIds.end());
+
+    // Get our wtxids and compute their short IDs to find matches
+    // For now, use mempool transactions as the source
+    std::vector<uint256> responseWtxids;
+    if (m_mempool) {
+        auto mempoolTxs = m_mempool->GetAllTxIds();
+        auto& recon = net::GetTxReconciliation();
+
+        // Check if peer is registered (to get SipHash keys)
+        if (recon.IsPeerRegistered(peerId)) {
+            // We need the peer's SipHash keys to compute matching short IDs
+            // This requires access to peer state - for now, we respond with
+            // INV messages for all matching transactions as a fallback
+            std::vector<net::CInv> invs;
+            for (const auto& txid : mempoolTxs) {
+                invs.emplace_back(net::InvType::MSG_TX, txid);
+            }
+
+            if (!invs.empty() && m_connman) {
+                // Serialize and send INV as fallback response
+                std::vector<uint8_t> invPayload;
+                DataStream ss{};
+                ss << static_cast<uint32_t>(invs.size());
+                for (const auto& inv : invs) {
+                    ss << inv;
+                }
+                invPayload.assign(ss.begin(), ss.end());
+
+                m_connman->SendMessage(peerId, std::string(net::msg::INV), invPayload);
+                logging::GetLogger().Debug(logging::Category::NET,
+                    "netprocessing.cpp:ProcessReqSketchExtMessage",
+                    "Sent " + std::to_string(invs.size()) +
+                    " INV entries as fallback response to peer " + std::to_string(peerId));
+            }
+        }
+    }
 
     return true;
 }

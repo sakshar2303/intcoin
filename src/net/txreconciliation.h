@@ -31,6 +31,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -115,6 +116,9 @@ public:
     // Pending sketch data
     std::vector<uint8_t> m_pending_sketch;
 
+    // Pending short IDs that we need to request full wtxids for
+    std::set<ShortTxId> m_pending_requests;
+
     /**
      * Add a transaction to announce via reconciliation.
      */
@@ -140,6 +144,13 @@ public:
      */
     std::vector<uint256> GetDifference() const;
 };
+
+/**
+ * Callback type for sending REQSKETCHEXT messages.
+ * @param peerId  Target peer
+ * @param shortIds  Short IDs of transactions to request
+ */
+using ReqSketchExtCallback = std::function<void(uint64_t peerId, const std::vector<ShortTxId>& shortIds)>;
 
 /**
  * Manages transaction reconciliation across all peers.
@@ -239,6 +250,39 @@ public:
      */
     void SetInterval(int64_t seconds) { m_interval_seconds = seconds; }
 
+    /**
+     * Set callback for sending REQSKETCHEXT messages.
+     * When the reconciliation identifies transactions we're missing but only
+     * have short IDs for, this callback is invoked to request full wtxids.
+     */
+    void SetReqSketchExtCallback(ReqSketchExtCallback callback) {
+        m_reqSketchExtCallback = std::move(callback);
+    }
+
+    /**
+     * Get pending short ID requests for a peer.
+     * Returns the short IDs that we've requested via REQSKETCHEXT.
+     */
+    std::vector<ShortTxId> GetPendingRequests(uint64_t peerId) const;
+
+    /**
+     * Process REQSKETCHEXT response containing full wtxids for requested short IDs.
+     *
+     * @param peerId   Source peer
+     * @param wtxids   Full wtxids corresponding to requested short IDs
+     */
+    void ProcessReqSketchExtResponse(uint64_t peerId, const std::vector<uint256>& wtxids);
+
+    /**
+     * Serialize short IDs for REQSKETCHEXT message payload.
+     */
+    static std::vector<uint8_t> SerializeShortIds(const std::vector<ShortTxId>& shortIds);
+
+    /**
+     * Deserialize short IDs from REQSKETCHEXT message payload.
+     */
+    static std::vector<ShortTxId> DeserializeShortIds(const std::vector<uint8_t>& data);
+
 private:
     mutable std::mutex m_mutex;
 
@@ -251,6 +295,9 @@ private:
     // Reconciliation interval
     int64_t m_interval_seconds{DEFAULT_RECON_INTERVAL_SECONDS};
 
+    // Callback for sending REQSKETCHEXT messages
+    ReqSketchExtCallback m_reqSketchExtCallback;
+
     /**
      * Derive SipHash keys from salts.
      */
@@ -259,13 +306,20 @@ private:
 
     /**
      * Create sketch from set of short IDs.
-     * Note: Full implementation requires Minisketch library.
+     *
+     * When compiled with HAVE_MINISKETCH (libminisketch available), uses proper
+     * Minisketch set reconciliation for ~84% bandwidth savings per BIP330.
+     * When Minisketch is unavailable, falls back to naive encoding which still
+     * provides correct behavior but without the bandwidth optimization.
      */
     std::vector<uint8_t> CreateSketch(const std::set<ShortTxId>& shortIds);
 
     /**
      * Decode sketch difference.
-     * Note: Full implementation requires Minisketch library.
+     *
+     * When compiled with HAVE_MINISKETCH, properly decodes the symmetric
+     * difference between local and remote transaction sets.
+     * Without Minisketch, uses fallback decoding with reduced efficiency.
      */
     bool DecodeSketch(const std::vector<uint8_t>& localSketch,
                       const std::vector<uint8_t>& remoteSketch,

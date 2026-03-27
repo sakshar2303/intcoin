@@ -308,14 +308,25 @@ bool TxReconciliationTracker::ProcessSketch(uint64_t peerId,
     }
 
     // remoteOnly contains short IDs that peer has but we don't
-    // We need to request the full wtxids via REQSKETCHEXT / RECONCILDIFF
-    // For now, we just log this - the caller can handle the request
+    // We need to request the full wtxids via REQSKETCHEXT
     if (!remoteOnly.empty()) {
         logging::GetLogger().Debug(logging::Category::NET, "txreconciliation.cpp:ProcessSketch",
             "Peer " + std::to_string(peerId) + " has " + std::to_string(remoteOnly.size()) +
             " transactions we don't have");
-        // Note: In full BIP330 implementation, we'd send REQSKETCHEXT here
-        // to get the actual wtxids for the short IDs we're missing
+
+        // Store pending requests for this peer
+        state->m_pending_requests = remoteOnly;
+
+        // Convert to vector for callback
+        std::vector<ShortTxId> shortIdVec(remoteOnly.begin(), remoteOnly.end());
+
+        // Send REQSKETCHEXT via callback if registered
+        if (m_reqSketchExtCallback) {
+            m_reqSketchExtCallback(peerId, shortIdVec);
+            logging::GetLogger().Debug(logging::Category::NET, "txreconciliation.cpp:ProcessSketch",
+                "Sent REQSKETCHEXT to peer " + std::to_string(peerId) +
+                " for " + std::to_string(shortIdVec.size()) + " short IDs");
+        }
     }
 
     logging::GetLogger().Debug(logging::Category::NET, "txreconciliation.cpp:ProcessSketch",
@@ -604,6 +615,101 @@ bool IsErlayEnabled() {
 
 void SetErlayEnabled(bool enabled) {
     g_erlay_enabled.store(enabled);
+}
+
+std::vector<ShortTxId> TxReconciliationTracker::GetPendingRequests(uint64_t peerId) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto it = m_states.find(peerId);
+    if (it == m_states.end()) {
+        return {};
+    }
+
+    return std::vector<ShortTxId>(
+        it->second->m_pending_requests.begin(),
+        it->second->m_pending_requests.end());
+}
+
+void TxReconciliationTracker::ProcessReqSketchExtResponse(
+    uint64_t peerId,
+    const std::vector<uint256>& wtxids) {
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto it = m_states.find(peerId);
+    if (it == m_states.end()) {
+        return;
+    }
+
+    auto& state = it->second;
+
+    // The response contains full wtxids for the short IDs we requested
+    // Add them to the remote set (peer has these transactions)
+    for (const auto& wtxid : wtxids) {
+        state->AddToRemoteSet(wtxid);
+    }
+
+    // Clear pending requests
+    state->m_pending_requests.clear();
+
+    logging::GetLogger().Debug(logging::Category::NET,
+        "txreconciliation.cpp:ProcessReqSketchExtResponse",
+        "Received " + std::to_string(wtxids.size()) +
+        " wtxids from peer " + std::to_string(peerId));
+}
+
+std::vector<uint8_t> TxReconciliationTracker::SerializeShortIds(
+    const std::vector<ShortTxId>& shortIds) {
+
+    std::vector<uint8_t> data;
+    data.reserve(4 + shortIds.size() * 4);
+
+    // Header: count of short IDs
+    uint32_t count = static_cast<uint32_t>(shortIds.size());
+    data.push_back(count & 0xFF);
+    data.push_back((count >> 8) & 0xFF);
+    data.push_back((count >> 16) & 0xFF);
+    data.push_back((count >> 24) & 0xFF);
+
+    // Short IDs (4 bytes each)
+    for (const auto& sid : shortIds) {
+        data.push_back(sid.id & 0xFF);
+        data.push_back((sid.id >> 8) & 0xFF);
+        data.push_back((sid.id >> 16) & 0xFF);
+        data.push_back((sid.id >> 24) & 0xFF);
+    }
+
+    return data;
+}
+
+std::vector<ShortTxId> TxReconciliationTracker::DeserializeShortIds(
+    const std::vector<uint8_t>& data) {
+
+    std::vector<ShortTxId> shortIds;
+
+    if (data.size() < 4) {
+        return shortIds;
+    }
+
+    // Read count
+    uint32_t count = data[0] | (data[1] << 8) | (data[2] << 16) | (data[3] << 24);
+
+    // Validate size
+    if (data.size() < 4 + count * 4) {
+        return shortIds;
+    }
+
+    shortIds.reserve(count);
+
+    // Read short IDs
+    for (uint32_t i = 0; i < count; ++i) {
+        size_t offset = 4 + i * 4;
+        uint32_t id = data[offset] | (data[offset + 1] << 8) |
+                      (data[offset + 2] << 16) | (data[offset + 3] << 24);
+        shortIds.push_back(ShortTxId(id));
+    }
+
+    return shortIds;
 }
 
 } // namespace net

@@ -3219,6 +3219,179 @@ void Discover(ConnectionManager& connman)
     connman.DiscoverLocalAddresses();
 }
 
+// ============================================================================
+// I2P Session Pool Management
+// ============================================================================
+
+bool ConnectionManager::InitializeI2P(const I2PSessionManager::Config& config)
+{
+    std::lock_guard<std::mutex> lock(m_i2pSessionsMutex);
+
+    if (m_i2pSessionManager && m_i2pSessionManager->IsRunning()) {
+        return true;  // Already initialized
+    }
+
+    m_i2pSessionManager = std::make_unique<I2PSessionManager>();
+    if (!m_i2pSessionManager->Initialize(config)) {
+        logging::GetLogger().Error(logging::Category::NET,
+            "ConnectionManager::InitializeI2P",
+            "Failed to initialize I2P session manager");
+        m_i2pSessionManager.reset();
+        return false;
+    }
+
+    if (!m_i2pSessionManager->Start()) {
+        logging::GetLogger().Error(logging::Category::NET,
+            "ConnectionManager::InitializeI2P",
+            "Failed to start I2P session manager");
+        m_i2pSessionManager.reset();
+        return false;
+    }
+
+    logging::GetLogger().Info(logging::Category::NET,
+        "ConnectionManager::InitializeI2P",
+        "I2P session manager initialized successfully");
+    return true;
+}
+
+bool ConnectionManager::IsI2PEnabled() const
+{
+    std::lock_guard<std::mutex> lock(m_i2pSessionsMutex);
+    return m_i2pSessionManager && m_i2pSessionManager->IsRunning();
+}
+
+I2PDestination ConnectionManager::GetI2PDestination() const
+{
+    std::lock_guard<std::mutex> lock(m_i2pSessionsMutex);
+    if (m_i2pSessionManager && m_i2pSessionManager->IsRunning()) {
+        return m_i2pSessionManager->GetDestination();
+    }
+    return I2PDestination();
+}
+
+ConnectionManager::I2PPoolInfo ConnectionManager::GetI2PPoolInfo() const
+{
+    std::lock_guard<std::mutex> lock(m_i2pSessionsMutex);
+
+    I2PPoolInfo info;
+    info.sessionsCreated = m_i2pPoolStats.sessionsCreated;
+    info.sessionsReused = m_i2pPoolStats.sessionsReused;
+    info.sessionsExpired = m_i2pPoolStats.sessionsExpired;
+    info.currentPoolSize = m_unusedI2PSessions.size();
+    info.maxPoolSize = MAX_UNUSED_I2P_SESSIONS;
+    info.isRunning = m_i2pSessionManager && m_i2pSessionManager->IsRunning();
+
+    return info;
+}
+
+void ConnectionManager::PrewarmI2PSessions(size_t count)
+{
+    std::lock_guard<std::mutex> lock(m_i2pSessionsMutex);
+
+    if (!m_i2pSessionManager || !m_i2pSessionManager->IsRunning()) {
+        return;
+    }
+
+    // Limit prewarming to available pool slots
+    size_t available = MAX_UNUSED_I2P_SESSIONS - m_unusedI2PSessions.size();
+    count = std::min(count, available);
+
+    for (size_t i = 0; i < count; ++i) {
+        auto session = std::make_unique<SAMSession>();
+
+        // Initialize session with SAM router
+        if (m_options.i2pProxy) {
+            auto result = session->Connect(
+                static_cast<const CNetAddr&>(m_options.i2pProxy->proxy).ToString(),
+                m_options.i2pProxy->proxy.GetPort());
+
+            if (result == SAMResult::OK) {
+                std::string sessionId = "intcoin_pool_" + std::to_string(m_i2pPoolStats.sessionsCreated++);
+                result = session->CreateSession(sessionId);
+
+                if (result == SAMResult::OK) {
+                    m_unusedI2PSessions.push_back(std::move(session));
+                    m_i2pPoolStats.currentPoolSize++;
+                }
+            }
+        }
+    }
+
+    logging::GetLogger().Debug(logging::Category::NET,
+        "ConnectionManager::PrewarmI2PSessions",
+        "Pre-created " + std::to_string(count) + " I2P sessions, pool size: " +
+        std::to_string(m_unusedI2PSessions.size()));
+}
+
+void ConnectionManager::ReleaseI2PSession(std::unique_ptr<SAMSession> session)
+{
+    std::lock_guard<std::mutex> lock(m_i2pSessionsMutex);
+
+    if (!session || !session->IsConnected()) {
+        return;  // Session not usable
+    }
+
+    if (m_unusedI2PSessions.size() >= MAX_UNUSED_I2P_SESSIONS) {
+        // Pool full, let session be destroyed
+        m_i2pPoolStats.sessionsExpired++;
+        return;
+    }
+
+    m_unusedI2PSessions.push_back(std::move(session));
+    m_i2pPoolStats.currentPoolSize++;
+}
+
+std::unique_ptr<SAMSession> ConnectionManager::AcquireI2PSession()
+{
+    std::lock_guard<std::mutex> lock(m_i2pSessionsMutex);
+
+    // Try to get session from pool first
+    if (!m_unusedI2PSessions.empty()) {
+        auto session = std::move(m_unusedI2PSessions.back());
+        m_unusedI2PSessions.pop_back();
+        m_i2pPoolStats.currentPoolSize--;
+        m_i2pPoolStats.sessionsReused++;
+
+        if (session && session->IsConnected()) {
+            return session;
+        }
+        // Session expired, try next one
+    }
+
+    // No pooled session available, create new one
+    if (!m_options.i2pProxy) {
+        return nullptr;
+    }
+
+    auto session = std::make_unique<SAMSession>();
+    auto result = session->Connect(
+        static_cast<const CNetAddr&>(m_options.i2pProxy->proxy).ToString(),
+        m_options.i2pProxy->proxy.GetPort());
+
+    if (result != SAMResult::OK) {
+        logging::GetLogger().Debug(logging::Category::NET,
+            "ConnectionManager::AcquireI2PSession",
+            "Failed to connect to SAM router");
+        return nullptr;
+    }
+
+    std::string sessionId = "intcoin_conn_" + std::to_string(m_i2pPoolStats.sessionsCreated++);
+    result = session->CreateSession(sessionId);
+
+    if (result != SAMResult::OK) {
+        logging::GetLogger().Debug(logging::Category::NET,
+            "ConnectionManager::AcquireI2PSession",
+            "Failed to create SAM session");
+        return nullptr;
+    }
+
+    return session;
+}
+
+// ============================================================================
+// Utility Functions
+// ============================================================================
+
 uint16_t GetListenPort(ChainType chainType)
 {
     const ChainParams& params = GetChainParams(chainType);

@@ -6,6 +6,7 @@
 #define INTCOIN_NET_CONNMAN_H
 
 #include <net/banman.h>
+#include <net/i2p.h>
 #include <net/netaddress.h>
 #include <net/netgroup.h>
 #include <net/params.h>
@@ -865,6 +866,73 @@ public:
     CNetAddr GetExternalIPFromConsensus() const;
 
     // =========================================================================
+    // I2P Session Pool Management
+    // =========================================================================
+
+    /**
+     * Initialize the I2P session manager.
+     *
+     * Creates a SAM session for I2P connections. Must be called before
+     * any I2P connections can be made.
+     *
+     * @param config  I2P session configuration
+     * @return true if initialization succeeded
+     */
+    bool InitializeI2P(const I2PSessionManager::Config& config);
+
+    /**
+     * Check if I2P is available and initialized.
+     */
+    bool IsI2PEnabled() const;
+
+    /**
+     * Get our I2P destination address.
+     *
+     * @return I2P destination, or invalid destination if I2P not enabled
+     */
+    I2PDestination GetI2PDestination() const;
+
+    /**
+     * Get I2P session pool statistics.
+     */
+    struct I2PPoolInfo {
+        size_t sessionsCreated;
+        size_t sessionsReused;
+        size_t sessionsExpired;
+        size_t currentPoolSize;
+        size_t maxPoolSize;
+        bool isRunning;
+    };
+    I2PPoolInfo GetI2PPoolInfo() const;
+
+    /**
+     * Pre-create I2P sessions to reduce connection latency.
+     *
+     * Creates sessions in advance that can be immediately used
+     * when an I2P connection is requested.
+     *
+     * @param count  Number of sessions to pre-create
+     */
+    void PrewarmI2PSessions(size_t count);
+
+    /**
+     * Release an I2P session back to the pool for reuse.
+     *
+     * @param session  Session to return (ownership transferred)
+     */
+    void ReleaseI2PSession(std::unique_ptr<SAMSession> session);
+
+    /**
+     * Acquire an I2P session from the pool.
+     *
+     * Returns an existing session from the pool if available,
+     * or creates a new one.
+     *
+     * @return Session, or nullptr on failure
+     */
+    std::unique_ptr<SAMSession> AcquireI2PSession();
+
+    // =========================================================================
     // Connection Type Management
     // =========================================================================
 
@@ -1368,9 +1436,22 @@ private:
     std::map<uint64_t, CachedAddrResponse> m_addrResponseCaches;
 
     // I2P session pooling (reuse sessions to reduce I2P network load)
-    // Note: Requires I2P SAM session type when I2P support is added
+    // Uses I2PSessionManager for SAM session management and connection pooling
     mutable std::mutex m_i2pSessionsMutex;
-    size_t m_unusedI2PSessionCount{0};  // Placeholder for session pool
+    std::unique_ptr<I2PSessionManager> m_i2pSessionManager;
+
+    // Pool of unused I2P sessions that can be reused for new connections
+    // Sessions are created on demand and pooled when connections close
+    std::vector<std::unique_ptr<SAMSession>> m_unusedI2PSessions;
+
+    // Track I2P session pool statistics
+    struct I2PSessionPoolStats {
+        size_t sessionsCreated{0};
+        size_t sessionsReused{0};
+        size_t sessionsExpired{0};
+        size_t currentPoolSize{0};
+    };
+    I2PSessionPoolStats m_i2pPoolStats;
 
     // Reconnection queue
     struct ReconnectionInfo {
