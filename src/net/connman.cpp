@@ -2606,10 +2606,28 @@ size_t ConnectionManager::GetNetworkGroupCount() const
 
 bool ConnectionManager::WouldImproveDiversity(const CNetAddr& addr) const
 {
-    // Check if this address is in a network group we don't have
-    std::vector<uint8_t> group = addr.GetGroup();
-    // In a full implementation, check against current connection groups
-    return true;  // Conservative default
+    // Get the group ID for this address
+    uint64_t groupId = m_netGroupManager.GetGroup(addr);
+
+    // Check if we already have outbound connections in this group
+    size_t existingCount = m_netGroupManager.GetOutboundCountForGroup(groupId);
+
+    // If we have no outbound connections in this group, it would improve diversity
+    if (existingCount == 0) {
+        return true;
+    }
+
+    // Also check if we have few groups overall - more groups = better diversity
+    size_t totalGroups = m_netGroupManager.GetOutboundGroupCount();
+    size_t totalOutbound = m_peerManager.GetOutboundCount();
+
+    // If we have fewer groups than half our outbound connections, prefer new groups
+    if (totalOutbound > 0 && totalGroups < (totalOutbound / 2 + 1)) {
+        return existingCount == 0;
+    }
+
+    // Otherwise, allow connections even to existing groups (but caller may prefer new groups)
+    return false;
 }
 
 int ConnectionManager::GetDiversityScore() const

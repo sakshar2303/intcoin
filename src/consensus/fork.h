@@ -463,6 +463,22 @@ public:
                                   int32_t fork_height) const;
 
     /**
+     * Get detailed reorg analysis with fork point hash lookup.
+     *
+     * @param from_tip Original chain tip hash
+     * @param from_height Original chain height
+     * @param to_tip New chain tip hash
+     * @param to_height New chain height
+     * @param fork_height Height of fork point (common ancestor)
+     * @param hash_at_height Callback to look up block hash at height
+     * @return ReorgDetails structure with fork_point hash filled in
+     */
+    ReorgDetails GetReorgDetails(const uint256& from_tip, int32_t from_height,
+                                  const uint256& to_tip, int32_t to_height,
+                                  int32_t fork_height,
+                                  std::function<uint256(int32_t)> hash_at_height) const;
+
+    /**
      * Get recent reorganization history
      * @param count Maximum number of entries to return
      * @return Vector of recent reorg details, most recent first

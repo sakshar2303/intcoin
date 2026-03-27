@@ -3,6 +3,7 @@
 // file LICENSE or http://opensource.org/licenses/MIT.
 
 #include <script/descriptor.h>
+#include <script/address.h>
 #include <script/script.h>
 #include <script/sign.h>
 #include <crypto/crypto.h>
@@ -570,9 +571,31 @@ AddrDescriptor::AddrDescriptor(const std::string& address)
     : m_address(address) {}
 
 std::optional<CScript> AddrDescriptor::GetScript(uint32_t /*pos*/) const {
-    // This would require address decoding - for now return nullopt
-    // A full implementation would decode the address and build the script
-    return std::nullopt;
+    // Decode the address to get the destination type
+    auto dest = script::DecodeAddress(m_address);
+    if (!dest) {
+        return std::nullopt;
+    }
+
+    CScript script;
+
+    if (std::holds_alternative<script::KeyIDWrapper>(*dest)) {
+        // P2PKH: OP_DUP OP_HASH160 <pubkeyhash> OP_EQUALVERIFY OP_CHECKSIG_DILITHIUM
+        const auto& keyId = std::get<script::KeyIDWrapper>(*dest);
+        script << OP_DUP << OP_HASH160;
+        script << std::vector<uint8_t>(keyId.hash.begin(), keyId.hash.end());
+        script << OP_EQUALVERIFY << OP_CHECKSIG_DILITHIUM;
+    } else if (std::holds_alternative<script::ScriptIDWrapper>(*dest)) {
+        // P2SH: OP_HASH160 <scripthash> OP_EQUAL
+        const auto& scriptId = std::get<script::ScriptIDWrapper>(*dest);
+        script << OP_HASH160;
+        script << std::vector<uint8_t>(scriptId.hash.begin(), scriptId.hash.end());
+        script << OP_EQUAL;
+    } else {
+        return std::nullopt;
+    }
+
+    return script;
 }
 
 std::string AddrDescriptor::ToString(bool /*normalized*/) const {

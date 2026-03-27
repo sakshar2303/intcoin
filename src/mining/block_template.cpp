@@ -689,10 +689,17 @@ int64_t UpdateTime(CBlockHeader* pblock,
 
     // Updating time can change work required on testnet
     if (params.fPowAllowMinDifficultyBlocks) {
-        // Recalculate difficulty for testnet
+        // Recalculate difficulty for testnet using chain index ancestry lookup
         auto getBlockHeader = [&](int height) -> CBlockHeader {
-            // This is a simplified version - full implementation would
-            // walk the chain index
+            if (!pindexPrev || height < 0) {
+                return CBlockHeader{};
+            }
+            // Use GetAncestor to walk the chain index efficiently
+            // This handles both direct ancestry and height-based lookup
+            const storage::CBlockIndex* pindex = pindexPrev->GetAncestor(height);
+            if (pindex) {
+                return pindex->GetBlockHeader();
+            }
             return CBlockHeader{};
         };
 

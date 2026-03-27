@@ -642,8 +642,8 @@ ReorgDetails ForkProtection::GetReorgDetails(const uint256& from_tip, int32_t fr
     }
     details.depth = details.blocks_disconnected;
 
-    // The fork_point hash would need to be looked up externally
-    // For now, we leave it empty - callers can fill it in if they have access to chain state
+    // Fork point hash is left empty in this overload
+    // Use the overload with hash_at_height callback for full fork point lookup
     details.fork_point = uint256();
 
     // Determine result without modifying state
@@ -668,6 +668,21 @@ ReorgDetails ForkProtection::GetReorgDetails(const uint256& from_tip, int32_t fr
         if (lower != upper) {
             details.result = ForkResult::CHECKPOINT_VIOLATION;
         }
+    }
+
+    return details;
+}
+
+ReorgDetails ForkProtection::GetReorgDetails(const uint256& from_tip, int32_t from_height,
+                                              const uint256& to_tip, int32_t to_height,
+                                              int32_t fork_height,
+                                              std::function<uint256(int32_t)> hash_at_height) const {
+    // Get base details using the simple overload
+    ReorgDetails details = GetReorgDetails(from_tip, from_height, to_tip, to_height, fork_height);
+
+    // Look up fork point hash using the callback
+    if (hash_at_height && fork_height >= 0) {
+        details.fork_point = hash_at_height(fork_height);
     }
 
     return details;
