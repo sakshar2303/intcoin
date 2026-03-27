@@ -40,7 +40,7 @@ static JSONObject MempoolEntryToJSON(const mempool::MempoolEntry* entry)
     result.emplace_back("time", JSONValue{entry->GetTime()});
     result.emplace_back("height", JSONValue{static_cast<int64_t>(entry->GetHeight())});
 
-    // Fee rate in sat/vB
+    // Fee rate in int/vB
     double feeRate = entry->GetFeeRate();
     result.emplace_back("feerate", JSONValue{feeRate / COIN});
 

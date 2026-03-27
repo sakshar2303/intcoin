@@ -485,8 +485,8 @@ const char* FeeValidationResultToString(FeeValidationResult result);
  * Configuration for fee validation.
  */
 struct FeeValidationConfig {
-    uint32_t min_feerate_per_kw{253};      // Minimum ~1 sat/vB
-    uint32_t max_feerate_per_kw{500000};   // Maximum ~2000 sat/vB
+    uint32_t min_feerate_per_kw{253};      // Minimum ~1 int/vB
+    uint32_t max_feerate_per_kw{500000};   // Maximum ~2000 int/vB
     CAmount dust_limit{354};               // Dust threshold
     double max_fee_proportion{0.70};       // Max fee one party can pay (70%)
     bool require_fair_split{true};         // Enforce proportional fee split

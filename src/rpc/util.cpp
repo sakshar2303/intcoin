@@ -278,7 +278,7 @@ CFeeRate ParseFeeRate(const JSONValue& v, CAmount maxFeeRate)
     CAmount nFeePerK;
 
     if (v.isInt()) {
-        nFeePerK = v.getInt() * 1000;  // Convert sat/vB to sat/kB
+        nFeePerK = v.getInt() * 1000;  // Convert int/vB to int/kB
     } else if (v.isDouble()) {
         double dFeePerVB = v.getDouble();
         if (dFeePerVB < 0) {
@@ -295,7 +295,7 @@ CFeeRate ParseFeeRate(const JSONValue& v, CAmount maxFeeRate)
 
     if (nFeePerK > maxFeeRate * 1000) {
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER,
-            "Fee rate too high (max: " + std::to_string(maxFeeRate) + " sat/vB)");
+            "Fee rate too high (max: " + std::to_string(maxFeeRate) + " int/vB)");
     }
 
     return CFeeRate(nFeePerK);

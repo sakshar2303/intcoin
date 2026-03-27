@@ -127,7 +127,7 @@ void ConfirmSendCoinsDialog::setupUI()
     summaryLayout->addWidget(feeTitle, 1, 0);
 
     m_feeLabel = new QLabel(
-        tr("%1 (%2 sat/vB)")
+        tr("%1 (%2 int/vB)")
             .arg(INTcoinAmount::FormatWithUnit(m_fee))
             .arg(m_feeRate), this);
     m_feeLabel->setAlignment(Qt::AlignRight);

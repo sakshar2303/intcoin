@@ -86,14 +86,14 @@ void FeeEstimationWidget::setupUI()
     customLayout->setContentsMargins(24, 0, 0, 0);
 
     m_customFeeSpinBox = new QSpinBox(this);
-    m_customFeeSpinBox->setRange(1, 10000);  // 1-10000 sat/vB
+    m_customFeeSpinBox->setRange(1, 10000);  // 1-10000 int/vB
     m_customFeeSpinBox->setValue(10);
     m_customFeeSpinBox->setEnabled(false);
     connect(m_customFeeSpinBox, QOverload<int>::of(&QSpinBox::valueChanged),
             this, &FeeEstimationWidget::onCustomFeeChanged);
     customLayout->addWidget(m_customFeeSpinBox);
 
-    m_customFeeUnitLabel = new QLabel(tr("sat/vB"), this);
+    m_customFeeUnitLabel = new QLabel(tr("int/vB"), this);
     customLayout->addWidget(m_customFeeUnitLabel);
     customLayout->addStretch();
 
@@ -111,7 +111,7 @@ void FeeEstimationWidget::onSliderChanged(int value)
 void FeeEstimationWidget::onCustomFeeChanged()
 {
     if (m_customRadio->isChecked()) {
-        m_currentFeeRate = m_customFeeSpinBox->value() * 1000;  // Convert to msat/vB
+        m_currentFeeRate = m_customFeeSpinBox->value() * 1000;  // Convert to mint/vB
         Q_EMIT feeRateChanged(getFeeRate());
     }
 }
@@ -135,16 +135,16 @@ void FeeEstimationWidget::onModeChanged()
 int64_t FeeEstimationWidget::getFeeRate() const
 {
     if (m_customRadio->isChecked()) {
-        return m_customFeeSpinBox->value();  // sat/vB
+        return m_customFeeSpinBox->value();  // int/vB
     }
 
-    // Return fee rate in sat/vB
+    // Return fee rate in int/vB
     return m_currentFeeRate / 1000;
 }
 
 CAmount FeeEstimationWidget::getEstimatedFee(size_t txSize) const
 {
-    // Fee = feeRate (sat/vB) * size (vB)
+    // Fee = feeRate (int/vB) * size (vB)
     return getFeeRate() * static_cast<int64_t>(txSize);
 }
 
@@ -188,7 +188,7 @@ int64_t FeeEstimationWidget::estimateFeeForTarget(int blocks) const
             else scale = 0.2;
 
             int64_t rate = static_cast<int64_t>(nextBlockRate * scale);
-            // Ensure minimum 1 sat/vB
+            // Ensure minimum 1 int/vB
             return std::max(rate, static_cast<int64_t>(1));
         }
     }
@@ -218,13 +218,13 @@ void FeeEstimationWidget::updateDisplay()
 
     // Get estimated fee rate
     int64_t feeRate = estimateFeeForTarget(target);
-    m_currentFeeRate = feeRate * 1000;  // Store as msat/vB for precision
+    m_currentFeeRate = feeRate * 1000;  // Store as mint/vB for precision
 
     // Update fee rate label
-    m_feeRateLabel->setText(tr("%1 sat/vB").arg(feeRate));
+    m_feeRateLabel->setText(tr("%1 int/vB").arg(feeRate));
 
     LOG_DEBUG(logging::Category::WALLET,
-        logging::FormatLogMessage("Fee estimate: target=%d blocks, rate=%ld sat/vB", target, feeRate));
+        logging::FormatLogMessage("Fee estimate: target=%d blocks, rate=%ld int/vB", target, feeRate));
 }
 
 void FeeEstimationWidget::setEnabled(bool enabled)

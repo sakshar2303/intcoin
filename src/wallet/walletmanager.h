@@ -582,6 +582,27 @@ public:
      */
     WalletDB* GetDatabase() { return m_db.get(); }
 
+    /**
+     * Derive an extended public key at the given HD path.
+     *
+     * This is used for BSMS multisig setup where signers need to export
+     * their extended public keys at specific derivation paths.
+     *
+     * @param path HD derivation path (e.g., m/48'/2210'/0'/2')
+     * @return Extended public key if successful, nullopt otherwise
+     */
+    std::optional<CExtPubKey> DeriveExtPubKey(const HDPath& path);
+
+    /**
+     * Get the master key fingerprint.
+     *
+     * The fingerprint is the first 4 bytes of the hash of the master public key.
+     * Used in BSMS key records for key origin identification.
+     *
+     * @return Master fingerprint as 8 hex characters, or empty on error
+     */
+    std::string GetMasterFingerprint();
+
 private:
     mutable std::mutex m_mutex;
 

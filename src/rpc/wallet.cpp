@@ -10,6 +10,7 @@
 #include <node/node.h>
 #include <policy/rbf.h>
 #include <primitives/address.h>
+#include <pst/pst.h>
 #include <script/interpreter.h>
 #include <util/logging.h>
 #include <wallet/hdchain.h>
@@ -18,6 +19,7 @@
 #include <wallet/txbuilder.h>
 
 #include <algorithm>
+#include <cstring>
 #include <fstream>
 #include <chrono>
 #include <iomanip>
@@ -1398,7 +1400,7 @@ static JSONValue bumpfee(const JSONRPCRequest& request) {
     uint256 txid = *txid_opt;
 
     // Parse options
-    CAmount target_fee_rate = 0;  // sat/vB, 0 means use default increment
+    CAmount target_fee_rate = 0;  // int/vB, 0 means use default increment
     bool replaceable = true;
     CAmount total_fee = 0;
 
@@ -1406,7 +1408,7 @@ static JSONValue bumpfee(const JSONRPCRequest& request) {
         auto options = request.getParam(1).getObject();
         for (const auto& [key, val] : options) {
             if (key == "fee_rate" && (val.isDouble() || val.isInt())) {
-                // fee_rate is in base units per virtual byte (like sat/vB in Bitcoin)
+                // fee_rate is in base units per virtual byte (int/vB)
                 target_fee_rate = val.isDouble()
                     ? static_cast<CAmount>(val.getDouble())
                     : static_cast<CAmount>(val.getInt());
@@ -1674,8 +1676,7 @@ static JSONValue bumpfee(const JSONRPCRequest& request) {
  * Similar to bumpfee but returns a PST for external signing.
  */
 static JSONValue psbtbumpfee(const JSONRPCRequest& request) {
-    // Ensure wallet is available (will be used in full implementation)
-    (void)EnsureWalletContext();
+    auto& ctx = EnsureWalletContext();
 
     if (request.paramCount() < 1 || !request.getParam(0).isString()) {
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
@@ -1691,16 +1692,166 @@ static JSONValue psbtbumpfee(const JSONRPCRequest& request) {
     }
     uint256 txid = *txid_opt;
 
-    // Suppress unused variable warning - txid will be used in full implementation
-    (void)txid;
+    // Get the original transaction from wallet
+    if (!ctx.walletdb) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Wallet not available");
+    }
 
-    // In a full implementation, this would create a PST with the replacement tx
-    // For now, return a placeholder
+    wallet::WalletTx wtx;
+    if (ctx.walletdb->ReadTx(txid, wtx) != wallet::WalletError::OK) {
+        throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY,
+            "Transaction not found in wallet");
+    }
+
+    if (!wtx.tx) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Invalid transaction data");
+    }
+
+    // Check if transaction is confirmed
+    if (wtx.blockHeight >= 0) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR,
+            "Cannot bump fee of confirmed transaction");
+    }
+
+    // Check if already abandoned
+    if (wtx.abandoned) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR,
+            "Cannot bump fee of abandoned transaction");
+    }
+
+    // Calculate original fee using UTXO data
+    CAmount original_fee = 0;
+    CAmount total_input_value = 0;
+    std::vector<std::pair<CScript, CAmount>> input_scripts;  // For PST UTXO info
+
+    for (const auto& txin : wtx.tx->vin) {
+        if (ctx.utxoset) {
+            auto coin = ctx.utxoset->GetCoin(txin.prevout);
+            if (coin) {
+                total_input_value += coin->txout.nValue;
+                input_scripts.push_back({
+                    CScript(coin->txout.scriptPubKey.begin(), coin->txout.scriptPubKey.end()),
+                    coin->txout.nValue
+                });
+            } else {
+                throw JSONRPCError(RPCErrorCode::WALLET_ERROR,
+                    "Cannot find UTXO for input - transaction may already be confirmed");
+            }
+        }
+    }
+
+    CAmount total_output_value = 0;
+    for (const auto& txout : wtx.tx->vout) {
+        total_output_value += txout.nValue;
+    }
+    original_fee = total_input_value - total_output_value;
+
+    // Parse optional fee rate from options
+    CAmount fee_rate = 10;  // Default: 10 int/vB
+    if (request.paramCount() > 1 && request.getParam(1).isObject()) {
+        auto opts = request.getParam(1).getObject();
+        for (const auto& [key, val] : opts) {
+            if (key == "fee_rate" && val.isDouble()) {
+                fee_rate = static_cast<CAmount>(val.getDouble());
+            } else if (key == "fee_rate" && val.isInt()) {
+                fee_rate = static_cast<CAmount>(val.getInt());
+            }
+        }
+    }
+
+    // Calculate new fee (at least 1 int/vB higher than original)
+    int64_t tx_vsize = 0;
+    {
+        DataStream ss;
+        ss << *wtx.tx;
+        tx_vsize = static_cast<int64_t>(ss.size());
+    }
+    CAmount new_fee = std::max(original_fee + tx_vsize, fee_rate * tx_vsize);
+
+    // Find change output (output going back to our wallet)
+    int change_index = -1;
+    CAmount change_amount = 0;
+    for (size_t i = 0; i < wtx.tx->vout.size(); ++i) {
+        const auto& txout = wtx.tx->vout[i];
+        wallet::CTxDestination dest;
+        CScript script(txout.scriptPubKey.begin(), txout.scriptPubKey.end());
+        if (ExtractDestination(script, dest)) {
+            if (ctx.walletdb && ctx.walletdb->HaveKey(std::get<wallet::CKeyID>(dest))) {
+                change_index = static_cast<int>(i);
+                change_amount = txout.nValue;
+                break;
+            }
+        }
+    }
+
+    CAmount fee_increase = new_fee - original_fee;
+    if (change_index < 0 || change_amount < fee_increase) {
+        throw JSONRPCError(RPCErrorCode::WALLET_INSUFFICIENT_FUNDS,
+            "Cannot bump fee: no change output or change insufficient to cover fee increase");
+    }
+
+    // Create replacement transaction (unsigned)
+    CMutableTransaction new_tx(*wtx.tx);
+    new_tx.vout[change_index].nValue -= fee_increase;
+
+    // Signal RBF on all inputs
+    for (auto& txin : new_tx.vin) {
+        if (txin.nSequence >= 0xfffffffe) {
+            txin.nSequence = 0xfffffffd;  // Signal RBF
+        }
+    }
+
+    // Clear scriptSig (for PST, inputs should be unsigned)
+    for (auto& txin : new_tx.vin) {
+        txin.scriptSig.clear();
+    }
+
+    // Create PST from the unsigned transaction
+    pst::PartiallySignedTransaction pstx(new_tx);
+
+    // Add UTXO information to each input
+    for (size_t i = 0; i < input_scripts.size() && i < pstx.inputs.size(); ++i) {
+        // Create a CTxOut for the witness UTXO
+        CTxOut utxo_out;
+        utxo_out.nValue = input_scripts[i].second;
+        utxo_out.scriptPubKey = std::vector<uint8_t>(
+            input_scripts[i].first.begin(),
+            input_scripts[i].first.end()
+        );
+        pstx.inputs[i].witness_utxo = utxo_out;
+
+        // Extract key ID for key path info
+        wallet::CTxDestination dest;
+        if (ExtractDestination(input_scripts[i].first, dest)) {
+            if (auto* keyId = std::get_if<wallet::CKeyID>(&dest)) {
+                // Get pubkey and HD path if available
+                if (ctx.pubkeys) {
+                    auto pubkeyIt = ctx.pubkeys->find(*keyId);
+                    if (pubkeyIt != ctx.pubkeys->end()) {
+                        wallet::HDKeyMetadata meta;
+                        if (ctx.walletdb && ctx.walletdb->ReadKeyMetadata(*keyId, meta) == wallet::WalletError::OK) {
+                            pst::KeyOriginInfo origin;
+                            // Copy first 4 bytes of master fingerprint
+                            std::memcpy(origin.fingerprint, meta.masterFingerprint.data(), 4);
+                            // Convert HDPath to vector of indices
+                            for (const auto& comp : meta.path.Components()) {
+                                origin.path.push_back(comp.ToIndex());
+                            }
+                            pstx.inputs[i].hd_keypaths[pubkeyIt->second] = origin;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Serialize PST to base64
+    std::string pst_base64 = pstx.ToBase64();
 
     JSONObject result;
-    result.emplace_back("pst", JSONValue{""});  // Would be the actual PST
-    result.emplace_back("origfee", JSONValue{static_cast<int64_t>(0)});
-    result.emplace_back("fee", JSONValue{static_cast<int64_t>(0)});
+    result.emplace_back("pst", JSONValue{pst_base64});
+    result.emplace_back("origfee", JSONValue{original_fee});
+    result.emplace_back("fee", JSONValue{new_fee});
     result.emplace_back("errors", JSONValue{JSONArray{}});
 
     return JSONValue{std::move(result)};

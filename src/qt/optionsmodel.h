@@ -84,7 +84,7 @@ public:
     // Wallet Settings
     // =========================================================================
 
-    /** Default fee rate (sat/vB) */
+    /** Default fee rate (int/vB) */
     int getDefaultFeeRate() const { return m_defaultFeeRate; }
     void setDefaultFeeRate(int value);
 
@@ -158,7 +158,7 @@ private:
     bool m_i2pEnabled{false};
 
     // Wallet
-    int m_defaultFeeRate{10};  // sat/vB
+    int m_defaultFeeRate{10};  // int/vB
     bool m_coinControlEnabled{false};
     bool m_spendUnconfirmedChange{true};
     bool m_enableRBF{true};

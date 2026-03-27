@@ -52,7 +52,7 @@ static constexpr size_t DEFAULT_BLOCK_RESERVED_WEIGHT = 4000;
 /** Maximum block sigops cost */
 static constexpr int64_t MAX_BLOCK_SIGOPS_COST = 80000;
 
-/** Default minimum transaction fee rate (sat/vB) */
+/** Default minimum transaction fee rate (int/vB) */
 static constexpr double DEFAULT_BLOCK_MIN_TX_FEE_RATE = 1.0;
 
 /** Default coinbase output max additional sigops */
@@ -309,7 +309,7 @@ struct BlockTemplateOptions {
     /** Maximum block weight (default: 4M weight units) */
     size_t nBlockMaxWeight{DEFAULT_BLOCK_MAX_WEIGHT};
 
-    /** Minimum transaction fee rate in sat/vB */
+    /** Minimum transaction fee rate in int/vB */
     double blockMinFeeRate{DEFAULT_BLOCK_MIN_TX_FEE_RATE};
 
     /** Reserved weight for header, tx count, and coinbase */

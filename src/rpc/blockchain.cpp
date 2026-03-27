@@ -9,9 +9,12 @@
 #include <consensus/validation.h>
 #include <node/node.h>
 #include <pow/difficulty.h>
+#include <storage/blockstore.h>
+#include <storage/utxo.h>
 #include <util/logging.h>
 #include <util/serialize.h>
 
+#include <algorithm>
 #include <chrono>
 #include <iomanip>
 #include <set>
@@ -1062,12 +1065,22 @@ JSONValue getblockstats(const JSONRPCRequest& request)
         throw JSONRPCError(RPCErrorCode::INTERNAL_ERROR, "Block not found on disk");
     }
 
+    // Read undo data for fee calculation (contains spent input values)
+    storage::BlockUndo undo;
+    bool hasUndoData = chainman.GetBlockStore().ReadUndo(pindex->GetBlockHash(), undo);
+
     // Calculate block statistics
     int64_t totalSize = 0;
     int64_t totalIns = 0;
     int64_t totalOuts = 0;
     CAmount totalOutValue = 0;
     CAmount subsidy = 0;
+    CAmount totalFee = 0;
+
+    // Store per-transaction fee rates for percentile calculation
+    std::vector<double> feerates;  // ints per vbyte
+
+    size_t undoIdx = 0;  // Index into undo data
 
     for (size_t i = 0; i < block.vtx.size(); ++i) {
         const auto& tx = block.vtx[i];
@@ -1078,25 +1091,62 @@ JSONValue getblockstats(const JSONRPCRequest& request)
         int64_t txSize = ss.size();
         totalSize += txSize;
 
-        // Count inputs/outputs
-        if (i > 0) {  // Skip coinbase
-            totalIns += tx->vin.size();
-        }
+        // Count outputs
         totalOuts += tx->vout.size();
 
         // Sum output values
+        CAmount txOutValue = 0;
         for (const auto& out : tx->vout) {
+            txOutValue += out.nValue;
             totalOutValue += out.nValue;
         }
 
-        // For coinbase, calculate subsidy
-        if (i == 0 && !tx->vout.empty()) {
-            subsidy = tx->vout[0].nValue;
-        }
+        if (i == 0) {
+            // Coinbase: calculate subsidy (first output typically contains full value)
+            for (const auto& out : tx->vout) {
+                subsidy += out.nValue;
+            }
+        } else {
+            // Non-coinbase: count inputs and calculate fee
+            totalIns += tx->vin.size();
 
-        // Fee calculation requires UTXO lookup which we don't have here
-        // For non-coinbase transactions, fee = inputs - outputs
-        // We can't calculate this without UTXO data, so skip for now
+            if (hasUndoData) {
+                // Calculate input value from undo data
+                CAmount txInValue = 0;
+                for (size_t inIdx = 0; inIdx < tx->vin.size() && undoIdx < undo.vtxundo.size(); ++inIdx) {
+                    const auto& undoData = undo.vtxundo[undoIdx++];
+                    if (!undoData.empty()) {
+                        try {
+                            DataStream undoStream(undoData);
+                            storage::Coin coin;
+                            undoStream >> coin;
+                            txInValue += coin.GetValue();
+                        } catch (const std::exception&) {
+                            // Skip corrupted undo data
+                        }
+                    }
+                }
+
+                // Fee = inputs - outputs
+                CAmount txFee = txInValue - txOutValue;
+                if (txFee >= 0) {
+                    totalFee += txFee;
+
+                    // Calculate feerate (ints per byte, or per vbyte if we had weight)
+                    // INTcoin doesn't have SegWit witness discount, so size == vsize
+                    if (txSize > 0) {
+                        double feerate = static_cast<double>(txFee) / txSize;
+                        feerates.push_back(feerate);
+                    }
+                }
+            }
+        }
+    }
+
+    // Adjust subsidy: subsidy = coinbase value - total fees
+    // The coinbase includes both subsidy and fees
+    if (totalFee > 0 && subsidy > totalFee) {
+        subsidy -= totalFee;
     }
 
     JSONObject result;
@@ -1112,11 +1162,31 @@ JSONValue getblockstats(const JSONRPCRequest& request)
     result.emplace_back("totalout", JSONValue{totalOutValue});
     result.emplace_back("subsidy", JSONValue{subsidy});
 
-    // Fee stats require UTXO data to calculate input values
-    // These remain as placeholders until UTXO lookup is added
-    result.emplace_back("total_fee", JSONValue{0});
-    result.emplace_back("avgfeerate", JSONValue{0.0});
-    result.emplace_back("feerate_percentiles", JSONValue{JSONArray{}});
+    // Fee statistics
+    result.emplace_back("total_fee", JSONValue{totalFee});
+
+    // Average feerate
+    double avgFeerate = 0.0;
+    if (!feerates.empty()) {
+        double sum = 0.0;
+        for (double fr : feerates) {
+            sum += fr;
+        }
+        avgFeerate = sum / feerates.size();
+    }
+    result.emplace_back("avgfeerate", JSONValue{avgFeerate});
+
+    // Feerate percentiles (10th, 25th, 50th, 75th, 90th)
+    JSONArray percentiles;
+    if (!feerates.empty()) {
+        std::sort(feerates.begin(), feerates.end());
+        std::vector<double> pctiles = {0.10, 0.25, 0.50, 0.75, 0.90};
+        for (double p : pctiles) {
+            size_t idx = static_cast<size_t>(p * (feerates.size() - 1));
+            percentiles.push_back(JSONValue{feerates[idx]});
+        }
+    }
+    result.emplace_back("feerate_percentiles", JSONValue{std::move(percentiles)});
 
     return JSONValue{std::move(result)};
 }

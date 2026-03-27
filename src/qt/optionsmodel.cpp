@@ -270,7 +270,7 @@ void OptionsModel::setDefaultFeeRate(int value)
     if (m_defaultFeeRate != value) {
         m_defaultFeeRate = value;
         LOG_DEBUG(logging::Category::WALLET,
-            logging::FormatLogMessage("Setting changed: defaultFeeRate = %d sat/vB", value));
+            logging::FormatLogMessage("Setting changed: defaultFeeRate = %d int/vB", value));
         Q_EMIT settingChanged(keys::DEFAULT_FEE_RATE);
     }
 }

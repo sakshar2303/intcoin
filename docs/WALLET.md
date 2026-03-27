@@ -1298,6 +1298,189 @@ dil5([fingerprint/44'/2210'/0']xpub.../0/*)#abcd1234
 
 ---
 
+## BSMS (Bitcoin Secure Multisig Setup)
+
+BSMS provides a standardized protocol for coordinating multisig wallet setup between multiple parties. INTcoin implements BSMS adapted for Dilithium5 post-quantum signatures.
+
+### INTcoin-Specific Considerations
+
+Since INTcoin uses Dilithium5 signatures which don't support native `OP_CHECKMULTISIG`, multisig workflows use PST (Partially Signed Transactions) for coordination:
+
+1. **No Native Multisig**: Dilithium5 is a single-signer scheme; each participant signs independently
+2. **PST Coordination**: Transactions are passed between signers using PST format
+3. **Watch-Only Tracking**: BSMS addresses are imported as watch-only for balance monitoring
+4. **Extended Keys**: Uses `ixpub` (INTcoin extended public key) format with ~3600 Bech32 characters
+
+### BSMS Workflow
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                    COORDINATOR                               │
+├─────────────────────────────────────────────────────────────┤
+│  1. Initialize session with M-of-N parameters               │
+│  2. Generate TOKEN for session authentication               │
+│  3. Distribute TOKEN to signers                              │
+└─────────────────────────────────────────────────────────────┘
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────────────┐
+│                 ROUND 1: KEY COLLECTION                      │
+├─────────────────────────────────────────────────────────────┤
+│  Signers → Coordinator:                                      │
+│  • Signer derives extended key at BIP48 path                 │
+│    (m/48'/2210'/account'/scriptType')                        │
+│  • Generates KeyRecord with ixpub, fingerprint, path         │
+│  • Encrypts and sends to coordinator                         │
+└─────────────────────────────────────────────────────────────┘
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────────────┐
+│                 ROUND 2: DESCRIPTOR DISTRIBUTION             │
+├─────────────────────────────────────────────────────────────┤
+│  Coordinator → Signers:                                      │
+│  • Builds descriptor from all KeyRecords                     │
+│  • Derives first address for verification                    │
+│  • Encrypts DescriptorRecord and distributes                 │
+│  • Signers verify first address matches                      │
+└─────────────────────────────────────────────────────────────┘
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────────────┐
+│                    IMPORT TO WALLET                          │
+├─────────────────────────────────────────────────────────────┤
+│  Each signer:                                                │
+│  • Imports first address as watch-only                       │
+│  • Stores descriptor for PST signing workflow                │
+│  • Can now monitor balance and create PST transactions       │
+└─────────────────────────────────────────────────────────────┘
+```
+
+### BSMS Address Format
+
+BSMS multisig addresses use the `int1m` prefix to distinguish them from regular addresses:
+
+| Type | Prefix | Description |
+|------|--------|-------------|
+| Regular P2PKH | `int1q` | Single-signature address |
+| Script Hash | `int1s` | P2SH address |
+| **BSMS Multisig** | `int1m` | Multisig verification address |
+
+### Session Types
+
+```cpp
+enum class MultisigType {
+    MULTI,              // multi(K, KEY, KEY, ...)
+    SORTED_MULTI,       // sortedmulti(K, KEY, KEY, ...)
+    WSH_SORTED_MULTI    // wsh(sortedmulti(K, KEY, KEY, ...))
+};
+```
+
+### BSMS RPC Commands
+
+#### Coordinator Commands
+
+| Command | Description |
+|---------|-------------|
+| `bsms_coordinator_init <m> <n> [name]` | Initialize M-of-N coordination session |
+| `bsms_coordinator_addkey <session_id> <descriptor>` | Add signer's key record |
+| `bsms_coordinator_generate <session_id>` | Generate final multisig descriptor |
+| `bsms_coordinator_status <session_id>` | Get coordination session status |
+
+#### Signer Commands
+
+| Command | Description |
+|---------|-------------|
+| `bsms_signer_init [name]` | Initialize signer identity |
+| `bsms_signer_export` | Export signer's ixpub for coordinator |
+| `bsms_signer_import <descriptor_record>` | Import final multisig descriptor |
+| `bsms_signer_confirm <session_id>` | Confirm participation in multisig |
+
+### Code Example: BSMS Session
+
+```cpp
+#include <wallet/bsms_session.h>
+
+// === COORDINATOR SIDE ===
+wallet::bsms::CoordinatorSession coordinator;
+
+// Initialize 2-of-3 multisig
+coordinator.Initialize(
+    wallet::bsms::MultisigType::SORTED_MULTI,
+    2,  // threshold
+    3   // total signers
+);
+
+// Get TOKEN for signers
+std::string token = coordinator.GetToken();
+// Distribute token to signers securely
+
+// Add key records from each signer
+for (const auto& encryptedRecord : signerRecords) {
+    coordinator.AddKeyRecord(encryptedRecord);
+}
+
+// Generate descriptor when all keys received
+if (coordinator.IsRound1Complete()) {
+    auto descriptorOpt = coordinator.GenerateDescriptorRecord();
+    // Distribute encrypted descriptor to signers
+    auto encryptedDesc = coordinator.GetEncryptedDescriptor();
+}
+
+// === SIGNER SIDE ===
+wallet::bsms::SignerSession signer;
+
+// Initialize with wallet and TOKEN
+signer.Initialize(&wallet, token);
+
+// Generate key record at BIP48 multisig path
+auto keyRecord = signer.GenerateKeyRecord(
+    "Alice",                      // Signer name
+    "m/48'/2210'/0'/2'"          // BIP48 native SegWit path
+);
+
+// Send encrypted key record to coordinator
+auto encryptedKey = signer.GetEncryptedKeyRecord();
+
+// Later: receive and process descriptor
+signer.ProcessDescriptorRecord(encryptedDescriptor);
+
+// Verify first address matches
+if (signer.VerifyFirstAddress(expectedAddress)) {
+    signer.ConfirmSetup();
+    signer.ImportToWallet();  // Import as watch-only
+}
+```
+
+### Extended Key Derivation
+
+BSMS signers export extended public keys at BIP48 paths for multisig:
+
+```
+Path: m/48'/2210'/account'/scriptType'
+
+Where:
+  - 48' = BIP48 purpose (multisig)
+  - 2210' = INTcoin coin type
+  - account' = Account index (usually 0')
+  - scriptType' = 1' for P2SH-P2WSH, 2' for native P2WSH
+```
+
+The wallet derives the extended key using `DeriveExtPubKey()`:
+
+```cpp
+// Derive extended public key at BIP48 path
+auto path = HDPath::Parse("m/48'/2210'/0'/2'");
+auto extPubOpt = wallet.DeriveExtPubKey(*path);
+
+if (extPubOpt) {
+    // Encode as ixpub (INTcoin extended public key)
+    std::string ixpub = extPubOpt->Encode(true);  // mainnet
+    // Result: ~3600 character Bech32 string starting with "ixpub1..."
+}
+```
+
+---
+
 ## UTXO Management
 
 ### UTXO Structure

@@ -620,7 +620,7 @@ std::optional<CTransaction> CreateNotificationTransaction(
     mtx.vout.emplace_back(0, std::vector<uint8_t>(opReturnScript.begin(), opReturnScript.end()));
 
     // Calculate fee (estimate: ~500 bytes base + payload size)
-    CAmount fee = (500 + payload.size()) * 10;  // 10 satoshis per byte
+    CAmount fee = (500 + payload.size()) * 10;  // 10 ints per byte
 
     // Change output
     CAmount change = fundingTxOut.nValue - fee;

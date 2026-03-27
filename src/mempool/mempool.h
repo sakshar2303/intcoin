@@ -151,8 +151,8 @@ struct MempoolLimits {
  * Tracks transactions in a fee rate range for fee estimation.
  */
 struct FeeHistogramBucket {
-    double min_fee_rate{0};   // Lower bound (sat/vB)
-    double max_fee_rate{0};   // Upper bound (sat/vB)
+    double min_fee_rate{0};   // Lower bound (int/vB)
+    double max_fee_rate{0};   // Upper bound (int/vB)
     size_t tx_count{0};       // Number of transactions
     size_t total_bytes{0};    // Total size in bytes
     CAmount total_fees{0};    // Total fees
@@ -180,7 +180,7 @@ struct FeeHistogram {
  * Fee estimate result.
  */
 struct FeeEstimate {
-    double fee_rate{0};       // Estimated fee rate (sat/vB)
+    double fee_rate{0};       // Estimated fee rate (int/vB)
     int conf_target{0};       // Confirmation target in blocks
     bool found{false};        // Whether estimation succeeded
     std::string error;        // Error message if failed
@@ -348,11 +348,29 @@ public:
      * - Deprioritize specific transactions (negative delta)
      * - Accept out-of-band payments for priority
      *
+     * If the transaction is not yet in the mempool, the delta is stored and
+     * will be applied when the transaction enters.
+     *
      * @param txid Transaction ID to prioritise
      * @param fee_delta Fee delta in base units (can be negative)
-     * @return true if transaction found and prioritised, false otherwise
+     * @return true (always succeeds - delta stored for future tx if needed)
      */
     bool PrioritiseTx(const uint256& txid, CAmount fee_delta);
+
+    /**
+     * Get the stored fee delta for a transaction.
+     *
+     * Returns the cumulative fee delta that has been applied via PrioritiseTx.
+     *
+     * @param txid Transaction ID
+     * @return Fee delta, or 0 if no delta stored
+     */
+    CAmount GetPriorityDelta(const uint256& txid) const;
+
+    /**
+     * Clear all stored priority deltas.
+     */
+    void ClearPriorityDeltas();
 
     /**
      * Get the mempool entry spending a given outpoint.
@@ -508,6 +526,11 @@ private:
         uint32_t entry_height;
     };
     std::unordered_map<uint256, PendingTxInfo, Uint256Hasher> m_pending_confirmations;
+
+    // Fee deltas: txid -> cumulative delta
+    // Stores priority adjustments for transactions (even if not yet in mempool)
+    // Applied when tx enters pool, persisted across restarts
+    std::unordered_map<uint256, CAmount, Uint256Hasher> m_fee_deltas;
 
     // Fee estimation helpers
     void UpdatePendingConfirmation(const MempoolEntry* entry);

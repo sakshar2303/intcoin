@@ -167,7 +167,7 @@ constexpr CAmount MAX_FEE_RATE = COIN;  // 1 INT/vB
 /**
  * Parse a fee rate from JSON.
  *
- * @param v JSON value (sat/vB as number)
+ * @param v JSON value (int/vB as number)
  * @param maxFeeRate Maximum allowed fee rate (default: MAX_FEE_RATE)
  * @return Parsed fee rate
  * @throws JSONRPCError if invalid or exceeds maximum

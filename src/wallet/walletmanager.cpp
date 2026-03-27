@@ -1909,4 +1909,78 @@ bool WalletManager::IsMineOutput(const CTxOut& txout) const
     return false;
 }
 
+std::optional<CExtPubKey> WalletManager::DeriveExtPubKey(const HDPath& path)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (!m_open || !m_hdMaster || !m_hdMaster->IsValid()) {
+        return std::nullopt;
+    }
+
+    if (m_state == WalletState::LOCKED) {
+        return std::nullopt;  // Need unlocked wallet to derive keys
+    }
+
+    // Get seed from HDMasterKey (already decrypted in memory)
+    auto seedSpan = m_hdMaster->GetSeed();
+    if (seedSpan.empty()) {
+        return std::nullopt;
+    }
+
+    // Create master extended key from seed
+    CExtKey masterExtKey;
+    if (!masterExtKey.SetMaster(seedSpan)) {
+        return std::nullopt;
+    }
+
+    // Derive at the requested path
+    CExtKey derivedExtKey;
+    if (!masterExtKey.DerivePath(derivedExtKey, path)) {
+        return std::nullopt;
+    }
+
+    // Return the extended public key
+    return derivedExtKey.GetExtPubKey();
+}
+
+std::string WalletManager::GetMasterFingerprint()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (!m_open || !m_hdMaster || !m_hdMaster->IsValid()) {
+        return "";
+    }
+
+    // Get the master public key by deriving an empty path
+    // First derive key at m/0 to get a pubkey for fingerprint calculation
+    HDPath masterPath;  // Empty path = master
+    CKey masterKey;
+    if (!m_hdMaster->DeriveKey(masterPath, masterKey)) {
+        // Try with first receiving address path
+        auto addresses = ListAddresses("receive");
+        if (addresses.empty()) {
+            return "";
+        }
+        auto info = GetAddressInfo(addresses[0].address);
+        if (!info || !info->ismine) {
+            return "";
+        }
+        auto keyOpt = GetPubKey(CKeyID(uint160()));
+        if (!keyOpt) {
+            return "";
+        }
+        uint32_t fp = GetKeyFingerprint(*keyOpt);
+        char fpBuf[9];
+        std::snprintf(fpBuf, sizeof(fpBuf), "%08x", fp);
+        return fpBuf;
+    }
+
+    CPubKey pubkey = masterKey.GetPubKey();
+    uint32_t fingerprint = GetKeyFingerprint(pubkey);
+
+    char fpBuf[9];
+    std::snprintf(fpBuf, sizeof(fpBuf), "%08x", fingerprint);
+    return fpBuf;
+}
+
 } // namespace wallet

@@ -621,7 +621,7 @@ JSONValue signrawtransactionwithkey(const JSONRPCRequest& request)
 
 /**
  * Default maximum fee rate (INT/kvB).
- * Rejects transactions with fee rates > 0.1 INT/kvB (100 sat/vB equivalent).
+ * Rejects transactions with fee rates > 0.1 INT/kvB (100 int/vB equivalent).
  * This protects against accidentally broadcasting with absurdly high fees.
  */
 static constexpr double DEFAULT_MAX_RAW_TX_FEE_RATE = 0.1;  // INT/kvB
@@ -639,8 +639,8 @@ JSONValue sendrawtransaction(const JSONRPCRequest& request)
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing hex string");
     }
 
-    // Parse maxfeerate parameter (sat/vB)
-    double maxFeeRate = DEFAULT_MAX_RAW_TX_FEE_RATE * COIN;  // Convert to sat/kvB
+    // Parse maxfeerate parameter (int/vB)
+    double maxFeeRate = DEFAULT_MAX_RAW_TX_FEE_RATE * COIN;  // Convert to int/kvB
     if (request.paramCount() >= 2 && !request.getParam(1).isNull()) {
         const auto& feeParam = request.getParam(1);
         if (feeParam.isDouble()) {

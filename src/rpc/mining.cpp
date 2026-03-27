@@ -13,8 +13,10 @@
 #include <sync/ibd.h>
 #include <util/logging.h>
 #include <wallet/wallet.h>
+#include <wallet/walletmanager.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <iomanip>
 #include <mutex>
 #include <sstream>
@@ -684,14 +686,193 @@ JSONValue generatetoaddress(const JSONRPCRequest& request)
 // generateblock
 // ============================================================================
 
+/**
+ * generateblock "output" ["rawtx",...]
+ *
+ * Mine a block with specific transactions.
+ *
+ * Arguments:
+ * 1. output   (string, required) The address to send the newly generated coins to.
+ * 2. transactions (array, required) Array of hex-encoded raw transactions to include.
+ *
+ * Returns: (object) Block hash and hex
+ */
 JSONValue generateblock(const JSONRPCRequest& request)
 {
     if (request.paramCount() < 2) {
-        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing output or transactions");
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+            "generateblock \"output\" [\"rawtx\",...]\n"
+            "\nMine a block with specific transactions.\n"
+            "\nArguments:\n"
+            "1. output         (string, required) Address for coinbase reward\n"
+            "2. transactions   (array, required) Array of hex-encoded raw transactions\n"
+        );
     }
 
-    throw JSONRPCError(RPCErrorCode::MISC_ERROR,
-        "generateblock not fully implemented - use generatetoaddress");
+    auto& ctx = EnsureMiningContext();
+
+    if (!ctx.chainman) {
+        throw JSONRPCError(RPCErrorCode::MISC_ERROR, "Chain manager not available");
+    }
+
+    // Parse output address
+    if (!request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "output must be a string");
+    }
+    std::string addressStr = request.getParam(0).getString();
+
+    auto destOpt = wallet::WalletManager::ParseAddress(addressStr);
+    if (!destOpt) {
+        throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Invalid address");
+    }
+    wallet::CTxDestination dest = *destOpt;
+
+    // Parse transactions array
+    if (!request.getParam(1).isArray()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "transactions must be an array");
+    }
+    const auto& txArray = request.getParam(1).getArray();
+
+    // Decode transactions
+    std::vector<CTransactionRef> transactions;
+    CAmount totalFees = 0;
+
+    for (size_t i = 0; i < txArray.size(); ++i) {
+        if (!txArray[i].isString()) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+                "Transaction " + std::to_string(i) + " must be a hex string");
+        }
+
+        std::string txHex = txArray[i].getString();
+
+        // Decode hex using strtoul
+        std::vector<uint8_t> txData;
+        if (txHex.size() % 2 != 0) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+                "Invalid hex for transaction " + std::to_string(i));
+        }
+        txData.reserve(txHex.size() / 2);
+        for (size_t j = 0; j < txHex.size(); j += 2) {
+            char hexByte[3] = {txHex[j], txHex[j + 1], '\0'};
+            char* endptr;
+            unsigned long byte = std::strtoul(hexByte, &endptr, 16);
+            if (endptr != hexByte + 2 || byte > 255) {
+                throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+                    "Invalid hex character in transaction " + std::to_string(i));
+            }
+            txData.push_back(static_cast<uint8_t>(byte));
+        }
+
+        // Deserialize transaction
+        try {
+            DataStream ss(txData);
+            CMutableTransaction mtx;
+            ss >> mtx;
+            transactions.push_back(MakeTransactionRef(std::move(mtx)));
+        } catch (const std::exception& e) {
+            throw JSONRPCError(RPCErrorCode::DESERIALIZATION_ERROR,
+                "Failed to decode transaction " + std::to_string(i) + ": " + e.what());
+        }
+    }
+
+    // Get chain tip
+    const auto* tip = ctx.chainman->ActiveTip();
+    if (!tip) {
+        throw JSONRPCError(RPCErrorCode::MISC_ERROR, "Chain tip not available");
+    }
+
+    // Calculate fees from transactions (need UTXOs)
+    // For now, assume fees are included correctly by the caller
+    // In production, we'd validate each tx's inputs exist and compute fees
+
+    // Create coinbase transaction
+    CScript coinbaseScript = wallet::GetScriptForDestination(dest);
+    CMutableTransaction coinbase;
+    coinbase.nVersion = CTransaction::CURRENT_VERSION;
+    coinbase.vin.resize(1);
+    coinbase.vin[0].prevout = COutPoint();  // Null outpoint for coinbase
+
+    // Coinbase input: height in scriptSig
+    CScript coinbaseSig;
+    coinbaseSig << (tip->nHeight + 1);
+    coinbase.vin[0].scriptSig = std::vector<uint8_t>(coinbaseSig.begin(), coinbaseSig.end());
+
+    // Coinbase output (subsidy + fees)
+    CAmount subsidy = GetBlockSubsidy(tip->nHeight + 1, ctx.consensusParams);
+    coinbase.vout.emplace_back(subsidy + totalFees,
+        std::vector<uint8_t>(coinbaseScript.begin(), coinbaseScript.end()));
+
+    // Create block
+    CBlock block;
+    block.nVersion = 1;
+    block.hashPrevBlock = tip->GetBlockHash();
+    block.nTime = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
+    block.nBits = tip->nBits;
+    block.nNonce = 0;
+
+    // Add coinbase first
+    block.vtx.push_back(MakeTransactionRef(coinbase));
+
+    // Add the specified transactions
+    for (const auto& tx : transactions) {
+        block.vtx.push_back(tx);
+    }
+
+    // Calculate merkle root
+    block.hashMerkleRoot = BlockMerkleRoot(block);
+
+    // Mine the block (find valid nonce)
+    uint256 target = CompactToTarget(block.nBits);
+    static constexpr uint64_t MAX_TRIES = 1000000;
+
+    bool found = false;
+    for (uint64_t nonce = 0; nonce < MAX_TRIES; ++nonce) {
+        block.nNonce = static_cast<uint32_t>(nonce);
+
+        uint256 blockHash = block.GetHash();
+        if (blockHash <= target) {
+            found = true;
+            break;
+        }
+    }
+
+    if (!found) {
+        throw JSONRPCError(RPCErrorCode::MISC_ERROR,
+            "Could not find valid nonce within " + std::to_string(MAX_TRIES) + " tries");
+    }
+
+    // Submit block
+    storage::CBlockIndex* pindex = nullptr;
+    bool accepted = ctx.chainman->AcceptBlock(std::make_shared<CBlock>(block), &pindex);
+
+    if (!accepted) {
+        throw JSONRPCError(RPCErrorCode::MISC_ERROR, "Block rejected");
+    }
+
+    ctx.chainman->ActivateBestChain();
+
+    // Remove mined transactions from mempool if present
+    if (ctx.mempool) {
+        ctx.mempool->RemoveForBlock(block.vtx);
+    }
+
+    // Serialize block to hex
+    DataStream ss;
+    ss << block;
+    std::string blockHex;
+    blockHex.reserve(ss.size() * 2);
+    for (uint8_t byte : ss) {
+        char buf[3];
+        std::snprintf(buf, sizeof(buf), "%02x", byte);
+        blockHex += buf;
+    }
+
+    JSONObject result;
+    result.emplace_back("hash", JSONValue{block.GetHash().ToString()});
+    result.emplace_back("hex", JSONValue{blockHex});
+
+    return JSONValue{std::move(result)};
 }
 
 // ============================================================================

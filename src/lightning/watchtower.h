@@ -127,7 +127,7 @@ struct WatchtowerClientConfig {
     // Fee multiplier for penalty transactions
     double penalty_fee_multiplier{2.0};
 
-    // Minimum penalty fee rate (sat/vB)
+    // Minimum penalty fee rate (int/vB)
     uint32_t min_penalty_feerate{10};
 };
 

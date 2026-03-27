@@ -321,6 +321,24 @@ bool Mempool::AddTx(const CTransactionRef& tx, CAmount fee, uint32_t height, boo
     // Add to maps
     AddToMaps(std::move(entry));
 
+    // Apply any pending priority delta (from prioritisetransaction before tx was in mempool)
+    auto deltaIt = m_fee_deltas.find(txid);
+    if (deltaIt != m_fee_deltas.end() && deltaIt->second != 0) {
+        auto entryIt = m_entries.find(txid);
+        if (entryIt != m_entries.end()) {
+            // Apply the delta
+            CAmount delta = deltaIt->second;
+            entryIt->second->UpdateFee(delta);
+            // Update total fee tracking
+            m_total_fee += delta;
+            logging::GetLogger().Debug(logging::Category::MEMPOOL, "mempool.cpp:AddTx",
+                "Applied pending priority delta=" + std::to_string(delta) +
+                " to txid=" + txid_short + "...");
+        }
+        // Remove from pending deltas (it's now applied)
+        m_fee_deltas.erase(deltaIt);
+    }
+
     // Trigger callback
     if (m_on_tx_added) {
         m_on_tx_added(tx);
@@ -918,9 +936,19 @@ bool Mempool::PrioritiseTx(const uint256& txid, CAmount fee_delta)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
 
+    // Always store the delta (cumulative)
+    m_fee_deltas[txid] += fee_delta;
+
+    // If delta is now zero, remove from map to save memory
+    if (m_fee_deltas[txid] == 0) {
+        m_fee_deltas.erase(txid);
+    }
+
+    // If transaction is in mempool, apply the delta immediately
     auto it = m_entries.find(txid);
     if (it == m_entries.end()) {
-        return false;
+        // Transaction not in mempool yet - delta will be applied when it enters
+        return true;
     }
 
     MempoolEntry* entry = it->second.get();
@@ -1002,6 +1030,23 @@ bool Mempool::PrioritiseTx(const uint256& txid, CAmount fee_delta)
     UpdatePendingConfirmation(entry);
 
     return true;
+}
+
+CAmount Mempool::GetPriorityDelta(const uint256& txid) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto it = m_fee_deltas.find(txid);
+    if (it != m_fee_deltas.end()) {
+        return it->second;
+    }
+    return 0;
+}
+
+void Mempool::ClearPriorityDeltas()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_fee_deltas.clear();
 }
 
 const MempoolEntry* Mempool::GetSpender(const COutPoint& outpoint) const
@@ -1170,7 +1215,7 @@ FeeEstimate Mempool::EstimateSmartFee(int conf_target, bool conservative) const
 
     // If mempool is empty, return minimum fee rate
     if (m_entries.empty()) {
-        result.fee_rate = static_cast<double>(MIN_RELAY_FEE_PER_KB) / 1000.0;  // Convert to sat/byte
+        result.fee_rate = static_cast<double>(MIN_RELAY_FEE_PER_KB) / 1000.0;  // Convert to int/byte
         result.found = true;
         return result;
     }
@@ -1270,7 +1315,7 @@ FeeHistogram Mempool::GetFeeHistogram() const
         // Return empty histogram with default buckets
         histogram.buckets.resize(FeeHistogram::NUM_BUCKETS);
         for (size_t i = 0; i < FeeHistogram::NUM_BUCKETS; ++i) {
-            double bucketSize = 10.0;  // 10 sat/vB per bucket
+            double bucketSize = 10.0;  // 10 int/vB per bucket
             histogram.buckets[i].min_fee_rate = i * bucketSize;
             histogram.buckets[i].max_fee_rate = (i + 1) * bucketSize;
         }

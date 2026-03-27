@@ -48,7 +48,7 @@ void WalletSettingsPage::setupUI()
     sliderLayout->addWidget(lowLabel);
 
     m_feeSlider = new QSlider(Qt::Horizontal, this);
-    m_feeSlider->setRange(1, 100);  // 1-100 sat/vB
+    m_feeSlider->setRange(1, 100);  // 1-100 int/vB
     m_feeSlider->setTickPosition(QSlider::TicksBelow);
     m_feeSlider->setTickInterval(10);
     connect(m_feeSlider, &QSlider::valueChanged, this, &WalletSettingsPage::onFeeSliderChanged);
@@ -140,7 +140,7 @@ void WalletSettingsPage::updateFeeLabel(int feeRate)
         priority = tr("Priority");
     }
 
-    m_feeLabel->setText(tr("%1 sat/vB (%2)").arg(feeRate).arg(priority));
+    m_feeLabel->setText(tr("%1 int/vB (%2)").arg(feeRate).arg(priority));
 }
 
 } // namespace gui

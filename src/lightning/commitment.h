@@ -61,8 +61,8 @@ struct ChannelConfig {
     uint32_t feerate_per_kw{1000};
 
     // Fee rate bounds for validation
-    static constexpr uint32_t MIN_FEERATE_PER_KW = 253;      // Minimum reasonable feerate (~1 sat/vB)
-    static constexpr uint32_t MAX_FEERATE_PER_KW = 500000;   // Maximum reasonable feerate (~2000 sat/vB)
+    static constexpr uint32_t MIN_FEERATE_PER_KW = 253;      // Minimum reasonable feerate (~1 int/vB)
+    static constexpr uint32_t MAX_FEERATE_PER_KW = 500000;   // Maximum reasonable feerate (~2000 int/vB)
 
     // Minimum depth for funding confirmation (0 = zero-conf)
     uint16_t minimum_depth{3};

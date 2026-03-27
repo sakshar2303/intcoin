@@ -33,7 +33,7 @@ public:
     explicit FeeEstimationWidget(INodeInterface* nodeInterface, QWidget* parent = nullptr);
     ~FeeEstimationWidget() override = default;
 
-    /** Get the selected fee rate in satoshis per virtual byte */
+    /** Get the selected fee rate in ints per virtual byte */
     int64_t getFeeRate() const;
 
     /** Get the estimated fee for a given transaction size */
@@ -78,7 +78,7 @@ private:
     QLabel* m_customFeeUnitLabel{nullptr};
 
     // Current state
-    int64_t m_currentFeeRate{1000};  // Default 1 sat/vB * 1000
+    int64_t m_currentFeeRate{1000};  // Default 1 int/vB * 1000
 };
 
 } // namespace gui

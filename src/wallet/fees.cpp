@@ -115,7 +115,7 @@ CFeeRate MempoolFeeEstimation::estimateSmartFee(int conf_target, bool conservati
         return CFeeRate(0);
     }
 
-    // Convert from sat/vB to sat/kvB and create CFeeRate
+    // Convert from int/vB to int/kvB and create CFeeRate
     CAmount fee_per_kvb = static_cast<CAmount>(estimate.fee_rate * 1000);
 
     if (calc) {

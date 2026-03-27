@@ -176,7 +176,7 @@ public:
 
     /**
      * Get fee rate for target.
-     * @return Fee rate in sat/vB
+     * @return Fee rate in int/vB
      */
     virtual CAmount GetFeeRate(FeeTarget target) const = 0;
 
@@ -198,10 +198,10 @@ class SimpleFeeEstimator : public FeeEstimator {
 public:
     CAmount GetFeeRate(FeeTarget target) const override {
         switch (target) {
-            case FeeTarget::BACKGROUND: return 1;    // 1 sat/vB
-            case FeeTarget::NORMAL:     return 5;    // 5 sat/vB
-            case FeeTarget::HIGH_PRIORITY: return 20; // 20 sat/vB
-            case FeeTarget::URGENT:     return 50;   // 50 sat/vB
+            case FeeTarget::BACKGROUND: return 1;    // 1 int/vB
+            case FeeTarget::NORMAL:     return 5;    // 5 int/vB
+            case FeeTarget::HIGH_PRIORITY: return 20; // 20 int/vB
+            case FeeTarget::URGENT:     return 50;   // 50 int/vB
         }
         return 5;
     }
@@ -317,7 +317,7 @@ public:
      * @param parent_size Parent transaction size in vbytes
      * @param parent_fee Current parent fee
      * @param child_size Estimated child size in vbytes
-     * @param target_feerate Target package feerate in sat/vB
+     * @param target_feerate Target package feerate in int/vB
      * @return Required child fee
      */
     static CAmount CalculateChildFee(
