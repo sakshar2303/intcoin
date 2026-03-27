@@ -3,11 +3,13 @@
 # Source files
 set(BLOCKFILTER_SOURCES
     blockfilter.cpp
+    blockfilterindex.cpp
 )
 
 # Header files
 set(BLOCKFILTER_HEADERS
     blockfilter.h
+    blockfilterindex.h
 )
 
 # Create static library
@@ -19,6 +21,8 @@ target_link_libraries(intcoin_blockfilter
         intcoin_primitives
         intcoin_crypto
         intcoin_script
+        intcoin_storage
+        intcoin_util
 )
 
 # Include directories

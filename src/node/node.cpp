@@ -9,6 +9,7 @@
 #include <crypto/interface/random.h>
 #include <net/netbase.h>
 #include <pow/pow.h>
+#include <rpc/blockfilter.h>
 #include <rpc/blockchain.h>
 #include <rpc/control.h>
 #include <rpc/descriptor.h>
@@ -549,6 +550,7 @@ bool Node::InitRPC() {
     rpc::RegisterTimelockRecoveryRPCCommands(rpc::GetRPCServer());
     rpc::RegisterDescriptorRPCCommands(rpc::GetRPCServer());
     rpc::RegisterLightningRPCCommands(rpc::GetRPCServer());
+    rpc::RegisterBlockFilterRPCCommands(rpc::GetRPCServer());
 
     // Configure HTTP server
     rpc::HTTPServerConfig httpConfig;

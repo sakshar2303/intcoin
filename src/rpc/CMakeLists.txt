@@ -5,6 +5,7 @@
 # Layer 8: RPC
 
 set(RPC_HEADERS
+    blockfilter.h
     cookie.h
     descriptor.h
     httpserver.h
@@ -24,6 +25,7 @@ set(RPC_HEADERS
 )
 
 set(RPC_SOURCES
+    blockfilter.cpp
     cookie.cpp
     descriptor.cpp
     httpserver.cpp
@@ -69,4 +71,5 @@ target_link_libraries(intcoin_rpc
         intcoin_sync
         intcoin_pst
         intcoin_lightning
+        intcoin_blockfilter
 )

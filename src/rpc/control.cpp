@@ -4,6 +4,7 @@
 
 #include <rpc/control.h>
 
+#include <blockfilter/blockfilterindex.h>
 #include <storage/addrindex.h>
 #include <storage/txindex.h>
 
@@ -239,11 +240,19 @@ JSONValue getindexinfo(const JSONRPCRequest& request)
         result.emplace_back("addrindex", JSONValue{std::move(addrindex)});
     }
 
-    // Block filter index (stub - not yet implemented)
+    // Block filter index (BIP 157/158)
     if (indexName.empty() || indexName == "basic block filter index") {
         JSONObject blockfilterindex;
-        blockfilterindex.emplace_back("synced", JSONValue{false});
-        blockfilterindex.emplace_back("best_block_height", JSONValue{0});
+        if (blockfilter::IsBlockFilterIndexEnabled()) {
+            auto& index = blockfilter::GetBasicBlockFilterIndex();
+            auto stats = index.GetStats();
+            blockfilterindex.emplace_back("synced", JSONValue{stats.synced});
+            blockfilterindex.emplace_back("best_block_height", JSONValue{static_cast<int64_t>(stats.best_height)});
+            blockfilterindex.emplace_back("filter_count", JSONValue{static_cast<int64_t>(stats.filter_count)});
+        } else {
+            blockfilterindex.emplace_back("synced", JSONValue{false});
+            blockfilterindex.emplace_back("best_block_height", JSONValue{0});
+        }
         result.emplace_back("basic block filter index", JSONValue{std::move(blockfilterindex)});
     }
 
