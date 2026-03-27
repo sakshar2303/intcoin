@@ -6,6 +6,7 @@
 #include <lightning/gossip_validation.h>
 #include <crypto/impl/sha3/sha3.h>
 #include <util/logging.h>
+#include <util/serialize.h>
 
 #include <algorithm>
 #include <chrono>
@@ -1818,13 +1819,40 @@ bool LightningPeer::HandleTxAddInput(const std::vector<uint8_t>& payload) {
     uint64_t serial_id = ReadU64BE(payload.data() + pos);
     pos += 8;
 
-    // prevtx_len (2 bytes) - we skip prevtx for simplicity, use outpoint directly
+    // prevtx_len (2 bytes)
     uint16_t prevtx_len = ReadU16BE(payload.data() + pos);
     pos += 2;
 
-    // Skip prevtx data
+    // Validate remaining payload size
     if (pos + prevtx_len + 4 + 4 > payload.size()) {
+        logging::GetLogger().Warning(logging::Category::NET, "LightningPeer::HandleTxAddInput",
+            "Payload too short for prevtx + vout + sequence");
         return false;
+    }
+
+    // Deserialize prevtx to extract txid
+    uint256 prevtx_hash;
+    if (prevtx_len > 0) {
+        try {
+            // Extract prevtx bytes
+            std::vector<uint8_t> prevtx_data(payload.begin() + pos, payload.begin() + pos + prevtx_len);
+
+            // Deserialize into CMutableTransaction
+            DataStream ss(prevtx_data);
+            CMutableTransaction mtx;
+            ss >> mtx;
+
+            // Compute txid from the deserialized transaction
+            CTransaction tx(std::move(mtx.vin), std::move(mtx.vout), mtx.nVersion, mtx.nLockTime);
+            prevtx_hash = tx.GetHash();
+
+            logging::GetLogger().Debug(logging::Category::NET, "LightningPeer::HandleTxAddInput",
+                "Deserialized prevtx with hash " + prevtx_hash.ToString().substr(0, 16));
+        } catch (const std::exception& e) {
+            logging::GetLogger().Warning(logging::Category::NET, "LightningPeer::HandleTxAddInput",
+                "Failed to deserialize prevtx: " + std::string(e.what()));
+            return false;
+        }
     }
     pos += prevtx_len;
 
@@ -1836,8 +1864,7 @@ bool LightningPeer::HandleTxAddInput(const std::vector<uint8_t>& payload) {
     uint32_t sequence = ReadU32BE(payload.data() + pos);
     pos += 4;
 
-    // Note: In a full implementation, we would deserialize prevtx and extract the txid
-    uint256 prevtx_hash;  // Would be derived from prevtx
+    // Create outpoint from deserialized prevtx hash
     COutPoint prevout(prevtx_hash, prevtx_vout);
 
     logging::GetLogger().Debug(logging::Category::NET, "LightningPeer::HandleTxAddInput",

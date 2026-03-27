@@ -54,7 +54,26 @@ inline const char* DeploymentStateToString(DeploymentState state) {
  * Add new deployments at the end to maintain ordering.
  */
 enum class DeploymentPos : int {
-    // Deployment 0: Example deployment (placeholder for future use)
+    /**
+     * Deployment 0: Test dummy deployment.
+     *
+     * This deployment is reserved for testing the BIP9 version bits mechanism.
+     * It does not implement any consensus changes - when activated, it has no
+     * effect on validation rules.
+     *
+     * On mainnet: Configured with past start/timeout dates (always FAILED)
+     * On testnet: Can be configured for testing version bits behavior
+     * On regtest: Can be activated for testing deployment code paths
+     *
+     * This allows testing of:
+     * - Version bits state machine (DEFINED->STARTED->LOCKED_IN->ACTIVE)
+     * - Miner signaling detection
+     * - Deployment caching behavior
+     * - getblockchaininfo deployment reporting
+     *
+     * Following Bitcoin Core's pattern, this position is never used for
+     * real deployments.
+     */
     DEPLOYMENT_TESTDUMMY,
 
     // Deployment 1: Taproot-style script improvements (future)

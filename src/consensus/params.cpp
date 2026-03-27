@@ -165,6 +165,22 @@ Params MainnetParams() {
     params.nVersionBitsThreshold = 1815;     // 90% of period
 
     // Configure deployments
+    //
+    // DEPLOYMENT_TESTDUMMY: Test deployment for version bits mechanism
+    // On mainnet, this is configured with past dates so it always reports FAILED.
+    // This allows testing version bits code without affecting consensus.
+    {
+        auto& d = params.deployments[static_cast<int>(DeploymentPos::DEPLOYMENT_TESTDUMMY)];
+        d.bit = 0;
+        d.name = "testdummy";
+        d.nStartTime = 1199145601;     // January 1, 2008 (well in the past)
+        d.nTimeout = 1230767999;        // December 31, 2008 (also in the past)
+        d.min_activation_height = 0;
+        d.use_height_based_activation = false;
+        d.threshold = 1815;  // 90%
+        d.period = 2016;
+    }
+
     // DEPLOYMENT_EXTENDED_OPRETURN (IIP-47): Extended OP_RETURN for payment codes
     // Allows OP_RETURN outputs up to 4KB for post-quantum notification transactions
     {
@@ -216,6 +232,20 @@ Params TestnetParams() {
     params.nVersionBitsThreshold = 1512;     // 75% for testnet (faster activation)
 
     // Configure deployments - same as mainnet but lower threshold
+    //
+    // DEPLOYMENT_TESTDUMMY: On testnet, can be activated for testing
+    {
+        auto& d = params.deployments[static_cast<int>(DeploymentPos::DEPLOYMENT_TESTDUMMY)];
+        d.bit = 0;
+        d.name = "testdummy";
+        d.nStartTime = 1773572906;     // Testnet genesis time - can be activated
+        d.nTimeout = BIP9::NO_TIMEOUT;  // No timeout for testing
+        d.min_activation_height = 0;
+        d.use_height_based_activation = false;
+        d.threshold = 1512;  // 75%
+        d.period = 2016;
+    }
+
     {
         auto& d = params.deployments[static_cast<int>(DeploymentPos::DEPLOYMENT_EXTENDED_OPRETURN)];
         d.bit = 4;
@@ -265,6 +295,20 @@ Params RegtestParams() {
     params.nVersionBitsThreshold = 108;      // 75%
 
     // Configure deployments - always active on regtest for testing
+    //
+    // DEPLOYMENT_TESTDUMMY: Always active on regtest for version bits testing
+    {
+        auto& d = params.deployments[static_cast<int>(DeploymentPos::DEPLOYMENT_TESTDUMMY)];
+        d.bit = 0;
+        d.name = "testdummy";
+        d.nStartTime = BIP9::ALWAYS_ACTIVE;  // Always active for testing
+        d.nTimeout = BIP9::NO_TIMEOUT;
+        d.min_activation_height = 0;
+        d.use_height_based_activation = false;
+        d.threshold = 108;
+        d.period = 144;
+    }
+
     {
         auto& d = params.deployments[static_cast<int>(DeploymentPos::DEPLOYMENT_EXTENDED_OPRETURN)];
         d.bit = 4;
@@ -314,6 +358,20 @@ Params SignetParams() {
     params.nVersionBitsThreshold = 1815;     // 90%
 
     // Configure deployments - same as mainnet
+    //
+    // DEPLOYMENT_TESTDUMMY: On signet, can be activated like testnet
+    {
+        auto& d = params.deployments[static_cast<int>(DeploymentPos::DEPLOYMENT_TESTDUMMY)];
+        d.bit = 0;
+        d.name = "testdummy";
+        d.nStartTime = 1773572906;     // Signet genesis time
+        d.nTimeout = BIP9::NO_TIMEOUT;  // No timeout
+        d.min_activation_height = 0;
+        d.use_height_based_activation = false;
+        d.threshold = 1815;  // 90%
+        d.period = 2016;
+    }
+
     {
         auto& d = params.deployments[static_cast<int>(DeploymentPos::DEPLOYMENT_EXTENDED_OPRETURN)];
         d.bit = 4;
