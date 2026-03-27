@@ -184,6 +184,16 @@ bool CoordinatorSession::IsComplete() const {
     return m_state == SessionState::COMPLETE;
 }
 
+size_t CoordinatorSession::GetConfirmedSignerCount() const {
+    size_t count = 0;
+    for (const auto& [fp, confirmed] : m_signerConfirmed) {
+        if (confirmed) {
+            count++;
+        }
+    }
+    return count;
+}
+
 bool CoordinatorSession::ExportToFile(const std::string& path) const {
     if (m_state != SessionState::COMPLETE &&
         m_state != SessionState::ROUND2_SENT &&
@@ -418,6 +428,67 @@ bool SignerSession::ProcessDescriptorRecord(const std::vector<uint8_t>& encrypte
     m_descriptorRecord = *record;
     m_state = SessionState::ROUND2_SENT;
     return true;
+}
+
+bool SignerSession::SetDescriptorRecord(const DescriptorRecord& record) {
+    if (m_state != SessionState::INITIALIZED &&
+        m_state != SessionState::ROUND1_WAITING &&
+        m_state != SessionState::ROUND1_COMPLETE) {
+        return false;
+    }
+
+    if (!record.IsValid()) {
+        return false;
+    }
+
+    m_descriptorRecord = record;
+    m_state = SessionState::ROUND2_SENT;
+    return true;
+}
+
+int SignerSession::FindOurKeyPosition() const {
+    // Find our key in the descriptor by matching fingerprint
+    if (m_keyRecord.fingerprint.empty()) {
+        return -1;
+    }
+
+    // Parse the descriptor to find key positions
+    // Descriptor format: sortedmulti(k, [fp1/path]ixpub1, [fp2/path]ixpub2, ...)
+    const std::string& desc = m_descriptorRecord.descriptor;
+
+    // Extract keys from descriptor
+    int position = 0;
+    size_t searchPos = 0;
+
+    while (searchPos < desc.size()) {
+        // Look for fingerprint pattern [8hexchars/
+        size_t bracketPos = desc.find('[', searchPos);
+        if (bracketPos == std::string::npos) {
+            break;
+        }
+
+        // Extract fingerprint (8 hex chars after '[')
+        if (bracketPos + 9 <= desc.size() && desc[bracketPos + 9] == '/') {
+            std::string fp = desc.substr(bracketPos + 1, 8);
+
+            // Case-insensitive comparison
+            std::string fpLower = fp;
+            std::string ourFpLower = m_keyRecord.fingerprint;
+            for (char& c : fpLower) c = std::tolower(c);
+            for (char& c : ourFpLower) c = std::tolower(c);
+
+            if (fpLower == ourFpLower) {
+                return position;
+            }
+            position++;
+        }
+
+        // Move past this bracket
+        size_t closeBracket = desc.find(']', bracketPos);
+        searchPos = (closeBracket != std::string::npos) ? closeBracket + 1 : bracketPos + 1;
+    }
+
+    return -1;  // Not found
 }
 
 bool SignerSession::VerifyFirstAddress(const std::string& expectedAddress) {

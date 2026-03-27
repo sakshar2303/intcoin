@@ -319,6 +319,24 @@ public:
     Stats GetStats() const;
 
     /**
+     * Per-network address statistics.
+     */
+    struct NetworkStats {
+        size_t nNew{0};           // Addresses in NEW table for this network
+        size_t nTried{0};         // Addresses in TRIED table for this network
+        size_t nTotal{0};         // Total addresses for this network
+    };
+
+    /**
+     * Get per-network address statistics.
+     *
+     * Iterates through all addresses and counts by network type.
+     *
+     * @return Map of Network -> NetworkStats
+     */
+    std::map<Network, NetworkStats> GetNetworkStats() const;
+
+    /**
      * Set the ASMAP for AS-aware peer selection.
      *
      * When ASMAP is set, GetGroup() returns AS-based groups instead of

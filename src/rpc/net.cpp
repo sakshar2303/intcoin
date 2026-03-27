@@ -486,46 +486,43 @@ JSONValue getaddrmaninfo(const JSONRPCRequest& request)
 {
     auto& addrman = GetAddrman();
     auto stats = addrman.GetStats();
+    auto networkStats = addrman.GetNetworkStats();
 
     JSONObject result;
 
     // Per-network address counts
     JSONObject allNets;
 
+    // Helper lambda to build network stats object
+    auto buildNetStats = [&networkStats](net::Network netType) -> JSONObject {
+        JSONObject obj;
+        auto it = networkStats.find(netType);
+        if (it != networkStats.end()) {
+            obj.emplace_back("new", JSONValue{static_cast<int64_t>(it->second.nNew)});
+            obj.emplace_back("tried", JSONValue{static_cast<int64_t>(it->second.nTried)});
+            obj.emplace_back("total", JSONValue{static_cast<int64_t>(it->second.nTotal)});
+        } else {
+            obj.emplace_back("new", JSONValue{static_cast<int64_t>(0)});
+            obj.emplace_back("tried", JSONValue{static_cast<int64_t>(0)});
+            obj.emplace_back("total", JSONValue{static_cast<int64_t>(0)});
+        }
+        return obj;
+    };
+
     // IPv4
-    JSONObject ipv4;
-    ipv4.emplace_back("new", JSONValue{static_cast<int64_t>(0)});  // Detailed per-network would need iteration
-    ipv4.emplace_back("tried", JSONValue{static_cast<int64_t>(0)});
-    ipv4.emplace_back("total", JSONValue{static_cast<int64_t>(0)});
-    allNets.emplace_back("ipv4", JSONValue{std::move(ipv4)});
+    allNets.emplace_back("ipv4", JSONValue{buildNetStats(net::Network::IPV4)});
 
     // IPv6
-    JSONObject ipv6;
-    ipv6.emplace_back("new", JSONValue{static_cast<int64_t>(0)});
-    ipv6.emplace_back("tried", JSONValue{static_cast<int64_t>(0)});
-    ipv6.emplace_back("total", JSONValue{static_cast<int64_t>(0)});
-    allNets.emplace_back("ipv6", JSONValue{std::move(ipv6)});
+    allNets.emplace_back("ipv6", JSONValue{buildNetStats(net::Network::IPV6)});
 
-    // Onion
-    JSONObject onion;
-    onion.emplace_back("new", JSONValue{static_cast<int64_t>(0)});
-    onion.emplace_back("tried", JSONValue{static_cast<int64_t>(0)});
-    onion.emplace_back("total", JSONValue{static_cast<int64_t>(0)});
-    allNets.emplace_back("onion", JSONValue{std::move(onion)});
+    // Onion (Tor)
+    allNets.emplace_back("onion", JSONValue{buildNetStats(net::Network::ONION)});
 
     // I2P
-    JSONObject i2p;
-    i2p.emplace_back("new", JSONValue{static_cast<int64_t>(0)});
-    i2p.emplace_back("tried", JSONValue{static_cast<int64_t>(0)});
-    i2p.emplace_back("total", JSONValue{static_cast<int64_t>(0)});
-    allNets.emplace_back("i2p", JSONValue{std::move(i2p)});
+    allNets.emplace_back("i2p", JSONValue{buildNetStats(net::Network::I2P)});
 
     // CJDNS
-    JSONObject cjdns;
-    cjdns.emplace_back("new", JSONValue{static_cast<int64_t>(0)});
-    cjdns.emplace_back("tried", JSONValue{static_cast<int64_t>(0)});
-    cjdns.emplace_back("total", JSONValue{static_cast<int64_t>(0)});
-    allNets.emplace_back("cjdns", JSONValue{std::move(cjdns)});
+    allNets.emplace_back("cjdns", JSONValue{buildNetStats(net::Network::CJDNS)});
 
     // All networks summary
     JSONObject allSummary;

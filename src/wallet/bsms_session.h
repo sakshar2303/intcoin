@@ -63,6 +63,9 @@ public:
     // Check if all signers confirmed
     bool IsComplete() const;
 
+    // Get count of confirmed signers
+    size_t GetConfirmedSignerCount() const;
+
     // Get session state
     SessionState GetState() const { return m_state; }
 
@@ -101,6 +104,12 @@ public:
 
     // Round 2: Process encrypted descriptor from coordinator
     bool ProcessDescriptorRecord(const std::vector<uint8_t>& encryptedDescriptor);
+
+    // Round 2: Set descriptor record directly (for plaintext imports)
+    bool SetDescriptorRecord(const DescriptorRecord& record);
+
+    // Find our key position in the descriptor (0-based, -1 if not found)
+    int FindOurKeyPosition() const;
 
     // Round 2: Verify first address matches
     bool VerifyFirstAddress(const std::string& expectedAddress);

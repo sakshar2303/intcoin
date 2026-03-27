@@ -8,10 +8,12 @@
 #include <primitives/address.h>
 #include <rpc/wallet.h>
 #include <storage/chainstate.h>
+#include <util/config.h>
 #include <util/logging.h>
 #include <util/serialize.h>
 
 #include <chrono>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <mutex>
@@ -396,7 +398,7 @@ JSONValue bsms_coordinator_status(const JSONRPCRequest& request)
     result.emplace_back("threshold", JSONValue{static_cast<int64_t>(config.threshold)});
     result.emplace_back("total_signers", JSONValue{static_cast<int64_t>(config.totalSigners)});
     result.emplace_back("keys_received", JSONValue{static_cast<int64_t>(config.keys.size())});
-    result.emplace_back("signers_confirmed", JSONValue{0}); // Would need tracking
+    result.emplace_back("signers_confirmed", JSONValue{static_cast<int64_t>(session.GetConfirmedSignerCount())});
     result.emplace_back("is_complete", JSONValue{session.IsComplete()});
 
     return JSONValue{std::move(result)};
@@ -445,9 +447,11 @@ JSONValue bsms_signer_init(const JSONRPCRequest& request)
     std::string sessionId = GenerateSessionId();
     wallet::bsms::SignerSession session;
 
-    // Note: Would need actual wallet manager reference
-    // For now just store the token
-    if (!session.Initialize(nullptr, token)) {
+    // Get wallet manager from context for key derivation
+    auto& ctx = EnsureWalletContext();
+    wallet::WalletManager* walletMgr = ctx.HasManager() ? ctx.manager : nullptr;
+
+    if (!session.Initialize(walletMgr, token)) {
         throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Failed to initialize signer session");
     }
 
@@ -599,16 +603,22 @@ JSONValue bsms_signer_import(const JSONRPCRequest& request)
         if (!descRecord) {
             throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid descriptor format");
         }
-        // Would need to set descriptor record directly
+        // Set descriptor record directly on the session
+        if (!session.SetDescriptorRecord(*descRecord)) {
+            throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Failed to set descriptor record");
+        }
     }
 
     const auto& descRecord = session.GetDescriptorRecord();
+
+    // Find our key position in the descriptor
+    int keyPosition = session.FindOurKeyPosition();
 
     JSONObject result;
     result.emplace_back("session_id", JSONValue{sessionId});
     result.emplace_back("descriptor", JSONValue{descRecord.descriptor});
     result.emplace_back("first_address", JSONValue{descRecord.firstAddress});
-    result.emplace_back("our_key_position", JSONValue{0}); // Would need to find actual position
+    result.emplace_back("our_key_position", JSONValue{static_cast<int64_t>(keyPosition)});
     result.emplace_back("status", JSONValue{"descriptor_received"});
 
     return JSONValue{std::move(result)};
@@ -670,14 +680,14 @@ static wallet::timelock::RecoveryPlanManager& EnsureRecoveryManager()
 {
     std::lock_guard<std::mutex> lock(g_recovery_mutex);
     if (!g_recovery_manager) {
-        // Default to wallet directory
-        auto* ctx = GetWalletContext();
-        std::string dataDir = ".";
-        if (ctx && ctx->walletdb) {
-            // Would need to get path from wallet context
-            dataDir = "./recovery_plans";
-        }
-        g_recovery_manager = std::make_unique<wallet::timelock::RecoveryPlanManager>(dataDir);
+        // Get data directory from config and create recovery_plans subdirectory
+        auto dataDir = util::GetConfig().GetDataDir();
+        auto recoveryDir = dataDir / "recovery_plans";
+
+        // Create directory if it doesn't exist
+        std::filesystem::create_directories(recoveryDir);
+
+        g_recovery_manager = std::make_unique<wallet::timelock::RecoveryPlanManager>(recoveryDir.string());
         g_recovery_manager->Initialize();
     }
     return *g_recovery_manager;
@@ -707,7 +717,7 @@ JSONValue recovery_create(const JSONRPCRequest& request)
         );
     }
 
-    EnsureWalletContext();
+    auto& ctx = EnsureWalletContext();
 
     std::string recoveryAddr = request.getParam(0).getString();
     uint32_t timelockDays = wallet::timelock::DEFAULT_TIMELOCK_DAYS;
@@ -738,8 +748,9 @@ JSONValue recovery_create(const JSONRPCRequest& request)
         currentHeight = g_chainman->ActiveHeight();
     }
 
-    // Would need to pass wallet manager here
-    auto planId = manager.CreatePlan(nullptr, recoveryAddr, timelockDays, currentHeight);
+    // Pass wallet manager for UTXO access and signing
+    wallet::WalletManager* walletMgr = ctx.HasManager() ? ctx.manager : nullptr;
+    auto planId = manager.CreatePlan(walletMgr, recoveryAddr, timelockDays, currentHeight);
     if (!planId) {
         throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Failed to create recovery plan");
     }
@@ -844,13 +855,15 @@ JSONValue recovery_info(const JSONRPCRequest& request)
 
     JSONObject alertTxObj;
     alertTxObj.emplace_back("txid", JSONValue{plan->alertTx.txid.ToString()});
-    // Would need to serialize tx to get size
-    alertTxObj.emplace_back("size", JSONValue{0});
+    // Calculate serialized size of the transaction
+    size_t alertTxSize = plan->alertTx.tx ? GetSerializeSize(*plan->alertTx.tx) : 0;
+    alertTxObj.emplace_back("size", JSONValue{static_cast<int64_t>(alertTxSize)});
 
     JSONObject recoveryTxObj;
     recoveryTxObj.emplace_back("txid", JSONValue{plan->recoveryTx.txid.ToString()});
     recoveryTxObj.emplace_back("locktime", JSONValue{static_cast<int64_t>(plan->recoveryTx.locktime)});
-    recoveryTxObj.emplace_back("size", JSONValue{0});
+    size_t recoveryTxSize = plan->recoveryTx.tx ? GetSerializeSize(*plan->recoveryTx.tx) : 0;
+    recoveryTxObj.emplace_back("size", JSONValue{static_cast<int64_t>(recoveryTxSize)});
 
     JSONObject result;
     result.emplace_back("plan_id", JSONValue{plan->planId});

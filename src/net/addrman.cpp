@@ -1172,6 +1172,41 @@ AddrMan::Stats AddrMan::GetStats() const
     return stats;
 }
 
+std::map<Network, AddrMan::NetworkStats> AddrMan::GetNetworkStats() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    std::map<Network, NetworkStats> result;
+
+    // Initialize stats for all network types
+    result[Network::IPV4] = NetworkStats{};
+    result[Network::IPV6] = NetworkStats{};
+    result[Network::ONION] = NetworkStats{};
+    result[Network::I2P] = NetworkStats{};
+    result[Network::CJDNS] = NetworkStats{};
+
+    // Iterate through all addresses and classify by network
+    for (const auto& [addrKey, info] : m_mapAddr) {
+        Network netType = info.addr.GetNetwork();
+
+        // Skip internal/unroutable addresses
+        if (netType == Network::INTERNAL || netType == Network::UNROUTABLE) {
+            continue;
+        }
+
+        auto& stats = result[netType];
+        stats.nTotal++;
+
+        if (info.fInTried) {
+            stats.nTried++;
+        } else {
+            stats.nNew++;
+        }
+    }
+
+    return result;
+}
+
 void AddrMan::SetASMap(std::vector<bool> asmap)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
