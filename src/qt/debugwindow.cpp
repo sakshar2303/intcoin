@@ -436,7 +436,7 @@ void DebugWindow::onPeerDoubleClicked(const QModelIndex& index)
 {
     if (!index.isValid()) return;
 
-    const gui::PeerInfo* peer = m_peerModel->getPeerInfo(index.row());
+    const gui::PeerTableEntry* peer = m_peerModel->getPeerInfo(index.row());
     if (peer) {
         PeerDetailsDialog dialog(m_nodeInterface, peer->id, this);
         dialog.exec();
@@ -448,7 +448,7 @@ void DebugWindow::onPeerContextMenu(const QPoint& pos)
     QModelIndex index = m_peersTableView->indexAt(pos);
     if (!index.isValid()) return;
 
-    const gui::PeerInfo* peer = m_peerModel->getPeerInfo(index.row());
+    const gui::PeerTableEntry* peer = m_peerModel->getPeerInfo(index.row());
     if (!peer) return;
 
     QMenu menu(this);
@@ -493,7 +493,7 @@ void DebugWindow::onShowPeerDetails()
     QModelIndex index = m_peersTableView->currentIndex();
     if (!index.isValid()) return;
 
-    const gui::PeerInfo* peer = m_peerModel->getPeerInfo(index.row());
+    const gui::PeerTableEntry* peer = m_peerModel->getPeerInfo(index.row());
     if (peer) {
         PeerDetailsDialog dialog(m_nodeInterface, peer->id, this);
         dialog.exec();
@@ -505,7 +505,7 @@ void DebugWindow::onDisconnectPeer()
     QModelIndex index = m_peersTableView->currentIndex();
     if (!index.isValid()) return;
 
-    const gui::PeerInfo* peer = m_peerModel->getPeerInfo(index.row());
+    const gui::PeerTableEntry* peer = m_peerModel->getPeerInfo(index.row());
     if (!peer) return;
 
     QMessageBox::StandardButton reply = QMessageBox::question(this,
@@ -536,7 +536,7 @@ void DebugWindow::banSelectedPeer(int banTimeSeconds)
     QModelIndex index = m_peersTableView->currentIndex();
     if (!index.isValid()) return;
 
-    const gui::PeerInfo* peer = m_peerModel->getPeerInfo(index.row());
+    const gui::PeerTableEntry* peer = m_peerModel->getPeerInfo(index.row());
     if (!peer) return;
 
     QString durationStr;

@@ -18,9 +18,10 @@ class INodeInterface;
 namespace gui {
 
 /**
- * Peer information structure matching getpeerinfo RPC output.
+ * Peer table entry with Qt types for display in PeerTableModel.
+ * This is separate from gui::PeerInfo in nodeinterface.h which uses std::string.
  */
-struct PeerInfo {
+struct PeerTableEntry {
     int64_t id{0};
     QString address;
     QString addrLocal;
@@ -76,8 +77,8 @@ public:
     Qt::ItemFlags flags(const QModelIndex& index) const override;
 
     // Get peer info at row
-    const PeerInfo* getPeerInfo(int row) const;
-    const PeerInfo* getPeerById(int64_t id) const;
+    const PeerTableEntry* getPeerInfo(int row) const;
+    const PeerTableEntry* getPeerById(int64_t id) const;
 
     // Actions
     bool disconnectPeer(int64_t peerId);
@@ -95,7 +96,7 @@ private:
     QString formatPing(double ms) const;
 
     INodeInterface* m_nodeInterface{nullptr};
-    QList<PeerInfo> m_peers;
+    QList<PeerTableEntry> m_peers;
     QTimer* m_refreshTimer{nullptr};
 };
 

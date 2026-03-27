@@ -43,7 +43,7 @@ void EncryptionStatusIndicator::setStatus(Status status)
     }
 }
 
-void EncryptionStatusIndicator::updateFromNode(node::Node* node)
+void EncryptionStatusIndicator::updateFromNode(::node::Node* node)
 {
     if (!node || !node->HasWallet()) {
         setStatus(Status::NOT_ENCRYPTED);

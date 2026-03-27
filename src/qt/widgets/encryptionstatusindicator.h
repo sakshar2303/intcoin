@@ -44,7 +44,7 @@ public:
     Status status() const { return m_status; }
 
     /** Update status from node */
-    void updateFromNode(node::Node* node);
+    void updateFromNode(::node::Node* node);
 
     /** Update status from node interface (supports both local and RPC modes) */
     void updateFromInterface(INodeInterface* nodeInterface);

@@ -32,6 +32,10 @@ enum class ChainType;
 class CBlock;
 class CTransaction;
 
+namespace node {
+class Node;
+}
+
 namespace gui {
 
 /**
@@ -372,7 +376,7 @@ public:
 /**
  * Create local node interface wrapping an embedded node.
  */
-std::unique_ptr<INodeInterface> CreateLocalNodeInterface(class node::Node* node);
+std::unique_ptr<INodeInterface> CreateLocalNodeInterface(::node::Node* node);
 
 /**
  * Create remote node interface connecting via RPC.

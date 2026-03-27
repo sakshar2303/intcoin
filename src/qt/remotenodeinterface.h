@@ -6,6 +6,7 @@
 #define INTCOIN_QT_REMOTENODEINTERFACE_H
 
 #include <qt/nodeinterface.h>
+#include <wallet/walletmanager.h>
 
 #include <QObject>
 

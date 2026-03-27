@@ -42,7 +42,7 @@ void NATStatusWidget::setupUI()
     updateDisplay();
 }
 
-void NATStatusWidget::updateFromNode(node::Node* node)
+void NATStatusWidget::updateFromNode(::node::Node* node)
 {
     // Check if PCP client is initialized
     auto& pcpClient = net::GetPCPClient();

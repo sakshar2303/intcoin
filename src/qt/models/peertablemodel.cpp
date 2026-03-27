@@ -55,7 +55,7 @@ QVariant PeerTableModel::data(const QModelIndex& index, int role) const
         return QVariant();
     }
 
-    const PeerInfo& peer = m_peers.at(index.row());
+    const PeerTableEntry& peer = m_peers.at(index.row());
 
     if (role == Qt::DisplayRole) {
         switch (index.column()) {
@@ -160,13 +160,13 @@ Qt::ItemFlags PeerTableModel::flags(const QModelIndex& index) const
     return Qt::ItemIsEnabled | Qt::ItemIsSelectable;
 }
 
-const PeerInfo* PeerTableModel::getPeerInfo(int row) const
+const PeerTableEntry* PeerTableModel::getPeerInfo(int row) const
 {
     if (row < 0 || row >= m_peers.size()) return nullptr;
     return &m_peers.at(row);
 }
 
-const PeerInfo* PeerTableModel::getPeerById(int64_t id) const
+const PeerTableEntry* PeerTableModel::getPeerById(int64_t id) const
 {
     for (const auto& peer : m_peers) {
         if (peer.id == id) return &peer;
@@ -226,11 +226,11 @@ void PeerTableModel::refresh()
 
     auto peerInfos = m_nodeInterface->GetPeerInfo();
 
-    QList<PeerInfo> newPeers;
+    QList<PeerTableEntry> newPeers;
     int inbound = 0, outbound = 0;
 
     for (const auto& info : peerInfos) {
-        PeerInfo peer;
+        PeerTableEntry peer;
         peer.id = info.id;
         peer.address = QString::fromStdString(info.addr);
         peer.addrLocal = QString::fromStdString(info.addrLocal);
