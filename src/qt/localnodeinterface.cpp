@@ -17,6 +17,7 @@
 #include <wallet/walletmanager.h>
 #include <wallet/walletdb.h>
 
+#include <pow/difficulty.h>
 #include <util/serialize.h>
 #include <util/strencodings.h>
 
@@ -221,7 +222,11 @@ std::vector<std::pair<std::string, int64_t>> LocalNodeInterface::GetBannedPeers(
     auto* banman = m_node->GetConnMan().GetBanMan();
     if (!banman) return banned;
 
-    // TODO: Iterate ban entries when API is available
+    // Iterate all banned subnets
+    auto banmap = banman->GetBanned();
+    for (const auto& [subnet, entry] : banmap) {
+        banned.emplace_back(subnet.ToString(), entry.nBanUntil);
+    }
     return banned;
 }
 
@@ -260,7 +265,22 @@ MiningInfo LocalNodeInterface::GetMiningInfo()
     info.mining = config.enableMining;
     info.threads = config.miningThreads;
 
-    // TODO: Get actual hashrate from miner
+    // Get difficulty and network hashrate from chain state
+    const auto& chainState = m_node->GetChainState();
+    auto* tip = chainState.ActiveTip();
+    if (tip) {
+        info.difficulty = mining::GetDifficulty(tip->nBits);
+
+        // Estimate network hashrate: difficulty * 2^32 / block_time
+        const auto& params = m_node->GetConsensusParams();
+        double blockTime = static_cast<double>(params.nPowTargetSpacing);
+        if (blockTime > 0) {
+            info.networkHashrate = info.difficulty * 4294967296.0 / blockTime;
+        }
+    }
+
+    // Local miner stats - currently not tracked persistently
+    // Would need Miner instance exposed via Node to get actual values
     info.hashrate = 0.0;
     info.blocksFound = 0;
 
@@ -553,13 +573,29 @@ std::string LocalNodeInterface::ExecuteRpc(const std::string& method,
 void LocalNodeInterface::SetBlockCallback(BlockCallback callback)
 {
     m_blockCallback = std::move(callback);
-    // TODO: Register with node for block notifications
+
+    // Register with node for block notifications
+    if (m_node && m_blockCallback) {
+        m_node->RegisterBlockConnected([this](const CBlock& block, int height) {
+            if (m_blockCallback) {
+                m_blockCallback(static_cast<int32_t>(height), block.GetHash());
+            }
+        });
+    }
 }
 
 void LocalNodeInterface::SetTxCallback(TxCallback callback)
 {
     m_txCallback = std::move(callback);
-    // TODO: Register with node for transaction notifications
+
+    // Register with node for transaction notifications
+    if (m_node && m_txCallback) {
+        m_node->RegisterTransactionAdded([this](const CTransactionRef& tx) {
+            if (m_txCallback && tx) {
+                m_txCallback(tx->GetHash());
+            }
+        });
+    }
 }
 
 void LocalNodeInterface::SetConnectionCallback(ConnectionCallback callback)
