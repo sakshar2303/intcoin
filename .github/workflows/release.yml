@@ -1,4 +1,4 @@
-name: Release
+name: Release Qt Wallet
 
 on:
   push:
@@ -17,7 +17,7 @@ env:
 
 jobs:
   build:
-    name: Build Release Binaries
+    name: Build Qt Wallet
     strategy:
       matrix:
         include:
@@ -236,7 +236,7 @@ jobs:
       run: |
         echo "Checking binary for problematic instructions..."
         # Check that we're not using AVX-512 or other very new instructions
-        if objdump -d build/bin/intcoind | grep -q "zmm"; then
+        if objdump -d build/bin/intcoin-qt | grep -q "zmm"; then
           echo "ERROR: Binary contains AVX-512 instructions (zmm registers)"
           exit 1
         fi
@@ -249,53 +249,40 @@ jobs:
       id: version
       run: echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
 
-    - name: Package binaries (Linux)
+    - name: Package Qt wallet (Linux)
       if: matrix.os == 'ubuntu-24.04'
       run: |
-        mkdir -p release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}
-        cp build/bin/intcoind release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/
-        cp build/bin/intcoin-cli release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/
-        cp build/bin/intcoin-miner release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/
-        cp build/bin/intcoin-qt release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/ || true
-        cp build/bin/intcoin-faucet release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/ || true
-        cp build/bin/wallet-tool release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/ || true
-        cp README.md LICENSE release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/
+        mkdir -p release/intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}
+        cp build/bin/intcoin-qt release/intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}/
+        cp README.md LICENSE release/intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}/
         cd release
-        tar -czvf intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}.tar.gz intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}
+        tar -czvf intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}.tar.gz intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}
 
-    - name: Package binaries (macOS)
+    - name: Package Qt wallet (macOS)
       if: matrix.os == 'macos-latest'
       run: |
-        mkdir -p release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}
-        cp build/bin/intcoind release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/
-        cp build/bin/intcoin-cli release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/
-        cp build/bin/intcoin-miner release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/
-        cp build/bin/intcoin-qt release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/ || true
-        cp build/bin/intcoin-faucet release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/ || true
-        cp build/bin/wallet-tool release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/ || true
-        cp README.md LICENSE release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}/
+        mkdir -p release/intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}
+        cp build/bin/intcoin-qt release/intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}/
+        cp README.md LICENSE release/intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}/
         cd release
-        zip -r intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}.zip intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}
+        zip -r intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}.zip intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}
 
-    - name: Package binaries (Windows)
+    - name: Package Qt wallet (Windows)
       if: matrix.name == 'windows-x64'
       shell: cmd
       run: |
-        mkdir release\intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}
-        copy build\bin\Release\intcoind.exe release\intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}\ 2>nul || copy build\bin\intcoind.exe release\intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}\
-        copy build\bin\Release\intcoin-cli.exe release\intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}\ 2>nul || copy build\bin\intcoin-cli.exe release\intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}\
-        copy build\bin\Release\intcoin-miner.exe release\intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}\ 2>nul || copy build\bin\intcoin-miner.exe release\intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}\
-        copy build\bin\Release\intcoin-qt.exe release\intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}\ 2>nul || echo Qt wallet not built
-        copy README.md release\intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}\
-        copy LICENSE release\intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}\
+        mkdir release\intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}
+        copy build\bin\Release\intcoin-qt.exe release\intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}\ 2>nul || copy build\bin\intcoin-qt.exe release\intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}\
+        copy README.md release\intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}\
+        copy LICENSE release\intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}\
         cd release
-        7z a intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}.zip intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}
+        7z a intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}.zip intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}
 
     - name: Upload release artifact
       uses: actions/upload-artifact@v4
       with:
-        name: release-${{ matrix.name }}
-        path: release/intcoin-${{ steps.version.outputs.version }}-${{ matrix.name }}.*
+        name: release-qt-${{ matrix.name }}
+        path: release/intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}.*
 
   # ============================================================================
   # Publish Release
@@ -322,9 +309,9 @@ jobs:
       uses: softprops/action-gh-release@v2
       with:
         files: |
-          artifacts/release-linux-x64/*.tar.gz
-          artifacts/release-macos-arm64/*.zip
-          artifacts/release-windows-x64/*.zip
+          artifacts/release-qt-linux-x64/*.tar.gz
+          artifacts/release-qt-macos-arm64/*.zip
+          artifacts/release-qt-windows-x64/*.zip
         fail_on_unmatched_files: false
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

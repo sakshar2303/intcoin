@@ -1,4 +1,4 @@
-name: Build and Test
+name: Build and Test Qt Wallet
 
 on:
   push:
@@ -140,14 +140,8 @@ jobs:
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
-        name: intcoin-ubuntu-24.04
-        path: |
-          build/bin/intcoind
-          build/bin/intcoin-cli
-          build/bin/intcoin-miner
-          build/bin/intcoin-qt
-          build/bin/intcoin-faucet
-          build/bin/wallet-tool
+        name: intcoin-qt-ubuntu-24.04
+        path: build/bin/intcoin-qt
         if-no-files-found: error
 
   # ============================================================================
@@ -245,14 +239,8 @@ jobs:
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
-        name: intcoin-macos-latest
-        path: |
-          build/bin/intcoind
-          build/bin/intcoin-cli
-          build/bin/intcoin-miner
-          build/bin/intcoin-qt
-          build/bin/intcoin-faucet
-          build/bin/wallet-tool
+        name: intcoin-qt-macos-latest
+        path: build/bin/intcoin-qt
         if-no-files-found: error
 
   # ============================================================================
@@ -373,14 +361,8 @@ jobs:
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
-        name: intcoin-fedora-40
-        path: |
-          build/bin/intcoind
-          build/bin/intcoin-cli
-          build/bin/intcoin-miner
-          build/bin/intcoin-qt
-          build/bin/intcoin-faucet
-          build/bin/wallet-tool
+        name: intcoin-qt-fedora-40
+        path: build/bin/intcoin-qt
         if-no-files-found: error
 
   # ============================================================================
@@ -508,14 +490,8 @@ jobs:
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
-        name: intcoin-debian-13
-        path: |
-          build/bin/intcoind
-          build/bin/intcoin-cli
-          build/bin/intcoin-miner
-          build/bin/intcoin-qt
-          build/bin/intcoin-faucet
-          build/bin/wallet-tool
+        name: intcoin-qt-debian-13
+        path: build/bin/intcoin-qt
         if-no-files-found: error
 
   # ============================================================================
@@ -616,42 +592,6 @@ jobs:
           || echo "::warning::Some sanitizer tests failed - check output above"
 
   # ============================================================================
-  # Windows Build - CLI Tools (Self-hosted cross-compilation)
-  # ============================================================================
-  build-windows:
-    name: Windows x64 CLI (Cross-compile)
-    runs-on: [self-hosted, windows-cross]
-    # Run after Qt build to avoid workspace conflicts (same runner)
-    needs: build-windows-qt
-
-    steps:
-    - name: Clean up previous build (Docker creates root-owned files)
-      run: |
-        docker run --rm -v ${{ github.workspace }}:/src alpine rm -rf /src/build-windows /src/build-windows-qt /src/output /src/intcoin-*.zip 2>/dev/null || true
-
-    - name: Checkout code
-      uses: actions/checkout@v4
-      with:
-        submodules: recursive
-
-    - name: Build Docker image
-      run: |
-        docker build -f contrib/docker/Dockerfile.windows -t intcoin-windows:x64 .
-
-    - name: Build Windows CLI binaries via Docker
-      run: |
-        docker run --rm \
-          -v ${{ github.workspace }}:/src \
-          intcoin-windows:x64
-
-    - name: Upload artifacts
-      uses: actions/upload-artifact@v4
-      with:
-        name: intcoin-windows-x64
-        path: output/intcoin-*.zip
-        if-no-files-found: error
-
-  # ============================================================================
   # Windows Build - Qt Desktop Wallet (Self-hosted cross-compilation)
   # ============================================================================
   build-windows-qt:
@@ -681,7 +621,7 @@ jobs:
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
-        name: intcoin-windows-x64-qt
+        name: intcoin-qt-windows-x64
         path: output/intcoin-*-qt.zip
         if-no-files-found: error
 
@@ -726,7 +666,7 @@ jobs:
     runs-on: ubuntu-24.04
     # Run if tag push AND all required builds succeeded (Windows optional)
     if: startsWith(github.ref, 'refs/tags/v') && !cancelled()
-    needs: [build-ubuntu, build-macos, build-fedora, build-debian, build-windows, build-windows-qt]
+    needs: [build-ubuntu, build-macos, build-fedora, build-debian, build-windows-qt]
     permissions:
       contents: write
 
@@ -739,34 +679,29 @@ jobs:
 
     - name: Create release archives
       run: |
-        # Linux/macOS builds
-        cd intcoin-ubuntu-24.04
-        tar -czf ../intcoin-${{ github.ref_name }}-ubuntu-24.04.tar.gz *
-        cd ../intcoin-macos-latest
-        tar -czf ../intcoin-${{ github.ref_name }}-macos-latest.tar.gz *
-        cd ../intcoin-fedora-40
-        tar -czf ../intcoin-${{ github.ref_name }}-fedora-40.tar.gz *
-        cd ../intcoin-debian-13
-        tar -czf ../intcoin-${{ github.ref_name }}-debian-13.tar.gz *
-        cd ..
+        # Linux Qt wallet builds
+        mkdir -p intcoin-qt-${{ github.ref_name }}-ubuntu-24.04
+        cp intcoin-qt-ubuntu-24.04/intcoin-qt intcoin-qt-${{ github.ref_name }}-ubuntu-24.04/
+        tar -czf intcoin-qt-${{ github.ref_name }}-ubuntu-24.04.tar.gz intcoin-qt-${{ github.ref_name }}-ubuntu-24.04
 
-        # Windows CLI cross-compiled build (already zipped by Docker)
-        if [ -d intcoin-windows-x64 ]; then
-          for f in intcoin-windows-x64/intcoin-*.zip; do
-            if [ -f "$f" ]; then
-              cp "$f" "intcoin-${{ github.ref_name }}-windows-x64.zip"
-              echo "Windows CLI build found: $f"
-            fi
-          done
-        else
-          echo "Warning: Windows CLI build artifacts not found"
-        fi
+        mkdir -p intcoin-qt-${{ github.ref_name }}-fedora-40
+        cp intcoin-qt-fedora-40/intcoin-qt intcoin-qt-${{ github.ref_name }}-fedora-40/
+        tar -czf intcoin-qt-${{ github.ref_name }}-fedora-40.tar.gz intcoin-qt-${{ github.ref_name }}-fedora-40
 
-        # Windows Qt wallet cross-compiled build
-        if [ -d intcoin-windows-x64-qt ]; then
-          for f in intcoin-windows-x64-qt/intcoin-*-qt.zip; do
+        mkdir -p intcoin-qt-${{ github.ref_name }}-debian-13
+        cp intcoin-qt-debian-13/intcoin-qt intcoin-qt-${{ github.ref_name }}-debian-13/
+        tar -czf intcoin-qt-${{ github.ref_name }}-debian-13.tar.gz intcoin-qt-${{ github.ref_name }}-debian-13
+
+        # macOS Qt wallet build
+        mkdir -p intcoin-qt-${{ github.ref_name }}-macos
+        cp intcoin-qt-macos-latest/intcoin-qt intcoin-qt-${{ github.ref_name }}-macos/
+        tar -czf intcoin-qt-${{ github.ref_name }}-macos.tar.gz intcoin-qt-${{ github.ref_name }}-macos
+
+        # Windows Qt wallet (already zipped by Docker)
+        if [ -d intcoin-qt-windows-x64 ]; then
+          for f in intcoin-qt-windows-x64/intcoin-*-qt.zip; do
             if [ -f "$f" ]; then
-              cp "$f" "intcoin-${{ github.ref_name }}-windows-x64-qt.zip"
+              cp "$f" "intcoin-qt-${{ github.ref_name }}-windows-x64.zip"
               echo "Windows Qt wallet build found: $f"
             fi
           done
@@ -781,12 +716,11 @@ jobs:
       uses: softprops/action-gh-release@v2
       with:
         files: |
-          intcoin-${{ github.ref_name }}-ubuntu-24.04.tar.gz
-          intcoin-${{ github.ref_name }}-macos-latest.tar.gz
-          intcoin-${{ github.ref_name }}-fedora-40.tar.gz
-          intcoin-${{ github.ref_name }}-debian-13.tar.gz
-          intcoin-${{ github.ref_name }}-windows-x64.zip
-          intcoin-${{ github.ref_name }}-windows-x64-qt.zip
+          intcoin-qt-${{ github.ref_name }}-ubuntu-24.04.tar.gz
+          intcoin-qt-${{ github.ref_name }}-fedora-40.tar.gz
+          intcoin-qt-${{ github.ref_name }}-debian-13.tar.gz
+          intcoin-qt-${{ github.ref_name }}-macos.tar.gz
+          intcoin-qt-${{ github.ref_name }}-windows-x64.zip
         fail_on_unmatched_files: false
         draft: false
         prerelease: ${{ contains(github.ref, 'alpha') || contains(github.ref, 'beta') || contains(github.ref, 'rc') }}
