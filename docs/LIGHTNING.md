@@ -13,6 +13,52 @@ Lightning enables off-chain payments through a network of bidirectional payment 
 - Privacy-preserving onion routing
 - Post-quantum security (ML-DSA-87 signatures)
 
+## Implementation Status
+
+The INTcoin Lightning Network implementation includes the following completed components:
+
+### Core Components (Complete)
+- **Channel State Machine** - Full BOLT#2 compliant channel lifecycle
+- **HTLC Management** - Add, fulfill, fail HTLCs with proper state tracking
+- **Commitment Transactions** - Dilithium5-signed commitment tx building
+- **Invoice Protocol** - BOLT#11 invoice encoding/decoding with `int`/`tint` prefixes
+- **Onion Routing** - Post-quantum onion packet construction and processing
+- **Gossip Sync** - Network graph synchronization
+
+### Channel Management (Complete)
+- **Channel Reestablishment** - BOLT#2 data loss protection with retransmission
+  - Retransmit `commitment_signed` when needed
+  - Retransmit `revoke_and_ack` when needed
+  - Data loss detection and recovery
+- **Error Handling** - Force-close channels on protocol errors
+- **Funding Confirmation** - Transition to NORMAL state after sufficient depth
+
+### Payment Routing (Complete)
+- **Pathfinding** - Dijkstra-based routing with fee/capacity scoring
+- **Mission Control** - Track payment failures for routing feedback
+  - Record channel/node failures from onion errors
+  - Deprioritize problematic paths for future payments
+- **Multi-Path Payments** - Split payments across multiple routes
+
+### Chain Monitoring (Complete)
+- **Breach Detection** - Monitor for revoked commitment broadcasts
+  - Real-time mempool monitoring for early breach detection
+  - Automatic penalty transaction building and broadcast
+- **Deadline Tracking** - HTLC timeout and success deadlines
+  - Urgency levels: LOW, MEDIUM, HIGH, CRITICAL
+  - Automatic fee bumping for critical deadlines
+  - Warning events for missed deadlines
+- **Fee Bumping** - CPFP via anchor outputs for stuck transactions
+
+### Watchtower Integration (Complete)
+- **Client Mode** - Delegate breach monitoring to external watchtowers
+- **State Encryption** - Encrypted state updates for privacy
+
+### In Progress
+- Qt wallet GUI integration
+- BOLT#12 offers (partially implemented)
+- Splicing (channel resizing)
+
 ## Architecture
 
 ```
@@ -62,6 +108,113 @@ Lightning enables off-chain payments through a network of bidirectional payment 
 | DNS Bootstrap | `src/lightning/dnsbootstrap.h` | Node discovery |
 | Offers | `src/lightning/offers.h` | BOLT 12 offers |
 | Channel DB | `src/lightning/channeldb.h` | Channel persistence |
+| Channel Manager | `src/lightning/channel_manager.h` | Integrated channel operations |
+| Breach Detection | `src/lightning/breach_detection.h` | Revoked commitment detection |
+| Channel Reestablish | `src/lightning/channel_reestablish.h` | Connection recovery |
+
+## Chain Monitor
+
+The chain monitor (`src/lightning/chainmonitor.h`) handles all on-chain Lightning operations per BOLT#5:
+
+### Deadline Tracking
+
+```cpp
+enum class DeadlineType {
+    HTLC_TIMEOUT,           // Must claim before CLTV expires
+    HTLC_SUCCESS,           // Should claim ASAP with preimage
+    COMMITMENT_BROADCAST,   // Force-close commitment must be broadcast
+    PENALTY_CLAIM,          // Penalty transaction for breach
+    ANCHOR_SPEND,           // CPFP anchor output
+    DELAYED_OUTPUT,         // CSV-locked output from commitment
+    REVOKED_OUTPUT          // Output from revoked commitment
+};
+
+enum class DeadlineUrgency {
+    LOW,        // >144 blocks remaining (24+ hours)
+    MEDIUM,     // 36-144 blocks (6-24 hours)
+    HIGH,       // 6-36 blocks (1-6 hours)
+    CRITICAL    // <6 blocks (<1 hour) - triggers automatic fee bumping
+};
+```
+
+### Fee Bumping
+
+The chain monitor automatically bumps fees for time-sensitive transactions:
+
+```cpp
+// Fee bump strategies
+enum class FeeBumpStrategy {
+    NONE,           // No fee bumping needed
+    CPFP_ANCHOR,    // Child-pays-for-parent via anchor output (default)
+    RBF,            // Replace-by-fee if supported
+    CPFP_OUTPUT     // CPFP via any spendable output
+};
+
+// Critical deadlines trigger automatic CPFP
+if (urgency == DeadlineUrgency::CRITICAL) {
+    auto bump = chainMonitor.RequestFeeBump(txid, FeeTarget::URGENT);
+    // Broadcasts CPFP transaction via anchor output
+}
+```
+
+### Breach Detection
+
+```cpp
+// Detected when revoked commitment is broadcast
+struct DetectedBreach {
+    ChannelId channel_id;
+    uint64_t commitment_number;
+    uint256 breaching_txid;
+    CAmount recoverable_amount;
+    std::vector<uint32_t> claimable_outputs;
+    uint256 per_commitment_secret;  // For penalty tx signing
+};
+
+// Mempool monitoring for early detection
+auto breach = breachDetector.ProcessMempoolTx(tx);
+if (breach) {
+    // Build and broadcast penalty immediately
+    auto penaltyTx = breachDetector.BuildPenaltyTx(*breach, tx, script, 50000);
+    broadcast(penaltyTx);
+}
+```
+
+## Channel Manager
+
+The integrated channel manager (`src/lightning/channel_manager.h`) coordinates all channel operations:
+
+### Channel Reestablishment
+
+Per BOLT#2, when reconnecting to a peer:
+
+```cpp
+// Process peer's channel_reestablish message
+ReestablishActions actions;
+auto result = ChannelReestablisher::ProcessReestablish(channel, remote_data, actions);
+
+// Handle retransmission needs
+if (actions.retransmit_commitment_signed) {
+    // Retransmit our last commitment_signed
+    sendMessage(peer, CommitmentSignedMessage{...});
+}
+if (actions.retransmit_revoke_and_ack) {
+    // Retransmit our last revoke_and_ack
+    sendMessage(peer, RevokeAndAckMessage{...});
+}
+```
+
+### Payment Secret Validation
+
+For received HTLCs on the final hop:
+
+```cpp
+// Decode onion and validate payment secret
+if (hopPayload.IsFinalHop() && hopPayload.payment_secret.has_value()) {
+    if (hopPayload.payment_secret.value() != expectedSecret) {
+        return ChannelResult::INVALID_HTLC;
+    }
+}
+```
 
 ## Terminology
 
