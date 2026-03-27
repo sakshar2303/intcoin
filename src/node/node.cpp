@@ -1308,6 +1308,35 @@ bool Node::GetBlockByHeight(int height, CBlock& block) const {
     return m_chainState->GetBlockStore().ReadBlock(pindex->location, block);
 }
 
+bool Node::GetBlock(const uint256& hash, CBlock& block) const {
+    if (!m_chainState) {
+        return false;
+    }
+
+    // Look up the block index by hash
+    auto* pindex = m_chainState->GetBlockIndex(hash);
+    if (!pindex) {
+        return false;
+    }
+
+    // Read the block from disk
+    return m_chainState->GetBlockStore().ReadBlock(pindex->location, block);
+}
+
+uint256 Node::GetBlockHash(int height) const {
+    if (!m_chainState) {
+        return uint256();
+    }
+
+    // Get the block index at the specified height
+    auto* pindex = m_chainState->ActiveChain()[height];
+    if (!pindex) {
+        return uint256();
+    }
+
+    return pindex->GetBlockHash();
+}
+
 // ============================================================================
 // Reorg Handling Implementation
 // ============================================================================

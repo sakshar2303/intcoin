@@ -286,6 +286,23 @@ public:
     bool GetBlockByHeight(int height, CBlock& block) const;
 
     /**
+     * Get a block by hash.
+     *
+     * @param hash Block hash
+     * @param block Output: the block data
+     * @return true if block was found and loaded
+     */
+    bool GetBlock(const uint256& hash, CBlock& block) const;
+
+    /**
+     * Get block hash at a specific height.
+     *
+     * @param height Block height
+     * @return Block hash, or null hash if height is invalid
+     */
+    uint256 GetBlockHash(int height) const;
+
+    /**
      * Get network parameters.
      */
     const net::ChainParams& GetNetworkParams() const { return m_netParams; }

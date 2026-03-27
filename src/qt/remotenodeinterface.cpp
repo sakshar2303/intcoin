@@ -8,6 +8,8 @@
 #include <primitives/block.h>
 #include <sync/syncman.h>
 #include <util/logging.h>
+#include <util/serialize.h>
+#include <util/strencodings.h>
 #include <wallet/walletmanager.h>
 
 #include <QJsonArray>
@@ -188,15 +190,42 @@ uint256 RemoteNodeInterface::GetBlockHash(int32_t height)
 
 bool RemoteNodeInterface::GetBlock(const uint256& hash, CBlock& block)
 {
+    // Request block in raw hex format (verbosity=0)
     auto response = m_rpcClient->Execute("getblock",
         {QString::fromStdString(hash.ToString()), "0"});
-    if (!response.success) return false;
+    if (!response.success) {
+        LOG_DEBUG(logging::Category::NET,
+            logging::FormatLogMessage("GetBlock RPC failed for %s: %s",
+                hash.ToString().c_str(), response.error.toStdString().c_str()));
+        return false;
+    }
 
-    // Deserialize from hex
-    std::vector<uint8_t> data;
+    // Parse hex string (may be quoted in JSON response)
     std::string hex = response.result.toStdString();
-    // TODO: Hex decode and deserialize block
-    return false;
+    if (hex.size() >= 2 && hex.front() == '"' && hex.back() == '"') {
+        hex = hex.substr(1, hex.size() - 2);
+    }
+
+    // Decode hex to bytes
+    std::vector<uint8_t> blockData = util::ParseHex(hex);
+    if (blockData.empty()) {
+        LOG_DEBUG(logging::Category::NET,
+            logging::FormatLogMessage("GetBlock: Failed to decode hex for %s",
+                hash.ToString().c_str()));
+        return false;
+    }
+
+    // Deserialize block
+    try {
+        DataStream ss(blockData);
+        ss >> block;
+        return true;
+    } catch (const std::exception& e) {
+        LOG_DEBUG(logging::Category::NET,
+            logging::FormatLogMessage("GetBlock: Deserialization failed for %s: %s",
+                hash.ToString().c_str(), e.what()));
+        return false;
+    }
 }
 
 bool RemoteNodeInterface::GetBlockByHeight(int32_t height, CBlock& block)

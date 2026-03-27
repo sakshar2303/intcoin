@@ -88,15 +88,13 @@ uint256 LocalNodeInterface::GetBestBlockHash()
 uint256 LocalNodeInterface::GetBlockHash(int32_t height)
 {
     if (!m_node) return uint256();
-    // TODO: Implement via chainstate lookup
-    return uint256();
+    return m_node->GetBlockHash(height);
 }
 
 bool LocalNodeInterface::GetBlock(const uint256& hash, CBlock& block)
 {
     if (!m_node) return false;
-    // TODO: Implement via chainstate lookup
-    return false;
+    return m_node->GetBlock(hash, block);
 }
 
 bool LocalNodeInterface::GetBlockByHeight(int32_t height, CBlock& block)
