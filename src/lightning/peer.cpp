@@ -11,6 +11,9 @@
 #include <algorithm>
 #include <chrono>
 #include <ctime>
+#ifdef USE_ZLIB
+#include <zlib.h>
+#endif
 
 namespace lightning {
 
@@ -1394,26 +1397,68 @@ bool LightningPeer::HandleQueryShortChannelIds(const std::vector<uint8_t>& paylo
                 len -= 8;
             }
         } else if (encoding_type == 1) {
-            // Zlib compressed - for now, we don't support decompression
-            // In a full implementation, decompress and then parse
+#ifdef USE_ZLIB
+            // Zlib compressed data - decompress first
+            std::vector<uint8_t> compressed(payload.begin() + pos, payload.begin() + pos + len);
+
+            // Estimate decompressed size (typically 5-10x compression ratio for SCIDs)
+            constexpr size_t MAX_DECOMPRESSED_SIZE = 8 * 50000;  // Max 50k channels
+            std::vector<uint8_t> decompressed;
+            decompressed.resize(std::min(MAX_DECOMPRESSED_SIZE, compressed.size() * 10));
+
+            uLongf decompressed_size = decompressed.size();
+            int zresult = uncompress(
+                decompressed.data(), &decompressed_size,
+                compressed.data(), compressed.size());
+
+            if (zresult == Z_BUF_ERROR && decompressed.size() < MAX_DECOMPRESSED_SIZE) {
+                // Need more space, retry with max size
+                decompressed.resize(MAX_DECOMPRESSED_SIZE);
+                decompressed_size = MAX_DECOMPRESSED_SIZE;
+                zresult = uncompress(
+                    decompressed.data(), &decompressed_size,
+                    compressed.data(), compressed.size());
+            }
+
+            if (zresult == Z_OK) {
+                // Parse decompressed SCIDs (each is 8 bytes)
+                size_t dpos = 0;
+                while (dpos + 8 <= decompressed_size) {
+                    uint64_t scid = ReadU64BE(decompressed.data() + dpos);
+                    short_channel_ids.push_back(scid);
+                    dpos += 8;
+                }
+            } else {
+                logging::GetLogger().Warning(logging::Category::NET, "HandleQueryShortChannelIds",
+                    "Zlib decompression failed: " + std::to_string(zresult));
+            }
+#else
             logging::GetLogger().Warning(logging::Category::NET, "HandleQueryShortChannelIds",
-                "Zlib compressed query not supported");
+                "Zlib compressed query not supported (compiled without USE_ZLIB)");
+#endif
         }
     }
 
     logging::GetLogger().Debug(logging::Category::NET, "HandleQueryShortChannelIds",
         "Received query for " + std::to_string(short_channel_ids.size()) + " channels");
 
-    // Dispatch to callback
+    // Dispatch to callback - the callback is responsible for querying the
+    // gossip database and sending channel_announcement/channel_update messages
+    // for each requested channel before we send reply_short_channel_ids_end
     if (m_callbacks.on_query_short_channel_ids) {
         m_callbacks.on_query_short_channel_ids(m_peer_id, chain_hash, short_channel_ids);
     }
 
-    // Send reply_short_channel_ids_end after processing
-    // In a full implementation, we would send channel info for requested channels first
+    // Send channel info for each requested channel (via callback or gossip sync)
+    // The callback should have already queued channel_announcement and channel_update
+    // messages for each channel we know about. Now send the end marker.
+
+    // Send reply_short_channel_ids_end to indicate we've sent all available info
     std::vector<uint8_t> reply;
     reply.insert(reply.end(), chain_hash.begin(), chain_hash.end());
-    reply.push_back(1);  // complete = true (we've sent all we have)
+    // complete = 1 indicates we've sent all channel info for the requested channels
+    // complete = 0 would indicate we need to continue (not typically used here)
+    reply.push_back(1);  // complete = true
     QueueMessage(MessageType::REPLY_SHORT_CHANNEL_IDS_END, reply);
 
     return true;
@@ -1881,8 +1926,18 @@ bool LightningPeer::HandleTxAddInput(const std::vector<uint8_t>& payload) {
             return false;
         }
 
-        // Add input to state (value=0 for now, would need UTXO lookup in production)
-        if (!tx_state->AddInput(serial_id, prevout, sequence, 0, false)) {
+        // Look up UTXO value if callback is available
+        CAmount input_value = 0;
+        if (m_callbacks.get_utxo_value) {
+            input_value = m_callbacks.get_utxo_value(prevout);
+            if (input_value == 0) {
+                logging::GetLogger().Warning(logging::Category::NET, "LightningPeer::HandleTxAddInput",
+                    "UTXO not found for input " + prevout.ToString());
+            }
+        }
+
+        // Add input to state with looked-up value
+        if (!tx_state->AddInput(serial_id, prevout, sequence, input_value, false)) {
             logging::GetLogger().Warning(logging::Category::NET, "LightningPeer::HandleTxAddInput",
                 "Failed to add input to interactive tx state");
             return false;

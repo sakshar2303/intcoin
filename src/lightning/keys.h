@@ -455,6 +455,19 @@ public:
     std::optional<uint256> GetRemoteSecret(uint64_t commitment_number) const;
 
     /**
+     * Get the remote party's per-commitment point for a commitment.
+     *
+     * Per-commitment points are received during channel operation:
+     * - First point (index 0) in accept_channel/open_channel
+     * - Second point (index 1) in channel_ready
+     * - Subsequent points in revoke_and_ack (next_per_commitment_point)
+     *
+     * @param commitment_number The commitment index
+     * @return The per-commitment point, or nullopt if not stored
+     */
+    std::optional<uint256> GetRemotePerCommitmentPoint(uint64_t commitment_number) const;
+
+    /**
      * Derive the revocation keypair for a revoked remote commitment.
      *
      * This requires us to have the per-commitment secret for that commitment.

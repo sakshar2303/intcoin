@@ -554,6 +554,27 @@ public:
     std::optional<uint256> GetLastReceivedSecret() const;
 
     /**
+     * Get a stored per-commitment point for a specific commitment index.
+     *
+     * Per-commitment points are stored as they're received during channel
+     * operation for verification during reestablishment.
+     *
+     * @param index The commitment index
+     * @return The per-commitment point, or std::nullopt if not stored
+     */
+    std::optional<uint256> GetStoredPerCommitmentPoint(uint64_t index) const;
+
+    /**
+     * Get a stored commitment secret for a specific commitment index.
+     *
+     * Commitment secrets are stored when received via revoke_and_ack.
+     *
+     * @param index The commitment index
+     * @return The commitment secret, or std::nullopt if not stored
+     */
+    std::optional<uint256> GetStoredCommitmentSecret(uint64_t index) const;
+
+    /**
      * Derive the revocation private key from a per-commitment secret.
      *
      * Used by watchtower to sign penalty transactions when a revoked
@@ -584,6 +605,15 @@ public:
      * Get an HTLC by ID.
      */
     const HTLC* GetHtlc(uint64_t htlc_id) const { return m_htlc_manager.GetHtlc(htlc_id); }
+
+    /**
+     * Get the HTLC signatures from the last sent commitment_signed.
+     *
+     * Used for retransmission during channel reestablishment.
+     *
+     * @return Vector of HTLC signatures (one per HTLC in the commitment)
+     */
+    std::vector<std::vector<uint8_t>> GetLastSentHtlcSignatures() const;
 
     // ========================================================================
     // Zero-Conf Channel Support (IIP-417)

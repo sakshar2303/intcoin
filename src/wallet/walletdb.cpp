@@ -714,6 +714,82 @@ std::vector<uint256> WalletDB::GetTxIds() const {
 }
 
 // ============================================================================
+// Transaction Labels (BIP 329)
+// ============================================================================
+
+WalletError WalletDB::WriteTxLabel(const uint256& txid, const std::string& label) {
+    if (!IsOpen()) return WalletError::DATABASE_ERROR;
+
+    // Enforce maximum label size to prevent DoS
+    if (label.size() > MAX_LABEL_SIZE) {
+        return WalletError::INTERNAL_ERROR;
+    }
+
+    auto dbKey = MakeKey(DBKeys::TXLABEL, txid);
+    std::vector<uint8_t> value(label.begin(), label.end());
+
+    auto err = m_db->Put(dbKey, value);
+    return err == storage::DBError::OK ? WalletError::OK : WalletError::DATABASE_ERROR;
+}
+
+WalletError WalletDB::ReadTxLabel(const uint256& txid, std::string& label) const {
+    if (!IsOpen()) return WalletError::DATABASE_ERROR;
+
+    auto dbKey = MakeKey(DBKeys::TXLABEL, txid);
+    std::vector<uint8_t> value;
+    auto err = m_db->Get(dbKey, value);
+
+    if (err == storage::DBError::NOT_FOUND) {
+        return WalletError::KEY_NOT_FOUND;
+    }
+    if (err != storage::DBError::OK) {
+        return WalletError::DATABASE_ERROR;
+    }
+
+    label.assign(value.begin(), value.end());
+    return WalletError::OK;
+}
+
+WalletError WalletDB::EraseTxLabel(const uint256& txid) {
+    if (!IsOpen()) return WalletError::DATABASE_ERROR;
+
+    auto dbKey = MakeKey(DBKeys::TXLABEL, txid);
+    auto err = m_db->Delete(dbKey);
+
+    // Treat NOT_FOUND as success (idempotent delete)
+    if (err == storage::DBError::NOT_FOUND) {
+        return WalletError::OK;
+    }
+    return err == storage::DBError::OK ? WalletError::OK : WalletError::DATABASE_ERROR;
+}
+
+std::map<uint256, std::string> WalletDB::GetTxLabels() const {
+    std::map<uint256, std::string> result;
+    if (!IsOpen()) return result;
+
+    auto iter = m_db->NewIterator();
+    auto prefix = MakeKey(DBKeys::TXLABEL);
+
+    for (iter->Seek(prefix); iter->Valid(); iter->Next()) {
+        auto key = iter->Key();
+        if (key.size() < prefix.size()) break;
+        if (std::memcmp(key.data(), prefix.data(), prefix.size()) != 0) break;
+
+        // Key format: prefix + 32-byte txid
+        if (key.size() == prefix.size() + 32) {
+            uint256 txid;
+            std::memcpy(txid.begin(), key.data() + prefix.size(), 32);
+
+            auto value = iter->Value();
+            std::string label(value.begin(), value.end());
+            result[txid] = std::move(label);
+        }
+    }
+
+    return result;
+}
+
+// ============================================================================
 // Block Tracking
 // ============================================================================
 

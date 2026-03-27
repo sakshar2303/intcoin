@@ -342,6 +342,7 @@ private:
     // Channels
     std::map<ChannelId, std::shared_ptr<Channel>> m_channels;
     std::map<ChannelId, ChannelId> m_temp_to_real;  // temp_channel_id -> channel_id
+    std::map<uint64_t, std::set<ChannelId>> m_peer_to_channels;  // peer_id -> channel_ids
     uint64_t m_next_channel_index{0};
 
     // Validation components

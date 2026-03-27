@@ -40,6 +40,7 @@ namespace DBKeys {
 
     // Transactions
     constexpr char TX[] = "tx";             // Transactions: tx<txid> -> serialized tx + metadata
+    constexpr char TXLABEL[] = "txlabel";   // Transaction labels (BIP 329): txlabel<txid> -> label string
     constexpr char BESTBLOCK[] = "bestblock"; // Best known block hash
 
     // Settings
@@ -356,6 +357,43 @@ public:
      * Get all transaction IDs.
      */
     std::vector<uint256> GetTxIds() const;
+
+    // ========================================================================
+    // Transaction Labels (BIP 329)
+    // ========================================================================
+
+    /**
+     * Write a transaction label.
+     *
+     * @param txid  Transaction ID
+     * @param label User-assigned label
+     * @return WalletError::OK on success
+     */
+    WalletError WriteTxLabel(const uint256& txid, const std::string& label);
+
+    /**
+     * Read a transaction label.
+     *
+     * @param txid  Transaction ID
+     * @param label Output: user-assigned label
+     * @return WalletError::OK on success, NOT_FOUND if no label exists
+     */
+    WalletError ReadTxLabel(const uint256& txid, std::string& label) const;
+
+    /**
+     * Erase a transaction label.
+     *
+     * @param txid Transaction ID
+     * @return WalletError::OK on success
+     */
+    WalletError EraseTxLabel(const uint256& txid);
+
+    /**
+     * Get all transaction labels.
+     *
+     * @return Map of txid to label
+     */
+    std::map<uint256, std::string> GetTxLabels() const;
 
     // ========================================================================
     // Block tracking

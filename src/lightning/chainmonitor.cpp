@@ -688,6 +688,19 @@ void ChainMonitor::UpdateTip(uint32_t height, const uint256& block_hash) {
     m_current_block_hash = block_hash;
 }
 
+std::optional<uint32_t> ChainMonitor::GetTxConfirmationHeight(const uint256& txid) const {
+    std::lock_guard<std::mutex> lock(m_tracked_txs_mutex);
+
+    auto it = m_tracked_txs.find(txid);
+    if (it != m_tracked_txs.end() && it->second.confirmed) {
+        return it->second.confirmed_height;
+    }
+
+    // If not in our tracking map, we don't have confirmation info
+    // The caller should track transactions they care about
+    return std::nullopt;
+}
+
 std::vector<MonitoredOutput*> ChainMonitor::FindSpentOutputs(const CTransaction& tx) {
     std::vector<MonitoredOutput*> spent;
 
@@ -1070,13 +1083,14 @@ CAmount ChainMonitor::GetRecommendedFee(
 }
 
 void ChainMonitor::RegisterRevokedCommitment(
-    [[maybe_unused]] const ChannelId& channel_id,
+    const ChannelId& channel_id,
     uint64_t commitment_number,
     const uint256& txid,
     const uint256& revocation_secret) {
 
     std::lock_guard<std::mutex> lock(m_revoked_mutex);
     m_revoked_commitments[txid] = {revocation_secret, commitment_number};
+    m_txid_to_channel[txid] = channel_id;
 }
 
 bool ChainMonitor::IsRevokedCommitment(const uint256& txid) const {
@@ -1095,13 +1109,17 @@ std::optional<std::pair<uint256, uint64_t>> ChainMonitor::GetRevocationData(
     return std::nullopt;
 }
 
-bool ChainMonitor::DetectBreach(const CTransaction& tx, [[maybe_unused]] ChannelId& channel_id) {
+bool ChainMonitor::DetectBreach(const CTransaction& tx, ChannelId& channel_id) {
     std::lock_guard<std::mutex> lock(m_revoked_mutex);
 
-    auto it = m_revoked_commitments.find(tx.GetHash());
+    auto txid = tx.GetHash();
+    auto it = m_revoked_commitments.find(txid);
     if (it != m_revoked_commitments.end()) {
-        // Find the channel this belongs to
-        // Would need additional tracking to map txid -> channel_id
+        // Look up the channel this commitment belongs to
+        auto channel_it = m_txid_to_channel.find(txid);
+        if (channel_it != m_txid_to_channel.end()) {
+            channel_id = channel_it->second;
+        }
         return true;
     }
     return false;
@@ -1367,11 +1385,49 @@ std::vector<PendingSweep> SweepManager::GetPendingSweeps() const {
     return pending;
 }
 
-void SweepManager::ProcessBlock([[maybe_unused]] uint32_t height) {
+void SweepManager::ProcessBlock(uint32_t height) {
     std::lock_guard<std::mutex> lock(m_mutex);
 
-    // Check for confirmed sweeps
-    // Would need to check actual block transactions
+    // Check for confirmed sweeps by looking at blockchain confirmations
+    // A sweep is confirmed if its transaction has been mined
+    for (auto& sweep : m_sweeps) {
+        if (sweep.confirmed || !sweep.broadcast) {
+            continue;
+        }
+
+        // Check if sweep transaction is in a block
+        // The sweep_tx outpoint points to what we're spending
+        // We need to check if our spending tx was confirmed
+        if (sweep.sweep_tx) {
+            uint256 sweep_txid = sweep.sweep_tx->GetHash();
+
+            // Use the chain monitor's transaction confirmation callback
+            // to check if this transaction is confirmed
+            auto confirmation_height = m_monitor.GetTxConfirmationHeight(sweep_txid);
+            if (confirmation_height && *confirmation_height <= height) {
+                sweep.confirmed = true;
+                sweep.confirmed_height = *confirmation_height;
+
+                // Calculate confirmations
+                uint32_t confirmations = height - *confirmation_height + 1;
+
+                // Log confirmation
+                if (confirmations >= 6) {
+                    // Fully confirmed - can remove from tracking after some time
+                }
+            }
+        }
+    }
+
+    // Clean up old confirmed sweeps (> 100 blocks old)
+    // Use manual iteration since PendingSweep contains non-moveable std::optional<CTransaction>
+    for (auto it = m_sweeps.begin(); it != m_sweeps.end(); ) {
+        if (it->confirmed && it->confirmed_height + 100 < height) {
+            it = m_sweeps.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 std::vector<PendingSweep*> SweepManager::GetSweepsNeedingBump(uint32_t current_height) {
@@ -1436,7 +1492,7 @@ bool SweepManager::BumpSweepFee(PendingSweep& sweep, FeeTarget target) {
     // The transaction needs to be re-signed
     // For now, we just update the transaction structure
     // The caller will need to re-sign after calling this
-    sweep.sweep_tx.emplace(MakeTransaction(mtx));
+    sweep.sweep_tx = MakeTransactionRef(MakeTransaction(mtx));
     sweep.current_fee = new_fee;
     sweep.bump_count++;
     sweep.broadcast = false;  // Mark as needing re-broadcast
@@ -1536,8 +1592,65 @@ std::optional<CTransaction> SweepManager::BatchSweeps(
     mtx.vout.push_back(txout);
 
     // Note: This transaction is unsigned. The caller needs to sign each input
-    // with the appropriate key. We return the structure for them to complete.
-    // In a full implementation, we would take a key provider callback.
+    // with the appropriate key. Use BatchSweepsSigned for automatic signing.
+
+    return MakeTransaction(mtx);
+}
+
+std::optional<CTransaction> SweepManager::BatchSweepsSigned(
+    const std::vector<PendingSweep*>& sweeps,
+    const CScript& destination,
+    KeyProviderCallback key_provider) {
+
+    // First build the unsigned transaction
+    auto unsigned_tx_opt = BatchSweeps(sweeps, destination);
+    if (!unsigned_tx_opt) {
+        return std::nullopt;
+    }
+
+    CMutableTransaction mtx(*unsigned_tx_opt);
+
+    // Sign each input using the key provider
+    for (size_t i = 0; i < mtx.vin.size(); ++i) {
+        const auto* sweep = sweeps[i];
+
+        // Get the signing key from the provider
+        wallet::CKey key = key_provider(sweep->channel_id, sweep->outpoint);
+        if (!key.IsValid()) {
+            return std::nullopt;  // Can't sign without valid key
+        }
+
+        // Compute signature hash for this input
+        // Use SIGHASH_ALL for standard sweeps
+        CTransaction tx_for_hash = MakeTransaction(mtx);
+        uint256 sighash = SignatureHash(
+            CScript(), tx_for_hash, i, SIGHASH_ALL, sweep->amount);
+
+        // Sign with the key
+        std::vector<uint8_t> signature;
+        if (!key.Sign(sighash, signature)) {
+            return std::nullopt;  // Signing failed
+        }
+
+        // Append sighash type
+        signature.push_back(static_cast<uint8_t>(SIGHASH_ALL));
+
+        // Build scriptSig for this input (INTcoin uses scriptSig, not witness)
+        // The script structure depends on the sweep type
+        // For revocation penalty: <sig> <1>
+        // For HTLC timeout/success: <sig> <preimage/0> <path_selector>
+        CScript scriptSig;
+        scriptSig << signature;
+        scriptSig << std::vector<uint8_t>{0x01};  // Revocation path flag
+
+        // Add witness script if stored in the sweep
+        if (sweep->witness_script) {
+            scriptSig << std::vector<uint8_t>(
+                sweep->witness_script->begin(), sweep->witness_script->end());
+        }
+
+        mtx.vin[i].scriptSig = std::vector<uint8_t>(scriptSig.begin(), scriptSig.end());
+    }
 
     return MakeTransaction(mtx);
 }

@@ -9,6 +9,8 @@
 
 #include <cstring>
 #include <ctime>
+#include <iomanip>
+#include <sstream>
 
 namespace lightning {
 
@@ -138,7 +140,88 @@ NodeInfo ParsedNodeAnnouncement::ToNodeInfo() const {
                  rgb_color[2];
     info.features = features;
     info.timestamp = timestamp;
-    // Addresses would need to be parsed from the addresses vector
+
+    // Parse addresses from BOLT #7 format
+    // Each address entry: type (1 byte) + type-specific data
+    size_t pos = 0;
+    while (pos < addresses.size()) {
+        uint8_t addr_type = addresses[pos++];
+        std::string addr_str;
+
+        switch (addr_type) {
+            case 1: {  // IPv4 (4 bytes IP + 2 bytes port)
+                if (pos + 6 > addresses.size()) break;
+                std::ostringstream oss;
+                oss << static_cast<int>(addresses[pos]) << "."
+                    << static_cast<int>(addresses[pos+1]) << "."
+                    << static_cast<int>(addresses[pos+2]) << "."
+                    << static_cast<int>(addresses[pos+3]) << ":"
+                    << ((static_cast<uint16_t>(addresses[pos+4]) << 8) |
+                        static_cast<uint16_t>(addresses[pos+5]));
+                addr_str = oss.str();
+                pos += 6;
+                break;
+            }
+            case 2: {  // IPv6 (16 bytes IP + 2 bytes port)
+                if (pos + 18 > addresses.size()) break;
+                std::ostringstream oss;
+                oss << "[";
+                for (int i = 0; i < 16; i += 2) {
+                    if (i > 0) oss << ":";
+                    oss << std::hex << std::setfill('0') << std::setw(4)
+                        << ((static_cast<uint16_t>(addresses[pos+i]) << 8) |
+                            static_cast<uint16_t>(addresses[pos+i+1]));
+                }
+                oss << "]:" << std::dec
+                    << ((static_cast<uint16_t>(addresses[pos+16]) << 8) |
+                        static_cast<uint16_t>(addresses[pos+17]));
+                addr_str = oss.str();
+                pos += 18;
+                break;
+            }
+            case 4: {  // Tor v3 onion (35 bytes address + 2 bytes port)
+                if (pos + 37 > addresses.size()) break;
+                // Base32 encode the 35-byte onion address
+                std::string onion_bytes(addresses.begin() + pos, addresses.begin() + pos + 35);
+                // Simplified: just show as hex for now
+                std::ostringstream oss;
+                for (int i = 0; i < 35; ++i) {
+                    oss << std::hex << std::setfill('0') << std::setw(2)
+                        << static_cast<int>(static_cast<uint8_t>(addresses[pos+i]));
+                }
+                oss << ".onion:" << std::dec
+                    << ((static_cast<uint16_t>(addresses[pos+35]) << 8) |
+                        static_cast<uint16_t>(addresses[pos+36]));
+                addr_str = oss.str();
+                pos += 37;
+                break;
+            }
+            case 5: {  // I2P (32 bytes + 2 bytes port)
+                if (pos + 34 > addresses.size()) break;
+                // I2P address in base32
+                std::ostringstream oss;
+                for (int i = 0; i < 32; ++i) {
+                    oss << std::hex << std::setfill('0') << std::setw(2)
+                        << static_cast<int>(static_cast<uint8_t>(addresses[pos+i]));
+                }
+                oss << ".b32.i2p:" << std::dec
+                    << ((static_cast<uint16_t>(addresses[pos+32]) << 8) |
+                        static_cast<uint16_t>(addresses[pos+33]));
+                addr_str = oss.str();
+                pos += 34;
+                break;
+            }
+            default:
+                // Unknown address type, skip to end
+                pos = addresses.size();
+                break;
+        }
+
+        if (!addr_str.empty()) {
+            info.addresses.push_back(addr_str);
+        }
+    }
+
     return info;
 }
 

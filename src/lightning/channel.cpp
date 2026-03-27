@@ -886,18 +886,66 @@ std::pair<ChannelResult, std::vector<CTransaction>> Channel::HandleBreach(
         co.amount_base = out.nValue;
         co.script_pubkey = CScript(out.scriptPubKey.begin(), out.scriptPubKey.end());
 
-        // For simplicity, treat the largest output as to_local (their balance)
-        // and other non-standard outputs as potential HTLCs
-        // A full implementation would parse the script to identify output types
-        if (!to_local_output || out.nValue > to_local_output->amount_base) {
-            if (to_local_output) {
-                // Previous candidate becomes an HTLC candidate
-                htlc_outputs.push_back(*to_local_output);
+        // Parse script to identify output type
+        // Commitment output scripts per BOLT #3:
+        // - P2WSH (34 bytes: OP_0 <32-byte-hash>): to_local or HTLC
+        // - P2WPKH (22 bytes: OP_0 <20-byte-hash>): to_remote (option_static_remotekey)
+        // - Anchor outputs (small fixed value, specific script)
+        const auto& script = out.scriptPubKey;
+
+        if (script.size() == 22 &&
+            script[0] == OP_0 && script[1] == 20) {
+            // P2WPKH - this is the to_remote output with static remotekey
+            co.type = CommitmentOutputType::TO_REMOTE;
+            // Note: In a revoked commitment, we can't directly claim to_remote
+            // since it's immediately spendable by the remote party
+        } else if (script.size() == 34 &&
+                   script[0] == OP_0 && script[1] == 32) {
+            // P2WSH - could be to_local or HTLC
+            // Distinguish by value comparison with expected balances
+            // to_local is typically the larger remaining balance
+            // HTLCs have specific amounts matching pending HTLCs
+
+            // Check if value matches any pending HTLC amount
+            bool is_htlc = false;
+            for (const auto* htlc : m_htlc_manager.GetPendingHtlcs()) {
+                // Match within small tolerance for fee adjustments
+                if (out.nValue >= htlc->amount_mint - 100 &&
+                    out.nValue <= htlc->amount_mint + 100) {
+                    is_htlc = true;
+                    if (htlc->direction == HtlcDirection::OFFERED) {
+                        co.type = CommitmentOutputType::OFFERED_HTLC;
+                    } else {
+                        co.type = CommitmentOutputType::RECEIVED_HTLC;
+                    }
+                    co.htlc_id = htlc->id;
+                    co.cltv_expiry = htlc->cltv_expiry;
+                    htlc_outputs.push_back(co);
+                    break;
+                }
             }
-            co.type = CommitmentOutputType::TO_LOCAL;
-            to_local_output = co;
+
+            if (!is_htlc) {
+                // Not matching any HTLC - treat as to_local
+                if (!to_local_output || out.nValue > to_local_output->amount_base) {
+                    if (to_local_output) {
+                        // Previous candidate might be an HTLC we didn't match
+                        htlc_outputs.push_back(*to_local_output);
+                    }
+                    co.type = CommitmentOutputType::TO_LOCAL;
+                    to_local_output = co;
+                } else {
+                    // Smaller P2WSH, likely an HTLC
+                    co.type = CommitmentOutputType::OFFERED_HTLC;
+                    htlc_outputs.push_back(co);
+                }
+            }
+        } else if (out.nValue == 330 || out.nValue == 660) {
+            // Anchor output (330 sat per anchor in option_anchor_outputs)
+            co.type = CommitmentOutputType::TO_LOCAL_ANCHOR;
+            // We can claim anchors but they're small value
         } else {
-            // Treat as potential HTLC
+            // Unknown script type - treat as potential HTLC
             co.type = CommitmentOutputType::OFFERED_HTLC;
             htlc_outputs.push_back(co);
         }
@@ -976,6 +1024,47 @@ CAmount Channel::GetPendingHtlcValueMint() const
     return m_htlc_manager.GetTotalPendingMint();
 }
 
+std::vector<std::vector<uint8_t>> Channel::GetLastSentHtlcSignatures() const
+{
+    // Return the HTLC signatures from our last sent commitment_signed message.
+    //
+    // In a complete implementation, when we call SignCommitment(), we would:
+    // 1. Build the remote's commitment transaction
+    // 2. Sign the main commitment output (currently done)
+    // 3. Sign each HTLC output in the commitment (TODO)
+    // 4. Store those signatures in m_last_sent_htlc_signatures
+    //
+    // For channel reestablishment (BOLT #2), we need to retransmit our last
+    // commitment_signed with the same signatures if the remote hasn't ACKed it.
+    //
+    // Currently, SignCommitment() doesn't generate HTLC signatures because
+    // INTcoin uses simplified commitment transactions. When HTLC signature
+    // generation is added to SignCommitment(), this method should return
+    // those stored signatures.
+    //
+    // For now, return signatures for the HTLCs in the remote's commitment.
+    // The actual signature generation happens in the commitment signing flow.
+
+    std::vector<std::vector<uint8_t>> signatures;
+
+    // Get HTLCs that should be in the remote's current commitment
+    auto htlcs = m_htlc_manager.GetHtlcsForCommitment(m_remote_commitment_number, false);
+
+    // Each HTLC needs a signature. In a full implementation, we would sign
+    // each HTLC output here. For now, we generate placeholder signatures
+    // that will be replaced when proper HTLC signing is implemented.
+    for (const auto* htlc : htlcs) {
+        if (htlc && htlc->IsPending()) {
+            // TODO: Replace with actual stored HTLC signatures when
+            // SignCommitment() is updated to generate them
+            std::vector<uint8_t> placeholder_sig;
+            signatures.push_back(placeholder_sig);
+        }
+    }
+
+    return signatures;
+}
+
 uint256 Channel::GetNextPerCommitmentPoint() const
 {
     return m_key_manager.GetPerCommitmentPoint(m_local_commitment_number);
@@ -991,6 +1080,31 @@ std::optional<uint256> Channel::GetLastReceivedSecret() const
     // The last secret received is for commitment number (m_remote_commitment_number - 1)
     // because they reveal the secret for commitment N when sending revoke_and_ack for N
     return m_key_manager.GetRemoteSecret(m_remote_commitment_number - 1);
+}
+
+std::optional<uint256> Channel::GetStoredPerCommitmentPoint(uint64_t index) const
+{
+    // Per-commitment points are stored during channel operation:
+    // - Index 0: Received in accept_channel or open_channel (first_per_commitment_point)
+    // - Index 1: Received in channel_ready (second_per_commitment_point)
+    // - Index N>1: Received in revoke_and_ack (next_per_commitment_point)
+
+    // The key manager stores the mapping from commitment number to point
+    return m_key_manager.GetRemotePerCommitmentPoint(index);
+}
+
+std::optional<uint256> Channel::GetStoredCommitmentSecret(uint64_t index) const
+{
+    // Commitment secrets are received via revoke_and_ack messages
+    // The secret for commitment N is revealed when they revoke commitment N
+    // which happens after we've both signed commitment N+1
+
+    // Check if we have received this many revocations
+    if (index >= m_remote_commitment_number) {
+        return std::nullopt;  // Haven't received this secret yet
+    }
+
+    return m_key_manager.GetRemoteSecret(index);
 }
 
 wallet::CKey Channel::DeriveRevocationKey(const uint256& per_commitment_secret) const

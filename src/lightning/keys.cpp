@@ -674,6 +674,24 @@ std::optional<uint256> ChannelKeyManager::GetRemoteSecret(uint64_t commitment_nu
     return std::nullopt;
 }
 
+std::optional<uint256> ChannelKeyManager::GetRemotePerCommitmentPoint(uint64_t commitment_number) const
+{
+    // Per-commitment points are derived from per-commitment secrets
+    // If we have the secret for commitment N, we can derive the point
+    // Point = SHA3-256(secret) per BOLT #3
+
+    auto secret = GetRemoteSecret(commitment_number);
+    if (!secret) {
+        return std::nullopt;
+    }
+
+    // Derive point from secret using SHA3-256
+    crypto::SHA3_256 hasher;
+    uint256 point;
+    hasher.Hash({secret->data(), 32}, {point.data(), 32});
+    return point;
+}
+
 wallet::CKey ChannelKeyManager::DeriveRevocationKey(uint64_t commitment_number) const
 {
     // Get the remote party's per-commitment secret for this commitment

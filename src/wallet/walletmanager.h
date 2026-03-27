@@ -484,6 +484,14 @@ public:
     bool SetTransactionLabel(const uint256& txid, const std::string& label);
 
     /**
+     * Get the label for a transaction.
+     *
+     * @param txid Transaction ID
+     * @return Label if exists, empty string otherwise
+     */
+    std::string GetTransactionLabel(const uint256& txid) const;
+
+    /**
      * Get unconfirmed transactions eligible for rebroadcast.
      *
      * Returns transactions that are:
@@ -677,6 +685,9 @@ private:
 
     // Transaction cache
     std::map<uint256, WalletTx> m_transactions;
+
+    // Transaction labels (BIP 329) - separate from address labels
+    std::map<uint256, std::string> m_tx_labels;
 
     // HD path tracking
     uint32_t m_nextExternalIndex{0};  // m/44'/2210'/0'/0/N

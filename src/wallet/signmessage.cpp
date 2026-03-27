@@ -174,10 +174,35 @@ std::optional<SignedMessage> SignMessage(
         return std::nullopt;
     }
 
+    // Get the public key for self-contained signature
+    // For Dilithium5, we must include the pubkey since it cannot be recovered from signature
+    auto pubkeyOpt = wallet.GetPubKey(keyId);
+    if (!pubkeyOpt) {
+        logging::GetLogger().Debug(logging::Category::WALLET, "signmessage.cpp:SignMessage",
+            "BIP322: Failed to get public key for address: " + address);
+        return std::nullopt;
+    }
+
+    // Build self-contained signature: <2-byte pubkey length> <pubkey> <signature>
+    // This allows verification without wallet access
+    std::vector<uint8_t> selfContainedSig;
+    const auto pubkeyBytes = pubkeyOpt->GetVch();
+    uint16_t pubkeyLen = static_cast<uint16_t>(pubkeyBytes.size());
+
+    // Write pubkey length (big-endian)
+    selfContainedSig.push_back(static_cast<uint8_t>(pubkeyLen >> 8));
+    selfContainedSig.push_back(static_cast<uint8_t>(pubkeyLen & 0xFF));
+
+    // Append pubkey
+    selfContainedSig.insert(selfContainedSig.end(), pubkeyBytes.begin(), pubkeyBytes.end());
+
+    // Append signature
+    selfContainedSig.insert(selfContainedSig.end(), signature.begin(), signature.end());
+
     SignedMessage result;
     result.address = address;
     result.message = message;
-    result.signature = EncodeSignature(signature);
+    result.signature = EncodeSignature(selfContainedSig);
     result.format = format;
 
     return result;
@@ -205,16 +230,73 @@ VerifyResult VerifyMessage(
         return result;
     }
 
-    // For Dilithium, we need the public key to verify
-    // In a full implementation, we would extract it from the signature
-    // or look it up from a known source
+    // Extract CKeyID from the variant for address verification
+    if (!std::holds_alternative<CKeyID>(*destOpt)) {
+        result.error = "Address type not supported for verification";
+        return result;
+    }
+    const CKeyID& expectedKeyId = std::get<CKeyID>(*destOpt);
 
-    // For now, we can't verify without the public key
-    // This would require either:
-    // 1. The signature to include the public key (larger but self-contained)
-    // 2. A lookup mechanism for known pubkeys
+    // For Dilithium5, we use self-contained signatures that include the pubkey
+    // Format: <2-byte pubkey length> <pubkey> <signature>
+    const auto& sigData = *sigBytes;
 
-    result.error = "Verification requires public key lookup (use verifymessage with wallet)";
+    // Minimum size check: 2 bytes length + minimum pubkey + signature
+    if (sigData.size() < 4) {
+        result.error = "Signature too short";
+        return result;
+    }
+
+    // Read pubkey length (big-endian)
+    uint16_t pubkeyLen = (static_cast<uint16_t>(sigData[0]) << 8) |
+                          static_cast<uint16_t>(sigData[1]);
+
+    // Validate pubkey length (Dilithium5 pubkey is 2592 bytes)
+    if (pubkeyLen == 0 || pubkeyLen > 4096) {
+        result.error = "Invalid pubkey length in signature";
+        return result;
+    }
+
+    if (sigData.size() < 2 + pubkeyLen) {
+        result.error = "Signature truncated (missing pubkey data)";
+        return result;
+    }
+
+    // Extract pubkey
+    std::vector<uint8_t> pubkeyBytes(sigData.begin() + 2, sigData.begin() + 2 + pubkeyLen);
+    CPubKey pubkey(pubkeyBytes);
+
+    if (!pubkey.IsValid()) {
+        result.error = "Invalid public key in signature";
+        return result;
+    }
+
+    // Verify the pubkey matches the address
+    CKeyID actualKeyId(pubkey.GetID());
+    if (actualKeyId != expectedKeyId) {
+        result.error = "Public key does not match address";
+        return result;
+    }
+
+    // Extract the actual signature
+    std::vector<uint8_t> actualSignature(sigData.begin() + 2 + pubkeyLen, sigData.end());
+
+    if (actualSignature.empty()) {
+        result.error = "Empty signature";
+        return result;
+    }
+
+    // Compute message hash
+    uint256 msgHash = MessageHash(message);
+
+    // Verify the signature
+    if (pubkey.Verify(msgHash, actualSignature)) {
+        result.valid = true;
+        result.address = address;
+    } else {
+        result.error = "Signature verification failed";
+    }
+
     return result;
 }
 

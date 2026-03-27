@@ -260,6 +260,8 @@ struct PeerCallbacks {
                        const uint256& splice_txid)> on_splice_locked;
 
     // Dual-funding (interactive transaction construction)
+    // UTXO lookup callback - returns output value for given outpoint, or 0 if not found
+    std::function<CAmount(const COutPoint& outpoint)> get_utxo_value;
     std::function<void(uint64_t peer_id, const ChannelId& channel_id,
                        uint64_t serial_id, const COutPoint& prevout,
                        uint32_t sequence)> on_tx_add_input;

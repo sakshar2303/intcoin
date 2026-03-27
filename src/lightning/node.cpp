@@ -1671,8 +1671,10 @@ void LightningNode::InitiateDataLossRecovery(const ChannelId& channel_id, uint64
     // your_last_per_commitment_secret = all zeros (we don't have it)
     for (int i = 0; i < 32; ++i) payload.push_back(0);
 
-    // my_current_per_commitment_point (generate a dummy one)
-    // In a full implementation, we'd generate a real one
+    // my_current_per_commitment_point = all zeros (intentional for data loss)
+    // Per BOLT #2, sending zeros signals we're in data loss recovery mode.
+    // The remote peer should respond by force-closing the channel, allowing
+    // us to recover funds via watchtower backup if we had one configured.
     for (int i = 0; i < 32; ++i) payload.push_back(0);
 
     // Queue the channel_reestablish message

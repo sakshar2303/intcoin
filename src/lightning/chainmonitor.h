@@ -165,6 +165,7 @@ struct TrackedTransaction {
     CAmount fee;
     int64_t timestamp;
     bool confirmed{false};
+    uint32_t confirmed_height{0};  // Block height where tx was confirmed
 };
 
 /**
@@ -586,6 +587,14 @@ public:
      */
     void UpdateTip(uint32_t height, const uint256& block_hash);
 
+    /**
+     * Get the confirmation height of a transaction.
+     *
+     * @param txid Transaction to check
+     * @return Block height where tx was confirmed, or nullopt if unconfirmed
+     */
+    std::optional<uint32_t> GetTxConfirmationHeight(const uint256& txid) const;
+
     // ========================================================================
     // Fee Bumping
     // ========================================================================
@@ -655,6 +664,8 @@ private:
 
     // Revoked commitments: txid -> (revocation_secret, commitment_number)
     std::map<uint256, std::pair<uint256, uint64_t>> m_revoked_commitments;
+    // Commitment txid to channel mapping for breach detection
+    std::map<uint256, ChannelId> m_txid_to_channel;
     mutable std::mutex m_revoked_mutex;
 
     // Tracked transactions for fee bumping (RBF)
@@ -713,8 +724,8 @@ struct PendingSweep {
     CAmount amount;
     uint32_t deadline_height;
 
-    // Transaction building
-    std::optional<CTransaction> sweep_tx;
+    // Transaction building (using CTransactionRef for move-assignability)
+    CTransactionRef sweep_tx;
     bool broadcast{false};
     uint32_t broadcast_height{0};
 
@@ -797,11 +808,39 @@ private:
     static constexpr uint32_t BATCH_DELAY_BLOCKS = 6;  // Wait before batching
 
     /**
-     * Try to batch multiple sweeps into one transaction.
+     * Key provider callback for signing sweep inputs.
+     *
+     * Given the channel ID and outpoint, returns the appropriate key
+     * for signing that input. Returns an invalid key if not available.
+     */
+    using KeyProviderCallback = std::function<wallet::CKey(
+        const ChannelId& channel_id,
+        const COutPoint& outpoint)>;
+
+    /**
+     * Try to batch multiple sweeps into one transaction (unsigned).
+     *
+     * Returns an unsigned transaction. The caller is responsible for signing.
      */
     std::optional<CTransaction> BatchSweeps(
         const std::vector<PendingSweep*>& sweeps,
         const CScript& destination);
+
+    /**
+     * Try to batch multiple sweeps into one signed transaction.
+     *
+     * Uses the provided key provider callback to retrieve signing keys
+     * for each input based on the channel and outpoint.
+     *
+     * @param sweeps Sweeps to batch
+     * @param destination Output destination script
+     * @param key_provider Callback to retrieve signing keys
+     * @return Signed transaction, or nullopt if signing fails
+     */
+    std::optional<CTransaction> BatchSweepsSigned(
+        const std::vector<PendingSweep*>& sweeps,
+        const CScript& destination,
+        KeyProviderCallback key_provider);
 };
 
 // ============================================================================

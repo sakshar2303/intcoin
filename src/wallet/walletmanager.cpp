@@ -1374,16 +1374,51 @@ bool WalletManager::SetTransactionLabel(const uint256& txid, const std::string& 
 {
     std::lock_guard<std::mutex> lock(m_mutex);
 
+    // Verify transaction exists in our wallet
     auto it = m_transactions.find(txid);
     if (it == m_transactions.end()) {
         return false;
     }
 
-    // Transaction labels are stored via the primary address association
-    // For transactions, the label is typically stored with the address
-    // This provides basic support - full BIP329 would need separate tx label storage
-    (void)label;
+    // BIP 329: Store transaction labels separately from address labels
+    // This allows labeling transactions independent of their addresses,
+    // which is useful for transactions involving multiple addresses or
+    // when the user wants to describe the transaction purpose.
+
+    if (label.empty()) {
+        // Empty label = remove the label
+        m_tx_labels.erase(txid);
+        if (m_db) {
+            m_db->EraseTxLabel(txid);
+        }
+    } else {
+        // Store the label in memory cache
+        m_tx_labels[txid] = label;
+
+        // Persist to database
+        if (m_db) {
+            auto err = m_db->WriteTxLabel(txid, label);
+            if (err != WalletError::OK) {
+                logging::GetLogger().Error(logging::Category::WALLET,
+                    "walletmanager.cpp:SetTransactionLabel",
+                    "Failed to persist transaction label for " + txid.GetHex());
+                return false;
+            }
+        }
+    }
+
     return true;
+}
+
+std::string WalletManager::GetTransactionLabel(const uint256& txid) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto it = m_tx_labels.find(txid);
+    if (it != m_tx_labels.end()) {
+        return it->second;
+    }
+    return "";
 }
 
 std::vector<CTransactionRef> WalletManager::GetTransactionsForRebroadcast() const
@@ -1926,6 +1961,9 @@ void WalletManager::LoadTransactionsFromDB()
             m_utxos.SpendCoin(in.prevout);
         }
     }
+
+    // Load transaction labels (BIP 329)
+    m_tx_labels = m_db->GetTxLabels();
 }
 
 void WalletManager::NotifyBalanceChanged()

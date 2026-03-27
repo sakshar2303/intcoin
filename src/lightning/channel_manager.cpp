@@ -124,13 +124,17 @@ ChannelResult IntegratedChannelManager::HandleOpenChannel(
     }
 
     // Store channel
-    m_channels[channel->GetTempChannelId()] = channel;
+    ChannelId temp_id = channel->GetTempChannelId();
+    m_channels[temp_id] = channel;
+
+    // Track peer -> channel mapping for efficient connection-level operations
+    m_peer_to_channels[peer_id].insert(temp_id);
 
     // Initialize channel state
     ChannelState state;
     state.point_validator.SetFirstPoint(msg.first_per_commitment_point);
     state.dlp.StoreFirstCommitmentPoint(msg.first_per_commitment_point);
-    m_channel_states[channel->GetTempChannelId()] = std::move(state);
+    m_channel_states[temp_id] = std::move(state);
 
     return ChannelResult::OK;
 }
@@ -424,7 +428,12 @@ ChannelResult IntegratedChannelManager::HandleChannelReestablish(
                     CommitmentSignedMessage msg;
                     msg.channel_id = channel_id;
                     msg.signature = actions.commitment_signature.value();
-                    // HTLC signatures would need to be retrieved from channel state
+
+                    // Retrieve HTLC signatures from channel state
+                    // The channel stores the last sent commitment's HTLC signatures
+                    auto htlc_sigs = channel->GetLastSentHtlcSignatures();
+                    msg.htlc_signatures = std::move(htlc_sigs);
+
                     m_send_message(peer_id, MessageType::COMMITMENT_SIGNED, msg.Serialize());
                 }
             }
@@ -481,15 +490,16 @@ void IntegratedChannelManager::HandleError(
     // Handle based on scope
     if (validated_error.channel_id.IsNull()) {
         // Connection-level error - close all channels with this peer
-        // Need to iterate and find channels belonging to this peer
         std::vector<ChannelId> channels_to_close;
-        for (auto& [channel_id, channel] : m_channels) {
-            // Check if this channel is associated with the peer
-            // Note: In production, would need peer_id -> channel mapping
-            // For now, we'll force-close all channels on connection-level errors
-            // from this peer (which should be passed in from the peer layer)
-            channels_to_close.push_back(channel_id);
+
+        // Use peer_id -> channel mapping for efficient lookup
+        auto peer_channels_it = m_peer_to_channels.find(peer_id);
+        if (peer_channels_it != m_peer_to_channels.end()) {
+            for (const auto& channel_id : peer_channels_it->second) {
+                channels_to_close.push_back(channel_id);
+            }
         }
+
         for (const auto& channel_id : channels_to_close) {
             auto fc_result = ForceCloseChannel(channel_id);
             if (fc_result.first == ChannelResult::OK && m_broadcast_callback) {
@@ -864,6 +874,9 @@ std::pair<ChannelResult, ChannelId> IntegratedChannelManager::OpenChannel(
 
     ChannelId temp_id = channel->GetTempChannelId();
     m_channels[temp_id] = channel;
+
+    // Track peer -> channel mapping
+    m_peer_to_channels[peer_id].insert(temp_id);
 
     // Initialize channel state
     ChannelState state;

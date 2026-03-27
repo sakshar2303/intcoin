@@ -371,9 +371,22 @@ std::optional<wallet::CPubKey> DNSBootstrap::DecodeNodeIdFromDNS(
         return std::nullopt;
     }
 
-    // The encoded data is a hash, not the actual pubkey
-    // We can't decode back to pubkey from hash
-    // This function would need full pubkey encoding for reverse
+    // The encoded data is a hash of the pubkey, not the actual pubkey
+    // This is intentional for DNS label length constraints:
+    // - DNS labels are limited to 63 characters
+    // - Dilithium5 pubkeys are 2592 bytes (>4000 characters in base32)
+    //
+    // To resolve a node ID from a DNS name:
+    // 1. Query the TXT record at the encoded hostname
+    // 2. The TXT record contains "nodeid=<hex-encoded-pubkey>"
+    //
+    // This function returns nullopt to indicate the caller should
+    // perform a TXT lookup to get the full pubkey.
+    //
+    // The hash-based encoding provides:
+    // - Consistent, fixed-length DNS names
+    // - Privacy (pubkey not directly exposed in DNS)
+    // - Deterministic mapping for caching
     return std::nullopt;
 }
 

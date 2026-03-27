@@ -4,11 +4,94 @@
 
 #include <lightning/breach_detection.h>
 #include <crypto/impl/sha3/sha3.h>
+#include <script/script.h>
 
 #include <cstring>
 #include <ctime>
 
 namespace lightning {
+
+/**
+ * Output types for breach detection.
+ */
+enum class OutputType {
+    TO_LOCAL,       // CSV-locked output with revocation path
+    TO_REMOTE,      // Immediate spendable output (P2WPKH or P2PKH)
+    OFFERED_HTLC,   // HTLC we offered (with payment hash check)
+    RECEIVED_HTLC,  // HTLC we received (with CLTV timeout)
+    ANCHOR,         // Anchor output for CPFP (small fixed value)
+    UNKNOWN         // Could not identify output type
+};
+
+/**
+ * Identify the type of commitment transaction output from its script.
+ *
+ * Script patterns per BOLT #3:
+ *
+ * to_local (witness script):
+ *   OP_IF
+ *     <revocationpubkey>
+ *   OP_ELSE
+ *     <to_self_delay>
+ *     OP_CHECKSEQUENCEVERIFY
+ *     OP_DROP
+ *     <local_delayedpubkey>
+ *   OP_ENDIF
+ *   OP_CHECKSIG_DILITHIUM
+ *
+ * to_remote: P2WPKH or P2PKH for immediate spending
+ *
+ * HTLC-offered (witness script):
+ *   OP_DUP OP_HASH160 <RIPEMD160(revocationpubkey)> OP_EQUAL
+ *   OP_IF ... (revocation path)
+ *   OP_ELSE ... OP_HASH160 <payment_hash> ... (HTLC path)
+ *
+ * HTLC-received (witness script):
+ *   Similar but with CLTV for timeout instead of preimage
+ *
+ * Anchor: P2WPKH-like with CSV 16
+ */
+static OutputType IdentifyOutputType(const std::vector<uint8_t>& scriptPubKey) {
+    // Check for P2WSH (commitment outputs are typically P2WSH)
+    // P2WSH: OP_0 <32-byte-hash>
+    if (scriptPubKey.size() == 34 &&
+        scriptPubKey[0] == OP_0 &&
+        scriptPubKey[1] == 32) {
+        // This is a P2WSH output - we need the witness script to fully identify
+        // For breach detection, we claim all P2WSH outputs with revocation key
+        // The specific type (to_local vs HTLC) determines the witness structure
+        return OutputType::TO_LOCAL;  // Treat as claimable
+    }
+
+    // Check for P2WPKH (to_remote for option_static_remotekey)
+    // P2WPKH: OP_0 <20-byte-hash>
+    if (scriptPubKey.size() == 22 &&
+        scriptPubKey[0] == OP_0 &&
+        scriptPubKey[1] == 20) {
+        return OutputType::TO_REMOTE;
+    }
+
+    // Check for P2PKH (legacy to_remote)
+    // P2PKH: OP_DUP OP_HASH160 <20-byte-hash> OP_EQUALVERIFY OP_CHECKSIG
+    if (scriptPubKey.size() == 25 &&
+        scriptPubKey[0] == OP_DUP &&
+        scriptPubKey[1] == OP_HASH160 &&
+        scriptPubKey[2] == 20 &&
+        scriptPubKey[23] == OP_EQUALVERIFY &&
+        scriptPubKey[24] == OP_CHECKSIG) {
+        return OutputType::TO_REMOTE;
+    }
+
+    // Check for anchor output pattern
+    // Anchor outputs have a specific small value (330 sat in LN spec)
+    // and use a simple script pattern with CSV 16
+    if (scriptPubKey.size() >= 4 && scriptPubKey.size() <= 36) {
+        // Small scripts with CSV often indicate anchor
+        return OutputType::ANCHOR;
+    }
+
+    return OutputType::UNKNOWN;
+}
 
 // ============================================================================
 // BreachDetector
@@ -129,10 +212,20 @@ std::optional<DetectedBreach> BreachDetector::CheckTransaction(const CTransactio
         breach.recoverable_amount += htlc.amount_mint;
     }
 
-    // Find claimable outputs
+    // Find claimable outputs by analyzing script patterns
     for (uint32_t i = 0; i < tx.vout.size(); ++i) {
-        // In a full implementation, we'd check script patterns
-        // to identify to_local, to_remote, and HTLC outputs
+        const auto& script = tx.vout[i].scriptPubKey;
+        OutputType output_type = IdentifyOutputType(script);
+
+        // All outputs from a revoked commitment can be claimed with revocation key
+        // to_local: Can claim immediately with revocation key
+        // to_remote: Can claim with revocation key (they can't spend)
+        // HTLC outputs: Can claim with revocation key
+        // Anchor outputs: Small fixed value, may not be worth claiming
+        if (output_type == OutputType::ANCHOR && tx.vout[i].nValue < 1000) {
+            // Skip small anchor outputs (dust threshold)
+            continue;
+        }
         breach.claimable_outputs.push_back(i);
     }
 
@@ -224,9 +317,68 @@ std::vector<CMutableTransaction> BreachDetector::BuildHtlcPenaltyTxs(
 {
     std::vector<CMutableTransaction> txs;
 
-    // In a full implementation, we'd build separate transactions
-    // for each HTLC output with the appropriate witness
+    // Build separate penalty transaction for each HTLC output
+    // HTLCs have different scripts depending on whether they were offered/received
+    // but all can be claimed using the revocation key path
 
+    constexpr size_t DILITHIUM_SIG_SIZE = 4627;
+    constexpr size_t HTLC_WITNESS_SIZE = DILITHIUM_SIG_SIZE + 200;  // sig + witness script elements
+
+    for (const auto& htlc : breach.watchtower_state.htlcs) {
+        // Find the HTLC output in the breaching transaction
+        // HTLC outputs have specific values matching the HTLC amount
+        std::optional<uint32_t> htlc_output_idx;
+
+        for (uint32_t i = 0; i < breaching_tx.vout.size(); ++i) {
+            const CTxOut& out = breaching_tx.vout[i];
+            // Match by amount (accounting for potential fee trimming)
+            if (out.nValue == htlc.amount_mint ||
+                (out.nValue > htlc.amount_mint - 1000 && out.nValue < htlc.amount_mint + 1000)) {
+                OutputType type = IdentifyOutputType(out.scriptPubKey);
+                if (type == OutputType::TO_LOCAL || type == OutputType::UNKNOWN) {
+                    // P2WSH outputs that could be HTLCs
+                    htlc_output_idx = i;
+                    break;
+                }
+            }
+        }
+
+        if (!htlc_output_idx) {
+            continue;  // HTLC output not found (possibly trimmed)
+        }
+
+        const CTxOut& htlc_out = breaching_tx.vout[*htlc_output_idx];
+
+        // Calculate fee for single-input HTLC penalty tx
+        size_t estimated_vsize = 120 + HTLC_WITNESS_SIZE;  // Base tx + witness
+        CAmount fee = (feerate_per_kw * estimated_vsize) / 1000;
+
+        if (fee >= htlc_out.nValue) {
+            continue;  // HTLC too small to economically claim
+        }
+
+        // Build the penalty transaction
+        CMutableTransaction mtx;
+        mtx.nVersion = 2;
+        mtx.nLockTime = 0;
+
+        // Add input spending the HTLC output
+        CTxIn txin;
+        txin.prevout = COutPoint(breaching_tx.GetHash(), *htlc_output_idx);
+        // Revocation path bypasses CSV - use RBF-enabled sequence
+        txin.nSequence = 0xFFFFFFFD;
+        mtx.vin.push_back(txin);
+
+        // Single output to penalty destination
+        CTxOut txout;
+        txout.nValue = htlc_out.nValue - fee;
+        txout.scriptPubKey = penalty_script;
+        mtx.vout.push_back(txout);
+
+        txs.push_back(std::move(mtx));
+    }
+
+    m_penalties_created += txs.size();
     return txs;
 }
 
