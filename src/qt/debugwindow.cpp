@@ -14,6 +14,7 @@
 #include <sync/syncman.h>
 #include <util/logging.h>
 #include <version.h>
+#include <wallet/walletmanager.h>
 
 #include <QApplication>
 #include <QCheckBox>
@@ -680,7 +681,7 @@ void DebugWindow::onLogExport()
         // Write header
         out << "=== INTcoin Debug Log Export ===\n";
         out << "Exported: " << QDateTime::currentDateTimeUtc().toString(Qt::ISODate) << "\n";
-        out << "Application: " << gui::APP_NAME << " " << version::GetVersionString() << "\n";
+        out << "Application: " << gui::APP_NAME << " " << QString::fromStdString(version::GetVersionString()) << "\n";
         out << "\n";
 
         // Write visible log entries
