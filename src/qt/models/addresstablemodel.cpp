@@ -121,7 +121,7 @@ bool AddressTableModel::addAddress(const QString& address, const QString& label,
     if (!walletMgr) return false;
 
     // Set label in wallet
-    if (!walletMgr->SetAddressLabel(address.toStdString(), label.toStdString())) {
+    if (walletMgr->SetAddressLabel(address.toStdString(), label.toStdString()) != wallet::WalletError::OK) {
         LOG_ERROR(logging::Category::WALLET, "Failed to set address label: " + address.toStdString());
         return false;
     }
@@ -181,7 +181,7 @@ bool AddressTableModel::updateLabel(const QString& address, const QString& newLa
     auto* walletMgr = m_nodeInterface->GetWalletManager();
     if (!walletMgr) return false;
 
-    if (!walletMgr->SetAddressLabel(address.toStdString(), newLabel.toStdString())) {
+    if (walletMgr->SetAddressLabel(address.toStdString(), newLabel.toStdString()) != wallet::WalletError::OK) {
         return false;
     }
 

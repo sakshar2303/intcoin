@@ -57,7 +57,7 @@ private Q_SLOTS:
     void onTreeModeChanged(int index);
     void onMinAmountChanged();
     void onMinConfChanged(int value);
-    void onShowLockedChanged(int state);
+    void onShowLockedChanged(Qt::CheckState state);
     void onSelectionChanged();
     void onContextMenu(const QPoint& pos);
 

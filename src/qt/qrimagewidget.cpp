@@ -25,8 +25,8 @@ namespace gui {
 
 // QR code size constants
 static constexpr int QR_IMAGE_SIZE = 300;     // Pixels for export
-static constexpr int QR_MARGIN = 4;           // Quiet zone modules
-static constexpr int QR_MODULE_SIZE = 4;      // Pixels per module for display
+[[maybe_unused]] static constexpr int QR_MARGIN = 4;           // Quiet zone modules (for future use)
+[[maybe_unused]] static constexpr int QR_MODULE_SIZE = 4;      // Pixels per module for display (for future use)
 
 QRImageWidget::QRImageWidget(QWidget* parent)
     : QLabel(parent)

@@ -6,13 +6,13 @@
 #define INTCOIN_QT_REMOTENODEINTERFACE_H
 
 #include <qt/nodeinterface.h>
+#include <qt/rpcclient.h>
 #include <wallet/walletmanager.h>
 
 #include <QObject>
+#include <QTimer>
 
 namespace gui {
-
-class RpcClient;
 
 /**
  * Remote node interface connecting via JSON-RPC.
@@ -111,7 +111,7 @@ Q_SIGNALS:
     void disconnected();
 
 private Q_SLOTS:
-    void onRpcConnectionStateChanged(int state);
+    void onRpcConnectionStateChanged(RpcConnectionState state);
     void onRpcConnectionError(const QString& error);
     void onPollTimer();
 

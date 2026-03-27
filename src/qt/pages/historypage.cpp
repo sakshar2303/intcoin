@@ -264,7 +264,7 @@ void HistoryPage::onExportClicked()
         out << "\"" << rec->dateTime.toString("yyyy-MM-dd hh:mm:ss") << "\",";
         out << "\"" << rec->type << "\",";
         out << "\"" << rec->address << "\",";
-        out << "\"" << rec->label.replace("\"", "\"\"") << "\",";
+        out << "\"" << QString(rec->label).replace("\"", "\"\"") << "\",";
         out << INTcoinAmount::Format(rec->amount) << ",";
         out << INTcoinAmount::Format(rec->fee) << ",";
         out << "\"" << QString::fromStdString(rec->txid.ToString()) << "\",";

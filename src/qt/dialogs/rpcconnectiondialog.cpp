@@ -221,14 +221,14 @@ void RpcConnectionDialog::updateConnectionStatus(bool success, const QString& me
 
     if (success) {
         m_statusLabel->setText(message);
-        m_statusLabel->setStyleSheet(QString("color: %1;").arg(SUCCESS_TEXT));
+        m_statusLabel->setStyleSheet(QString("color: %1;").arg(colors::SUCCESS_TEXT));
 
         LOG_INFO(logging::Category::NET,
             logging::FormatLogMessage("RPC test connection successful: %s:%d",
                 m_hostEdit->text().toStdString().c_str(), m_portSpin->value()));
     } else {
         m_statusLabel->setText(tr("Connection failed: %1").arg(message));
-        m_statusLabel->setStyleSheet(QString("color: %1;").arg(ERROR_TEXT));
+        m_statusLabel->setStyleSheet(QString("color: %1;").arg(colors::ERROR_TEXT));
 
         LOG_WARNING(logging::Category::NET,
             logging::FormatLogMessage("RPC test connection failed: %s",

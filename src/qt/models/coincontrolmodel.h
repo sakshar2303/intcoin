@@ -13,6 +13,11 @@
 #include <QSet>
 #include <QString>
 
+// Hash function for using COutPoint with QSet/QHash
+inline size_t qHash(const COutPoint& outpoint, size_t seed = 0) {
+    return qHash(QString::fromStdString(outpoint.hash.ToString()), seed) ^ outpoint.n;
+}
+
 namespace gui {
 class INodeInterface;
 }

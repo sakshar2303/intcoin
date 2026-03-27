@@ -7,6 +7,7 @@
 #include <qt/guiutil.h>
 #include <qt/nodeinterface.h>
 
+#include <sync/syncman.h>
 #include <wallet/walletmanager.h>
 #include <version.h>
 #include <util/logging.h>

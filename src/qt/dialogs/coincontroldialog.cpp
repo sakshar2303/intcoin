@@ -87,7 +87,7 @@ void CoinControlDialog::setupUI()
 
     m_showLockedCheck = new QCheckBox(tr("Show locked"), this);
     m_showLockedCheck->setChecked(true);
-    connect(m_showLockedCheck, &QCheckBox::stateChanged, this, &CoinControlDialog::onShowLockedChanged);
+    connect(m_showLockedCheck, &QCheckBox::checkStateChanged, this, &CoinControlDialog::onShowLockedChanged);
     filterLayout->addWidget(m_showLockedCheck);
 
     mainLayout->addLayout(filterLayout);
@@ -262,10 +262,9 @@ void CoinControlDialog::onTreeModeChanged(int index)
 
 void CoinControlDialog::onMinAmountChanged()
 {
-    bool ok;
-    CAmount amount = INTcoinAmount::Parse(m_minAmountEdit->text(), &ok);
-    if (ok) {
-        m_model->setMinAmount(amount);
+    auto amountOpt = INTcoinAmount::Parse(m_minAmountEdit->text());
+    if (amountOpt) {
+        m_model->setMinAmount(*amountOpt);
     }
 }
 
@@ -274,9 +273,9 @@ void CoinControlDialog::onMinConfChanged(int value)
     m_model->setMinConfirmations(value);
 }
 
-void CoinControlDialog::onShowLockedChanged(int state)
+void CoinControlDialog::onShowLockedChanged(Qt::CheckState state)
 {
-    m_model->setShowLocked(state == Qt::Checked);
+    m_model->setShowLocked(state == Qt::CheckState::Checked);
 }
 
 void CoinControlDialog::onSelectionChanged()

@@ -60,7 +60,7 @@ void NATStatusWidget::updateFromNode(::node::Node* node)
     QString externalAddr;
     auto extAddr = pcpClient.GetExternalAddress();
     if (extAddr.has_value()) {
-        externalAddr = QString::fromStdString(extAddr->ToStringAddr());
+        externalAddr = QString::fromStdString(extAddr->ToString());
         // If we have mappings, add the port
         if (hasMappings && !mappings.empty()) {
             externalAddr += QString(":%1").arg(mappings[0].externalAddr.GetPort());
@@ -101,7 +101,7 @@ void NATStatusWidget::updateFromInterface(INodeInterface* nodeInterface)
     QString externalAddr;
     auto extAddr = pcpClient.GetExternalAddress();
     if (extAddr.has_value()) {
-        externalAddr = QString::fromStdString(extAddr->ToStringAddr());
+        externalAddr = QString::fromStdString(extAddr->ToString());
         // If we have mappings, add the port
         if (hasMappings && !mappings.empty()) {
             externalAddr += QString(":%1").arg(mappings[0].externalAddr.GetPort());

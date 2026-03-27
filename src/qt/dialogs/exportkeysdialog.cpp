@@ -182,20 +182,17 @@ void ExportKeysDialog::onExport()
         }
         out << "#\n\n";
 
-        // Export keys
-        auto addresses = walletMgr->ListAddresses();
+        // Export keys using DumpPrivateKeys()
+        auto exportedKeys = walletMgr->DumpPrivateKeys();
         int exportedCount = 0;
 
-        for (const auto& addrInfo : addresses) {
-            std::string privKeyHex = walletMgr->DumpPrivKey(addrInfo.address);
-            if (!privKeyHex.empty()) {
-                out << QString::fromStdString(addrInfo.address);
-                if (m_includeLabels->isChecked()) {
-                    out << ", " << QString::fromStdString(addrInfo.label);
-                }
-                out << ", " << QString::fromStdString(privKeyHex) << "\n";
-                exportedCount++;
+        for (const auto& keyInfo : exportedKeys) {
+            out << QString::fromStdString(keyInfo.address);
+            if (m_includeLabels->isChecked()) {
+                out << ", " << QString::fromStdString(keyInfo.label);
             }
+            out << ", " << QString::fromStdString(keyInfo.privateKeyHex) << "\n";
+            exportedCount++;
         }
 
         file.close();

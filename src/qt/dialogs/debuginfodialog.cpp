@@ -8,6 +8,7 @@
 #include <qt/intcoinamount.h>
 #include <qt/nodeinterface.h>
 
+#include <sync/syncman.h>
 #include <wallet/walletmanager.h>
 #include <version.h>
 
@@ -262,15 +263,16 @@ QString DebugInfoDialog::getWalletInfo() const
     if (m_nodeInterface->IsLocal()) {
         auto* walletMgr = m_nodeInterface->GetWalletManager();
         if (walletMgr) {
-            auto utxos = walletMgr->ListUnspent();
+            int currentHeight = m_nodeInterface->GetBlockCount();
+            auto utxos = walletMgr->ListUnspent(currentHeight);
             info += QString("UTXOs: %1\n").arg(utxos.size());
         }
     }
 
     auto balance = m_nodeInterface->GetWalletBalance();
-    info += QString("Balance: %1 INT\n").arg(INTcoinAmount::format(balance.confirmed));
+    info += QString("Balance: %1 INT\n").arg(INTcoinAmount::Format(balance.confirmed));
     if (balance.unconfirmed > 0) {
-        info += QString("Pending: %1 INT\n").arg(INTcoinAmount::format(balance.unconfirmed));
+        info += QString("Pending: %1 INT\n").arg(INTcoinAmount::Format(balance.unconfirmed));
     }
 
     return info;
@@ -288,7 +290,6 @@ QString DebugInfoDialog::getConfigInfo() const
 
     // Config details are only available for local nodes
     if (m_nodeInterface->IsLocal()) {
-        auto* walletMgr = m_nodeInterface->GetWalletManager();
         // Basic info is available via network info
         auto networkInfo = m_nodeInterface->GetNetworkInfo();
         info += QString("Subversion: %1\n").arg(QString::fromStdString(networkInfo.subversion));

@@ -54,7 +54,7 @@ namespace gui {
 
 MainWindow::MainWindow(INodeInterface* nodeInterface, QWidget* parent)
     : QMainWindow(parent)
-    , m_nodeInterfaceInterface(nodeInterface)
+    , m_nodeInterface(nodeInterface)
 {
     setWindowTitle("INTcoin Wallet");
     setMinimumSize(800, 600);
@@ -275,7 +275,7 @@ void MainWindow::setupStatusBar()
 
     // NAT status indicator
     m_natStatus = new NATStatusWidget(this);
-    connect(m_natStatus, &NATStatusWidget::clicked, this, [this]() {
+    connect(m_natStatus, &NATStatusWidget::clicked, this, []() {
         LOG_DEBUG(logging::Category::NET, "NAT status clicked - showing details");
         // TODO: Show NAT configuration dialog
     });

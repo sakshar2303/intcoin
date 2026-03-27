@@ -195,24 +195,19 @@ void ExportTransactionsDialog::onExport()
                 continue;
             }
 
-            // Type filter
+            // Type filter using category string
             QString typeStr;
-            switch (tx.type) {
-                case wallet::TransactionInfo::Type::Send:
-                    if (typeFilter != "all" && typeFilter != "sent") continue;
-                    typeStr = "Sent";
-                    break;
-                case wallet::TransactionInfo::Type::Receive:
-                    if (typeFilter != "all" && typeFilter != "received") continue;
-                    typeStr = "Received";
-                    break;
-                case wallet::TransactionInfo::Type::Mined:
-                    if (typeFilter != "all" && typeFilter != "mined") continue;
-                    typeStr = "Mined";
-                    break;
-                default:
-                    typeStr = "Other";
-                    break;
+            if (tx.category == "send") {
+                if (typeFilter != "all" && typeFilter != "sent") continue;
+                typeStr = "Sent";
+            } else if (tx.category == "receive") {
+                if (typeFilter != "all" && typeFilter != "received") continue;
+                typeStr = "Received";
+            } else if (tx.category == "generate" || tx.category == "immature") {
+                if (typeFilter != "all" && typeFilter != "mined") continue;
+                typeStr = "Mined";
+            } else {
+                typeStr = "Other";
             }
 
             // Format date
@@ -225,8 +220,8 @@ void ExportTransactionsDialog::onExport()
             }
 
             // Format amounts
-            QString amount = INTcoinAmount::format(tx.amount);
-            QString fee = tx.fee > 0 ? INTcoinAmount::format(tx.fee) : "";
+            QString amount = INTcoinAmount::Format(tx.amount);
+            QString fee = tx.fee > 0 ? INTcoinAmount::Format(tx.fee) : "";
 
             // Write row
             out << dateStr << ","

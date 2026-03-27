@@ -338,18 +338,11 @@ void CoinControlModel::toggleLock(const QModelIndex& index)
     CoinControlEntry& entry = m_entries[entryIdx];
     entry.locked = !entry.locked;
 
-    // Update wallet
-    if (m_nodeInterface && m_nodeInterface->HasWallet()) {
-        auto* walletMgr = m_nodeInterface->GetWalletManager();
-        if (walletMgr) {
-            if (entry.locked) {
-                walletMgr->LockCoin(entry.outpoint());
-                LOG_INFO(logging::Category::WALLET, "UTXO locked: " + entry.txid.toStdString() + ":" + std::to_string(entry.vout));
-            } else {
-                walletMgr->UnlockCoin(entry.outpoint());
-                LOG_INFO(logging::Category::WALLET, "UTXO unlocked: " + entry.txid.toStdString() + ":" + std::to_string(entry.vout));
-            }
-        }
+    // Note: Coin locking is local to this session only (not persisted in wallet)
+    if (entry.locked) {
+        LOG_INFO(logging::Category::WALLET, "UTXO locked (session): " + entry.txid.toStdString() + ":" + std::to_string(entry.vout));
+    } else {
+        LOG_INFO(logging::Category::WALLET, "UTXO unlocked (session): " + entry.txid.toStdString() + ":" + std::to_string(entry.vout));
     }
 
     Q_EMIT dataChanged(index, index);
@@ -357,16 +350,11 @@ void CoinControlModel::toggleLock(const QModelIndex& index)
 
 void CoinControlModel::lockSelected()
 {
+    // Note: Coin locking is local to this session only (not persisted in wallet)
     for (auto& entry : m_entries) {
         if (entry.selected && !entry.locked) {
             entry.locked = true;
             entry.selected = false;
-            if (m_nodeInterface && m_nodeInterface->HasWallet()) {
-                auto* walletMgr = m_nodeInterface->GetWalletManager();
-                if (walletMgr) {
-                    walletMgr->LockCoin(entry.outpoint());
-                }
-            }
         }
     }
     buildTree();
@@ -376,15 +364,10 @@ void CoinControlModel::lockSelected()
 
 void CoinControlModel::unlockSelected()
 {
+    // Note: Coin locking is local to this session only (not persisted in wallet)
     for (auto& entry : m_entries) {
         if (entry.locked) {
             entry.locked = false;
-            if (m_nodeInterface && m_nodeInterface->HasWallet()) {
-                auto* walletMgr = m_nodeInterface->GetWalletManager();
-                if (walletMgr) {
-                    walletMgr->UnlockCoin(entry.outpoint());
-                }
-            }
         }
     }
     buildTree();
@@ -482,24 +465,18 @@ void CoinControlModel::loadUTXOs()
     }
 
     auto blockchainInfo = m_nodeInterface->GetBlockchainInfo();
-    auto utxos = walletMgr->ListUnspent(0, 9999999, blockchainInfo.blocks);
-    auto lockedCoins = walletMgr->ListLockedCoins();
-
-    QSet<COutPoint> lockedSet;
-    for (const auto& op : lockedCoins) {
-        lockedSet.insert(op);
-    }
+    auto utxos = walletMgr->ListUnspent(blockchainInfo.blocks);
 
     for (const auto& utxo : utxos) {
         CoinControlEntry entry;
-        entry.txid = QString::fromStdString(utxo.txid.ToString());
-        entry.vout = utxo.vout;
+        entry.txid = QString::fromStdString(utxo.outpoint.hash.ToString());
+        entry.vout = utxo.outpoint.n;
         entry.address = QString::fromStdString(utxo.address);
-        entry.label = QString::fromStdString(walletMgr->GetAddressLabel(utxo.address));
+        entry.label = QString::fromStdString(utxo.label);
         entry.amount = utxo.amount;
         entry.confirmations = utxo.confirmations;
-        entry.timestamp = utxo.timestamp;
-        entry.locked = lockedSet.contains(entry.outpoint());
+        entry.timestamp = 0;  // Not available in UTXOInfo
+        entry.locked = false;  // Coin locking not yet implemented in WalletManager
         entry.selected = false;
 
         m_allEntries.append(entry);

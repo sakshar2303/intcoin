@@ -42,6 +42,10 @@ set(QT_SOURCES
     remotenodeinterface.h
     rpcclient.cpp
     rpcclient.h
+    qrcodedialog.cpp
+    qrcodedialog.h
+    qrimagewidget.cpp
+    qrimagewidget.h
 
     # Dialogs
     dialogs/encryptwalletdialog.cpp

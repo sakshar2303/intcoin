@@ -205,9 +205,9 @@ bool EditAddressDialog::validateAddress(const QString& address)
         return false;
     }
 
-    // Validate address format
-    CTxDestination dest = DecodeDestination(addrStr);
-    return IsValidDestination(dest);
+    // Validate address format using WalletManager::ParseAddress
+    auto dest = wallet::WalletManager::ParseAddress(addrStr);
+    return dest.has_value() && wallet::IsValidDestination(*dest);
 }
 
 } // namespace gui

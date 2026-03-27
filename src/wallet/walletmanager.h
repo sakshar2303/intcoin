@@ -54,6 +54,28 @@ struct AddressInfo {
 };
 
 /**
+ * Transaction type.
+ */
+enum class TxType {
+    SEND,
+    RECEIVE,
+    COINBASE
+};
+
+/**
+ * Wallet transaction information for display.
+ */
+struct WalletTransaction {
+    uint256 txid;
+    int64_t time{0};
+    int confirmations{0};
+    int64_t amount{0};        // Amount in base units
+    std::string address;      // Primary address involved
+    std::string label;        // Label for address
+    TxType type{TxType::RECEIVE};
+};
+
+/**
  * Transaction information for display.
  */
 struct TransactionInfo {

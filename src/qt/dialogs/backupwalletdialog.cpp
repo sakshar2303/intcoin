@@ -115,31 +115,13 @@ void BackupWalletDialog::onBackup()
         return;
     }
 
-    auto* walletMgr = m_nodeInterface->GetWalletManager();
-    if (!walletMgr) {
-        QMessageBox::critical(this, tr("Error"),
-            tr("Wallet manager not available."));
-        return;
-    }
-
     try {
-        // Get wallet path and copy
-        std::string srcPath = walletMgr->GetWalletPath();
-        if (srcPath.empty()) {
+        // Use INodeInterface::BackupWallet which handles everything
+        if (!m_nodeInterface->BackupWallet(destPath.toStdString())) {
             QMessageBox::critical(this, tr("Error"),
-                tr("Could not determine wallet path."));
+                tr("Failed to create wallet backup."));
             return;
         }
-
-        // Flush wallet to ensure backup is complete
-        walletMgr->Flush();
-
-        // Copy file
-        std::filesystem::path src(srcPath);
-        std::filesystem::path dst(destPath.toStdString());
-
-        std::filesystem::copy_file(src, dst,
-            std::filesystem::copy_options::overwrite_existing);
 
         LOG_INFO(logging::Category::WALLET,
             logging::FormatLogMessage("Wallet backup created: %s",

@@ -80,10 +80,8 @@ std::string RemoteNodeInterface::GetConnectionError() const
     return m_lastError;
 }
 
-void RemoteNodeInterface::onRpcConnectionStateChanged(int state)
+void RemoteNodeInterface::onRpcConnectionStateChanged(RpcConnectionState rpcState)
 {
-    auto rpcState = static_cast<RpcConnectionState>(state);
-
     switch (rpcState) {
         case RpcConnectionState::CONNECTED:
             m_state = ConnectionState::CONNECTED;
@@ -511,7 +509,9 @@ std::vector<wallet::AddressInfo> RemoteNodeInterface::ListAddresses()
         wallet::AddressInfo info;
         info.address = obj["address"].toString().toStdString();
         info.label = obj["label"].toString().toStdString();
-        info.isChange = obj["ischange"].toBool();
+        info.purpose = obj["purpose"].toString().toStdString();
+        info.ismine = obj["ismine"].toBool(true);
+        info.iswatchonly = obj["iswatchonly"].toBool();
 
         addresses.push_back(info);
     }
