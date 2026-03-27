@@ -111,6 +111,56 @@ The INTcoin Lightning Network implementation includes the following completed co
 | Channel Manager | `src/lightning/channel_manager.h` | Integrated channel operations |
 | Breach Detection | `src/lightning/breach_detection.h` | Revoked commitment detection |
 | Channel Reestablish | `src/lightning/channel_reestablish.h` | Connection recovery |
+| Interactive TX | `src/lightning/interactive_tx.h` | Dual-funded channels and splicing |
+| Route Blinding | `src/lightning/route_blinding.h` | Blinded path construction |
+
+## Blinded Paths (BOLT#12)
+
+Blinded paths provide sender anonymity by hiding the final hops of a route. For post-quantum security, INTcoin uses compact 32-byte blinded identifiers instead of full Dilithium public keys (2592 bytes).
+
+### Blinded Node Identifiers
+
+```cpp
+// Blinded ID computation (32 bytes instead of 2592-byte Dilithium pubkey)
+blinded_id = SHA3-256(shared_secret || SHA3-256(node_pubkey))
+```
+
+This approach:
+- Is compact and efficient for onion routing
+- Is deterministic (same inputs produce same output)
+- Is unlinkable to node_pubkey without shared_secret
+- Can be verified by the receiving node
+
+### Blinded Hop Structure
+
+```cpp
+struct BlindedHop {
+    std::array<uint8_t, 32> blinded_node_id;  // Compact blinded identifier
+    std::vector<uint8_t> encrypted_recipient_data;
+};
+```
+
+## Splicing
+
+Splicing allows resizing channels without closing them. The implementation uses interactive transaction construction (dual-funding protocol) with wallet integration for input signing.
+
+### Input Signing Callback
+
+For splice transactions, non-funding inputs are signed via a wallet callback:
+
+```cpp
+// Callback to sign splice inputs with wallet keys
+using InputSigningCallback = std::function<InputSigningResult(
+    const CTransaction& tx,
+    size_t input_index,
+    const COutPoint& prevout,
+    CAmount amount)>;
+
+// Configure the signer
+channel.SetSpliceInputSigner([&wallet](auto& tx, auto idx, auto& prevout, auto amount) {
+    return wallet.SignInput(tx, idx, prevout, amount);
+});
+```
 
 ## Chain Monitor
 
