@@ -88,6 +88,7 @@ struct TransactionInfo {
     std::string label;        // Label for address
     std::string category;     // "send", "receive", "generate", "immature"
     bool abandoned{false};
+    bool bip125_replaceable{false};  // Signals Replace-By-Fee (BIP125)
 };
 
 /**

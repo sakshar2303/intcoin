@@ -18,6 +18,7 @@ namespace gui {
 class AddressBookPage;
 class DebugWindow;
 class INodeInterface;
+class LightningPage;
 class MiningPage;
 class EncryptionStatusIndicator;
 class HistoryPage;
@@ -77,6 +78,7 @@ private:
     HistoryPage* m_historyPage{nullptr};
     AddressBookPage* m_addressBookPage{nullptr};
     MiningPage* m_miningPage{nullptr};
+    LightningPage* m_lightningPage{nullptr};
     DebugWindow* m_debugWindow{nullptr};
 
     // Status bar

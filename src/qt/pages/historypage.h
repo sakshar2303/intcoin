@@ -38,6 +38,9 @@ Q_SIGNALS:
     /** Emitted when a transaction is abandoned */
     void transactionAbandoned(const QString& txid);
 
+    /** Emitted when a transaction fee is bumped */
+    void transactionFeeBumped(const QString& originalTxid, const QString& newTxid);
+
 private Q_SLOTS:
     void onFiltersChanged();
     void onTransactionDoubleClicked(const QModelIndex& index);
@@ -50,6 +53,7 @@ private:
     void showTransactionDetails(int row);
     void copyTxid(int row);
     void abandonTransaction(int row);
+    void bumpTransactionFee(int row);
 
     INodeInterface* m_nodeInterface{nullptr};
 

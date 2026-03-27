@@ -29,6 +29,7 @@
 #include <qt/pages/historypage.h>
 #include <qt/pages/addressbookpage.h>
 #include <qt/pages/miningpage.h>
+#include <qt/pages/lightningpage.h>
 
 #include <node/node.h>
 #include <wallet/walletmanager.h>
@@ -138,6 +139,15 @@ void MainWindow::setupUI()
     // Mining tab
     m_miningPage = new MiningPage(m_nodeInterface, this);
     m_tabs->addTab(m_miningPage, tr("Mining"));
+
+    // Lightning tab
+    m_lightningPage = new LightningPage(m_nodeInterface, this);
+    connect(m_lightningPage, &LightningPage::lightningStatusChanged, this,
+            [](bool enabled) {
+        LOG_INFO(logging::Category::NET,
+            logging::FormatLogMessage("Lightning status changed: %s", enabled ? "enabled" : "disabled"));
+    });
+    m_tabs->addTab(m_lightningPage, tr("Lightning"));
 
     layout->addWidget(m_tabs);
     setCentralWidget(central);

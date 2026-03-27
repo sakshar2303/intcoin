@@ -687,6 +687,354 @@ std::string RemoteNodeInterface::ExecuteRpc(const std::string& method,
     return "{\"error\": \"" + response.error.toStdString() + "\"}";
 }
 
+// === Lightning Network ===
+
+bool RemoteNodeInterface::IsLightningEnabled()
+{
+    auto response = m_rpcClient->Execute("ln_getinfo");
+    return response.success;
+}
+
+LightningInfo RemoteNodeInterface::GetLightningInfo()
+{
+    LightningInfo info;
+
+    auto response = m_rpcClient->Execute("ln_getinfo");
+    if (!response.success) return info;
+
+    QJsonDocument doc = QJsonDocument::fromJson(response.result.toUtf8());
+    QJsonObject obj = doc.object();
+
+    info.enabled = true;
+    info.synced = obj["synced"].toBool();
+    info.nodeId = obj["node_id"].toString().toStdString();
+    info.alias = obj["alias"].toString().toStdString();
+    info.numPeers = obj["num_peers"].toInt();
+    info.numActiveChannels = obj["num_active_channels"].toInt();
+    info.numPendingChannels = obj["num_pending_channels"].toInt();
+    info.localBalance = static_cast<int64_t>(obj["local_balance"].toDouble());
+    info.remoteBalance = static_cast<int64_t>(obj["remote_balance"].toDouble());
+    info.totalCapacity = static_cast<int64_t>(obj["total_capacity"].toDouble());
+
+    return info;
+}
+
+std::vector<LightningPeer> RemoteNodeInterface::GetLightningPeers()
+{
+    std::vector<LightningPeer> peers;
+
+    auto response = m_rpcClient->Execute("ln_listpeers");
+    if (!response.success) return peers;
+
+    QJsonDocument doc = QJsonDocument::fromJson(response.result.toUtf8());
+    QJsonArray array = doc.array();
+
+    for (const QJsonValue& value : array) {
+        QJsonObject obj = value.toObject();
+        LightningPeer peer;
+        peer.nodeId = obj["node_id"].toString().toStdString();
+        peer.alias = obj["alias"].toString().toStdString();
+        peer.address = obj["address"].toString().toStdString();
+        peer.connected = obj["connected"].toBool();
+        peer.numChannels = obj["num_channels"].toInt();
+        peers.push_back(peer);
+    }
+
+    return peers;
+}
+
+bool RemoteNodeInterface::ConnectLightningPeer(const std::string& nodeId, const std::string& address)
+{
+    QString target = QString::fromStdString(nodeId + "@" + address);
+    auto response = m_rpcClient->Execute("ln_connect", {target});
+    return response.success;
+}
+
+bool RemoteNodeInterface::DisconnectLightningPeer(const std::string& nodeId)
+{
+    auto response = m_rpcClient->Execute("ln_disconnect",
+        {QString::fromStdString(nodeId)});
+    return response.success;
+}
+
+std::vector<LightningChannel> RemoteNodeInterface::GetLightningChannels()
+{
+    std::vector<LightningChannel> channels;
+
+    auto response = m_rpcClient->Execute("ln_listchannels");
+    if (!response.success) return channels;
+
+    QJsonDocument doc = QJsonDocument::fromJson(response.result.toUtf8());
+    QJsonArray array = doc.array();
+
+    for (const QJsonValue& value : array) {
+        QJsonObject obj = value.toObject();
+        LightningChannel channel;
+        channel.channelId = obj["channel_id"].toString().toStdString();
+        channel.shortChannelId = obj["short_channel_id"].toString().toStdString();
+        channel.remotePubKey = obj["remote_pubkey"].toString().toStdString();
+        channel.remoteAlias = obj["remote_alias"].toString().toStdString();
+        channel.capacity = static_cast<int64_t>(obj["capacity"].toDouble());
+        channel.localBalance = static_cast<int64_t>(obj["local_balance"].toDouble());
+        channel.remoteBalance = static_cast<int64_t>(obj["remote_balance"].toDouble());
+        channel.state = ChannelState::OPEN;
+        channel.isPublic = obj["public"].toBool(true);
+        channel.isActive = obj["active"].toBool();
+        channel.confirmations = obj["confirmations"].toInt();
+        channels.push_back(channel);
+    }
+
+    return channels;
+}
+
+std::vector<LightningChannel> RemoteNodeInterface::GetPendingLightningChannels()
+{
+    std::vector<LightningChannel> channels;
+
+    auto response = m_rpcClient->Execute("ln_pendingchannels");
+    if (!response.success) return channels;
+
+    QJsonDocument doc = QJsonDocument::fromJson(response.result.toUtf8());
+    QJsonArray array = doc.array();
+
+    for (const QJsonValue& value : array) {
+        QJsonObject obj = value.toObject();
+        LightningChannel channel;
+        channel.channelId = obj["channel_id"].toString().toStdString();
+        channel.remotePubKey = obj["remote_pubkey"].toString().toStdString();
+        channel.remoteAlias = obj["remote_alias"].toString().toStdString();
+        channel.capacity = static_cast<int64_t>(obj["capacity"].toDouble());
+        channel.localBalance = static_cast<int64_t>(obj["local_balance"].toDouble());
+        channel.remoteBalance = static_cast<int64_t>(obj["remote_balance"].toDouble());
+        channel.state = ChannelState::PENDING_OPEN;
+        channel.confirmations = obj["confirmations"].toInt();
+        channels.push_back(channel);
+    }
+
+    return channels;
+}
+
+std::string RemoteNodeInterface::OpenLightningChannel(const std::string& nodeId, int64_t amount,
+                                                        int64_t pushAmount, bool isPrivate)
+{
+    QStringList params;
+    params << QString::fromStdString(nodeId);
+    params << QString::number(amount);
+    params << QString::number(pushAmount);
+    params << (isPrivate ? "true" : "false");
+
+    auto response = m_rpcClient->Execute("ln_openchannel", params);
+    if (!response.success) {
+        throw std::runtime_error(response.error.toStdString());
+    }
+
+    QJsonDocument doc = QJsonDocument::fromJson(response.result.toUtf8());
+    QJsonObject obj = doc.object();
+    return obj["channel_id"].toString().toStdString();
+}
+
+std::string RemoteNodeInterface::CloseLightningChannel(const std::string& channelId, bool force)
+{
+    auto response = m_rpcClient->Execute("ln_closechannel",
+        {QString::fromStdString(channelId), force ? "true" : "false"});
+
+    if (!response.success) {
+        throw std::runtime_error(response.error.toStdString());
+    }
+
+    QJsonDocument doc = QJsonDocument::fromJson(response.result.toUtf8());
+    QJsonObject obj = doc.object();
+    return obj["closing_txid"].toString().toStdString();
+}
+
+LightningInvoice RemoteNodeInterface::CreateLightningInvoice(int64_t amount,
+                                                               const std::string& description,
+                                                               uint32_t expirySecs)
+{
+    QStringList params;
+    params << QString::number(amount);
+    params << QString::fromStdString(description);
+    params << QString::number(expirySecs);
+
+    auto response = m_rpcClient->Execute("ln_createinvoice", params);
+    if (!response.success) {
+        throw std::runtime_error(response.error.toStdString());
+    }
+
+    QJsonDocument doc = QJsonDocument::fromJson(response.result.toUtf8());
+    QJsonObject obj = doc.object();
+
+    LightningInvoice invoice;
+    invoice.paymentHash = obj["payment_hash"].toString().toStdString();
+    invoice.paymentRequest = obj["payment_request"].toString().toStdString();
+    invoice.amount = amount;
+    invoice.description = description;
+    invoice.createdAt = obj["created_at"].toInteger();
+    invoice.expiresAt = obj["expires_at"].toInteger();
+    invoice.state = InvoiceState::UNPAID;
+
+    return invoice;
+}
+
+std::optional<LightningInvoice> RemoteNodeInterface::DecodeLightningInvoice(const std::string& paymentRequest)
+{
+    auto response = m_rpcClient->Execute("ln_decodeinvoice",
+        {QString::fromStdString(paymentRequest)});
+
+    if (!response.success) {
+        return std::nullopt;
+    }
+
+    QJsonDocument doc = QJsonDocument::fromJson(response.result.toUtf8());
+    QJsonObject obj = doc.object();
+
+    LightningInvoice invoice;
+    invoice.paymentHash = obj["payment_hash"].toString().toStdString();
+    invoice.paymentRequest = paymentRequest;
+    invoice.amount = static_cast<int64_t>(obj["amount"].toDouble());
+    invoice.description = obj["description"].toString().toStdString();
+    invoice.createdAt = obj["created_at"].toInteger();
+    invoice.expiresAt = obj["expiry"].toInteger();
+    invoice.state = InvoiceState::UNPAID;
+
+    return invoice;
+}
+
+LightningPayment RemoteNodeInterface::PayLightningInvoice(const std::string& paymentRequest,
+                                                            int64_t amount, uint32_t timeoutSecs)
+{
+    QStringList params;
+    params << QString::fromStdString(paymentRequest);
+    params << QString::number(amount);
+    params << QString::number(timeoutSecs);
+
+    auto response = m_rpcClient->Execute("ln_sendpayment", params);
+
+    LightningPayment payment;
+    if (!response.success) {
+        payment.state = PaymentState::FAILED;
+        payment.failureReason = response.error.toStdString();
+        return payment;
+    }
+
+    QJsonDocument doc = QJsonDocument::fromJson(response.result.toUtf8());
+    QJsonObject obj = doc.object();
+
+    payment.paymentHash = obj["payment_hash"].toString().toStdString();
+    payment.paymentPreimage = obj["payment_preimage"].toString().toStdString();
+    payment.amount = static_cast<int64_t>(obj["amount"].toDouble());
+    payment.fee = static_cast<int64_t>(obj["fee"].toDouble());
+    payment.state = PaymentState::SUCCEEDED;
+
+    return payment;
+}
+
+LightningPayment RemoteNodeInterface::SendKeysend(const std::string& destination,
+                                                    int64_t amount, uint32_t timeoutSecs)
+{
+    QStringList params;
+    params << QString::fromStdString(destination);
+    params << QString::number(amount);
+    params << QString::number(timeoutSecs);
+
+    auto response = m_rpcClient->Execute("ln_keysend", params);
+
+    LightningPayment payment;
+    if (!response.success) {
+        payment.state = PaymentState::FAILED;
+        payment.failureReason = response.error.toStdString();
+        return payment;
+    }
+
+    QJsonDocument doc = QJsonDocument::fromJson(response.result.toUtf8());
+    QJsonObject obj = doc.object();
+
+    payment.paymentHash = obj["payment_hash"].toString().toStdString();
+    payment.paymentPreimage = obj["payment_preimage"].toString().toStdString();
+    payment.amount = static_cast<int64_t>(obj["amount"].toDouble());
+    payment.fee = static_cast<int64_t>(obj["fee"].toDouble());
+    payment.state = PaymentState::SUCCEEDED;
+    payment.destination = destination;
+
+    return payment;
+}
+
+std::vector<LightningInvoice> RemoteNodeInterface::GetLightningInvoices(bool pendingOnly)
+{
+    std::vector<LightningInvoice> invoices;
+
+    auto response = m_rpcClient->Execute("ln_listinvoices",
+        {pendingOnly ? "true" : "false"});
+    if (!response.success) return invoices;
+
+    QJsonDocument doc = QJsonDocument::fromJson(response.result.toUtf8());
+    QJsonArray array = doc.array();
+
+    for (const QJsonValue& value : array) {
+        QJsonObject obj = value.toObject();
+        LightningInvoice invoice;
+        invoice.paymentHash = obj["payment_hash"].toString().toStdString();
+        invoice.paymentRequest = obj["payment_request"].toString().toStdString();
+        invoice.amount = static_cast<int64_t>(obj["amount"].toDouble());
+        invoice.description = obj["description"].toString().toStdString();
+        invoice.createdAt = obj["created_at"].toInteger();
+        invoice.expiresAt = obj["expires_at"].toInteger();
+
+        QString state = obj["state"].toString();
+        if (state == "paid") invoice.state = InvoiceState::PAID;
+        else if (state == "expired") invoice.state = InvoiceState::EXPIRED;
+        else if (state == "cancelled") invoice.state = InvoiceState::CANCELLED;
+        else invoice.state = InvoiceState::UNPAID;
+
+        invoice.amountPaid = static_cast<int64_t>(obj["amount_paid"].toDouble());
+        invoices.push_back(invoice);
+    }
+
+    return invoices;
+}
+
+std::vector<LightningPayment> RemoteNodeInterface::GetLightningPayments(bool includeIncomplete)
+{
+    std::vector<LightningPayment> payments;
+
+    auto response = m_rpcClient->Execute("ln_listpayments",
+        {includeIncomplete ? "true" : "false"});
+    if (!response.success) return payments;
+
+    QJsonDocument doc = QJsonDocument::fromJson(response.result.toUtf8());
+    QJsonArray array = doc.array();
+
+    for (const QJsonValue& value : array) {
+        QJsonObject obj = value.toObject();
+        LightningPayment payment;
+        payment.paymentHash = obj["payment_hash"].toString().toStdString();
+        payment.paymentPreimage = obj["payment_preimage"].toString().toStdString();
+        payment.amount = static_cast<int64_t>(obj["amount"].toDouble());
+        payment.fee = static_cast<int64_t>(obj["fee"].toDouble());
+        payment.destination = obj["destination"].toString().toStdString();
+        payment.description = obj["description"].toString().toStdString();
+        payment.createdAt = obj["created_at"].toInteger();
+        payment.settledAt = obj["settled_at"].toInteger();
+
+        QString state = obj["state"].toString();
+        if (state == "succeeded") payment.state = PaymentState::SUCCEEDED;
+        else if (state == "failed") payment.state = PaymentState::FAILED;
+        else payment.state = PaymentState::PENDING;
+
+        payment.failureReason = obj["failure_reason"].toString().toStdString();
+        payments.push_back(payment);
+    }
+
+    return payments;
+}
+
+bool RemoteNodeInterface::CancelLightningInvoice(const std::string& paymentHash)
+{
+    auto response = m_rpcClient->Execute("ln_cancelinvoice",
+        {QString::fromStdString(paymentHash)});
+    return response.success;
+}
+
 void RemoteNodeInterface::SetBlockCallback(BlockCallback callback)
 {
     m_blockCallback = std::move(callback);

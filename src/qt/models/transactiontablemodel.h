@@ -31,6 +31,7 @@ struct TransactionRecord {
     CAmount fee{0};
     int confirmations{0};
     bool abandoned{false};
+    bool bip125_replaceable{false};  // Signals Replace-By-Fee (BIP125)
 
     /** Get status icon name based on confirmation/type */
     QString getStatusIcon() const;

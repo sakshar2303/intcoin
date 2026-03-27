@@ -37,14 +37,21 @@ public:
     /** Check if transaction can be abandoned */
     bool canAbandon() const;
 
+    /** Check if transaction fee can be bumped (RBF) */
+    bool canBumpFee() const;
+
 Q_SIGNALS:
     /** Emitted if user abandons the transaction */
     void transactionAbandoned(const uint256& txid);
+
+    /** Emitted if user bumps the fee (RBF) */
+    void feeBumped(const uint256& originalTxid, const uint256& newTxid);
 
 private Q_SLOTS:
     void onCopyTxid();
     void onCopyRawTx();
     void onAbandon();
+    void onBumpFee();
 
 private:
     void setupUI();
@@ -64,6 +71,7 @@ private:
     std::string m_address;
     std::string m_label;
     bool m_abandoned{false};
+    bool m_signalsRbf{false};
     std::string m_rawHex;
 
     // UI elements
@@ -79,6 +87,7 @@ private:
     QPushButton* m_copyTxidBtn{nullptr};
     QPushButton* m_copyRawBtn{nullptr};
     QPushButton* m_abandonBtn{nullptr};
+    QPushButton* m_bumpFeeBtn{nullptr};
     QPushButton* m_closeBtn{nullptr};
 };
 

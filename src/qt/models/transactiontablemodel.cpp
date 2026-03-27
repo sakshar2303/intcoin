@@ -387,6 +387,7 @@ void TransactionTableModel::loadTransactions()
         rec.fee = info.fee;
         rec.confirmations = info.confirmations;
         rec.abandoned = info.abandoned;
+        rec.bip125_replaceable = info.bip125_replaceable;
         m_allRecords.push_back(rec);
     }
 

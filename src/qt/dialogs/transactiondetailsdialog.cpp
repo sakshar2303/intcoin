@@ -3,6 +3,7 @@
 // file LICENSE or http://opensource.org/licenses/MIT.
 
 #include <qt/dialogs/transactiondetailsdialog.h>
+#include <qt/dialogs/bumpfeedialog.h>
 #include <qt/guiconstants.h>
 #include <qt/intcoinamount.h>
 #include <qt/nodeinterface.h>
@@ -138,6 +139,13 @@ void TransactionDetailsDialog::setupUI()
     connect(m_abandonBtn, &QPushButton::clicked, this, &TransactionDetailsDialog::onAbandon);
     buttonLayout->addWidget(m_abandonBtn);
 
+    m_bumpFeeBtn = new QPushButton(tr("Bump Fee (RBF)"), this);
+    m_bumpFeeBtn->setToolTip(tr("Increase the transaction fee to speed up confirmation"));
+    m_bumpFeeBtn->setStyleSheet(
+        QString("QPushButton { color: %1; }").arg(colors::TX_PENDING));
+    connect(m_bumpFeeBtn, &QPushButton::clicked, this, &TransactionDetailsDialog::onBumpFee);
+    buttonLayout->addWidget(m_bumpFeeBtn);
+
     buttonLayout->addStretch();
 
     m_closeBtn = new QPushButton(tr("Close"), this);
@@ -257,10 +265,21 @@ void TransactionDetailsDialog::loadTransaction()
         m_rawTxEdit->setPlainText(tr("(Node interface not available)"));
     }
 
+    // Check if transaction signals RBF
+    m_signalsRbf = txInfo->bip125_replaceable;
+
     // Abandon button - only for unconfirmed, non-abandoned transactions
     bool canAbandonTx = !m_abandoned && m_confirmations == 0;
     m_abandonBtn->setEnabled(canAbandonTx);
     m_abandonBtn->setVisible(canAbandonTx);
+
+    // Bump fee button - only for unconfirmed, RBF-enabled transactions
+    bool canBumpTx = !m_abandoned && m_confirmations == 0 && m_signalsRbf;
+    m_bumpFeeBtn->setEnabled(canBumpTx);
+    m_bumpFeeBtn->setVisible(m_confirmations == 0 && !m_abandoned);
+    if (!m_signalsRbf && m_confirmations == 0 && !m_abandoned) {
+        m_bumpFeeBtn->setToolTip(tr("Transaction does not signal Replace-By-Fee (BIP125)"));
+    }
 
     LOG_DEBUG(logging::Category::WALLET,
         logging::FormatLogMessage("Loaded transaction details: %s, confirmations=%d, amount=%s",
@@ -271,6 +290,11 @@ void TransactionDetailsDialog::loadTransaction()
 bool TransactionDetailsDialog::canAbandon() const
 {
     return !m_abandoned && m_confirmations == 0;
+}
+
+bool TransactionDetailsDialog::canBumpFee() const
+{
+    return !m_abandoned && m_confirmations == 0 && m_signalsRbf;
 }
 
 void TransactionDetailsDialog::onCopyTxid()
@@ -334,6 +358,36 @@ void TransactionDetailsDialog::onAbandon()
         QMessageBox::warning(this, tr("Error"),
             tr("Failed to abandon the transaction. It may have already confirmed."));
     }
+}
+
+void TransactionDetailsDialog::onBumpFee()
+{
+    if (!canBumpFee()) {
+        return;
+    }
+
+    LOG_INFO(logging::Category::WALLET,
+        logging::FormatLogMessage("User opening bump fee dialog for: %s", m_txid.ToString().c_str()));
+
+    BumpFeeDialog* dialog = new BumpFeeDialog(m_nodeInterface, m_txid, this);
+
+    if (!dialog->canBumpFee()) {
+        QMessageBox::warning(this, tr("Cannot Bump Fee"),
+            tr("This transaction cannot have its fee bumped:\n\n%1")
+            .arg(QString::fromStdString(dialog->getCannotBumpReason())));
+        delete dialog;
+        return;
+    }
+
+    connect(dialog, &BumpFeeDialog::feeBumped,
+            this, [this](const uint256& originalTxid, const uint256& newTxid) {
+        Q_EMIT feeBumped(originalTxid, newTxid);
+        // Close this dialog since the transaction has been replaced
+        accept();
+    });
+
+    dialog->exec();
+    delete dialog;
 }
 
 } // namespace gui

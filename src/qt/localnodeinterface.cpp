@@ -21,6 +21,11 @@
 #include <util/serialize.h>
 #include <util/strencodings.h>
 
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QString>
+
 #include <filesystem>
 
 namespace gui {
@@ -601,6 +606,505 @@ void LocalNodeInterface::SetTxCallback(TxCallback callback)
 void LocalNodeInterface::SetConnectionCallback(ConnectionCallback callback)
 {
     m_connectionCallback = std::move(callback);
+}
+
+// ============================================================================
+// Lightning Network Implementation
+// ============================================================================
+
+bool LocalNodeInterface::IsLightningEnabled()
+{
+    if (!m_node) return false;
+
+    // Check via RPC
+    std::string result = ExecuteRpc("ln_getinfo", {});
+    return !result.empty() && result.find("error") == std::string::npos;
+}
+
+LightningInfo LocalNodeInterface::GetLightningInfo()
+{
+    LightningInfo info;
+    if (!m_node) return info;
+
+    try {
+        std::string result = ExecuteRpc("ln_getinfo", {});
+        QJsonDocument doc = QJsonDocument::fromJson(QString::fromStdString(result).toUtf8());
+        QJsonObject obj = doc.object();
+
+        if (obj.contains("error")) return info;
+
+        info.enabled = true;
+        info.synced = obj["synced_to_chain"].toBool(false);
+        info.nodeId = obj["identity_pubkey"].toString().toStdString();
+        info.alias = obj["alias"].toString().toStdString();
+        info.numPeers = obj["num_peers"].toInt(0);
+        info.numActiveChannels = obj["num_active_channels"].toInt(0);
+        info.numPendingChannels = obj["num_pending_channels"].toInt(0);
+
+        if (obj.contains("local_balance_mint")) {
+            info.localBalance = static_cast<int64_t>(obj["local_balance_mint"].toDouble());
+        }
+        if (obj.contains("remote_balance_mint")) {
+            info.remoteBalance = static_cast<int64_t>(obj["remote_balance_mint"].toDouble());
+        }
+        if (obj.contains("total_capacity_mint")) {
+            info.totalCapacity = static_cast<int64_t>(obj["total_capacity_mint"].toDouble());
+        }
+    } catch (const std::exception& e) {
+        LOG_ERROR(logging::Category::NET,
+            "GetLightningInfo failed: " + std::string(e.what()));
+    }
+
+    return info;
+}
+
+std::vector<LightningPeer> LocalNodeInterface::GetLightningPeers()
+{
+    std::vector<LightningPeer> peers;
+    if (!m_node) return peers;
+
+    try {
+        std::string result = ExecuteRpc("ln_listpeers", {});
+        QJsonDocument doc = QJsonDocument::fromJson(QString::fromStdString(result).toUtf8());
+        QJsonObject obj = doc.object();
+
+        if (obj.contains("peers") && obj["peers"].isArray()) {
+            QJsonArray peersArray = obj["peers"].toArray();
+            for (const auto& pVal : peersArray) {
+                QJsonObject p = pVal.toObject();
+                LightningPeer peer;
+                peer.nodeId = p["pub_key"].toString().toStdString();
+                peer.alias = p["alias"].toString().toStdString();
+                peer.address = p["address"].toString().toStdString();
+                peer.connected = p["connected"].toBool(false);
+                peer.numChannels = p["num_channels"].toInt(0);
+                peer.bytesSent = static_cast<int64_t>(p["bytes_sent"].toDouble());
+                peer.bytesRecv = static_cast<int64_t>(p["bytes_recv"].toDouble());
+                peers.push_back(peer);
+            }
+        }
+    } catch (const std::exception& e) {
+        LOG_ERROR(logging::Category::NET,
+            "GetLightningPeers failed: " + std::string(e.what()));
+    }
+
+    return peers;
+}
+
+bool LocalNodeInterface::ConnectLightningPeer(const std::string& nodeId, const std::string& address)
+{
+    if (!m_node) return false;
+
+    std::string target = nodeId + "@" + address;
+    std::string result = ExecuteRpc("ln_connect", {target});
+    return !result.empty() && result.find("error") == std::string::npos;
+}
+
+bool LocalNodeInterface::DisconnectLightningPeer(const std::string& nodeId)
+{
+    if (!m_node) return false;
+
+    std::string result = ExecuteRpc("ln_disconnect", {nodeId});
+    return !result.empty() && result.find("error") == std::string::npos;
+}
+
+std::vector<LightningChannel> LocalNodeInterface::GetLightningChannels()
+{
+    std::vector<LightningChannel> channels;
+    if (!m_node) return channels;
+
+    try {
+        std::string result = ExecuteRpc("ln_listchannels", {});
+        QJsonDocument doc = QJsonDocument::fromJson(QString::fromStdString(result).toUtf8());
+        QJsonObject obj = doc.object();
+
+        if (obj.contains("channels") && obj["channels"].isArray()) {
+            QJsonArray channelsArray = obj["channels"].toArray();
+            for (const auto& cVal : channelsArray) {
+                QJsonObject c = cVal.toObject();
+                LightningChannel ch;
+                ch.channelId = c["channel_id"].toString().toStdString();
+                ch.shortChannelId = c["short_channel_id"].toString().toStdString();
+                ch.remotePubKey = c["remote_pubkey"].toString().toStdString();
+                ch.remoteAlias = c["remote_alias"].toString().toStdString();
+                ch.capacity = static_cast<int64_t>(c["capacity_mint"].toDouble());
+                ch.localBalance = static_cast<int64_t>(c["local_balance_mint"].toDouble());
+                ch.remoteBalance = static_cast<int64_t>(c["remote_balance_mint"].toDouble());
+                ch.isPublic = c["public"].toBool(true);
+                ch.isActive = c["active"].toBool(false);
+                ch.confirmations = c["confirmations"].toInt(0);
+
+                QString stateStr = c["state"].toString("open");
+                if (stateStr == "pending_open") ch.state = ChannelState::PENDING_OPEN;
+                else if (stateStr == "open") ch.state = ChannelState::OPEN;
+                else if (stateStr == "pending_close") ch.state = ChannelState::PENDING_CLOSE;
+                else if (stateStr == "force_closing") ch.state = ChannelState::FORCE_CLOSING;
+                else if (stateStr == "closed") ch.state = ChannelState::CLOSED;
+
+                channels.push_back(ch);
+            }
+        }
+    } catch (const std::exception& e) {
+        LOG_ERROR(logging::Category::NET,
+            "GetLightningChannels failed: " + std::string(e.what()));
+    }
+
+    return channels;
+}
+
+std::vector<LightningChannel> LocalNodeInterface::GetPendingLightningChannels()
+{
+    std::vector<LightningChannel> pending;
+    if (!m_node) return pending;
+
+    try {
+        std::string result = ExecuteRpc("ln_pendingchannels", {});
+        QJsonDocument doc = QJsonDocument::fromJson(QString::fromStdString(result).toUtf8());
+        QJsonObject obj = doc.object();
+
+        if (obj.contains("pending_channels") && obj["pending_channels"].isArray()) {
+            QJsonArray pendingArray = obj["pending_channels"].toArray();
+            for (const auto& cVal : pendingArray) {
+                QJsonObject c = cVal.toObject();
+                LightningChannel ch;
+                ch.channelId = c["channel_id"].toString().toStdString();
+                ch.remotePubKey = c["remote_pubkey"].toString().toStdString();
+                ch.capacity = static_cast<int64_t>(c["capacity_mint"].toDouble());
+                ch.localBalance = static_cast<int64_t>(c["local_balance_mint"].toDouble());
+                ch.state = ChannelState::PENDING_OPEN;
+                pending.push_back(ch);
+            }
+        }
+    } catch (const std::exception& e) {
+        LOG_ERROR(logging::Category::NET,
+            "GetPendingLightningChannels failed: " + std::string(e.what()));
+    }
+
+    return pending;
+}
+
+std::string LocalNodeInterface::OpenLightningChannel(const std::string& nodeId,
+                                                      int64_t amount,
+                                                      int64_t pushAmount,
+                                                      bool isPrivate)
+{
+    if (!m_node) return "";
+
+    try {
+        std::vector<std::string> params = {
+            nodeId,
+            std::to_string(amount)
+        };
+        if (pushAmount > 0) {
+            params.push_back(std::to_string(pushAmount));
+        }
+
+        std::string result = ExecuteRpc("ln_openchannel", params);
+        QJsonDocument doc = QJsonDocument::fromJson(QString::fromStdString(result).toUtf8());
+        QJsonObject obj = doc.object();
+
+        if (obj.contains("channel_id")) {
+            return obj["channel_id"].toString().toStdString();
+        }
+    } catch (const std::exception& e) {
+        LOG_ERROR(logging::Category::NET,
+            "OpenLightningChannel failed: " + std::string(e.what()));
+    }
+
+    return "";
+}
+
+std::string LocalNodeInterface::CloseLightningChannel(const std::string& channelId, bool force)
+{
+    if (!m_node) return "";
+
+    try {
+        std::vector<std::string> params = {channelId};
+        if (force) {
+            params.push_back("true");
+        }
+
+        std::string result = ExecuteRpc("ln_closechannel", params);
+        QJsonDocument doc = QJsonDocument::fromJson(QString::fromStdString(result).toUtf8());
+        QJsonObject obj = doc.object();
+
+        if (obj.contains("closing_txid")) {
+            return obj["closing_txid"].toString().toStdString();
+        }
+    } catch (const std::exception& e) {
+        LOG_ERROR(logging::Category::NET,
+            "CloseLightningChannel failed: " + std::string(e.what()));
+    }
+
+    return "";
+}
+
+LightningInvoice LocalNodeInterface::CreateLightningInvoice(int64_t amount,
+                                                             const std::string& description,
+                                                             uint32_t expirySecs)
+{
+    LightningInvoice invoice;
+    if (!m_node) return invoice;
+
+    try {
+        std::vector<std::string> params = {
+            std::to_string(amount),
+            description,
+            std::to_string(expirySecs)
+        };
+
+        std::string result = ExecuteRpc("ln_createinvoice", params);
+        QJsonDocument doc = QJsonDocument::fromJson(QString::fromStdString(result).toUtf8());
+        QJsonObject obj = doc.object();
+
+        if (obj.contains("payment_request")) {
+            invoice.paymentRequest = obj["payment_request"].toString().toStdString();
+            invoice.paymentHash = obj["payment_hash"].toString().toStdString();
+            invoice.amount = amount;
+            invoice.description = description;
+            invoice.createdAt = std::time(nullptr);
+            invoice.expiresAt = invoice.createdAt + expirySecs;
+            invoice.state = InvoiceState::UNPAID;
+        }
+    } catch (const std::exception& e) {
+        LOG_ERROR(logging::Category::NET,
+            "CreateLightningInvoice failed: " + std::string(e.what()));
+    }
+
+    return invoice;
+}
+
+std::optional<LightningInvoice> LocalNodeInterface::DecodeLightningInvoice(const std::string& paymentRequest)
+{
+    if (!m_node) return std::nullopt;
+
+    try {
+        std::string result = ExecuteRpc("ln_decodeinvoice", {paymentRequest});
+        QJsonDocument doc = QJsonDocument::fromJson(QString::fromStdString(result).toUtf8());
+        QJsonObject obj = doc.object();
+
+        if (obj.contains("error")) return std::nullopt;
+
+        LightningInvoice invoice;
+        invoice.paymentRequest = paymentRequest;
+        invoice.paymentHash = obj["payment_hash"].toString().toStdString();
+        invoice.amount = static_cast<int64_t>(obj["amount_mint"].toDouble());
+        invoice.description = obj["description"].toString().toStdString();
+        invoice.createdAt = static_cast<int64_t>(obj["timestamp"].toDouble());
+        invoice.expiresAt = invoice.createdAt + obj["expiry"].toInt(3600);
+        invoice.state = InvoiceState::UNPAID;
+
+        return invoice;
+    } catch (const std::exception& e) {
+        LOG_ERROR(logging::Category::NET,
+            "DecodeLightningInvoice failed: " + std::string(e.what()));
+    }
+
+    return std::nullopt;
+}
+
+LightningPayment LocalNodeInterface::PayLightningInvoice(const std::string& paymentRequest,
+                                                          int64_t amount,
+                                                          uint32_t timeoutSecs)
+{
+    LightningPayment payment;
+    if (!m_node) return payment;
+
+    try {
+        std::vector<std::string> params = {paymentRequest};
+        if (amount > 0) {
+            params.push_back(std::to_string(amount));
+        }
+        params.push_back(std::to_string(timeoutSecs));
+
+        std::string result = ExecuteRpc("ln_sendpayment", params);
+        QJsonDocument doc = QJsonDocument::fromJson(QString::fromStdString(result).toUtf8());
+        QJsonObject obj = doc.object();
+
+        payment.paymentHash = obj["payment_hash"].toString().toStdString();
+
+        QString status = obj["status"].toString();
+        if (obj.contains("error") || status == "failed") {
+            payment.state = PaymentState::FAILED;
+            QString failReason = obj["failure_reason"].toString();
+            if (failReason.isEmpty()) failReason = obj["error"].toString("Unknown error");
+            payment.failureReason = failReason.toStdString();
+        } else if (status == "succeeded") {
+            payment.state = PaymentState::SUCCEEDED;
+            payment.paymentPreimage = obj["payment_preimage"].toString().toStdString();
+            payment.amount = static_cast<int64_t>(obj["amount_mint"].toDouble(static_cast<double>(amount)));
+            payment.fee = static_cast<int64_t>(obj["fee_mint"].toDouble());
+            payment.settledAt = std::time(nullptr);
+        } else {
+            payment.state = PaymentState::PENDING;
+        }
+
+        payment.createdAt = std::time(nullptr);
+    } catch (const std::exception& e) {
+        LOG_ERROR(logging::Category::NET,
+            "PayLightningInvoice failed: " + std::string(e.what()));
+        payment.state = PaymentState::FAILED;
+        payment.failureReason = e.what();
+    }
+
+    return payment;
+}
+
+LightningPayment LocalNodeInterface::SendKeysend(const std::string& destination,
+                                                  int64_t amount,
+                                                  uint32_t timeoutSecs)
+{
+    LightningPayment payment;
+    if (!m_node) return payment;
+
+    try {
+        std::vector<std::string> params = {
+            destination,
+            std::to_string(amount),
+            std::to_string(timeoutSecs)
+        };
+
+        std::string result = ExecuteRpc("ln_keysend", params);
+        QJsonDocument doc = QJsonDocument::fromJson(QString::fromStdString(result).toUtf8());
+        QJsonObject obj = doc.object();
+
+        payment.paymentHash = obj["payment_hash"].toString().toStdString();
+        payment.destination = destination;
+        payment.amount = amount;
+
+        QString status = obj["status"].toString();
+        if (obj.contains("error") || status == "failed") {
+            payment.state = PaymentState::FAILED;
+            QString failReason = obj["failure_reason"].toString();
+            if (failReason.isEmpty()) failReason = obj["error"].toString("Unknown error");
+            payment.failureReason = failReason.toStdString();
+        } else if (status == "succeeded") {
+            payment.state = PaymentState::SUCCEEDED;
+            payment.paymentPreimage = obj["payment_preimage"].toString().toStdString();
+            payment.fee = static_cast<int64_t>(obj["fee_mint"].toDouble());
+            payment.settledAt = std::time(nullptr);
+        } else {
+            payment.state = PaymentState::PENDING;
+        }
+
+        payment.createdAt = std::time(nullptr);
+    } catch (const std::exception& e) {
+        LOG_ERROR(logging::Category::NET,
+            "SendKeysend failed: " + std::string(e.what()));
+        payment.state = PaymentState::FAILED;
+        payment.failureReason = e.what();
+    }
+
+    return payment;
+}
+
+std::vector<LightningInvoice> LocalNodeInterface::GetLightningInvoices(bool pendingOnly)
+{
+    std::vector<LightningInvoice> invoices;
+    if (!m_node) return invoices;
+
+    try {
+        std::vector<std::string> params;
+        if (pendingOnly) {
+            params.push_back("true");
+        }
+
+        std::string result = ExecuteRpc("ln_listinvoices", params);
+        QJsonDocument doc = QJsonDocument::fromJson(QString::fromStdString(result).toUtf8());
+        QJsonObject obj = doc.object();
+
+        if (obj.contains("invoices") && obj["invoices"].isArray()) {
+            QJsonArray invoicesArray = obj["invoices"].toArray();
+            for (const auto& invVal : invoicesArray) {
+                QJsonObject inv = invVal.toObject();
+                LightningInvoice invoice;
+                invoice.paymentHash = inv["payment_hash"].toString().toStdString();
+                invoice.paymentRequest = inv["payment_request"].toString().toStdString();
+                invoice.amount = static_cast<int64_t>(inv["amount_mint"].toDouble());
+                invoice.description = inv["description"].toString().toStdString();
+                invoice.createdAt = static_cast<int64_t>(inv["creation_date"].toDouble());
+                invoice.expiresAt = static_cast<int64_t>(inv["expiry_date"].toDouble());
+
+                QString stateStr = inv["state"].toString("unpaid");
+                if (stateStr == "paid") {
+                    invoice.state = InvoiceState::PAID;
+                    invoice.preimage = inv["preimage"].toString().toStdString();
+                    invoice.amountPaid = static_cast<int64_t>(inv["amount_paid_mint"].toDouble(static_cast<double>(invoice.amount)));
+                } else if (stateStr == "expired") {
+                    invoice.state = InvoiceState::EXPIRED;
+                } else if (stateStr == "cancelled") {
+                    invoice.state = InvoiceState::CANCELLED;
+                } else {
+                    invoice.state = InvoiceState::UNPAID;
+                }
+
+                invoices.push_back(invoice);
+            }
+        }
+    } catch (const std::exception& e) {
+        LOG_ERROR(logging::Category::NET,
+            "GetLightningInvoices failed: " + std::string(e.what()));
+    }
+
+    return invoices;
+}
+
+std::vector<LightningPayment> LocalNodeInterface::GetLightningPayments(bool includeIncomplete)
+{
+    std::vector<LightningPayment> payments;
+    if (!m_node) return payments;
+
+    try {
+        std::vector<std::string> params;
+        if (includeIncomplete) {
+            params.push_back("true");
+        }
+
+        std::string result = ExecuteRpc("ln_listpayments", params);
+        QJsonDocument doc = QJsonDocument::fromJson(QString::fromStdString(result).toUtf8());
+        QJsonObject obj = doc.object();
+
+        if (obj.contains("payments") && obj["payments"].isArray()) {
+            QJsonArray paymentsArray = obj["payments"].toArray();
+            for (const auto& payVal : paymentsArray) {
+                QJsonObject pay = payVal.toObject();
+                LightningPayment payment;
+                payment.paymentHash = pay["payment_hash"].toString().toStdString();
+                payment.paymentPreimage = pay["payment_preimage"].toString().toStdString();
+                payment.amount = static_cast<int64_t>(pay["amount_mint"].toDouble());
+                payment.fee = static_cast<int64_t>(pay["fee_mint"].toDouble());
+                payment.destination = pay["destination"].toString().toStdString();
+                payment.description = pay["description"].toString().toStdString();
+                payment.createdAt = static_cast<int64_t>(pay["creation_date"].toDouble());
+                payment.settledAt = static_cast<int64_t>(pay["settle_date"].toDouble());
+
+                QString stateStr = pay["status"].toString("succeeded");
+                if (stateStr == "succeeded") {
+                    payment.state = PaymentState::SUCCEEDED;
+                } else if (stateStr == "failed") {
+                    payment.state = PaymentState::FAILED;
+                    payment.failureReason = pay["failure_reason"].toString().toStdString();
+                } else {
+                    payment.state = PaymentState::PENDING;
+                }
+
+                payments.push_back(payment);
+            }
+        }
+    } catch (const std::exception& e) {
+        LOG_ERROR(logging::Category::NET,
+            "GetLightningPayments failed: " + std::string(e.what()));
+    }
+
+    return payments;
+}
+
+bool LocalNodeInterface::CancelLightningInvoice(const std::string& paymentHash)
+{
+    if (!m_node) return false;
+
+    std::string result = ExecuteRpc("ln_cancelinvoice", {paymentHash});
+    return !result.empty() && result.find("error") == std::string::npos;
 }
 
 // Factory function

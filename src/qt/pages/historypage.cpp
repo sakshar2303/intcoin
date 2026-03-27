@@ -6,6 +6,7 @@
 #include <qt/models/transactiontablemodel.h>
 #include <qt/widgets/transactionfilterwidget.h>
 #include <qt/dialogs/transactiondetailsdialog.h>
+#include <qt/dialogs/bumpfeedialog.h>
 #include <qt/guiconstants.h>
 #include <qt/intcoinamount.h>
 
@@ -163,9 +164,20 @@ void HistoryPage::onContextMenu(const QPoint& pos)
         copyTxid(row);
     });
 
-    // Abandon option only for unconfirmed transactions
+    // Options for unconfirmed transactions
     if (rec->confirmations == 0 && !rec->abandoned) {
         menu.addSeparator();
+
+        // Bump fee option for RBF-enabled transactions
+        QAction* bumpFeeAction = menu.addAction(tr("Bump Fee (RBF)"));
+        bumpFeeAction->setEnabled(rec->bip125_replaceable);
+        if (!rec->bip125_replaceable) {
+            bumpFeeAction->setToolTip(tr("Transaction does not signal Replace-By-Fee"));
+        }
+        connect(bumpFeeAction, &QAction::triggered, this, [this, row]() {
+            bumpTransactionFee(row);
+        });
+
         QAction* abandonAction = menu.addAction(tr("Abandon Transaction"));
         abandonAction->setIcon(QIcon());  // Could add warning icon
         connect(abandonAction, &QAction::triggered, this, [this, row]() {
@@ -278,6 +290,37 @@ void HistoryPage::onExportClicked()
 
     QMessageBox::information(this, tr("Export Complete"),
         tr("Successfully exported %1 transactions to:\n%2").arg(count).arg(filename));
+}
+
+void HistoryPage::bumpTransactionFee(int row)
+{
+    const TransactionRecord* rec = m_model->getRecordAtRow(row);
+    if (!rec || rec->confirmations > 0 || rec->abandoned || !rec->bip125_replaceable) {
+        return;
+    }
+
+    LOG_INFO(logging::Category::WALLET,
+        logging::FormatLogMessage("Opening bump fee dialog for: %s", rec->txid.ToString().c_str()));
+
+    BumpFeeDialog* dialog = new BumpFeeDialog(m_nodeInterface, rec->txid, this);
+
+    if (!dialog->canBumpFee()) {
+        QMessageBox::warning(this, tr("Cannot Bump Fee"),
+            tr("This transaction cannot have its fee bumped:\n\n%1")
+            .arg(QString::fromStdString(dialog->getCannotBumpReason())));
+        delete dialog;
+        return;
+    }
+
+    connect(dialog, &BumpFeeDialog::feeBumped,
+            this, [this](const uint256& originalTxid, const uint256& newTxid) {
+        Q_EMIT transactionFeeBumped(QString::fromStdString(originalTxid.ToString()),
+                                     QString::fromStdString(newTxid.ToString()));
+        refresh();
+    });
+
+    dialog->exec();
+    delete dialog;
 }
 
 } // namespace gui

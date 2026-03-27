@@ -1207,6 +1207,18 @@ std::optional<TransactionInfo> WalletManager::GetTransaction(const uint256& txid
         info.category = "receive";
     }
 
+    // Check if transaction signals Replace-By-Fee (BIP125)
+    // A transaction signals RBF if any input has nSequence < 0xffffffff - 1
+    info.bip125_replaceable = false;
+    if (wtx.tx && info.confirmations == 0) {
+        for (const auto& vin : wtx.tx->vin) {
+            if (vin.nSequence < 0xfffffffe) {
+                info.bip125_replaceable = true;
+                break;
+            }
+        }
+    }
+
     return info;
 }
 

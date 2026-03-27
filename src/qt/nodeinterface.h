@@ -124,6 +124,122 @@ struct MiningInfo {
     double difficulty{0.0};
 };
 
+// ============================================================================
+// Lightning Network Structures
+// ============================================================================
+
+/**
+ * Lightning node status information.
+ */
+struct LightningInfo {
+    bool enabled{false};
+    bool synced{false};
+    std::string nodeId;
+    std::string alias;
+    size_t numPeers{0};
+    size_t numActiveChannels{0};
+    size_t numPendingChannels{0};
+    int64_t localBalance{0};     // Total local balance in mINT
+    int64_t remoteBalance{0};    // Total remote balance in mINT
+    int64_t totalCapacity{0};    // Total channel capacity in mINT
+};
+
+/**
+ * Lightning peer information.
+ */
+struct LightningPeer {
+    std::string nodeId;
+    std::string alias;
+    std::string address;
+    bool connected{false};
+    size_t numChannels{0};
+    int64_t bytesSent{0};
+    int64_t bytesRecv{0};
+};
+
+/**
+ * Lightning channel state.
+ */
+enum class ChannelState {
+    PENDING_OPEN,
+    OPEN,
+    PENDING_CLOSE,
+    FORCE_CLOSING,
+    CLOSED,
+    WAITING_CLOSE
+};
+
+/**
+ * Lightning channel information.
+ */
+struct LightningChannel {
+    std::string channelId;
+    std::string shortChannelId;
+    std::string remotePubKey;
+    std::string remoteAlias;
+    int64_t capacity{0};         // Channel capacity in mINT
+    int64_t localBalance{0};     // Our balance in mINT
+    int64_t remoteBalance{0};    // Their balance in mINT
+    ChannelState state{ChannelState::PENDING_OPEN};
+    bool isPublic{true};
+    bool isActive{false};
+    int confirmations{0};
+    uint32_t localCsvDelay{0};
+    uint32_t remoteCsvDelay{0};
+    int64_t totalSent{0};
+    int64_t totalReceived{0};
+};
+
+/**
+ * Invoice state.
+ */
+enum class InvoiceState {
+    UNPAID,
+    PAID,
+    EXPIRED,
+    CANCELLED
+};
+
+/**
+ * Lightning invoice information.
+ */
+struct LightningInvoice {
+    std::string paymentHash;
+    std::string paymentRequest;  // BOLT 11 encoded invoice
+    int64_t amount{0};           // Amount in mINT (0 = any amount)
+    std::string description;
+    int64_t createdAt{0};        // Unix timestamp
+    int64_t expiresAt{0};        // Unix timestamp
+    InvoiceState state{InvoiceState::UNPAID};
+    std::string preimage;        // Revealed when paid
+    int64_t amountPaid{0};       // Actual amount paid
+};
+
+/**
+ * Payment state.
+ */
+enum class PaymentState {
+    PENDING,
+    SUCCEEDED,
+    FAILED
+};
+
+/**
+ * Lightning payment information.
+ */
+struct LightningPayment {
+    std::string paymentHash;
+    std::string paymentPreimage;
+    int64_t amount{0};           // Amount in mINT
+    int64_t fee{0};              // Fee paid in mINT
+    PaymentState state{PaymentState::PENDING};
+    std::string destination;     // Destination node ID
+    std::string description;
+    int64_t createdAt{0};        // Unix timestamp
+    int64_t settledAt{0};        // Unix timestamp (if settled)
+    std::string failureReason;
+};
+
 /**
  * Wallet balance information.
  */
@@ -350,6 +466,124 @@ public:
      * Get wallet manager (only available for local node).
      */
     virtual wallet::WalletManager* GetWalletManager() = 0;
+
+    // === Lightning Network ===
+
+    /**
+     * Check if Lightning Network is enabled.
+     */
+    virtual bool IsLightningEnabled() = 0;
+
+    /**
+     * Get Lightning node information.
+     */
+    virtual LightningInfo GetLightningInfo() = 0;
+
+    /**
+     * Get Lightning peers.
+     */
+    virtual std::vector<LightningPeer> GetLightningPeers() = 0;
+
+    /**
+     * Connect to a Lightning peer.
+     * @param nodeId Peer's node ID (Dilithium5 pubkey hex)
+     * @param address Peer's address (host:port)
+     * @return true if connection initiated successfully
+     */
+    virtual bool ConnectLightningPeer(const std::string& nodeId, const std::string& address) = 0;
+
+    /**
+     * Disconnect from a Lightning peer.
+     */
+    virtual bool DisconnectLightningPeer(const std::string& nodeId) = 0;
+
+    /**
+     * Get Lightning channels.
+     */
+    virtual std::vector<LightningChannel> GetLightningChannels() = 0;
+
+    /**
+     * Get pending Lightning channels.
+     */
+    virtual std::vector<LightningChannel> GetPendingLightningChannels() = 0;
+
+    /**
+     * Open a Lightning channel.
+     * @param nodeId Peer's node ID
+     * @param amount Channel funding amount in mINT
+     * @param pushAmount Amount to push to peer in mINT
+     * @param isPrivate Whether channel should be private
+     * @return Channel ID if successful, empty string on failure
+     */
+    virtual std::string OpenLightningChannel(const std::string& nodeId,
+                                              int64_t amount,
+                                              int64_t pushAmount = 0,
+                                              bool isPrivate = false) = 0;
+
+    /**
+     * Close a Lightning channel.
+     * @param channelId Channel ID
+     * @param force Force close (unilateral)
+     * @return Closing transaction ID if successful
+     */
+    virtual std::string CloseLightningChannel(const std::string& channelId, bool force = false) = 0;
+
+    /**
+     * Create a Lightning invoice.
+     * @param amount Amount in mINT (0 = any amount)
+     * @param description Invoice description
+     * @param expirySecs Expiry time in seconds (default 1 hour)
+     * @return Invoice data
+     */
+    virtual LightningInvoice CreateLightningInvoice(int64_t amount,
+                                                     const std::string& description,
+                                                     uint32_t expirySecs = 3600) = 0;
+
+    /**
+     * Decode a Lightning invoice.
+     * @param paymentRequest BOLT 11 encoded invoice string
+     * @return Decoded invoice or nullopt if invalid
+     */
+    virtual std::optional<LightningInvoice> DecodeLightningInvoice(const std::string& paymentRequest) = 0;
+
+    /**
+     * Pay a Lightning invoice.
+     * @param paymentRequest BOLT 11 encoded invoice
+     * @param amount Amount to pay in mINT (only for zero-amount invoices)
+     * @param timeoutSecs Timeout in seconds
+     * @return Payment result
+     */
+    virtual LightningPayment PayLightningInvoice(const std::string& paymentRequest,
+                                                  int64_t amount = 0,
+                                                  uint32_t timeoutSecs = 60) = 0;
+
+    /**
+     * Send a spontaneous payment (keysend).
+     * @param destination Destination node ID
+     * @param amount Amount in mINT
+     * @param timeoutSecs Timeout in seconds
+     * @return Payment result
+     */
+    virtual LightningPayment SendKeysend(const std::string& destination,
+                                          int64_t amount,
+                                          uint32_t timeoutSecs = 60) = 0;
+
+    /**
+     * Get Lightning invoices.
+     * @param pendingOnly Only return unpaid invoices
+     */
+    virtual std::vector<LightningInvoice> GetLightningInvoices(bool pendingOnly = false) = 0;
+
+    /**
+     * Get Lightning payments.
+     * @param includeIncomplete Include pending/failed payments
+     */
+    virtual std::vector<LightningPayment> GetLightningPayments(bool includeIncomplete = false) = 0;
+
+    /**
+     * Cancel a Lightning invoice.
+     */
+    virtual bool CancelLightningInvoice(const std::string& paymentHash) = 0;
 
     // === RPC ===
 

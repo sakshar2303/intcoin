@@ -84,6 +84,16 @@ set(QT_SOURCES
     dialogs/errorreportdialog.h
     dialogs/rpcconnectiondialog.cpp
     dialogs/rpcconnectiondialog.h
+    dialogs/bumpfeedialog.cpp
+    dialogs/bumpfeedialog.h
+    dialogs/openchanneldialog.cpp
+    dialogs/openchanneldialog.h
+    dialogs/closechanneldialog.cpp
+    dialogs/closechanneldialog.h
+    dialogs/createinvoicedialog.cpp
+    dialogs/createinvoicedialog.h
+    dialogs/payinvoicedialog.cpp
+    dialogs/payinvoicedialog.h
 
     # Settings pages
     settings/generalsettingspage.cpp
@@ -116,6 +126,8 @@ set(QT_SOURCES
     pages/addressbookpage.h
     pages/miningpage.cpp
     pages/miningpage.h
+    pages/lightningpage.cpp
+    pages/lightningpage.h
 
     # Models
     models/sendcoinsrecipient.h
@@ -127,6 +139,10 @@ set(QT_SOURCES
     models/coincontrolmodel.h
     models/peertablemodel.cpp
     models/peertablemodel.h
+    models/lightningchannelmodel.cpp
+    models/lightningchannelmodel.h
+    models/lightningpaymentmodel.cpp
+    models/lightningpaymentmodel.h
 )
 
 # Resources

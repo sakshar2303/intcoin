@@ -96,6 +96,28 @@ public:
     std::string GetRawTransactionHex(const uint256& txid) override;
     wallet::WalletManager* GetWalletManager() override { return nullptr; }
 
+    // === Lightning Network ===
+    bool IsLightningEnabled() override;
+    LightningInfo GetLightningInfo() override;
+    std::vector<LightningPeer> GetLightningPeers() override;
+    bool ConnectLightningPeer(const std::string& nodeId, const std::string& address) override;
+    bool DisconnectLightningPeer(const std::string& nodeId) override;
+    std::vector<LightningChannel> GetLightningChannels() override;
+    std::vector<LightningChannel> GetPendingLightningChannels() override;
+    std::string OpenLightningChannel(const std::string& nodeId, int64_t amount,
+                                      int64_t pushAmount = 0, bool isPrivate = false) override;
+    std::string CloseLightningChannel(const std::string& channelId, bool force = false) override;
+    LightningInvoice CreateLightningInvoice(int64_t amount, const std::string& description,
+                                             uint32_t expirySecs = 3600) override;
+    std::optional<LightningInvoice> DecodeLightningInvoice(const std::string& paymentRequest) override;
+    LightningPayment PayLightningInvoice(const std::string& paymentRequest,
+                                          int64_t amount = 0, uint32_t timeoutSecs = 60) override;
+    LightningPayment SendKeysend(const std::string& destination, int64_t amount,
+                                  uint32_t timeoutSecs = 60) override;
+    std::vector<LightningInvoice> GetLightningInvoices(bool pendingOnly = false) override;
+    std::vector<LightningPayment> GetLightningPayments(bool includeIncomplete = false) override;
+    bool CancelLightningInvoice(const std::string& paymentHash) override;
+
     // === RPC ===
     std::string ExecuteRpc(const std::string& method,
                             const std::vector<std::string>& params = {}) override;

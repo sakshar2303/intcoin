@@ -965,6 +965,11 @@ private:
     // HTLC management
     HtlcManager m_htlc_manager;
 
+    // Last sent HTLC signatures (for channel reestablishment)
+    // These are signatures on the second-stage HTLC transactions
+    // (HTLC-success for received HTLCs, HTLC-timeout for offered HTLCs)
+    std::vector<std::vector<uint8_t>> m_last_sent_htlc_signatures;
+
     // Fee rate
     uint32_t m_feerate_per_kw{1000};
     uint32_t m_pending_feerate_per_kw{0};
