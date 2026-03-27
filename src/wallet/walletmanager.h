@@ -102,6 +102,7 @@ struct UTXOInfo {
     bool spendable{true};
     bool solvable{true};
     bool safe{true};
+    bool locked{false};  // For coin control - locked coins excluded from selection
 };
 
 /**
@@ -347,6 +348,45 @@ public:
      * Clear and reload UTXOs from transaction history.
      */
     void ReloadUTXOs(int currentHeight);
+
+    // =========================================================================
+    // Coin Locking (for Coin Control)
+    // =========================================================================
+
+    /**
+     * Lock a coin to prevent it from being spent.
+     * Locked coins are excluded from automatic coin selection.
+     *
+     * @param outpoint The outpoint to lock
+     */
+    void LockCoin(const COutPoint& outpoint);
+
+    /**
+     * Unlock a previously locked coin.
+     *
+     * @param outpoint The outpoint to unlock
+     */
+    void UnlockCoin(const COutPoint& outpoint);
+
+    /**
+     * Unlock all locked coins.
+     */
+    void UnlockAllCoins();
+
+    /**
+     * Check if a coin is locked.
+     *
+     * @param outpoint The outpoint to check
+     * @return true if the coin is locked
+     */
+    bool IsCoinLocked(const COutPoint& outpoint) const;
+
+    /**
+     * Get all locked coins.
+     *
+     * @return Set of locked outpoints
+     */
+    std::set<COutPoint> GetLockedCoins() const;
 
     // =========================================================================
     // Transactions
@@ -631,6 +671,9 @@ private:
 
     // Watch-only addresses (addresses we track but don't have keys for)
     std::set<std::string> m_watchOnlyAddresses;
+
+    // Locked coins (for coin control - excluded from automatic selection)
+    std::set<COutPoint> m_lockedCoins;
 
     // Transaction cache
     std::map<uint256, WalletTx> m_transactions;

@@ -10,6 +10,7 @@
 #include <crypto/impl/chacha20poly1305/chacha20poly1305.h>
 #include <primitives/address.h>
 #include <util/base64.h>
+#include <util/logging.h>
 
 #include <algorithm>
 #include <chrono>
@@ -897,6 +898,7 @@ std::vector<UTXOInfo> WalletManager::ListUnspent(int currentHeight,
         info.spendable = true;
         info.solvable = true;
         info.safe = confs > 0;
+        info.locked = m_lockedCoins.count(coin.outpoint) > 0;
 
         // Get address
         CTxDestination dest;
@@ -958,6 +960,46 @@ void WalletManager::ReloadUTXOs(int currentHeight)
             m_utxos.SpendCoin(in.prevout);
         }
     }
+}
+
+// ============================================================================
+// Coin Locking (for Coin Control)
+// ============================================================================
+
+void WalletManager::LockCoin(const COutPoint& outpoint)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_lockedCoins.insert(outpoint);
+    LOG_DEBUG(logging::Category::WALLET,
+        "Locked coin: " + outpoint.hash.ToString().substr(0, 16) + ":" + std::to_string(outpoint.n));
+}
+
+void WalletManager::UnlockCoin(const COutPoint& outpoint)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_lockedCoins.erase(outpoint);
+    LOG_DEBUG(logging::Category::WALLET,
+        "Unlocked coin: " + outpoint.hash.ToString().substr(0, 16) + ":" + std::to_string(outpoint.n));
+}
+
+void WalletManager::UnlockAllCoins()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    size_t count = m_lockedCoins.size();
+    m_lockedCoins.clear();
+    LOG_DEBUG(logging::Category::WALLET, "Unlocked all coins: " + std::to_string(count) + " coins");
+}
+
+bool WalletManager::IsCoinLocked(const COutPoint& outpoint) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_lockedCoins.count(outpoint) > 0;
+}
+
+std::set<COutPoint> WalletManager::GetLockedCoins() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_lockedCoins;
 }
 
 // ============================================================================

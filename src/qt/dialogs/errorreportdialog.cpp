@@ -259,11 +259,39 @@ QString ErrorReportDialog::generateReport() const
         report += "```\n\n";
     }
 
-    // Recent logs (placeholder - would need log buffer access)
+    // Recent logs from ring buffer
     if (m_includeRecentLogs && m_includeRecentLogs->isChecked()) {
         report += "## Recent Logs\n";
         report += "```\n";
-        report += "[Log collection not yet implemented]\n";
+
+        auto recentLogs = logging::GetLogger().GetRecentLogs(100);
+        if (recentLogs.empty()) {
+            report += "[No recent logs available]\n";
+        } else {
+            for (const auto& entry : recentLogs) {
+                // Format timestamp
+                auto time_t = std::chrono::system_clock::to_time_t(entry.timestamp);
+                char timebuf[32];
+                std::strftime(timebuf, sizeof(timebuf), "%Y-%m-%d %H:%M:%S", std::localtime(&time_t));
+
+                // Format level
+                const char* levelStr = "INFO";
+                switch (entry.level) {
+                    case logging::Level::TRACE: levelStr = "TRACE"; break;
+                    case logging::Level::DBG: levelStr = "DEBUG"; break;
+                    case logging::Level::INFO: levelStr = "INFO"; break;
+                    case logging::Level::WARNING: levelStr = "WARN"; break;
+                    case logging::Level::ERR: levelStr = "ERROR"; break;
+                    case logging::Level::CRITICAL: levelStr = "CRIT"; break;
+                }
+
+                report += QString("[%1] [%2] %3\n")
+                    .arg(timebuf)
+                    .arg(levelStr)
+                    .arg(QString::fromStdString(entry.message));
+            }
+        }
+
         report += "```\n\n";
     }
 

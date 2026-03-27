@@ -205,10 +205,12 @@ void Logger::Initialize(Level minLevel, Category enabledCategories) {
     m_min_level = minLevel;
     m_enabled_categories = enabledCategories;
 
-    // Add default console sink if no sinks configured
-    if (m_sinks.empty()) {
-        AddSink(std::make_shared<ConsoleSink>());
-    }
+    // Create internal ring buffer for recent log access
+    m_ring_buffer = std::make_shared<RingBufferSink>(1000);
+    AddSink(m_ring_buffer);
+
+    // Add default console sink
+    AddSink(std::make_shared<ConsoleSink>());
 
     m_initialized = true;
 }
@@ -284,6 +286,13 @@ void Logger::Flush() {
     for (auto& sink : m_sinks) {
         sink->Flush();
     }
+}
+
+std::vector<LogEntry> Logger::GetRecentLogs(size_t count) const {
+    if (m_ring_buffer) {
+        return m_ring_buffer->GetRecentEntries(count);
+    }
+    return {};
 }
 
 // Global access

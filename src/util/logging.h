@@ -140,6 +140,64 @@ private:
 };
 
 /**
+ * Ring buffer log sink for storing recent log entries.
+ * Thread-safe circular buffer with configurable capacity.
+ */
+class RingBufferSink : public ILogSink {
+public:
+    explicit RingBufferSink(size_t capacity = 1000) : m_capacity(capacity) {
+        m_entries.reserve(capacity);
+    }
+
+    void Write(const LogEntry& entry) override {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_entries.size() < m_capacity) {
+            m_entries.push_back(entry);
+        } else {
+            m_entries[m_write_pos] = entry;
+        }
+        m_write_pos = (m_write_pos + 1) % m_capacity;
+    }
+
+    void Flush() override {}
+
+    /** Get recent log entries (newest first) */
+    std::vector<LogEntry> GetRecentEntries(size_t count = 100) const {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        std::vector<LogEntry> result;
+        size_t available = std::min(count, m_entries.size());
+        result.reserve(available);
+
+        // Read entries in reverse order (newest first)
+        for (size_t i = 0; i < available; ++i) {
+            size_t idx = (m_write_pos + m_capacity - 1 - i) % m_capacity;
+            if (idx < m_entries.size()) {
+                result.push_back(m_entries[idx]);
+            }
+        }
+        return result;
+    }
+
+    /** Clear all entries */
+    void Clear() {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_entries.clear();
+        m_write_pos = 0;
+    }
+
+    size_t Size() const {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_entries.size();
+    }
+
+private:
+    size_t m_capacity;
+    std::vector<LogEntry> m_entries;
+    size_t m_write_pos{0};
+    mutable std::mutex m_mutex;
+};
+
+/**
  * Main logger class.
  */
 class Logger {
@@ -197,12 +255,18 @@ public:
     // Statistics
     uint64_t GetLogCount() const { return m_log_count.load(); }
 
+    // Recent logs access (from internal ring buffer)
+    std::vector<LogEntry> GetRecentLogs(size_t count = 100) const;
+
 private:
     Logger() = default;
     ~Logger();
 
     std::vector<std::shared_ptr<ILogSink>> m_sinks;
     mutable std::mutex m_sinks_mutex;
+
+    // Internal ring buffer for recent log access
+    std::shared_ptr<RingBufferSink> m_ring_buffer;
 
     std::atomic<Level> m_min_level{Level::INFO};
     std::atomic<Category> m_enabled_categories{Category::ALL};
