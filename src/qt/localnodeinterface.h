@@ -73,6 +73,7 @@ public:
                         const std::string& message) override;
     int64_t RescanBlockchain(int32_t startHeight = 0, int32_t stopHeight = -1) override;
     bool BackupWallet(const std::string& destination) override;
+    std::string GetRawTransactionHex(const uint256& txid) override;
     wallet::WalletManager* GetWalletManager() override;
 
     // === RPC ===

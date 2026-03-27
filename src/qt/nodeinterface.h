@@ -339,6 +339,14 @@ public:
     virtual bool BackupWallet(const std::string& destination) = 0;
 
     /**
+     * Get raw transaction hex.
+     *
+     * @param txid Transaction ID
+     * @return Hex-encoded transaction, or empty string if not found
+     */
+    virtual std::string GetRawTransactionHex(const uint256& txid) = 0;
+
+    /**
      * Get wallet manager (only available for local node).
      */
     virtual wallet::WalletManager* GetWalletManager() = 0;

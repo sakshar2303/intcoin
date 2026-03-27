@@ -42,6 +42,12 @@ public:
     /** Manually set status (for when PCP client is accessed directly) */
     void setStatus(bool enabled, bool success, const QString& externalAddr, int mappingCount);
 
+    /** Getters for current state */
+    bool isEnabled() const { return m_enabled; }
+    bool isSuccess() const { return m_success; }
+    QString externalAddress() const { return m_externalAddress; }
+    int mappingCount() const { return m_mappingCount; }
+
 Q_SIGNALS:
     /** Emitted when the widget is clicked */
     void clicked();

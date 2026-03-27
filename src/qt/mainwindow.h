@@ -56,6 +56,9 @@ private Q_SLOTS:
     // Settings
     void onShowSettings();
 
+    // NAT
+    void onNATStatusClicked();
+
 private:
     void setupUI();
     void setupMenus();

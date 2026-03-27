@@ -395,6 +395,14 @@ public:
     std::optional<TransactionInfo> GetTransaction(const uint256& txid) const;
 
     /**
+     * Get wallet transaction with full data.
+     *
+     * @param txid Transaction ID
+     * @return WalletTx if found, nullopt otherwise
+     */
+    std::optional<WalletTx> GetWalletTx(const uint256& txid) const;
+
+    /**
      * Add a transaction to the wallet.
      */
     WalletError AddTransaction(const CTransactionRef& tx,

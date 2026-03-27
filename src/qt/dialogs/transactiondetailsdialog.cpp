@@ -246,8 +246,16 @@ void TransactionDetailsDialog::loadTransaction()
     }
 
     // Raw transaction
-    // TODO: Get raw transaction hex from wallet/node
-    m_rawTxEdit->setPlainText(tr("(Raw transaction hex would be displayed here)"));
+    if (m_nodeInterface) {
+        std::string rawTx = m_nodeInterface->GetRawTransactionHex(m_txid);
+        if (!rawTx.empty()) {
+            m_rawTxEdit->setPlainText(QString::fromStdString(rawTx));
+        } else {
+            m_rawTxEdit->setPlainText(tr("(Unable to retrieve raw transaction)"));
+        }
+    } else {
+        m_rawTxEdit->setPlainText(tr("(Node interface not available)"));
+    }
 
     // Abandon button - only for unconfirmed, non-abandoned transactions
     bool canAbandonTx = !m_abandoned && m_confirmations == 0;

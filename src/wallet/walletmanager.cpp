@@ -1168,6 +1168,18 @@ std::optional<TransactionInfo> WalletManager::GetTransaction(const uint256& txid
     return info;
 }
 
+std::optional<WalletTx> WalletManager::GetWalletTx(const uint256& txid) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto it = m_transactions.find(txid);
+    if (it == m_transactions.end()) {
+        return std::nullopt;
+    }
+
+    return it->second;
+}
+
 WalletError WalletManager::AddTransaction(const CTransactionRef& tx,
                                            const uint256& blockHash,
                                            int blockHeight,

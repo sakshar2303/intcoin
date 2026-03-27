@@ -275,10 +275,7 @@ void MainWindow::setupStatusBar()
 
     // NAT status indicator
     m_natStatus = new NATStatusWidget(this);
-    connect(m_natStatus, &NATStatusWidget::clicked, this, []() {
-        LOG_DEBUG(logging::Category::NET, "NAT status clicked - showing details");
-        // TODO: Show NAT configuration dialog
-    });
+    connect(m_natStatus, &NATStatusWidget::clicked, this, &MainWindow::onNATStatusClicked);
 
     statusBar()->addWidget(m_syncLabel);
     statusBar()->addPermanentWidget(m_natStatus);
@@ -601,6 +598,64 @@ void MainWindow::onShowSettings()
     LOG_DEBUG(logging::Category::WALLET, "Opening settings dialog");
     SettingsDialog dialog(&GetOptionsModel(), this);
     dialog.exec();
+}
+
+void MainWindow::onNATStatusClicked()
+{
+    LOG_DEBUG(logging::Category::NET, "NAT status clicked - showing details");
+
+    QString title = tr("NAT Traversal Status");
+    QString message;
+
+    if (!m_natStatus) {
+        message = tr("NAT status information is not available.");
+    } else if (!m_natStatus->isEnabled()) {
+        message = tr(
+            "<b>Status:</b> Disabled<br><br>"
+            "NAT traversal (PCP/NAT-PMP) is not enabled.<br><br>"
+            "Without NAT traversal, inbound connections from the internet "
+            "may not work if you are behind a router or firewall.<br><br>"
+            "<b>To enable:</b> Start the node with <code>-natpmp</code> or "
+            "<code>-pcp</code> command line option."
+        );
+    } else if (m_natStatus->isSuccess() && m_natStatus->mappingCount() > 0) {
+        QString externalAddr = m_natStatus->externalAddress();
+        if (externalAddr.isEmpty()) {
+            externalAddr = tr("Unknown");
+        }
+
+        message = tr(
+            "<b>Status:</b> <span style='color: green;'>Active</span><br><br>"
+            "<b>External Address:</b> %1<br>"
+            "<b>Active Mappings:</b> %2<br><br>"
+            "Your port has been successfully mapped on your router. "
+            "Inbound connections from the internet should work correctly.<br><br>"
+            "<b>Protocol:</b> PCP (RFC 6887) or NAT-PMP (RFC 6886)"
+        ).arg(externalAddr).arg(m_natStatus->mappingCount());
+    } else {
+        message = tr(
+            "<b>Status:</b> <span style='color: orange;'>Pending/Failed</span><br><br>"
+            "NAT traversal is enabled but no active port mappings were created.<br><br>"
+            "<b>Possible reasons:</b><ul>"
+            "<li>Your router doesn't support PCP or NAT-PMP</li>"
+            "<li>Port mapping is still in progress</li>"
+            "<li>Router firewall is blocking the request</li>"
+            "<li>UPnP/NAT-PMP is disabled on your router</li>"
+            "</ul><br>"
+            "<b>Solutions:</b><ul>"
+            "<li>Enable UPnP or NAT-PMP in your router settings</li>"
+            "<li>Manually forward port 2210 (mainnet) or 12210 (testnet)</li>"
+            "<li>Contact your network administrator</li>"
+            "</ul>"
+        );
+    }
+
+    QMessageBox msgBox(this);
+    msgBox.setWindowTitle(title);
+    msgBox.setTextFormat(Qt::RichText);
+    msgBox.setText(message);
+    msgBox.setIcon(QMessageBox::Information);
+    msgBox.exec();
 }
 
 void MainWindow::updateEncryptionUI()

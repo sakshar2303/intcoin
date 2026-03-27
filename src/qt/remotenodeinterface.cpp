@@ -621,6 +621,27 @@ bool RemoteNodeInterface::BackupWallet(const std::string& destination)
     return response.success;
 }
 
+std::string RemoteNodeInterface::GetRawTransactionHex(const uint256& txid)
+{
+    // Request raw transaction in hex format (verbosity=0)
+    auto response = m_rpcClient->Execute("getrawtransaction",
+        {QString::fromStdString(txid.ToString()), "false"});
+
+    if (!response.success) {
+        LOG_DEBUG(logging::Category::WALLET,
+            logging::FormatLogMessage("GetRawTransactionHex RPC failed for %s: %s",
+                txid.ToString().c_str(), response.error.toStdString().c_str()));
+        return "";
+    }
+
+    // Response is the hex string (may be quoted in JSON)
+    QString hex = response.result;
+    if (hex.startsWith('"') && hex.endsWith('"')) {
+        hex = hex.mid(1, hex.length() - 2);
+    }
+    return hex.toStdString();
+}
+
 std::string RemoteNodeInterface::ExecuteRpc(const std::string& method,
                                              const std::vector<std::string>& params)
 {

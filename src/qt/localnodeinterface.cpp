@@ -15,6 +15,10 @@
 #include <util/logging.h>
 #include <version.h>
 #include <wallet/walletmanager.h>
+#include <wallet/walletdb.h>
+
+#include <util/serialize.h>
+#include <util/strencodings.h>
 
 #include <filesystem>
 
@@ -510,6 +514,28 @@ bool LocalNodeInterface::BackupWallet(const std::string& destination)
             logging::FormatLogMessage("Wallet backup failed: %s", e.what()));
         return false;
     }
+}
+
+std::string LocalNodeInterface::GetRawTransactionHex(const uint256& txid)
+{
+    if (!m_node || !m_node->HasWallet()) return "";
+
+    auto* walletMgr = m_node->GetWalletManager();
+    if (!walletMgr) return "";
+
+    // Get transaction from wallet
+    auto txOpt = walletMgr->GetWalletTx(txid);
+    if (!txOpt || !txOpt->tx) {
+        LOG_DEBUG(logging::Category::WALLET,
+            logging::FormatLogMessage("GetRawTransactionHex: Transaction %s not found",
+                txid.ToString().c_str()));
+        return "";
+    }
+
+    // Serialize transaction to hex
+    DataStream ss;
+    ss << *txOpt->tx;
+    return util::HexStr(ss);
 }
 
 wallet::WalletManager* LocalNodeInterface::GetWalletManager()

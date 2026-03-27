@@ -1,7 +1,7 @@
 # INTcoin Qt Desktop Wallet
 
 **Version**: 1.0.0
-**Last Updated**: March 2026
+**Last Updated**: March 27, 2026
 
 This document describes the INTcoin Qt desktop wallet features and usage.
 
@@ -22,9 +22,10 @@ The INTcoin Qt wallet (`intcoin-qt`) is a **full-featured graphical wallet with 
 - Wallet encryption with passphrase protection
 - Debug window with node info and logging
 - QR code generation for addresses
-- NAT traversal status indicator (PCP/NAT-PMP)
+- NAT traversal status indicator with details dialog (PCP/NAT-PMP)
 - Settings/preferences dialog (General, Network, Wallet, Display)
 - Coin control for advanced UTXO selection
+- Transaction details with raw transaction hex display
 
 **Current Features (continued):**
 - RPC Console in Debug Window
@@ -153,6 +154,14 @@ A status bar widget showing NAT traversal (PCP/NAT-PMP) status:
 | Warning | Yellow | Pending | NAT enabled but no active mappings |
 | Cross | Gray | Disabled | NAT traversal is disabled |
 
+**Click to View Details:**
+Clicking the NAT status indicator shows a detailed dialog with:
+- Current status (Active, Pending, or Disabled)
+- External address and port (when mapped)
+- Number of active mappings
+- Troubleshooting information for failed mappings
+- Protocol information (PCP/NAT-PMP)
+
 **Benefits of NAT traversal:**
 - Enables inbound peer connections
 - Improves network connectivity
@@ -273,8 +282,9 @@ Double-click any transaction for detailed view:
 - Confirmation status
 - Input/output breakdown
 - Fee analysis
-- Raw transaction data
+- Raw transaction hex (full hex-encoded transaction, copyable to clipboard)
 - Fee bump options
+- Abandon transaction option (for unconfirmed transactions)
 
 ---
 
