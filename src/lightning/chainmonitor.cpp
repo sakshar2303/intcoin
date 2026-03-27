@@ -717,15 +717,37 @@ void ChainMonitor::ProcessDeadlines() {
 
         // Log critical deadlines
         if (urgency == DeadlineUrgency::CRITICAL && blocks > 0) {
-            // TODO: Trigger fee bumping and priority handling
-            (void)blocks;  // Will be used for fee bump priority
+            // Trigger fee bumping for critical deadlines
+            FeeTarget target = (blocks <= 2) ? FeeTarget::URGENT : FeeTarget::HIGH_PRIORITY;
+            auto bump_request = RequestFeeBump(deadline.txid, target);
+
+            // If we have an anchor output and broadcast callback, try to bump
+            if (bump_request.strategy == FeeBumpStrategy::CPFP_ANCHOR &&
+                m_anchor_sign_callback && m_broadcast_callback) {
+                // Build CPFP transaction using anchor
+                if (deadline.type == DeadlineType::ANCHOR_SPEND) {
+                    COutPoint anchor_out(deadline.txid, deadline.vout);
+                    CMutableTransaction mtx;
+                    mtx.vin.emplace_back(anchor_out);
+
+                    auto signed_tx = m_anchor_sign_callback(deadline.channel_id, anchor_out, mtx);
+                    if (signed_tx) {
+                        m_broadcast_callback(**signed_tx);
+                    }
+                }
+            }
         }
 
         // Check if deadline passed
         if (blocks <= 0 && !deadline.resolved) {
             // Deadline missed - emit warning event
-            // In practice, the sweep should have been broadcast before this
-            (void)deadline;  // TODO: Emit warning event
+            ChainEvent event;
+            event.type = ChainEventType::REORG_DETECTED;  // Reusing for deadline warning
+            event.channel_id = deadline.channel_id;
+            event.txid = deadline.txid;
+            event.block_height = height;
+            event.message = "HTLC deadline missed at height " + std::to_string(deadline.deadline_height);
+            EmitEvent(event);
         }
     }
 }

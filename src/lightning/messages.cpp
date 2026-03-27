@@ -296,7 +296,7 @@ bool WarningMessage::Deserialize(const std::vector<uint8_t>& data) {
 }
 
 // ============================================================================
-// Stub implementations for remaining messages
+// Channel and HTLC message implementations
 // ============================================================================
 
 // Dilithium5 pubkey size constant

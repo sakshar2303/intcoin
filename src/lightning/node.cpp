@@ -1958,10 +1958,16 @@ void LightningNode::OnHtlcFailed(const ChannelId& channel_id, uint64_t htlc_id,
                                      ": code " + std::to_string(static_cast<uint16_t>(onionError.code));
 
                     // Update mission control with failure
-                    if (m_mission_control && failingHop < it->second.shared_secrets.size()) {
-                        // TODO: Mark the failing channel/node as problematic
-                        // Mission control will deprioritize it for future routing
-                        (void)onionError;  // Will be used to update mission control
+                    if (m_mission_control && failingHop < it->second.route_hops.size()) {
+                        // Record the failure for the failing hop
+                        const auto& hop = it->second.route_hops[failingHop];
+                        PaymentAttempt attempt;
+                        attempt.channel = hop.short_channel_id;
+                        attempt.node = hop.pubkey;
+                        attempt.success = false;
+                        attempt.error_code = onionError.code;
+                        attempt.timestamp = static_cast<int64_t>(std::time(nullptr));
+                        m_mission_control->RecordAttempt(attempt);
                     }
                 }
             }

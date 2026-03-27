@@ -150,6 +150,7 @@ struct PendingPayment {
     CAmount amount_mint{0};        // Payment amount
     CAmount fee_mint{0};           // Routing fees
     std::vector<uint256> shared_secrets;  // For error decryption
+    std::vector<RouteHop> route_hops;     // Route for mission control updates
     int64_t creation_time{0};
     uint32_t timeout_height{0};    // CLTV timeout
     int retry_count{0};            // Number of retries
