@@ -153,6 +153,7 @@ struct PendingPayment {
     std::vector<RouteHop> route_hops;     // Route for mission control updates
     int64_t creation_time{0};
     uint32_t timeout_height{0};    // CLTV timeout
+    int timeout_seconds{0};        // Soft timeout in seconds (0 = no timeout)
     int retry_count{0};            // Number of retries
 };
 
@@ -420,10 +421,12 @@ public:
      *
      * @param invoice BOLT 11 invoice string
      * @param amount_mint Override amount (for "any amount" invoices)
+     * @param timeout_seconds Soft timeout in seconds (0 = no timeout, default 60)
      * @return Payment result
      */
     PaymentResult SendPayment(const std::string& invoice,
-                              std::optional<CAmount> amount_mint = std::nullopt);
+                              std::optional<CAmount> amount_mint = std::nullopt,
+                              int timeout_seconds = 60);
 
     /**
      * Send a keysend payment (no invoice).
@@ -431,11 +434,13 @@ public:
      * @param dest Destination node ID
      * @param amount_mint Amount to send
      * @param payment_hash Optional payment hash (generated if not provided)
+     * @param timeout_seconds Soft timeout in seconds (0 = no timeout, default 60)
      * @return Payment result
      */
     PaymentResult SendKeysend(const NodeId& dest,
                               CAmount amount_mint,
-                              std::optional<uint256> payment_hash = std::nullopt);
+                              std::optional<uint256> payment_hash = std::nullopt,
+                              int timeout_seconds = 60);
 
     /**
      * Track an in-flight payment.
@@ -459,11 +464,13 @@ public:
      * @param invoice BOLT 11 invoice string
      * @param callback Callback for completion notification
      * @param amount_mint Override amount (for "any amount" invoices)
+     * @param timeout_seconds Soft timeout in seconds (0 = no timeout, default 60)
      * @return true if payment was initiated
      */
     bool SendPaymentAsync(const std::string& invoice,
                           PaymentCallback callback,
-                          std::optional<CAmount> amount_mint = std::nullopt);
+                          std::optional<CAmount> amount_mint = std::nullopt,
+                          int timeout_seconds = 60);
 
     /**
      * Send a keysend payment asynchronously.
@@ -472,12 +479,14 @@ public:
      * @param amount_mint Amount to send
      * @param callback Callback for completion notification
      * @param payment_hash Optional payment hash
+     * @param timeout_seconds Soft timeout in seconds (0 = no timeout, default 60)
      * @return true if payment was initiated
      */
     bool SendKeysendAsync(const NodeId& dest,
                           CAmount amount_mint,
                           PaymentCallback callback,
-                          std::optional<uint256> payment_hash = std::nullopt);
+                          std::optional<uint256> payment_hash = std::nullopt,
+                          int timeout_seconds = 60);
 
     /**
      * Cancel a pending payment.
@@ -806,6 +815,7 @@ private:
                         const PaymentRoute& route,
                         const uint256& payment_hash,
                         const uint256& payment_secret,
+                        int timeout_seconds = 60,
                         const std::optional<uint256>& keysend_preimage = std::nullopt);
 
     // Payment forwarding

@@ -294,18 +294,24 @@ static JSONValue ln_closechannel(const JSONRPCRequest& request)
 static JSONValue ln_sendpayment(const JSONRPCRequest& request)
 {
     if (request.paramCount() < 1) {
-        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Usage: ln_sendpayment <invoice> [amount_mint]");
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+            "Usage: ln_sendpayment <invoice> [amount_mint] [timeout_seconds]");
     }
 
     auto& node = RequireLightningNode();
 
     std::string invoice = request.getParam(0).getString();
     std::optional<CAmount> amount;
-    if (request.paramCount() > 1) {
+    if (request.paramCount() > 1 && !request.getParam(1).isNull()) {
         amount = request.getParam(1).getInt();
     }
 
-    auto result = node.SendPayment(invoice, amount);
+    int timeout_seconds = 60;  // Default 60 second timeout
+    if (request.paramCount() > 2 && !request.getParam(2).isNull()) {
+        timeout_seconds = request.getParam(2).getInt();
+    }
+
+    auto result = node.SendPayment(invoice, amount, timeout_seconds);
 
     JSONObject obj;
     obj.emplace_back("status", JSONValue{result.status == lightning::PaymentStatus::SUCCEEDED ? "succeeded" :
@@ -528,7 +534,7 @@ static JSONValue ln_keysend(const JSONRPCRequest& request)
 {
     if (request.paramCount() < 2) {
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
-                           "Usage: ln_keysend <destination> <amount_mint>");
+            "Usage: ln_keysend <destination> <amount_mint> [timeout_seconds]");
     }
 
     auto& node = RequireLightningNode();
@@ -543,7 +549,12 @@ static JSONValue ln_keysend(const JSONRPCRequest& request)
 
     CAmount amount_mint = request.getParam(1).getInt();
 
-    auto result = node.SendKeysend(dest, amount_mint);
+    int timeout_seconds = 60;  // Default 60 second timeout
+    if (request.paramCount() > 2 && !request.getParam(2).isNull()) {
+        timeout_seconds = request.getParam(2).getInt();
+    }
+
+    auto result = node.SendKeysend(dest, amount_mint, std::nullopt, timeout_seconds);
 
     JSONObject obj;
     obj.emplace_back("status", JSONValue{result.status == lightning::PaymentStatus::SUCCEEDED ? "succeeded" :
@@ -890,11 +901,10 @@ static JSONValue ln_payoffer(const JSONRPCRequest& request)
         quantity = request.getParam(2).getInt();
     }
 
-    [[maybe_unused]] int timeout_seconds = 60;
+    int timeout_seconds = 60;
     if (request.paramCount() > 3 && !request.getParam(3).isNull()) {
         timeout_seconds = request.getParam(3).getInt();
     }
-    // TODO: Pass timeout_seconds to payment flow when async payments are implemented
 
     // Create invoice request
     wallet::CKey payer_key;
@@ -909,8 +919,8 @@ static JSONValue ln_payoffer(const JSONRPCRequest& request)
         throw JSONRPCError(RPCErrorCode::INTERNAL_ERROR, "Failed to fetch invoice: " + fetch_result.error);
     }
 
-    // Pay the invoice
-    auto pay_result = node.SendPayment(fetch_result.invoice.Encode(), std::nullopt);
+    // Pay the invoice with timeout
+    auto pay_result = node.SendPayment(fetch_result.invoice.Encode(), std::nullopt, timeout_seconds);
 
     JSONObject obj;
     obj.emplace_back("offer_id", JSONValue{offer->GetOfferId().ToString()});
@@ -1092,7 +1102,8 @@ void RegisterLightningRPCCommands(RPCServer& server)
         "Send a Lightning payment",
         {
             {"invoice", RPCArg::Type::STR, RPCArg::Flags::NONE, "BOLT 11 invoice string"},
-            {"amount_mint", RPCArg::Type::AMOUNT, RPCArg::Flags::OPT, "Override amount in mINT"}
+            {"amount_mint", RPCArg::Type::AMOUNT, RPCArg::Flags::OPT, "Override amount in mINT"},
+            {"timeout_seconds", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Payment timeout in seconds (default: 60)"}
         },
         {RPCResult::Type::OBJ, "Payment result"},
         {},
@@ -1186,7 +1197,8 @@ void RegisterLightningRPCCommands(RPCServer& server)
         "Send a spontaneous payment (keysend)",
         {
             {"destination", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Destination node ID (hex)"},
-            {"amount_mint", RPCArg::Type::AMOUNT, RPCArg::Flags::NONE, "Amount in mINT"}
+            {"amount_mint", RPCArg::Type::AMOUNT, RPCArg::Flags::NONE, "Amount in mINT"},
+            {"timeout_seconds", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Payment timeout in seconds (default: 60)"}
         },
         {RPCResult::Type::OBJ, "Payment result"},
         {},

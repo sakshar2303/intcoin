@@ -720,7 +720,8 @@ std::pair<CAmount, CAmount> LightningNode::GetChannelBalance(const ChannelId& ch
 // ============================================================================
 
 PaymentResult LightningNode::SendPayment(const std::string& invoice,
-                                          std::optional<CAmount> amount_mint)
+                                          std::optional<CAmount> amount_mint,
+                                          int timeout_seconds)
 {
     PaymentResult result;
     result.creation_time = static_cast<int64_t>(std::time(nullptr));
@@ -777,7 +778,7 @@ PaymentResult LightningNode::SendPayment(const std::string& invoice,
     uint256 payment_secret = decoded->GetPaymentSecret();
 
     // Execute payment - build onion and send HTLC
-    if (!ExecutePayment(result, payment_route, result.payment_hash, payment_secret)) {
+    if (!ExecutePayment(result, payment_route, result.payment_hash, payment_secret, timeout_seconds)) {
         // ExecutePayment sets failure_reason
         return result;
     }
@@ -793,7 +794,8 @@ PaymentResult LightningNode::SendPayment(const std::string& invoice,
 
 PaymentResult LightningNode::SendKeysend(const NodeId& dest,
                                           CAmount amount_mint,
-                                          std::optional<uint256> payment_hash)
+                                          std::optional<uint256> payment_hash,
+                                          int timeout_seconds)
 {
     PaymentResult result;
     result.creation_time = static_cast<int64_t>(std::time(nullptr));
@@ -844,7 +846,7 @@ PaymentResult LightningNode::SendKeysend(const NodeId& dest,
 
     // Execute payment with keysend preimage in TLV
     if (!ExecutePayment(result, payment_route, result.payment_hash,
-                        payment_secret, preimage)) {
+                        payment_secret, timeout_seconds, preimage)) {
         // ExecutePayment sets failure_reason
         return result;
     }
@@ -1744,17 +1746,29 @@ void LightningNode::ProcessPendingChannels()
 
 void LightningNode::ProcessPendingPayments()
 {
-    std::vector<uint256> timed_out;
+    std::vector<std::pair<uint256, std::string>> timed_out;
     int32_t current_height = m_chain_height.load();
+    int64_t now = static_cast<int64_t>(std::time(nullptr));
 
     {
         std::lock_guard<std::mutex> lock(m_payment_mutex);
 
         for (const auto& [hash, pending] : m_pending_payments) {
-            // Check for CLTV timeout
+            // Check for soft timeout (timeout_seconds)
+            if (pending.timeout_seconds > 0 && pending.creation_time > 0) {
+                int64_t elapsed = now - pending.creation_time;
+                if (elapsed >= pending.timeout_seconds) {
+                    timed_out.emplace_back(hash, "Payment timed out after " +
+                                           std::to_string(pending.timeout_seconds) + " seconds");
+                    continue;
+                }
+            }
+
+            // Check for CLTV timeout (block-based)
             if (current_height > 0 && pending.timeout_height > 0 &&
                 static_cast<uint32_t>(current_height) >= pending.timeout_height) {
-                timed_out.push_back(hash);
+                timed_out.emplace_back(hash, "Payment timed out (CLTV expiry)");
+                continue;
             }
 
             // Also check the channel to see if HTLC was resolved
@@ -1771,9 +1785,8 @@ void LightningNode::ProcessPendingPayments()
     }
 
     // Process timeouts outside the lock
-    for (const auto& hash : timed_out) {
-        CompletePayment(hash, PaymentStatus::FAILED, uint256(),
-                        "Payment timed out (CLTV expiry)");
+    for (const auto& [hash, reason] : timed_out) {
+        CompletePayment(hash, PaymentStatus::FAILED, uint256(), reason);
     }
 }
 
@@ -2020,10 +2033,11 @@ void LightningNode::CompletePayment(const uint256& payment_hash, PaymentStatus s
 
 bool LightningNode::SendPaymentAsync(const std::string& invoice,
                                       PaymentCallback callback,
-                                      std::optional<CAmount> amount_mint)
+                                      std::optional<CAmount> amount_mint,
+                                      int timeout_seconds)
 {
     // Parse and send the payment
-    PaymentResult result = SendPayment(invoice, amount_mint);
+    PaymentResult result = SendPayment(invoice, amount_mint, timeout_seconds);
 
     if (result.status == PaymentStatus::FAILED) {
         // Immediate failure - invoke callback directly
@@ -2045,10 +2059,11 @@ bool LightningNode::SendPaymentAsync(const std::string& invoice,
 bool LightningNode::SendKeysendAsync(const NodeId& dest,
                                       CAmount amount_mint,
                                       PaymentCallback callback,
-                                      std::optional<uint256> payment_hash)
+                                      std::optional<uint256> payment_hash,
+                                      int timeout_seconds)
 {
     // Send keysend payment
-    PaymentResult result = SendKeysend(dest, amount_mint, payment_hash);
+    PaymentResult result = SendKeysend(dest, amount_mint, payment_hash, timeout_seconds);
 
     if (result.status == PaymentStatus::FAILED) {
         // Immediate failure - invoke callback directly
@@ -2137,6 +2152,7 @@ bool LightningNode::ExecutePayment(
     const PaymentRoute& route,
     const uint256& payment_hash,
     const uint256& payment_secret,
+    int timeout_seconds,
     const std::optional<uint256>& keysend_preimage)
 {
     if (route.hops.empty()) {
@@ -2208,8 +2224,24 @@ bool LightningNode::ExecutePayment(
 
     peer->QueueMessage(MessageType::UPDATE_ADD_HTLC, msg.Serialize());
 
-    // Store shared secrets for error decryption
-    // (In a full implementation, we'd store these with the payment for later use)
+    // Store pending payment for tracking and error decryption
+    {
+        std::lock_guard<std::mutex> lock(m_payment_mutex);
+        PendingPayment pending;
+        pending.payment_hash = payment_hash;
+        pending.payment_secret = payment_secret;
+        pending.channel_id = channel->GetChannelId();
+        pending.htlc_id = *htlc_id_opt;
+        pending.amount_mint = route.total_amount_mint;
+        pending.fee_mint = route.total_fees_mint;
+        pending.shared_secrets = payment_path.GetSharedSecrets();
+        pending.route_hops = route.hops;
+        pending.creation_time = static_cast<int64_t>(std::time(nullptr));
+        pending.timeout_height = first_hop_cltv;
+        pending.timeout_seconds = timeout_seconds;
+        pending.retry_count = 0;
+        m_pending_payments[payment_hash] = std::move(pending);
+    }
 
     result.status = PaymentStatus::PENDING;
     return true;
