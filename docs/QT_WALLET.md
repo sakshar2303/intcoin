@@ -9,13 +9,40 @@ This document describes the INTcoin Qt desktop wallet features and usage.
 
 ## Overview
 
-The INTcoin Qt wallet provides a full-featured graphical interface for:
-- Sending and receiving transactions
-- Managing multiple wallets
-- Fee estimation and coin control
-- Transaction fee bumping (RBF and CPFP)
-- Lightning Network integration
-- Mining operations
+The INTcoin Qt wallet (`intcoin-qt`) is a **full-featured graphical wallet with an embedded full node**. Unlike many cryptocurrency wallets that require a separate daemon, intcoin-qt runs its own node internally with complete P2P networking, blockchain sync, and wallet management.
+
+**Current Features:**
+- Embedded full node with P2P networking
+- Wallet creation/restore via BIP39 mnemonic
+- Send transactions with fee estimation
+- Transaction history with filtering and export
+- Balance display (confirmed/pending/immature)
+- Address generation and management
+- Address book with receiving/sending addresses
+- Wallet encryption with passphrase protection
+- Debug window with node info and logging
+- QR code generation for addresses
+- NAT traversal status indicator (PCP/NAT-PMP)
+- Settings/preferences dialog (General, Network, Wallet, Display)
+- Coin control for advanced UTXO selection
+
+**Current Features (continued):**
+- RPC Console in Debug Window
+- Integrated mining controls with thread management
+- Peer table with ban management
+- Message signing and verification
+- Wallet backup and private key export
+- Transaction history CSV export
+- Desktop notifications (cross-platform)
+- RPC mode for connecting to external intcoind
+- Debug information dialog for bug reports
+- Error reporting dialog with GitHub integration
+- Enhanced log viewer with filtering and export
+- Crash handler with automatic report generation
+
+**Planned Features:**
+- RBF/CPFP fee bumping
+- Lightning Network GUI integration
 
 ---
 
@@ -115,6 +142,27 @@ A status bar widget showing wallet encryption state:
 - Click when unlocked to lock
 - Hover for detailed tooltip
 
+### NAT Status Indicator
+
+A status bar widget showing NAT traversal (PCP/NAT-PMP) status:
+
+**States:**
+| Icon | Color | State | Description |
+|------|-------|-------|-------------|
+| Check mark | Green | Mapped | Port mapping successful, shows external IP:port |
+| Warning | Yellow | Pending | NAT enabled but no active mappings |
+| Cross | Gray | Disabled | NAT traversal is disabled |
+
+**Benefits of NAT traversal:**
+- Enables inbound peer connections
+- Improves network connectivity
+- Allows your node to serve blocks to others
+
+**Requirements:**
+- Router must support PCP (RFC 6887) or NAT-PMP (RFC 6886)
+- PCP is preferred (IPv4/IPv6, more features)
+- NAT-PMP is used as fallback (IPv4 only)
+
 ---
 
 ## Wallet Switcher
@@ -131,6 +179,35 @@ The wallet supports multiple wallets with quick switching:
 1. Use the wallet selector dropdown in the toolbar
 2. Click wallet name to switch
 3. Use menu button for additional actions
+
+---
+
+## Address Book
+
+Manage receiving and sending addresses with labels:
+
+**Address Types:**
+| Type | Description |
+|------|-------------|
+| Receiving | Your own wallet addresses with optional labels |
+| Sending | Contact addresses for quick send operations |
+
+**Features:**
+- Filter by address type (All, Receiving, Sending)
+- Search by address or label
+- Generate new receiving addresses
+- Add contact (sending) addresses
+- Edit labels on any address
+- Delete contact addresses
+- Copy address to clipboard
+- Show QR code for any address
+- Double-click to send to address
+
+**Send Integration:**
+When you double-click an address in the address book, the wallet automatically:
+1. Switches to the Send tab
+2. Fills in the recipient address and label
+3. Sets focus for entering the amount
 
 ---
 
@@ -229,6 +306,95 @@ Double-click any transaction for detailed view:
 
 ---
 
+## Mining Tab
+
+Integrated CPU mining controls with real-time statistics.
+
+### Controls
+- **Mining Address**: Select a wallet address for mining rewards
+- **Threads**: Slider to control CPU thread count (1 to max available)
+- **Start/Stop**: Begin or halt mining operations
+
+### Statistics
+- Real-time hashrate display
+- Blocks found counter
+- Network difficulty
+- Network hashrate
+
+---
+
+## Message Signing
+
+Sign and verify messages to prove address ownership.
+
+### Sign Message (Tools > Sign Message)
+1. Select a wallet address
+2. Enter the message to sign
+3. Click "Sign Message"
+4. Copy the resulting signature
+
+### Verify Message (Tools > Verify Message)
+1. Enter the signer's address
+2. Enter the original message
+3. Paste the signature
+4. Click "Verify Message"
+
+Useful for proving ownership of addresses without sending transactions.
+
+---
+
+## Backup & Export
+
+### Backup Wallet (File > Backup Wallet)
+Creates a copy of your wallet.dat file.
+
+**Important**: The backup contains all private keys. Store securely!
+
+### Export Private Keys (File > Export Private Keys)
+Exports all private keys as hex strings to a text file.
+
+**Warning**: Anyone with this file can spend your coins. Use only for:
+- Secure cold storage backup
+- Migration to another wallet
+- Emergency recovery
+
+### Export Transactions (File > Export Transactions)
+Exports transaction history to CSV format.
+
+**Options:**
+- Filter by transaction type (sent/received/mined)
+- Filter by date range
+- Includes: Date, Type, Address, Amount, Fee, Confirmations, TxID
+
+---
+
+## Peer Management
+
+### Peer Table (Debug Window > Peers tab)
+Shows all connected peers with detailed information:
+- Node ID and address
+- Direction (inbound/outbound)
+- Network type (IPv4/IPv6/Tor/I2P)
+- Sync height
+- Ping latency
+- Data transferred
+- Connection time
+
+### Context Menu Actions
+- **View Details**: Full peer information dialog
+- **Copy Address**: Copy peer address to clipboard
+- **Disconnect**: Disconnect from peer
+- **Ban**: Ban peer for 1 hour / 24 hours / 1 week / permanently
+
+### Ban List (Debug Window > View Ban List)
+Manage banned addresses:
+- View all currently banned addresses
+- Remove individual bans
+- Clear all bans
+- Add new bans manually
+
+---
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
@@ -271,17 +437,280 @@ If a transaction is not confirming:
 
 ---
 
+## Architecture
+
+The Qt wallet uses an embedded `node::Node` instance that provides full node functionality:
+
+```
+intcoin-qt
+├── node::Node (embedded full node)
+│   ├── P2P networking
+│   ├── Blockchain sync
+│   ├── Mempool
+│   └── WalletManager
+├── GUI Layer
+│   ├── MainWindow
+│   ├── Pages (Overview, Send, Transactions, Address Book, Mining)
+│   ├── Dialogs (Encrypt, Unlock, Confirm, TxDetails, EditAddress, Settings, PeerDetails, BanList, Backup, Export, SignMessage)
+│   ├── Widgets (status indicators, entries, filters)
+│   └── Models (transaction table, address table, recipients)
+└── Qt Framework (Qt6)
+```
+
 ## Files
+
+### Core Files
 
 | File | Description |
 |------|-------------|
-| `src/qt/sendcoinspage.cpp` | Send page with fee estimation |
-| `src/qt/widgets/feeestimationwidget.cpp` | Fee estimation widget |
-| `src/qt/widgets/coincontrolwidget.cpp` | Coin control widget |
-| `src/qt/dialogs/feebumpdialog.cpp` | RBF and CPFP dialogs |
-| `src/qt/transactions/transactiondetails.cpp` | Transaction details panel |
-| `src/qt/widgets/encryptionstatusindicator.cpp` | Encryption status widget |
-| `src/qt/wallet/walletswitcher.cpp` | Multi-wallet switcher |
+| `src/qt/main.cpp` | Application entry point |
+| `src/qt/mainwindow.cpp` | Main window with tabs and menus |
+| `src/qt/setupwizard.cpp` | Wallet creation/restore wizard |
+| `src/qt/walletwidget.cpp` | Overview tab (balance, addresses) |
+| `src/qt/debugwindow.cpp` | Debug window (node info, logs) |
+| `src/qt/rpcconsole.cpp` | RPC command console |
+
+### Pages
+
+| File | Description |
+|------|-------------|
+| `src/qt/pages/sendpage.cpp` | Send transactions page |
+| `src/qt/pages/historypage.cpp` | Transaction history page with filtering |
+| `src/qt/pages/addressbookpage.cpp` | Address book for receiving/sending addresses |
+| `src/qt/pages/miningpage.cpp` | Mining controls with hashrate display |
+
+### Dialogs
+
+| File | Description |
+|------|-------------|
+| `src/qt/dialogs/encryptwalletdialog.cpp` | Wallet encryption dialog |
+| `src/qt/dialogs/unlockdialog.cpp` | Wallet unlock dialog |
+| `src/qt/dialogs/changepassphrasedialog.cpp` | Change passphrase dialog |
+| `src/qt/dialogs/confirmsendcoinsdialog.cpp` | Transaction confirmation dialog |
+| `src/qt/dialogs/transactiondetailsdialog.cpp` | Transaction details dialog |
+| `src/qt/dialogs/settingsdialog.cpp` | Settings/preferences dialog |
+| `src/qt/dialogs/editaddressdialog.cpp` | Add/edit address book entry |
+| `src/qt/dialogs/coincontroldialog.cpp` | Advanced UTXO selection dialog |
+| `src/qt/dialogs/peerdetailsdialog.cpp` | Peer details and management |
+| `src/qt/dialogs/banlistdialog.cpp` | Ban list management |
+| `src/qt/dialogs/backupwalletdialog.cpp` | Wallet backup dialog |
+| `src/qt/dialogs/exportkeysdialog.cpp` | Private key export dialog |
+| `src/qt/dialogs/exporttransactionsdialog.cpp` | Transaction CSV export dialog |
+| `src/qt/dialogs/signmessagedialog.cpp` | Message signing dialog |
+| `src/qt/dialogs/verifymessagedialog.cpp` | Message verification dialog |
+| `src/qt/dialogs/debuginfodialog.cpp` | Debug information collection dialog |
+| `src/qt/dialogs/errorreportdialog.cpp` | Bug/error reporting dialog |
+| `src/qt/dialogs/rpcconnectiondialog.cpp` | RPC connection settings dialog |
+
+### Settings Pages
+
+| File | Description |
+|------|-------------|
+| `src/qt/settings/generalsettingspage.cpp` | General settings (startup, language) |
+| `src/qt/settings/networksettingspage.cpp` | Network settings (NAT, proxy, privacy) |
+| `src/qt/settings/walletsettingspage.cpp` | Wallet settings (fees, RBF) |
+| `src/qt/settings/displaysettingspage.cpp` | Display settings (theme, units) |
+| `src/qt/optionsmodel.cpp` | Settings persistence model |
+
+### Widgets
+
+| File | Description |
+|------|-------------|
+| `src/qt/widgets/encryptionstatusindicator.cpp` | Status bar encryption indicator |
+| `src/qt/widgets/sendcoinsentry.cpp` | Single recipient entry widget |
+| `src/qt/widgets/feeestimationwidget.cpp` | Fee slider with estimation |
+| `src/qt/widgets/transactionfilterwidget.cpp` | Transaction filter controls |
+| `src/qt/widgets/natstatuswidget.cpp` | NAT traversal status indicator |
+
+### Models
+
+| File | Description |
+|------|-------------|
+| `src/qt/models/sendcoinsrecipient.h` | Recipient data structure |
+| `src/qt/models/transactiontablemodel.cpp` | Transaction table model for Qt views |
+| `src/qt/models/addresstablemodel.cpp` | Address book table model for Qt views |
+| `src/qt/models/coincontrolmodel.cpp` | Coin control tree model for UTXO selection |
+| `src/qt/models/peertablemodel.cpp` | Peer table model for debug window |
+
+### Utilities
+
+| File | Description |
+|------|-------------|
+| `src/qt/guiutil.cpp` | GUI utilities (clipboard, validation) |
+| `src/qt/guiconstants.h` | Colors, dimensions, constants |
+| `src/qt/intcoinamount.cpp` | Amount formatting/parsing |
+| `src/qt/platformstyle.cpp` | Cross-platform styling |
+| `src/qt/crashhandler.cpp` | Cross-platform crash handler |
+| `src/qt/qtloghandler.cpp` | Qt message handler integration |
+| `src/qt/notificator.cpp` | Desktop notification system |
+
+### Node Interface (RPC Mode)
+
+| File | Description |
+|------|-------------|
+| `src/qt/nodeinterface.h` | Abstract interface for node operations |
+| `src/qt/localnodeinterface.cpp` | Embedded node implementation |
+| `src/qt/remotenodeinterface.cpp` | Remote RPC node implementation |
+| `src/qt/rpcclient.cpp` | JSON-RPC client with Qt networking |
+
+---
+
+## RPC Mode
+
+Connect the Qt wallet to an external intcoind instead of running an embedded node.
+
+### Starting in RPC Mode
+
+```bash
+# With command line options
+intcoin-qt --rpc --rpcconnect=192.168.1.100 --rpcport=2211
+
+# Or just --rpc to show connection dialog
+intcoin-qt --rpc
+```
+
+### Connection Dialog
+
+When starting in RPC mode without command-line credentials:
+
+1. Enter host and port (default: 127.0.0.1:2211)
+2. Choose authentication method:
+   - **Cookie file**: Use `.cookie` file generated by intcoind (more secure)
+   - **Username/Password**: Use rpcuser/rpcpassword from intcoin.conf
+3. Click "Test Connection" to verify
+4. Click "Connect" when test succeeds
+
+### Cookie Authentication
+
+The cookie file is automatically created by intcoind at startup:
+- **macOS**: `~/Library/Application Support/INTcoin/.cookie`
+- **Linux**: `~/.intcoin/.cookie`
+- **Windows**: `%APPDATA%\INTcoin\.cookie`
+
+Cookie authentication is preferred because:
+- No password stored in config files
+- Automatically rotated on daemon restart
+- More secure than static credentials
+
+### RPC Mode Limitations
+
+In RPC mode, certain features require the remote intcoind to be configured appropriately:
+- Mining requires `-server` and mining RPC enabled
+- Wallet operations require `-server` and wallet loaded
+- Some debug information may be unavailable
+
+---
+
+## Debug Tools
+
+### Debug Information Dialog (Help > Debug Information)
+
+Collects comprehensive system and node information for troubleshooting:
+
+**Information Categories:**
+- **System**: OS, Qt version, CPU, memory
+- **Node**: Version, network, datadir, uptime
+- **Network**: Connections, protocol, NAT status
+- **Blockchain**: Height, headers, verification progress
+- **Mempool**: Size, bytes, min fee
+- **Wallet**: Name, balance, transaction count
+- **Configuration**: Key settings, command-line options
+
+**Actions:**
+- **Copy to Clipboard**: Copy all info as text
+- **Save to File**: Export to `.txt` file
+
+### Error Reporting Dialog (Help > Report Issue)
+
+User-friendly interface for reporting bugs:
+
+**Fields:**
+- **Summary**: Brief description of the issue
+- **Description**: Detailed explanation
+- **Steps to Reproduce**: How to trigger the bug
+
+**Options:**
+- **Include Debug Info**: Attach system/node information
+- **Include Recent Logs**: Attach last 100 log lines
+
+**Preview Tab**: Review the full report before sending
+
+**Actions:**
+- **Open GitHub**: Opens issue page in browser
+- **Copy Report**: Copy to clipboard for pasting
+- **Save Report**: Save to file
+
+---
+
+## Crash Handler
+
+Automatic crash detection and reporting system.
+
+### Crash Detection
+
+The wallet catches fatal errors:
+- **SIGSEGV**: Memory access violation
+- **SIGABRT**: Abnormal termination
+- **SIGFPE**: Floating point exception
+- **SIGILL**: Illegal instruction
+- **SIGBUS**: Bus error
+- **Unhandled C++ exceptions**: Via std::terminate handler
+
+### Crash Report
+
+When a crash occurs, a report is generated containing:
+- Timestamp and signal type
+- Stack backtrace (when available)
+- System information (OS, version)
+- Recent log entries
+
+### Crash Report Location
+
+Reports are saved to the data directory:
+- **macOS**: `~/Library/Application Support/INTcoin/crash_reports/`
+- **Linux**: `~/.intcoin/crash_reports/`
+- **Windows**: `%APPDATA%\INTcoin\crash_reports\`
+
+### Crash Dialog
+
+After a crash, the next launch may show a dialog with:
+- Previous crash details
+- Option to view full report
+- Option to report the issue
+
+---
+
+## Log Viewer
+
+Enhanced logging in the Debug Window (Help > Debug Window > Information tab).
+
+### Features
+
+- **Category Filter**: Filter logs by category (All, Wallet, Network, Mining, etc.)
+- **Search**: Real-time text search within logs
+- **Auto-scroll**: Toggle automatic scrolling to latest entries
+- **Export**: Save filtered logs to file
+
+### Log Categories
+
+| Category | Description |
+|----------|-------------|
+| All | Show all log entries |
+| Wallet | Wallet operations (send, receive, encrypt) |
+| Network | P2P connections and messaging |
+| Mining | Block template and mining operations |
+| Mempool | Transaction pool updates |
+| Validation | Block and transaction validation |
+| Sync | Blockchain synchronization |
+| Database | LevelDB operations |
+
+### Keyboard Shortcuts
+
+| Shortcut | Action |
+|----------|--------|
+| Ctrl+F | Focus search box |
+| Ctrl+E | Export logs |
+| Ctrl+L | Clear log display |
 
 ---
 

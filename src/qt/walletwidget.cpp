@@ -6,8 +6,9 @@
 #include <qt/guiconstants.h>
 #include <qt/intcoinamount.h>
 #include <qt/guiutil.h>
+#include <qt/qrcodedialog.h>
 
-#include <node/node.h>
+#include <qt/nodeinterface.h>
 #include <wallet/walletmanager.h>
 
 #include <QApplication>
@@ -24,9 +25,9 @@
 
 namespace gui {
 
-WalletWidget::WalletWidget(node::Node* node, QWidget* parent)
+WalletWidget::WalletWidget(INodeInterface* nodeInterface, QWidget* parent)
     : QWidget(parent)
-    , m_node(node)
+    , m_nodeInterface(nodeInterface)
 {
     setupUI();
     loadAddresses();
@@ -91,6 +92,10 @@ void WalletWidget::setupUI()
     connect(m_copyBtn, &QPushButton::clicked, this, &WalletWidget::onCopyAddress);
     addrLayout->addWidget(m_copyBtn);
 
+    m_qrBtn = new QPushButton(tr("QR Code"), receiveGroup);
+    connect(m_qrBtn, &QPushButton::clicked, this, &WalletWidget::onShowQRCode);
+    addrLayout->addWidget(m_qrBtn);
+
     m_newAddrBtn = new QPushButton(tr("New Address"), receiveGroup);
     connect(m_newAddrBtn, &QPushButton::clicked, this, &WalletWidget::generateNewAddress);
     addrLayout->addWidget(m_newAddrBtn);
@@ -115,22 +120,15 @@ void WalletWidget::setupUI()
 
 void WalletWidget::updateDisplay()
 {
-    if (!m_node || !m_node->HasWallet()) return;
+    if (!m_nodeInterface || !m_nodeInterface->HasWallet()) return;
 
-    auto* walletMgr = m_node->GetWalletManager();
-    if (!walletMgr) return;
-
-    // Get current chain height for balance calculation
-    auto stats = m_node->GetStats();
-
-    // Get balance
-    wallet::Balance balance = walletMgr->GetBalance(stats.chainHeight, 1);
+    // Get balance from the node interface
+    WalletBalance balance = m_nodeInterface->GetWalletBalance();
 
     QString confirmed = INTcoinAmount::Format(balance.confirmed, UnitDisplayType::INT, true);
     QString pending = INTcoinAmount::Format(balance.unconfirmed, UnitDisplayType::INT, true);
     QString immature = INTcoinAmount::Format(balance.immature, UnitDisplayType::INT, true);
-    CAmount total = balance.confirmed + balance.unconfirmed + balance.immature;
-    QString totalStr = INTcoinAmount::Format(total, UnitDisplayType::INT, true);
+    QString totalStr = INTcoinAmount::Format(balance.total, UnitDisplayType::INT, true);
 
     m_balanceLabel->setText(confirmed + " INT");
     m_pendingLabel->setText(tr("Pending: %1 INT").arg(pending));
@@ -142,16 +140,13 @@ void WalletWidget::updateDisplay()
 
 void WalletWidget::generateNewAddress()
 {
-    if (!m_node || !m_node->HasWallet()) {
+    if (!m_nodeInterface || !m_nodeInterface->HasWallet()) {
         QMessageBox::warning(this, tr("No Wallet"),
             tr("No wallet available."));
         return;
     }
 
-    auto* walletMgr = m_node->GetWalletManager();
-    if (!walletMgr) return;
-
-    std::string address = walletMgr->GetNewAddress("");
+    std::string address = m_nodeInterface->GetNewAddress("");
 
     if (address.empty()) {
         QMessageBox::warning(this, tr("Error"),
@@ -165,12 +160,9 @@ void WalletWidget::generateNewAddress()
 
 void WalletWidget::loadAddresses()
 {
-    if (!m_node || !m_node->HasWallet()) return;
+    if (!m_nodeInterface || !m_nodeInterface->HasWallet()) return;
 
-    auto* walletMgr = m_node->GetWalletManager();
-    if (!walletMgr) return;
-
-    auto addresses = walletMgr->ListAddresses("");
+    auto addresses = m_nodeInterface->ListAddresses();
     m_addressList->clear();
 
     for (const auto& addr : addresses) {
@@ -196,6 +188,20 @@ void WalletWidget::onCopyAddress()
         QMessageBox::information(this, tr("Copied"),
             tr("Address copied to clipboard."));
     }
+}
+
+void WalletWidget::onShowQRCode()
+{
+    QString address = m_currentAddress->text();
+    if (address.isEmpty()) {
+        QMessageBox::warning(this, tr("No Address"),
+            tr("No address to display."));
+        return;
+    }
+
+    QRCodeDialog dialog(this);
+    dialog.setInfo(address);
+    dialog.exec();
 }
 
 void WalletWidget::onAddressSelected()

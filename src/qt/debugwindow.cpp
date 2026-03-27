@@ -3,21 +3,37 @@
 // file LICENSE or http://opensource.org/licenses/MIT.
 
 #include <qt/debugwindow.h>
+#include <qt/dialogs/banlistdialog.h>
+#include <qt/dialogs/peerdetailsdialog.h>
+#include <qt/guiconstants.h>
 #include <qt/guiutil.h>
+#include <qt/models/peertablemodel.h>
+#include <qt/nodeinterface.h>
+#include <qt/rpcconsole.h>
 
-#include <node/node.h>
 #include <sync/syncman.h>
+#include <util/logging.h>
 #include <version.h>
 
+#include <QApplication>
+#include <QCheckBox>
+#include <QClipboard>
+#include <QComboBox>
 #include <QDateTime>
+#include <QFileDialog>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QTabWidget>
+#include <QTableView>
 #include <QTableWidget>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -26,9 +42,9 @@ namespace gui {
 
 DebugWindow* DebugWindow::s_instance = nullptr;
 
-DebugWindow::DebugWindow(node::Node* node, QWidget* parent)
+DebugWindow::DebugWindow(INodeInterface* nodeInterface, QWidget* parent)
     : QDialog(parent)
-    , m_node(node)
+    , m_nodeInterface(nodeInterface)
 {
     s_instance = this;
 
@@ -40,6 +56,7 @@ DebugWindow::DebugWindow(node::Node* node, QWidget* parent)
     setupInfoTab();
     setupNetworkTab();
     setupPeersTab();
+    setupConsoleTab();
     setupLogTab();
 
     QVBoxLayout* layout = new QVBoxLayout(this);
@@ -49,26 +66,23 @@ DebugWindow::DebugWindow(node::Node* node, QWidget* parent)
     // Update timer
     m_updateTimer = new QTimer(this);
     connect(m_updateTimer, &QTimer::timeout, this, &DebugWindow::updateInfo);
-    connect(m_updateTimer, &QTimer::timeout, this, &DebugWindow::updatePeers);
     m_updateTimer->start(2000);  // Update every 2 seconds
 
     // Initial update
     updateInfo();
-    updatePeers();
 
     // Log startup info
-    if (m_node) {
-        auto stats = m_node->GetStats();
-        auto config = m_node->GetConfig();
-        auto syncProgress = m_node->GetSyncProgress();
+    if (m_nodeInterface) {
+        auto blockchainInfo = m_nodeInterface->GetBlockchainInfo();
+        auto networkInfo = m_nodeInterface->GetNetworkInfo();
+        auto syncProgress = m_nodeInterface->GetSyncProgress();
 
         appendLog(tr("Debug window opened"));
-        appendLog(tr("Network: %1").arg(config.network == net::ChainType::MAINNET ? "Mainnet" :
-                   config.network == net::ChainType::TESTNET ? "Testnet" : "Other"));
-        appendLog(tr("Data directory: %1").arg(QString::fromStdString(config.datadir)));
-        appendLog(tr("Chain height: %1").arg(stats.chainHeight));
-        appendLog(tr("Connections: %1 (in: %2, out: %3)").arg(stats.connectionCount)
-                   .arg(stats.inboundCount).arg(stats.outboundCount));
+        appendLog(tr("Network: %1").arg(QString::fromStdString(blockchainInfo.chain)));
+        appendLog(tr("Mode: %1").arg(m_nodeInterface->IsLocal() ? "Embedded" : "Remote"));
+        appendLog(tr("Chain height: %1").arg(blockchainInfo.blocks));
+        appendLog(tr("Connections: %1 (in: %2, out: %3)").arg(networkInfo.connections)
+                   .arg(networkInfo.connectionsIn).arg(networkInfo.connectionsOut));
 
         QString stateStr;
         switch (syncProgress.state) {
@@ -84,21 +98,18 @@ DebugWindow::DebugWindow(node::Node* node, QWidget* parent)
         appendLog(tr("Sync progress: %1%").arg(static_cast<int>(syncProgress.progress * 100)));
 
         // Wallet diagnostics
-        if (m_node->HasWallet()) {
-            auto* wallet = m_node->GetWalletManager();
-            if (wallet) {
-                auto addresses = wallet->ListAddresses();
-                appendLog(tr("Wallet loaded: yes"));
-                appendLog(tr("Wallet addresses: %1").arg(addresses.size()));
-                for (const auto& addr : addresses) {
-                    appendLog(tr("  - %1").arg(QString::fromStdString(addr.address)));
-                }
+        if (m_nodeInterface->HasWallet()) {
+            auto addresses = m_nodeInterface->ListAddresses();
+            appendLog(tr("Wallet loaded: yes"));
+            appendLog(tr("Wallet addresses: %1").arg(addresses.size()));
+            for (const auto& addr : addresses) {
+                appendLog(tr("  - %1").arg(QString::fromStdString(addr.address)));
             }
         } else {
             appendLog(tr("Wallet loaded: no"));
         }
     } else {
-        appendLog(tr("ERROR: Node pointer is null!"));
+        appendLog(tr("ERROR: Node interface is null!"));
     }
 }
 
@@ -231,20 +242,48 @@ void DebugWindow::setupPeersTab()
     QWidget* tab = new QWidget();
     QVBoxLayout* layout = new QVBoxLayout(tab);
 
-    m_peersTable = new QTableWidget();
-    m_peersTable->setColumnCount(5);
-    m_peersTable->setHorizontalHeaderLabels({
-        tr("ID"), tr("Address"), tr("Version"), tr("Subversion"), tr("Height")
-    });
-    m_peersTable->horizontalHeader()->setStretchLastSection(true);
-    m_peersTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-    m_peersTable->setSelectionBehavior(QAbstractItemView::SelectRows);
-    m_peersTable->setSelectionMode(QAbstractItemView::SingleSelection);
-    m_peersTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_peersTable->verticalHeader()->hide();
-    m_peersTable->setAlternatingRowColors(true);
+    // Peer count header
+    QHBoxLayout* headerLayout = new QHBoxLayout();
+    m_peerCountLabel = new QLabel(tr("Connected Peers: 0 (In: 0, Out: 0)"), this);
+    m_peerCountLabel->setStyleSheet("font-weight: bold;");
+    headerLayout->addWidget(m_peerCountLabel);
+    headerLayout->addStretch();
 
-    layout->addWidget(m_peersTable);
+    m_banListBtn = new QPushButton(tr("View Ban List..."), this);
+    connect(m_banListBtn, &QPushButton::clicked, this, &DebugWindow::onShowBanList);
+    headerLayout->addWidget(m_banListBtn);
+    layout->addLayout(headerLayout);
+
+    // Peer table with model
+    m_peerModel = new PeerTableModel(m_nodeInterface, this);
+    connect(m_peerModel, &PeerTableModel::peerCountChanged, this, &DebugWindow::onPeerCountChanged);
+
+    m_peersTableView = new QTableView(this);
+    m_peersTableView->setModel(m_peerModel);
+    m_peersTableView->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_peersTableView->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_peersTableView->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_peersTableView->verticalHeader()->hide();
+    m_peersTableView->setAlternatingRowColors(true);
+    m_peersTableView->setSortingEnabled(true);
+    m_peersTableView->setContextMenuPolicy(Qt::CustomContextMenu);
+
+    // Column sizing
+    m_peersTableView->horizontalHeader()->setSectionResizeMode(PeerTableModel::ColAddress, QHeaderView::Stretch);
+    m_peersTableView->horizontalHeader()->setSectionResizeMode(PeerTableModel::ColVersion, QHeaderView::Stretch);
+    m_peersTableView->horizontalHeader()->resizeSection(PeerTableModel::ColId, 50);
+    m_peersTableView->horizontalHeader()->resizeSection(PeerTableModel::ColDirection, 40);
+    m_peersTableView->horizontalHeader()->resizeSection(PeerTableModel::ColNetwork, 60);
+    m_peersTableView->horizontalHeader()->resizeSection(PeerTableModel::ColHeight, 70);
+    m_peersTableView->horizontalHeader()->resizeSection(PeerTableModel::ColPing, 60);
+    m_peersTableView->horizontalHeader()->resizeSection(PeerTableModel::ColData, 120);
+    m_peersTableView->horizontalHeader()->resizeSection(PeerTableModel::ColTime, 80);
+
+    // Connections
+    connect(m_peersTableView, &QTableView::doubleClicked, this, &DebugWindow::onPeerDoubleClicked);
+    connect(m_peersTableView, &QTableView::customContextMenuRequested, this, &DebugWindow::onPeerContextMenu);
+
+    layout->addWidget(m_peersTableView);
     m_tabs->addTab(tab, tr("Peers"));
 }
 
@@ -253,17 +292,79 @@ void DebugWindow::setupLogTab()
     QWidget* tab = new QWidget();
     QVBoxLayout* layout = new QVBoxLayout(tab);
 
+    // Filter and search bar
+    QHBoxLayout* filterLayout = new QHBoxLayout();
+
+    // Log level filter
+    QLabel* filterLabel = new QLabel(tr("Filter:"), tab);
+    filterLayout->addWidget(filterLabel);
+
+    m_logFilterCombo = new QComboBox(tab);
+    m_logFilterCombo->addItem(tr("All Messages"), "");
+    m_logFilterCombo->addItem(tr("Debug"), "DEBUG");
+    m_logFilterCombo->addItem(tr("Info"), "INFO");
+    m_logFilterCombo->addItem(tr("Warning"), "WARNING");
+    m_logFilterCombo->addItem(tr("Error"), "ERROR");
+    m_logFilterCombo->setToolTip(tr("Filter log messages by level"));
+    connect(m_logFilterCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &DebugWindow::onLogFilterChanged);
+    filterLayout->addWidget(m_logFilterCombo);
+
+    filterLayout->addSpacing(20);
+
+    // Search box
+    QLabel* searchLabel = new QLabel(tr("Search:"), tab);
+    filterLayout->addWidget(searchLabel);
+
+    m_logSearchEdit = new QLineEdit(tab);
+    m_logSearchEdit->setPlaceholderText(tr("Type to search..."));
+    m_logSearchEdit->setClearButtonEnabled(true);
+    m_logSearchEdit->setToolTip(tr("Search log messages (case-insensitive)"));
+    connect(m_logSearchEdit, &QLineEdit::textChanged,
+            this, &DebugWindow::onLogSearchChanged);
+    filterLayout->addWidget(m_logSearchEdit, 1);
+
+    filterLayout->addSpacing(20);
+
+    // Auto-scroll checkbox
+    m_autoScrollCheck = new QCheckBox(tr("Auto-scroll"), tab);
+    m_autoScrollCheck->setChecked(true);
+    m_autoScrollCheck->setToolTip(tr("Automatically scroll to latest log entries"));
+    filterLayout->addWidget(m_autoScrollCheck);
+
+    layout->addLayout(filterLayout);
+
+    // Log output
     m_logOutput = new QPlainTextEdit();
     m_logOutput->setReadOnly(true);
     m_logOutput->setFont(GetMonospaceFont());
-    m_logOutput->setMaximumBlockCount(1000);  // Limit to 1000 lines
+    m_logOutput->setLineWrapMode(QPlainTextEdit::NoWrap);
     layout->addWidget(m_logOutput);
 
-    // Buttons
+    // Status and button bar
     QHBoxLayout* btnLayout = new QHBoxLayout();
+
+    m_logCountLabel = new QLabel(tr("0 messages"), tab);
+    m_logCountLabel->setStyleSheet("color: gray;");
+    btnLayout->addWidget(m_logCountLabel);
+
     btnLayout->addStretch();
 
-    QPushButton* clearBtn = new QPushButton(tr("Clear"));
+    QPushButton* copyBtn = new QPushButton(tr("Copy All"), tab);
+    copyBtn->setToolTip(tr("Copy all visible log messages to clipboard"));
+    connect(copyBtn, &QPushButton::clicked, this, [this]() {
+        QApplication::clipboard()->setText(m_logOutput->toPlainText());
+        LOG_DEBUG(logging::Category::WALLET, "Log copied to clipboard");
+    });
+    btnLayout->addWidget(copyBtn);
+
+    QPushButton* exportBtn = new QPushButton(tr("Export..."), tab);
+    exportBtn->setToolTip(tr("Export log messages to a file"));
+    connect(exportBtn, &QPushButton::clicked, this, &DebugWindow::onLogExport);
+    btnLayout->addWidget(exportBtn);
+
+    QPushButton* clearBtn = new QPushButton(tr("Clear"), tab);
+    clearBtn->setToolTip(tr("Clear all log messages"));
     connect(clearBtn, &QPushButton::clicked, this, &DebugWindow::clearLog);
     btnLayout->addWidget(clearBtn);
 
@@ -271,35 +372,33 @@ void DebugWindow::setupLogTab()
     m_tabs->addTab(tab, tr("Debug Log"));
 }
 
+void DebugWindow::setupConsoleTab()
+{
+    m_rpcConsole = new RPCConsole(m_nodeInterface, this);
+    m_tabs->addTab(m_rpcConsole, tr("Console"));
+}
+
 void DebugWindow::updateInfo()
 {
-    if (!m_node) return;
+    if (!m_nodeInterface) return;
 
-    auto stats = m_node->GetStats();
-    auto config = m_node->GetConfig();
+    auto blockchainInfo = m_nodeInterface->GetBlockchainInfo();
+    auto networkInfo = m_nodeInterface->GetNetworkInfo();
+    auto mempoolInfo = m_nodeInterface->GetMempoolInfo();
+    auto syncProgress = m_nodeInterface->GetSyncProgress();
 
     // Update network
-    QString network;
-    switch (config.network) {
-        case net::ChainType::MAINNET: network = "Mainnet"; break;
-        case net::ChainType::TESTNET: network = "Testnet"; break;
-        case net::ChainType::SIGNET: network = "Signet"; break;
-        case net::ChainType::REGTEST: network = "Regtest"; break;
-    }
-    m_networkLabel->setText(network);
-    m_dataDirLabel->setText(QString::fromStdString(config.datadir));
+    m_networkLabel->setText(QString::fromStdString(blockchainInfo.chain));
+    m_dataDirLabel->setText(m_nodeInterface->IsLocal() ? tr("(local node)") : tr("(remote RPC)"));
 
     // Update chain info
-    m_heightLabel->setText(QString::number(stats.chainHeight));
-    m_bestBlockLabel->setText(QString::fromStdString(stats.bestBlockHash.ToString()));
+    m_heightLabel->setText(QString::number(blockchainInfo.blocks));
+    m_bestBlockLabel->setText(QString::fromStdString(blockchainInfo.bestBlockHash.ToString()));
 
-    if (stats.bestBlockTime > 0) {
-        QDateTime blockTime = QDateTime::fromSecsSinceEpoch(stats.bestBlockTime);
+    if (blockchainInfo.bestBlockTime > 0) {
+        QDateTime blockTime = QDateTime::fromSecsSinceEpoch(blockchainInfo.bestBlockTime);
         m_bestBlockTimeLabel->setText(blockTime.toString(Qt::ISODate));
     }
-
-    // Get detailed sync progress
-    auto syncProgress = m_node->GetSyncProgress();
 
     // Update sync state
     QString stateStr;
@@ -317,57 +416,286 @@ void DebugWindow::updateInfo()
     m_targetHeightLabel->setText(QString::number(syncProgress.targetHeight));
 
     // Update mempool
-    m_mempoolSizeLabel->setText(QString::number(stats.mempoolSize));
-    m_mempoolBytesLabel->setText(FormatBytes(stats.mempoolBytes));
+    m_mempoolSizeLabel->setText(QString::number(mempoolInfo.size));
+    m_mempoolBytesLabel->setText(FormatBytes(mempoolInfo.bytes));
 
     // Update network
-    m_connectionsLabel->setText(QString::number(stats.connectionCount));
-    m_inboundLabel->setText(QString::number(stats.inboundCount));
-    m_outboundLabel->setText(QString::number(stats.outboundCount));
+    m_connectionsLabel->setText(QString::number(networkInfo.connections));
+    m_inboundLabel->setText(QString::number(networkInfo.connectionsIn));
+    m_outboundLabel->setText(QString::number(networkInfo.connectionsOut));
 }
 
-void DebugWindow::updatePeers()
+void DebugWindow::onPeerCountChanged(int inbound, int outbound)
 {
-    // For now, just show basic peer count
-    // Full peer info would require exposing more from the node
-    if (!m_node) return;
+    int total = inbound + outbound;
+    m_peerCountLabel->setText(tr("Connected Peers: %1 (In: %2, Out: %3)")
+        .arg(total).arg(inbound).arg(outbound));
+}
 
-    auto stats = m_node->GetStats();
+void DebugWindow::onPeerDoubleClicked(const QModelIndex& index)
+{
+    if (!index.isValid()) return;
 
-    // Clear and show placeholder if no detailed peer info available
-    m_peersTable->setRowCount(0);
-
-    if (stats.connectionCount == 0) {
-        return;
+    const gui::PeerInfo* peer = m_peerModel->getPeerInfo(index.row());
+    if (peer) {
+        PeerDetailsDialog dialog(m_nodeInterface, peer->id, this);
+        dialog.exec();
     }
+}
 
-    // Add a summary row showing connection counts
-    m_peersTable->setRowCount(1);
-    m_peersTable->setItem(0, 0, new QTableWidgetItem("-"));
-    m_peersTable->setItem(0, 1, new QTableWidgetItem(
-        tr("%1 connections (%2 in, %3 out)")
-            .arg(stats.connectionCount)
-            .arg(stats.inboundCount)
-            .arg(stats.outboundCount)));
-    m_peersTable->setItem(0, 2, new QTableWidgetItem("-"));
-    m_peersTable->setItem(0, 3, new QTableWidgetItem("-"));
-    m_peersTable->setItem(0, 4, new QTableWidgetItem("-"));
+void DebugWindow::onPeerContextMenu(const QPoint& pos)
+{
+    QModelIndex index = m_peersTableView->indexAt(pos);
+    if (!index.isValid()) return;
+
+    const gui::PeerInfo* peer = m_peerModel->getPeerInfo(index.row());
+    if (!peer) return;
+
+    QMenu menu(this);
+
+    QAction* detailsAction = menu.addAction(tr("View Details..."));
+    connect(detailsAction, &QAction::triggered, this, &DebugWindow::onShowPeerDetails);
+
+    QAction* copyAction = menu.addAction(tr("Copy Address"));
+    connect(copyAction, &QAction::triggered, this, [peer]() {
+        QApplication::clipboard()->setText(peer->address);
+    });
+
+    menu.addSeparator();
+
+    QAction* disconnectAction = menu.addAction(tr("Disconnect"));
+    connect(disconnectAction, &QAction::triggered, this, &DebugWindow::onDisconnectPeer);
+
+    QMenu* banMenu = menu.addMenu(tr("Ban"));
+    QAction* ban1h = banMenu->addAction(tr("For 1 hour"));
+    QAction* ban24h = banMenu->addAction(tr("For 24 hours"));
+    QAction* ban1w = banMenu->addAction(tr("For 1 week"));
+    QAction* banPerm = banMenu->addAction(tr("Permanently"));
+
+    connect(ban1h, &QAction::triggered, this, [this]() {
+        banSelectedPeer(3600);
+    });
+    connect(ban24h, &QAction::triggered, this, [this]() {
+        banSelectedPeer(86400);
+    });
+    connect(ban1w, &QAction::triggered, this, [this]() {
+        banSelectedPeer(604800);
+    });
+    connect(banPerm, &QAction::triggered, this, [this]() {
+        banSelectedPeer(0);
+    });
+
+    menu.exec(m_peersTableView->viewport()->mapToGlobal(pos));
+}
+
+void DebugWindow::onShowPeerDetails()
+{
+    QModelIndex index = m_peersTableView->currentIndex();
+    if (!index.isValid()) return;
+
+    const gui::PeerInfo* peer = m_peerModel->getPeerInfo(index.row());
+    if (peer) {
+        PeerDetailsDialog dialog(m_nodeInterface, peer->id, this);
+        dialog.exec();
+    }
+}
+
+void DebugWindow::onDisconnectPeer()
+{
+    QModelIndex index = m_peersTableView->currentIndex();
+    if (!index.isValid()) return;
+
+    const gui::PeerInfo* peer = m_peerModel->getPeerInfo(index.row());
+    if (!peer) return;
+
+    QMessageBox::StandardButton reply = QMessageBox::question(this,
+        tr("Disconnect Peer"),
+        tr("Are you sure you want to disconnect peer %1?").arg(peer->address),
+        QMessageBox::Yes | QMessageBox::No);
+
+    if (reply == QMessageBox::Yes) {
+        if (m_peerModel->disconnectPeer(peer->id)) {
+            appendLog(tr("Disconnected peer: %1").arg(peer->address));
+        }
+    }
+}
+
+void DebugWindow::onBanPeer()
+{
+    banSelectedPeer(86400);  // Default 24 hours
+}
+
+void DebugWindow::onShowBanList()
+{
+    BanListDialog dialog(m_nodeInterface, this);
+    dialog.exec();
+}
+
+void DebugWindow::banSelectedPeer(int banTimeSeconds)
+{
+    QModelIndex index = m_peersTableView->currentIndex();
+    if (!index.isValid()) return;
+
+    const gui::PeerInfo* peer = m_peerModel->getPeerInfo(index.row());
+    if (!peer) return;
+
+    QString durationStr;
+    if (banTimeSeconds == 0) durationStr = tr("permanently");
+    else if (banTimeSeconds == 3600) durationStr = tr("for 1 hour");
+    else if (banTimeSeconds == 86400) durationStr = tr("for 24 hours");
+    else if (banTimeSeconds == 604800) durationStr = tr("for 1 week");
+    else durationStr = tr("for %1 seconds").arg(banTimeSeconds);
+
+    QMessageBox::StandardButton reply = QMessageBox::question(this,
+        tr("Ban Peer"),
+        tr("Are you sure you want to ban peer %1 %2?").arg(peer->address).arg(durationStr),
+        QMessageBox::Yes | QMessageBox::No);
+
+    if (reply == QMessageBox::Yes) {
+        if (m_peerModel->banPeer(peer->address, banTimeSeconds)) {
+            appendLog(tr("Banned peer %1 %2").arg(peer->address).arg(durationStr));
+        }
+    }
 }
 
 void DebugWindow::appendLog(const QString& message)
 {
     QMutexLocker locker(&m_logMutex);
-    if (m_logOutput) {
-        QString timestamp = QDateTime::currentDateTime().toString("hh:mm:ss");
-        m_logOutput->appendPlainText(QString("[%1] %2").arg(timestamp, message));
+
+    QString timestamp = QDateTime::currentDateTime().toString("hh:mm:ss");
+    QString fullMessage = QString("[%1] %2").arg(timestamp, message);
+
+    // Add to buffer (limit to 5000 entries)
+    m_logBuffer.append(fullMessage);
+    if (m_logBuffer.size() > 5000) {
+        m_logBuffer.removeFirst();
+    }
+
+    // Check if message passes current filter
+    QString filter = m_logFilterCombo ? m_logFilterCombo->currentData().toString() : QString();
+    QString search = m_logSearchEdit ? m_logSearchEdit->text() : QString();
+
+    bool passesFilter = filter.isEmpty() || fullMessage.contains(filter, Qt::CaseInsensitive);
+    bool passesSearch = search.isEmpty() || fullMessage.contains(search, Qt::CaseInsensitive);
+
+    if (passesFilter && passesSearch && m_logOutput) {
+        m_logOutput->appendPlainText(fullMessage);
+
+        // Auto-scroll if enabled
+        if (m_autoScrollCheck && m_autoScrollCheck->isChecked()) {
+            m_logOutput->verticalScrollBar()->setValue(
+                m_logOutput->verticalScrollBar()->maximum());
+        }
+    }
+
+    // Update count
+    if (m_logCountLabel) {
+        int visibleCount = m_logOutput ? m_logOutput->document()->blockCount() - 1 : 0;
+        int totalCount = m_logBuffer.size();
+        if (visibleCount < totalCount) {
+            m_logCountLabel->setText(tr("%1 of %2 messages").arg(visibleCount).arg(totalCount));
+        } else {
+            m_logCountLabel->setText(tr("%1 messages").arg(totalCount));
+        }
     }
 }
 
 void DebugWindow::clearLog()
 {
     QMutexLocker locker(&m_logMutex);
+    m_logBuffer.clear();
     if (m_logOutput) {
         m_logOutput->clear();
+    }
+    if (m_logCountLabel) {
+        m_logCountLabel->setText(tr("0 messages"));
+    }
+}
+
+void DebugWindow::onLogFilterChanged(int /*index*/)
+{
+    updateLogDisplay();
+}
+
+void DebugWindow::onLogSearchChanged(const QString& /*text*/)
+{
+    updateLogDisplay();
+}
+
+void DebugWindow::updateLogDisplay()
+{
+    QMutexLocker locker(&m_logMutex);
+
+    if (!m_logOutput) return;
+
+    QString filter = m_logFilterCombo ? m_logFilterCombo->currentData().toString() : QString();
+    QString search = m_logSearchEdit ? m_logSearchEdit->text() : QString();
+
+    m_logOutput->clear();
+
+    int visibleCount = 0;
+    for (const QString& line : m_logBuffer) {
+        bool passesFilter = filter.isEmpty() || line.contains(filter, Qt::CaseInsensitive);
+        bool passesSearch = search.isEmpty() || line.contains(search, Qt::CaseInsensitive);
+
+        if (passesFilter && passesSearch) {
+            m_logOutput->appendPlainText(line);
+            visibleCount++;
+        }
+    }
+
+    // Update count
+    if (m_logCountLabel) {
+        int totalCount = m_logBuffer.size();
+        if (visibleCount < totalCount) {
+            m_logCountLabel->setText(tr("%1 of %2 messages").arg(visibleCount).arg(totalCount));
+        } else {
+            m_logCountLabel->setText(tr("%1 messages").arg(totalCount));
+        }
+    }
+
+    // Scroll to bottom if auto-scroll enabled
+    if (m_autoScrollCheck && m_autoScrollCheck->isChecked()) {
+        m_logOutput->verticalScrollBar()->setValue(
+            m_logOutput->verticalScrollBar()->maximum());
+    }
+}
+
+void DebugWindow::onLogExport()
+{
+    QString timestamp = QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss");
+    QString defaultName = QString("intcoin-log-%1.txt").arg(timestamp);
+
+    QString path = QFileDialog::getSaveFileName(this,
+        tr("Export Log"),
+        defaultName,
+        tr("Text Files (*.txt);;All Files (*)"));
+
+    if (path.isEmpty()) return;
+
+    QFile file(path);
+    if (file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        QTextStream out(&file);
+
+        // Write header
+        out << "=== INTcoin Debug Log Export ===\n";
+        out << "Exported: " << QDateTime::currentDateTimeUtc().toString(Qt::ISODate) << "\n";
+        out << "Application: " << gui::APP_NAME << " " << version::GetVersionString() << "\n";
+        out << "\n";
+
+        // Write visible log entries
+        out << m_logOutput->toPlainText();
+
+        file.close();
+
+        QMessageBox::information(this, tr("Export Complete"),
+            tr("Log exported to:\n%1").arg(path));
+
+        LOG_INFO(logging::Category::WALLET,
+            logging::FormatLogMessage("Debug log exported to %s", path.toStdString().c_str()));
+    } else {
+        QMessageBox::critical(this, tr("Export Failed"),
+            tr("Could not write to file:\n%1").arg(path));
     }
 }
 

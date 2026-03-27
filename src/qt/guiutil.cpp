@@ -3,6 +3,8 @@
 // file LICENSE or http://opensource.org/licenses/MIT.
 
 #include <qt/guiutil.h>
+#include <qt/models/sendcoinsrecipient.h>
+#include <qt/intcoinamount.h>
 
 #include <QApplication>
 #include <QClipboard>
@@ -378,3 +380,53 @@ QString CombinePaths(const QString& path1, const QString& path2)
 }
 
 } // namespace gui
+
+bool ParseURIToRecipient(const QString& uri, SendCoinsRecipient& recipient)
+{
+    recipient.clear();
+
+    QString scheme = "intcoin:";
+    QString uriLower = uri.trimmed();
+
+    // Check scheme
+    if (!uriLower.startsWith(scheme, Qt::CaseInsensitive)) {
+        return false;
+    }
+
+    // Remove scheme
+    QString remainder = uri.mid(scheme.length());
+
+    // Split address and query
+    int queryStart = remainder.indexOf('?');
+    if (queryStart == -1) {
+        // No query parameters, just address
+        recipient.address = remainder.trimmed();
+        return gui::IsValidAddress(recipient.address);
+    }
+
+    recipient.address = remainder.left(queryStart).trimmed();
+    QString query = remainder.mid(queryStart + 1);
+
+    // Parse query parameters
+    QStringList params = query.split('&', Qt::SkipEmptyParts);
+    for (const QString& param : params) {
+        int eqPos = param.indexOf('=');
+        if (eqPos == -1) continue;
+
+        QString key = param.left(eqPos).toLower();
+        QString value = QUrl::fromPercentEncoding(param.mid(eqPos + 1).toUtf8());
+
+        if (key == "amount") {
+            auto amount = gui::INTcoinAmount::Parse(value);
+            if (amount.has_value()) {
+                recipient.amount = amount.value();
+            }
+        } else if (key == "label") {
+            recipient.label = value;
+        } else if (key == "message") {
+            recipient.message = value;
+        }
+    }
+
+    return gui::IsValidAddress(recipient.address);
+}

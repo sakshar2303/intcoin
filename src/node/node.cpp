@@ -2046,4 +2046,82 @@ std::filesystem::path GetDefaultDataDir(net::ChainType type) {
     return datadir;
 }
 
+std::string Node::ExecuteRPC(const std::string& method, const std::vector<std::string>& params)
+{
+    if (!m_config.enableRpc) {
+        throw std::runtime_error("RPC not enabled");
+    }
+
+    // Build JSON-RPC request
+    std::string paramsJson = "[";
+    for (size_t i = 0; i < params.size(); ++i) {
+        if (i > 0) paramsJson += ",";
+        // Try to parse as JSON, otherwise quote as string
+        const std::string& p = params[i];
+        if (p.empty() || p == "true" || p == "false" || p == "null" ||
+            (p[0] >= '0' && p[0] <= '9') || p[0] == '-' ||
+            p[0] == '[' || p[0] == '{') {
+            paramsJson += p;
+        } else {
+            paramsJson += "\"" + p + "\"";
+        }
+    }
+    paramsJson += "]";
+
+    std::string requestStr = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"" + method + "\",\"params\":" + paramsJson + "}";
+
+    // Execute via RPC server
+    std::string result = rpc::GetRPCServer().ExecuteRequest(requestStr);
+
+    // Parse result to extract just the result field or error
+    // Simple parsing - find "result": or "error":
+    size_t resultPos = result.find("\"result\":");
+    size_t errorPos = result.find("\"error\":");
+
+    if (errorPos != std::string::npos && (resultPos == std::string::npos || errorPos < resultPos)) {
+        // Has error - extract error message
+        size_t msgPos = result.find("\"message\":", errorPos);
+        if (msgPos != std::string::npos) {
+            size_t start = result.find('"', msgPos + 10) + 1;
+            size_t end = result.find('"', start);
+            throw std::runtime_error(result.substr(start, end - start));
+        }
+        throw std::runtime_error("RPC error");
+    }
+
+    if (resultPos != std::string::npos) {
+        // Extract result value
+        size_t start = resultPos + 9;  // After "result":
+        // Skip whitespace
+        while (start < result.size() && (result[start] == ' ' || result[start] == '\t')) {
+            start++;
+        }
+
+        // Find end of value - need to handle nested objects/arrays
+        int depth = 0;
+        bool inString = false;
+        size_t end = start;
+        for (; end < result.size(); ++end) {
+            char c = result[end];
+            if (inString) {
+                if (c == '\\' && end + 1 < result.size()) {
+                    end++;  // Skip escaped char
+                } else if (c == '"') {
+                    inString = false;
+                }
+            } else {
+                if (c == '"') inString = true;
+                else if (c == '{' || c == '[') depth++;
+                else if (c == '}' || c == ']') depth--;
+                else if (c == ',' && depth == 0) break;
+            }
+            if (depth < 0) break;
+        }
+
+        return result.substr(start, end - start);
+    }
+
+    return result;
+}
+
 } // namespace node

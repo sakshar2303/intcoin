@@ -50,15 +50,21 @@ namespace colors {
     static constexpr const char* BLUE = "#0084ff";
     static constexpr const char* PURPLE = "#6b4ce6";
     static constexpr const char* PURPLE_DARK = "#4c1d95";
+    static constexpr const char* PURPLE_LIGHT = "#8b5cf6";
 
     // Status colors
     static constexpr const char* SUCCESS = "#10b981";
+    static constexpr const char* SUCCESS_BG = "#d1fae5";  // Light success background
+    static constexpr const char* SUCCESS_TEXT = "#059669"; // Dark green for text
     static constexpr const char* WARNING = "#f59e0b";
     static constexpr const char* WARNING_BG = "#fef3c7";  // Light warning background
+    static constexpr const char* WARNING_TEXT = "#d97706"; // Dark amber for text
     static constexpr const char* COLOR_ERROR = "#ef4444";  // Renamed to avoid Windows ERROR macro
     static constexpr const char* ERROR_BG = "#fee2e2";    // Light error background
+    static constexpr const char* ERROR_TEXT = "#dc2626";  // Dark red for text
     static constexpr const char* INFO = "#3b82f6";
     static constexpr const char* INFO_BG = "#dbeafe";     // Light info background
+    static constexpr const char* INFO_TEXT = "#2563eb";   // Dark blue for text
 
     // Transaction status
     static constexpr const char* TX_CONFIRMED = "#10b981";
@@ -67,9 +73,21 @@ namespace colors {
 
     // Background colors
     static constexpr const char* BG_LIGHT = "#ffffff";
-    static constexpr const char* BG_DARK = "#1e1e2e";
+    static constexpr const char* BG_DARK = "#1a1a2e";
     static constexpr const char* BG_CARD_LIGHT = "#f8fafc";
     static constexpr const char* BG_CARD_DARK = "#2d2d3f";
+    static constexpr const char* BG_HOVER_LIGHT = "#f1f5f9";
+    static constexpr const char* BG_HOVER_DARK = "#374151";
+
+    // Text colors
+    static constexpr const char* TEXT_LIGHT = "#0f172a";
+    static constexpr const char* TEXT_DARK = "#e4e4e7";
+    static constexpr const char* TEXT_MUTED_LIGHT = "#64748b";
+    static constexpr const char* TEXT_MUTED_DARK = "#9ca3af";
+
+    // Border colors
+    static constexpr const char* BORDER_LIGHT = "#e2e8f0";
+    static constexpr const char* BORDER_DARK = "#4b5563";
 }
 
 // Font sizes (points)

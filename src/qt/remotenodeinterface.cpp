@@ -1,0 +1,663 @@
+// Copyright (c) 2024-2026 The INTcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file LICENSE or http://opensource.org/licenses/MIT.
+
+#include <qt/remotenodeinterface.h>
+#include <qt/rpcclient.h>
+
+#include <primitives/block.h>
+#include <sync/syncman.h>
+#include <util/logging.h>
+#include <wallet/walletmanager.h>
+
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTimer>
+
+namespace gui {
+
+RemoteNodeInterface::RemoteNodeInterface(const std::string& host, uint16_t port,
+                                          const std::string& user, const std::string& password,
+                                          QObject* parent)
+    : QObject(parent)
+    , m_rpcClient(new RpcClient(this))
+    , m_pollTimer(new QTimer(this))
+    , m_host(host)
+    , m_port(port)
+    , m_user(user)
+    , m_password(password)
+{
+    m_rpcClient->SetConnection(QString::fromStdString(host), port,
+                                QString::fromStdString(user),
+                                QString::fromStdString(password));
+
+    connect(m_rpcClient, &RpcClient::connectionStateChanged,
+            this, &RemoteNodeInterface::onRpcConnectionStateChanged);
+    connect(m_rpcClient, &RpcClient::connectionError,
+            this, &RemoteNodeInterface::onRpcConnectionError);
+    connect(m_pollTimer, &QTimer::timeout,
+            this, &RemoteNodeInterface::onPollTimer);
+
+    LOG_INFO(logging::Category::NET,
+        logging::FormatLogMessage("RemoteNodeInterface created: %s:%d",
+            host.c_str(), port));
+}
+
+RemoteNodeInterface::~RemoteNodeInterface()
+{
+    stopPolling();
+    LOG_DEBUG(logging::Category::NET, "RemoteNodeInterface destroyed");
+}
+
+void RemoteNodeInterface::Connect()
+{
+    m_state = ConnectionState::CONNECTING;
+    if (m_connectionCallback) {
+        m_connectionCallback(m_state);
+    }
+
+    m_rpcClient->TestConnection();
+}
+
+void RemoteNodeInterface::Disconnect()
+{
+    stopPolling();
+    m_state = ConnectionState::DISCONNECTED;
+    if (m_connectionCallback) {
+        m_connectionCallback(m_state);
+    }
+    Q_EMIT disconnected();
+}
+
+ConnectionState RemoteNodeInterface::GetConnectionState() const
+{
+    return m_state;
+}
+
+std::string RemoteNodeInterface::GetConnectionError() const
+{
+    return m_lastError;
+}
+
+void RemoteNodeInterface::onRpcConnectionStateChanged(int state)
+{
+    auto rpcState = static_cast<RpcConnectionState>(state);
+
+    switch (rpcState) {
+        case RpcConnectionState::CONNECTED:
+            m_state = ConnectionState::CONNECTED;
+            startPolling();
+            Q_EMIT connected();
+            break;
+        case RpcConnectionState::CONNECTING:
+            m_state = ConnectionState::CONNECTING;
+            break;
+        case RpcConnectionState::AUTH_FAILED:
+        case RpcConnectionState::ERROR:
+            m_state = ConnectionState::ERROR;
+            stopPolling();
+            break;
+        case RpcConnectionState::DISCONNECTED:
+            m_state = ConnectionState::DISCONNECTED;
+            stopPolling();
+            Q_EMIT disconnected();
+            break;
+    }
+
+    if (m_connectionCallback) {
+        m_connectionCallback(m_state);
+    }
+    Q_EMIT connectionStateChanged(m_state);
+}
+
+void RemoteNodeInterface::onRpcConnectionError(const QString& error)
+{
+    m_lastError = error.toStdString();
+    Q_EMIT connectionError(error);
+}
+
+void RemoteNodeInterface::startPolling()
+{
+    m_pollTimer->start(2000);  // Poll every 2 seconds
+}
+
+void RemoteNodeInterface::stopPolling()
+{
+    m_pollTimer->stop();
+}
+
+void RemoteNodeInterface::onPollTimer()
+{
+    // Check for new blocks
+    auto info = GetBlockchainInfo();
+    if (info.blocks > m_lastBlockHeight) {
+        if (m_blockCallback && m_lastBlockHeight >= 0) {
+            m_blockCallback(info.blocks, info.bestBlockHash);
+        }
+        m_lastBlockHeight = info.blocks;
+    }
+}
+
+BlockchainInfo RemoteNodeInterface::GetBlockchainInfo()
+{
+    BlockchainInfo info;
+
+    auto response = m_rpcClient->Execute("getblockchaininfo");
+    if (!response.success) return info;
+
+    QJsonDocument doc = QJsonDocument::fromJson(response.result.toUtf8());
+    QJsonObject obj = doc.object();
+
+    info.chain = obj["chain"].toString().toStdString();
+    info.blocks = obj["blocks"].toInt();
+    info.headers = obj["headers"].toInt();
+    info.bestBlockHash.SetHex(obj["bestblockhash"].toString().toStdString());
+    info.bestBlockTime = obj["time"].toInteger();
+    info.verificationProgress = obj["verificationprogress"].toDouble();
+    info.initialBlockDownload = obj["initialblockdownload"].toBool();
+
+    return info;
+}
+
+int32_t RemoteNodeInterface::GetBlockCount()
+{
+    auto response = m_rpcClient->Execute("getblockcount");
+    if (!response.success) return 0;
+    return response.result.toInt();
+}
+
+uint256 RemoteNodeInterface::GetBestBlockHash()
+{
+    auto response = m_rpcClient->Execute("getbestblockhash");
+    if (!response.success) return uint256();
+
+    uint256 hash;
+    hash.SetHex(response.result.toStdString());
+    return hash;
+}
+
+uint256 RemoteNodeInterface::GetBlockHash(int32_t height)
+{
+    auto response = m_rpcClient->Execute("getblockhash",
+        {QString::number(height)});
+    if (!response.success) return uint256();
+
+    uint256 hash;
+    hash.SetHex(response.result.toStdString());
+    return hash;
+}
+
+bool RemoteNodeInterface::GetBlock(const uint256& hash, CBlock& block)
+{
+    auto response = m_rpcClient->Execute("getblock",
+        {QString::fromStdString(hash.ToString()), "0"});
+    if (!response.success) return false;
+
+    // Deserialize from hex
+    std::vector<uint8_t> data;
+    std::string hex = response.result.toStdString();
+    // TODO: Hex decode and deserialize block
+    return false;
+}
+
+bool RemoteNodeInterface::GetBlockByHeight(int32_t height, CBlock& block)
+{
+    uint256 hash = GetBlockHash(height);
+    if (hash.IsNull()) return false;
+    return GetBlock(hash, block);
+}
+
+blocksync::SyncProgress RemoteNodeInterface::GetSyncProgress()
+{
+    blocksync::SyncProgress progress;
+
+    auto info = GetBlockchainInfo();
+    progress.headerHeight = info.headers;
+    progress.blockHeight = info.blocks;
+    progress.targetHeight = info.headers;
+    progress.progress = info.verificationProgress;
+
+    if (info.initialBlockDownload) {
+        progress.state = blocksync::SyncState::BLOCKS_DOWNLOAD;
+    } else if (info.verificationProgress >= 0.9999) {
+        progress.state = blocksync::SyncState::COMPLETE;
+    } else {
+        progress.state = blocksync::SyncState::HEADERS_DOWNLOAD;
+    }
+
+    return progress;
+}
+
+NetworkInfo RemoteNodeInterface::GetNetworkInfo()
+{
+    NetworkInfo info;
+
+    auto response = m_rpcClient->Execute("getnetworkinfo");
+    if (!response.success) return info;
+
+    QJsonDocument doc = QJsonDocument::fromJson(response.result.toUtf8());
+    QJsonObject obj = doc.object();
+
+    info.version = obj["version"].toInt();
+    info.subversion = obj["subversion"].toString().toStdString();
+    info.protocolVersion = obj["protocolversion"].toInt();
+    info.connections = obj["connections"].toInt();
+    info.connectionsIn = obj["connections_in"].toInt();
+    info.connectionsOut = obj["connections_out"].toInt();
+    info.networkActive = obj["networkactive"].toBool(true);
+    info.relayFee = obj["relayfee"].toDouble();
+
+    return info;
+}
+
+std::vector<PeerInfo> RemoteNodeInterface::GetPeerInfo()
+{
+    std::vector<PeerInfo> peers;
+
+    auto response = m_rpcClient->Execute("getpeerinfo");
+    if (!response.success) return peers;
+
+    QJsonDocument doc = QJsonDocument::fromJson(response.result.toUtf8());
+    QJsonArray array = doc.array();
+
+    for (const QJsonValue& value : array) {
+        QJsonObject obj = value.toObject();
+
+        PeerInfo info;
+        info.id = obj["id"].toInteger();
+        info.addr = obj["addr"].toString().toStdString();
+        info.addrLocal = obj["addrlocal"].toString().toStdString();
+        info.version = obj["version"].toInt();
+        info.subver = obj["subver"].toString().toStdString();
+        info.inbound = obj["inbound"].toBool();
+        info.startingHeight = obj["startingheight"].toInt();
+        info.syncedHeaders = obj["synced_headers"].toInt();
+        info.syncedBlocks = obj["synced_blocks"].toInt();
+        info.lastSend = obj["lastsend"].toInteger();
+        info.lastRecv = obj["lastrecv"].toInteger();
+        info.bytesSent = obj["bytessent"].toInteger();
+        info.bytesRecv = obj["bytesrecv"].toInteger();
+        info.connTime = obj["conntime"].toInteger();
+        info.pingTime = obj["pingtime"].toDouble();
+        info.network = obj["network"].toString().toStdString();
+
+        peers.push_back(info);
+    }
+
+    return peers;
+}
+
+bool RemoteNodeInterface::DisconnectPeer(int64_t peerId)
+{
+    auto response = m_rpcClient->Execute("disconnectnode",
+        {"", QString::number(peerId)});
+    return response.success;
+}
+
+bool RemoteNodeInterface::BanPeer(const std::string& address, int64_t banTimeSeconds)
+{
+    auto response = m_rpcClient->Execute("setban",
+        {QString::fromStdString(address), "add",
+         QString::number(banTimeSeconds)});
+    return response.success;
+}
+
+bool RemoteNodeInterface::UnbanPeer(const std::string& address)
+{
+    auto response = m_rpcClient->Execute("setban",
+        {QString::fromStdString(address), "remove"});
+    return response.success;
+}
+
+std::vector<std::pair<std::string, int64_t>> RemoteNodeInterface::GetBannedPeers()
+{
+    std::vector<std::pair<std::string, int64_t>> banned;
+
+    auto response = m_rpcClient->Execute("listbanned");
+    if (!response.success) return banned;
+
+    QJsonDocument doc = QJsonDocument::fromJson(response.result.toUtf8());
+    QJsonArray array = doc.array();
+
+    for (const QJsonValue& value : array) {
+        QJsonObject obj = value.toObject();
+        std::string address = obj["address"].toString().toStdString();
+        int64_t banUntil = obj["ban_until"].toInteger();
+        banned.emplace_back(address, banUntil);
+    }
+
+    return banned;
+}
+
+MempoolInfo RemoteNodeInterface::GetMempoolInfo()
+{
+    MempoolInfo info;
+
+    auto response = m_rpcClient->Execute("getmempoolinfo");
+    if (!response.success) return info;
+
+    QJsonDocument doc = QJsonDocument::fromJson(response.result.toUtf8());
+    QJsonObject obj = doc.object();
+
+    info.size = obj["size"].toInteger();
+    info.bytes = obj["bytes"].toInteger();
+    info.usage = obj["usage"].toInteger();
+    info.maxMempool = obj["maxmempool"].toInteger();
+    info.mempoolMinFee = obj["mempoolminfee"].toDouble();
+
+    return info;
+}
+
+std::vector<uint256> RemoteNodeInterface::GetRawMempool()
+{
+    std::vector<uint256> txids;
+
+    auto response = m_rpcClient->Execute("getrawmempool");
+    if (!response.success) return txids;
+
+    QJsonDocument doc = QJsonDocument::fromJson(response.result.toUtf8());
+    QJsonArray array = doc.array();
+
+    for (const QJsonValue& value : array) {
+        uint256 txid;
+        txid.SetHex(value.toString().toStdString());
+        txids.push_back(txid);
+    }
+
+    return txids;
+}
+
+MiningInfo RemoteNodeInterface::GetMiningInfo()
+{
+    MiningInfo info;
+
+    auto response = m_rpcClient->Execute("getmininginfo");
+    if (!response.success) return info;
+
+    QJsonDocument doc = QJsonDocument::fromJson(response.result.toUtf8());
+    QJsonObject obj = doc.object();
+
+    info.difficulty = obj["difficulty"].toDouble();
+    info.networkHashrate = obj["networkhashps"].toDouble();
+
+    // Check mining status
+    auto statusResponse = m_rpcClient->Execute("getminingstatus");
+    if (statusResponse.success) {
+        QJsonDocument statusDoc = QJsonDocument::fromJson(statusResponse.result.toUtf8());
+        QJsonObject statusObj = statusDoc.object();
+        info.mining = statusObj["mining"].toBool();
+        info.threads = statusObj["threads"].toInt();
+        info.hashrate = statusObj["hashrate"].toDouble();
+        info.blocksFound = statusObj["blocks"].toInt();
+    }
+
+    return info;
+}
+
+bool RemoteNodeInterface::StartMining(int threads, const std::string& address)
+{
+    auto response = m_rpcClient->Execute("startmining",
+        {QString::number(threads), QString::fromStdString(address)});
+    return response.success;
+}
+
+bool RemoteNodeInterface::StopMining()
+{
+    auto response = m_rpcClient->Execute("stopmining");
+    return response.success;
+}
+
+bool RemoteNodeInterface::HasWallet()
+{
+    auto response = m_rpcClient->Execute("getwalletinfo");
+    m_hasWallet = response.success;
+    return m_hasWallet;
+}
+
+WalletBalance RemoteNodeInterface::GetWalletBalance()
+{
+    WalletBalance balance;
+
+    auto response = m_rpcClient->Execute("getbalance");
+    if (response.success) {
+        balance.confirmed = static_cast<int64_t>(response.result.toDouble() * 10000);
+    }
+
+    auto unconfirmedResponse = m_rpcClient->Execute("getunconfirmedbalance");
+    if (unconfirmedResponse.success) {
+        balance.unconfirmed = static_cast<int64_t>(unconfirmedResponse.result.toDouble() * 10000);
+    }
+
+    balance.total = balance.confirmed + balance.unconfirmed;
+
+    return balance;
+}
+
+wallet::WalletState RemoteNodeInterface::GetWalletState()
+{
+    auto response = m_rpcClient->Execute("getwalletinfo");
+    if (!response.success) return wallet::WalletState::UNINITIALIZED;
+
+    QJsonDocument doc = QJsonDocument::fromJson(response.result.toUtf8());
+    QJsonObject obj = doc.object();
+
+    bool encrypted = obj.contains("unlocked_until");
+    if (!encrypted) {
+        return wallet::WalletState::UNENCRYPTED;
+    }
+
+    int64_t unlockedUntil = obj["unlocked_until"].toInteger();
+    if (unlockedUntil == 0) {
+        return wallet::WalletState::LOCKED;
+    }
+
+    return wallet::WalletState::UNLOCKED;
+}
+
+bool RemoteNodeInterface::EncryptWallet(const std::string& passphrase)
+{
+    auto response = m_rpcClient->Execute("encryptwallet",
+        {QString::fromStdString(passphrase)});
+    return response.success;
+}
+
+bool RemoteNodeInterface::UnlockWallet(const std::string& passphrase, int64_t timeoutSeconds)
+{
+    auto response = m_rpcClient->Execute("walletpassphrase",
+        {QString::fromStdString(passphrase),
+         QString::number(timeoutSeconds > 0 ? timeoutSeconds : 3600)});
+    return response.success;
+}
+
+bool RemoteNodeInterface::LockWallet()
+{
+    auto response = m_rpcClient->Execute("walletlock");
+    return response.success;
+}
+
+bool RemoteNodeInterface::ChangePassphrase(const std::string& oldPass, const std::string& newPass)
+{
+    auto response = m_rpcClient->Execute("walletpassphrasechange",
+        {QString::fromStdString(oldPass), QString::fromStdString(newPass)});
+    return response.success;
+}
+
+std::string RemoteNodeInterface::GetNewAddress(const std::string& label)
+{
+    QStringList params;
+    if (!label.empty()) {
+        params << QString::fromStdString(label);
+    }
+
+    auto response = m_rpcClient->Execute("getnewaddress", params);
+    if (!response.success) return "";
+    return response.result.toStdString();
+}
+
+std::vector<wallet::AddressInfo> RemoteNodeInterface::ListAddresses()
+{
+    std::vector<wallet::AddressInfo> addresses;
+
+    auto response = m_rpcClient->Execute("listaddresses");
+    if (!response.success) return addresses;
+
+    QJsonDocument doc = QJsonDocument::fromJson(response.result.toUtf8());
+    QJsonArray array = doc.array();
+
+    for (const QJsonValue& value : array) {
+        QJsonObject obj = value.toObject();
+
+        wallet::AddressInfo info;
+        info.address = obj["address"].toString().toStdString();
+        info.label = obj["label"].toString().toStdString();
+        info.isChange = obj["ischange"].toBool();
+
+        addresses.push_back(info);
+    }
+
+    return addresses;
+}
+
+std::vector<wallet::WalletTransaction> RemoteNodeInterface::ListTransactions(int count, int skip)
+{
+    std::vector<wallet::WalletTransaction> transactions;
+
+    auto response = m_rpcClient->Execute("listtransactions",
+        {"*", QString::number(count), QString::number(skip)});
+    if (!response.success) return transactions;
+
+    QJsonDocument doc = QJsonDocument::fromJson(response.result.toUtf8());
+    QJsonArray array = doc.array();
+
+    for (const QJsonValue& value : array) {
+        QJsonObject obj = value.toObject();
+
+        wallet::WalletTransaction tx;
+        tx.txid.SetHex(obj["txid"].toString().toStdString());
+        tx.amount = static_cast<int64_t>(obj["amount"].toDouble() * 10000);
+        tx.confirmations = obj["confirmations"].toInt();
+        tx.time = obj["time"].toInteger();
+        tx.address = obj["address"].toString().toStdString();
+        tx.label = obj["label"].toString().toStdString();
+
+        std::string category = obj["category"].toString().toStdString();
+        if (category == "send") {
+            tx.type = wallet::TxType::SEND;
+        } else if (category == "receive") {
+            tx.type = wallet::TxType::RECEIVE;
+        } else if (category == "generate" || category == "immature") {
+            tx.type = wallet::TxType::COINBASE;
+        }
+
+        transactions.push_back(tx);
+    }
+
+    return transactions;
+}
+
+std::string RemoteNodeInterface::SendToAddress(const std::string& address, int64_t amount,
+                                                const std::string& comment)
+{
+    double amountDbl = static_cast<double>(amount) / 10000.0;
+
+    QStringList params;
+    params << QString::fromStdString(address);
+    params << QString::number(amountDbl, 'f', 4);
+    if (!comment.empty()) {
+        params << QString::fromStdString(comment);
+    }
+
+    auto response = m_rpcClient->Execute("sendtoaddress", params);
+    if (!response.success) {
+        LOG_ERROR(logging::Category::WALLET,
+            logging::FormatLogMessage("SendToAddress RPC failed: %s",
+                response.error.toStdString().c_str()));
+        return "";
+    }
+
+    return response.result.toStdString();
+}
+
+std::string RemoteNodeInterface::SignMessage(const std::string& address, const std::string& message)
+{
+    auto response = m_rpcClient->Execute("signmessage",
+        {QString::fromStdString(address), QString::fromStdString(message)});
+    if (!response.success) return "";
+    return response.result.toStdString();
+}
+
+bool RemoteNodeInterface::VerifyMessage(const std::string& address, const std::string& signature,
+                                         const std::string& message)
+{
+    auto response = m_rpcClient->Execute("verifymessage",
+        {QString::fromStdString(address),
+         QString::fromStdString(signature),
+         QString::fromStdString(message)});
+    return response.success && response.result == "true";
+}
+
+int64_t RemoteNodeInterface::RescanBlockchain(int32_t startHeight, int32_t stopHeight)
+{
+    QStringList params;
+    params << QString::number(startHeight);
+    if (stopHeight >= 0) {
+        params << QString::number(stopHeight);
+    }
+
+    auto response = m_rpcClient->Execute("rescanblockchain", params);
+    if (!response.success) return 0;
+
+    QJsonDocument doc = QJsonDocument::fromJson(response.result.toUtf8());
+    QJsonObject obj = doc.object();
+
+    return obj["stop_height"].toInt() - obj["start_height"].toInt();
+}
+
+bool RemoteNodeInterface::BackupWallet(const std::string& destination)
+{
+    auto response = m_rpcClient->Execute("backupwallet",
+        {QString::fromStdString(destination)});
+    return response.success;
+}
+
+std::string RemoteNodeInterface::ExecuteRpc(const std::string& method,
+                                             const std::vector<std::string>& params)
+{
+    QStringList qParams;
+    for (const auto& param : params) {
+        qParams << QString::fromStdString(param);
+    }
+
+    auto response = m_rpcClient->Execute(QString::fromStdString(method), qParams);
+    if (response.success) {
+        return response.result.toStdString();
+    }
+
+    return "{\"error\": \"" + response.error.toStdString() + "\"}";
+}
+
+void RemoteNodeInterface::SetBlockCallback(BlockCallback callback)
+{
+    m_blockCallback = std::move(callback);
+}
+
+void RemoteNodeInterface::SetTxCallback(TxCallback callback)
+{
+    m_txCallback = std::move(callback);
+}
+
+void RemoteNodeInterface::SetConnectionCallback(ConnectionCallback callback)
+{
+    m_connectionCallback = std::move(callback);
+}
+
+// Factory function
+std::unique_ptr<INodeInterface> CreateRemoteNodeInterface(
+    const std::string& host, uint16_t port,
+    const std::string& user, const std::string& password)
+{
+    return std::make_unique<RemoteNodeInterface>(host, port, user, password);
+}
+
+} // namespace gui

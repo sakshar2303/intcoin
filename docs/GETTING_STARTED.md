@@ -301,17 +301,23 @@ intcoin-cli getmininginfo
 Launch the GUI wallet:
 
 ```bash
+# Standalone mode (embedded node)
 intcoin-qt
+
+# RPC mode (connect to external intcoind)
+intcoin-qt --rpc --rpcconnect=192.168.1.100 --rpcport=2211
 ```
 
 **Features**:
 - Visual wallet management
-- Transaction history
-- Address book
-- Lightning Network interface
-- Built-in mining support
-- QR code generation/scanning
-- Hardware wallet integration
+- Transaction history with filtering and export
+- Address book for contacts
+- Built-in mining controls
+- QR code generation
+- Desktop notifications
+- Crash reporting and debugging tools
+
+See [QT_WALLET.md](QT_WALLET.md) for detailed GUI wallet documentation.
 
 ---
 

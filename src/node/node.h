@@ -432,6 +432,16 @@ public:
         m_txAddedCallbacks.push_back(std::move(cb));
     }
 
+    /**
+     * Execute an RPC command.
+     *
+     * @param method RPC method name
+     * @param params Parameters as strings
+     * @return JSON result string
+     * @throws std::runtime_error on error
+     */
+    std::string ExecuteRPC(const std::string& method, const std::vector<std::string>& params = {});
+
 private:
     // Initialization helpers
     bool InitChainState();

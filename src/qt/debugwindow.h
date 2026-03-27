@@ -8,17 +8,22 @@
 #include <QDialog>
 #include <QMutex>
 
+class QCheckBox;
+class QComboBox;
 class QLabel;
+class QLineEdit;
 class QPlainTextEdit;
+class QPushButton;
 class QTabWidget;
+class QTableView;
 class QTableWidget;
 class QTimer;
 
-namespace node {
-class Node;
-}
-
 namespace gui {
+
+class INodeInterface;
+class PeerTableModel;
+class RPCConsole;
 
 /**
  * Debug window showing node information, network peers, and log output.
@@ -27,7 +32,7 @@ class DebugWindow : public QDialog {
     Q_OBJECT
 
 public:
-    explicit DebugWindow(node::Node* node, QWidget* parent = nullptr);
+    explicit DebugWindow(INodeInterface* nodeInterface, QWidget* parent = nullptr);
     ~DebugWindow() override;
 
     // Add log message (thread-safe)
@@ -38,16 +43,30 @@ public:
 
 private Q_SLOTS:
     void updateInfo();
-    void updatePeers();
     void clearLog();
+    void onPeerDoubleClicked(const QModelIndex& index);
+    void onPeerContextMenu(const QPoint& pos);
+    void onShowPeerDetails();
+    void onDisconnectPeer();
+    void onBanPeer();
+    void onShowBanList();
+    void onPeerCountChanged(int inbound, int outbound);
+
+    // Log enhancement slots
+    void onLogFilterChanged(int index);
+    void onLogSearchChanged(const QString& text);
+    void onLogExport();
+    void updateLogDisplay();
 
 private:
     void setupInfoTab();
     void setupNetworkTab();
     void setupPeersTab();
     void setupLogTab();
+    void setupConsoleTab();
+    void banSelectedPeer(int banTimeSeconds);
 
-    node::Node* m_node{nullptr};
+    INodeInterface* m_nodeInterface{nullptr};
     QTimer* m_updateTimer{nullptr};
     QTabWidget* m_tabs{nullptr};
 
@@ -71,11 +90,22 @@ private:
     QLabel* m_outboundLabel{nullptr};
 
     // Peers tab
-    QTableWidget* m_peersTable{nullptr};
+    QTableView* m_peersTableView{nullptr};
+    PeerTableModel* m_peerModel{nullptr};
+    QLabel* m_peerCountLabel{nullptr};
+    QPushButton* m_banListBtn{nullptr};
 
     // Log tab
     QPlainTextEdit* m_logOutput{nullptr};
+    QComboBox* m_logFilterCombo{nullptr};
+    QLineEdit* m_logSearchEdit{nullptr};
+    QCheckBox* m_autoScrollCheck{nullptr};
+    QLabel* m_logCountLabel{nullptr};
+    QStringList m_logBuffer;  // Full log buffer for filtering
     QMutex m_logMutex;
+
+    // Console tab
+    RPCConsole* m_rpcConsole{nullptr};
 
     static DebugWindow* s_instance;
 };

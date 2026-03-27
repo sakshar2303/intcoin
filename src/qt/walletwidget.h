@@ -13,11 +13,9 @@ class QLineEdit;
 class QListWidget;
 class QPushButton;
 
-namespace node {
-class Node;
-}
-
 namespace gui {
+
+class INodeInterface;
 
 /**
  * Widget showing wallet balance and addresses.
@@ -26,7 +24,7 @@ class WalletWidget : public QWidget {
     Q_OBJECT
 
 public:
-    explicit WalletWidget(node::Node* node, QWidget* parent = nullptr);
+    explicit WalletWidget(INodeInterface* nodeInterface, QWidget* parent = nullptr);
     ~WalletWidget() override = default;
 
     void updateDisplay();
@@ -34,13 +32,14 @@ public:
 
 private Q_SLOTS:
     void onCopyAddress();
+    void onShowQRCode();
     void onAddressSelected();
 
 private:
     void setupUI();
     void loadAddresses();
 
-    node::Node* m_node{nullptr};
+    INodeInterface* m_nodeInterface{nullptr};
 
     // Balance display
     QLabel* m_balanceLabel{nullptr};
@@ -51,6 +50,7 @@ private:
     // Address section
     QLineEdit* m_currentAddress{nullptr};
     QPushButton* m_copyBtn{nullptr};
+    QPushButton* m_qrBtn{nullptr};
     QPushButton* m_newAddrBtn{nullptr};
     QListWidget* m_addressList{nullptr};
 

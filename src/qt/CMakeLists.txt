@@ -25,6 +25,104 @@ set(QT_SOURCES
     platformstyle.cpp
     platformstyle.h
     unitdisplaytype.h
+    optionsmodel.cpp
+    optionsmodel.h
+    rpcconsole.cpp
+    rpcconsole.h
+    notificator.cpp
+    notificator.h
+    qtloghandler.cpp
+    qtloghandler.h
+    crashhandler.cpp
+    crashhandler.h
+    nodeinterface.h
+    localnodeinterface.cpp
+    localnodeinterface.h
+    remotenodeinterface.cpp
+    remotenodeinterface.h
+    rpcclient.cpp
+    rpcclient.h
+
+    # Dialogs
+    dialogs/encryptwalletdialog.cpp
+    dialogs/encryptwalletdialog.h
+    dialogs/unlockdialog.cpp
+    dialogs/unlockdialog.h
+    dialogs/changepassphrasedialog.cpp
+    dialogs/changepassphrasedialog.h
+    dialogs/confirmsendcoinsdialog.cpp
+    dialogs/confirmsendcoinsdialog.h
+    dialogs/transactiondetailsdialog.cpp
+    dialogs/transactiondetailsdialog.h
+    dialogs/settingsdialog.cpp
+    dialogs/settingsdialog.h
+    dialogs/editaddressdialog.cpp
+    dialogs/editaddressdialog.h
+    dialogs/coincontroldialog.cpp
+    dialogs/coincontroldialog.h
+    dialogs/peerdetailsdialog.cpp
+    dialogs/peerdetailsdialog.h
+    dialogs/banlistdialog.cpp
+    dialogs/banlistdialog.h
+    dialogs/backupwalletdialog.cpp
+    dialogs/backupwalletdialog.h
+    dialogs/exportkeysdialog.cpp
+    dialogs/exportkeysdialog.h
+    dialogs/exporttransactionsdialog.cpp
+    dialogs/exporttransactionsdialog.h
+    dialogs/signmessagedialog.cpp
+    dialogs/signmessagedialog.h
+    dialogs/verifymessagedialog.cpp
+    dialogs/verifymessagedialog.h
+    dialogs/debuginfodialog.cpp
+    dialogs/debuginfodialog.h
+    dialogs/errorreportdialog.cpp
+    dialogs/errorreportdialog.h
+    dialogs/rpcconnectiondialog.cpp
+    dialogs/rpcconnectiondialog.h
+
+    # Settings pages
+    settings/generalsettingspage.cpp
+    settings/generalsettingspage.h
+    settings/networksettingspage.cpp
+    settings/networksettingspage.h
+    settings/walletsettingspage.cpp
+    settings/walletsettingspage.h
+    settings/displaysettingspage.cpp
+    settings/displaysettingspage.h
+
+    # Widgets
+    widgets/encryptionstatusindicator.cpp
+    widgets/encryptionstatusindicator.h
+    widgets/sendcoinsentry.cpp
+    widgets/sendcoinsentry.h
+    widgets/feeestimationwidget.cpp
+    widgets/feeestimationwidget.h
+    widgets/transactionfilterwidget.cpp
+    widgets/transactionfilterwidget.h
+    widgets/natstatuswidget.cpp
+    widgets/natstatuswidget.h
+
+    # Pages
+    pages/sendpage.cpp
+    pages/sendpage.h
+    pages/historypage.cpp
+    pages/historypage.h
+    pages/addressbookpage.cpp
+    pages/addressbookpage.h
+    pages/miningpage.cpp
+    pages/miningpage.h
+
+    # Models
+    models/sendcoinsrecipient.h
+    models/transactiontablemodel.cpp
+    models/transactiontablemodel.h
+    models/addresstablemodel.cpp
+    models/addresstablemodel.h
+    models/coincontrolmodel.cpp
+    models/coincontrolmodel.h
+    models/peertablemodel.cpp
+    models/peertablemodel.h
 )
 
 # Resources
