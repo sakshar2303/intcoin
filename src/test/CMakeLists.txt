@@ -296,3 +296,145 @@ if(ENABLE_FUZZING)
         message(STATUS "Fuzz testing targets enabled")
     endif()
 endif()
+
+# =============================================================================
+# JUnit XML Test Output Support
+# =============================================================================
+# To generate JUnit XML reports for CI systems:
+#   ctest --output-junit test_results.xml
+#
+# For Boost.Test native JUnit output:
+#   ./bin/test_intcoin --log_format=JUNIT --log_sink=test_results.xml
+#
+# Custom target for JUnit XML output
+if(BUILD_TESTS)
+    add_custom_target(test-junit
+        COMMAND ${CMAKE_CTEST_COMMAND} --output-junit ${CMAKE_BINARY_DIR}/test_results.xml --output-on-failure
+        WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+        COMMENT "Running tests with JUnit XML output"
+        DEPENDS test_intcoin
+    )
+
+    # Alternative: Direct Boost.Test JUnit output with more detail
+    add_custom_target(test-junit-boost
+        COMMAND $<TARGET_FILE:test_intcoin>
+            --log_format=JUNIT
+            --log_sink=${CMAKE_BINARY_DIR}/boost_test_results.xml
+            --report_format=XML
+            --report_sink=${CMAKE_BINARY_DIR}/boost_test_report.xml
+        WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+        COMMENT "Running Boost.Test with JUnit XML output"
+        DEPENDS test_intcoin
+    )
+endif()
+
+# =============================================================================
+# Code Coverage Support (lcov/gcov)
+# =============================================================================
+# Usage:
+#   cmake -B build -DENABLE_COVERAGE=ON
+#   cmake --build build
+#   cmake --build build --target coverage
+#
+option(ENABLE_COVERAGE "Enable code coverage instrumentation" OFF)
+
+if(ENABLE_COVERAGE)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        message(STATUS "Code coverage instrumentation enabled")
+
+        # Add coverage flags
+        set(COVERAGE_FLAGS "--coverage -fprofile-arcs -ftest-coverage")
+        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${COVERAGE_FLAGS}")
+        set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${COVERAGE_FLAGS}")
+        set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} --coverage")
+
+        # Find required tools
+        find_program(LCOV lcov)
+        find_program(GENHTML genhtml)
+        find_program(GCOVR gcovr)
+
+        if(LCOV AND GENHTML)
+            add_custom_target(coverage
+                # Clear previous coverage data
+                COMMAND ${LCOV} --directory ${CMAKE_BINARY_DIR} --zerocounters
+                # Run tests
+                COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure
+                # Capture coverage data
+                COMMAND ${LCOV} --directory ${CMAKE_BINARY_DIR} --capture --output-file coverage.info
+                # Remove system headers and test code from coverage
+                COMMAND ${LCOV} --remove coverage.info '/usr/*' '*/test/*' '*/depends/*' --output-file coverage.info
+                # Generate HTML report
+                COMMAND ${GENHTML} coverage.info --output-directory ${CMAKE_BINARY_DIR}/coverage_html
+                WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+                COMMENT "Generating lcov code coverage report"
+                DEPENDS test_intcoin
+            )
+
+            add_custom_target(coverage-xml
+                # Requires gcovr for Cobertura XML format
+                COMMAND ${CMAKE_COMMAND} -E echo "Generating coverage XML (requires gcovr)"
+                COMMAND ${GCOVR} --xml-pretty --exclude-unreachable-branches
+                    --exclude '.*test.*' --exclude '.*depends.*'
+                    -r ${CMAKE_SOURCE_DIR}/src -o ${CMAKE_BINARY_DIR}/coverage.xml
+                WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+                COMMENT "Generating Cobertura XML coverage report"
+                DEPENDS coverage
+            )
+
+            message(STATUS "Coverage targets: 'coverage' (HTML), 'coverage-xml' (Cobertura)")
+        else()
+            message(WARNING "lcov/genhtml not found. Coverage reports will not be available.")
+        endif()
+    else()
+        message(WARNING "Code coverage requires GCC or Clang")
+    endif()
+endif()
+
+# =============================================================================
+# Performance Profiling Support
+# =============================================================================
+# Usage:
+#   cmake -B build -DENABLE_PROFILING=ON
+#   cmake --build build
+#   ./bin/test_intcoin --run_test=performance_tests
+#
+option(ENABLE_PROFILING "Enable performance profiling instrumentation" OFF)
+
+if(ENABLE_PROFILING)
+    message(STATUS "Performance profiling enabled")
+
+    # Add profiling flags
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -pg -fno-omit-frame-pointer")
+        set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -pg")
+    endif()
+
+    # Add compile definition for conditional profiling code
+    if(BUILD_TESTS)
+        target_compile_definitions(test_intcoin PRIVATE ENABLE_PROFILING)
+    endif()
+
+    # Create custom target for running profiled tests
+    if(BUILD_TESTS)
+        find_program(PERF perf)
+
+        if(PERF)
+            add_custom_target(profile
+                COMMAND ${PERF} record -g $<TARGET_FILE:test_intcoin> --run_test=performance_tests
+                COMMAND ${PERF} report
+                WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+                COMMENT "Running performance tests with perf profiling"
+                DEPENDS test_intcoin
+            )
+        endif()
+
+        add_custom_target(benchmark
+            COMMAND $<TARGET_FILE:test_intcoin>
+                --run_test=performance_tests
+                --log_level=message
+            WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+            COMMENT "Running performance benchmarks"
+            DEPENDS test_intcoin
+        )
+    endif()
+endif()

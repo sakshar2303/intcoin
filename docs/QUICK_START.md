@@ -1,6 +1,6 @@
 # INTcoin Quick Start Guide
 
-**Version**: 1.6.0
+**Version**: 1.0.0
 **Last Updated**: March 17, 2026
 **Difficulty**: Beginner
 **Time Required**: 30 minutes
@@ -12,10 +12,10 @@ Welcome to INTcoin! This guide will help you get started with INTcoin in just 30
 ## What is INTcoin?
 
 INTcoin is a **post-quantum cryptocurrency** that uses:
-- 🔐 **Quantum-Resistant Cryptography** (Dilithium5, Kyber1024)
-- ⛏️ **CPU Mining** (RandomX - ASIC-resistant)
-- 📱 **Mobile Wallets** (iOS & Android SPV wallets)
-- 🔄 **Cross-Chain Features** (Atomic swaps, bridges)
+- **Quantum-Resistant Cryptography** (Dilithium5, Kyber1024)
+- **CPU Mining** (RandomX - ASIC-resistant)
+- **Desktop and GUI Wallets** (Full node or Qt wallet)
+- **Lightning Network** (Layer 2 payments)
 
 ---
 
@@ -23,90 +23,23 @@ INTcoin is a **post-quantum cryptocurrency** that uses:
 
 Select the path that best fits your needs:
 
-### Option 1: Mobile Wallet (Easiest) 📱
-**Best for**: Everyday users who want to send/receive INT
-**Time**: 5 minutes
-**Requirements**: iPhone (iOS 15+) or Android (8.0+)
-
-[→ Go to Mobile Wallet Setup](#option-1-mobile-wallet)
-
-### Option 2: Desktop Wallet 💻
-**Best for**: Users who want full control and features
+### Option 1: Desktop Wallet (Qt GUI)
+**Best for**: Users who want full control with a graphical interface
 **Time**: 15 minutes
 **Requirements**: Computer (macOS/Linux)
 
-[→ Go to Desktop Wallet Setup](#option-2-desktop-wallet)
+[Go to Desktop Wallet Setup](#option-1-desktop-wallet)
 
-### Option 3: Full Node Operator 🖥️
+### Option 2: Full Node Operator (Command Line)
 **Best for**: Advanced users, miners, developers
 **Time**: 30+ minutes
 **Requirements**: Server or desktop with 50+ GB storage
 
-[→ Go to Full Node Setup](#option-3-full-node)
+[Go to Full Node Setup](#option-2-full-node)
 
 ---
 
-## Option 1: Mobile Wallet
-
-### iOS (iPhone/iPad)
-
-**Step 1: Install App**
-```
-1. Open App Store
-2. Search "INTcoin Wallet"
-3. Tap "Get" to install
-4. Open INTcoin Wallet
-```
-
-**Step 2: Create Wallet**
-```
-1. Tap "Create New Wallet"
-2. Write down your 24-word recovery phrase
-   ⚠️ CRITICAL: Store this phrase safely!
-3. Verify recovery phrase
-4. Set PIN code
-5. Enable biometric unlock (optional)
-```
-
-**Step 3: Receive INT**
-```
-1. Tap "Receive"
-2. Share your INTcoin address or QR code
-3. Wait for confirmation (2-3 minutes)
-```
-
-**Step 4: Send INT**
-```
-1. Tap "Send"
-2. Scan recipient's QR code or paste address
-3. Enter amount
-4. Review transaction
-5. Confirm with PIN/biometrics
-```
-
-**Backup Your Wallet**:
-```
-Settings → Backup → Export Recovery Phrase
-Write down 24 words on paper (not digitally!)
-```
-
-See: [Mobile SDK Documentation](MOBILE_SDK.md)
-
-### Android
-
-**Step 1: Install App**
-```
-1. Open Google Play Store
-2. Search "INTcoin Wallet"
-3. Tap "Install"
-4. Open INTcoin Wallet
-```
-
-**Step 2-4**: Same as iOS above
-
----
-
-## Option 2: Desktop Wallet
+## Option 1: Desktop Wallet
 
 ### macOS
 
@@ -172,7 +105,7 @@ intcoin-qt
 
 ---
 
-## Option 3: Full Node
+## Option 2: Full Node
 
 ### Ubuntu 24.04+ (Recommended)
 
@@ -291,8 +224,7 @@ intcoind -testnet
 ### Buy INT (Mainnet)
 
 **Exchanges**:
-- **DEX**: Use atomic swaps with BTC/LTC (see [ATOMIC_SWAPS.md](ATOMIC_SWAPS.md))
-- **P2P Trading**: OTC trades with escrow via multisig (see [MULTISIG.md](MULTISIG.md))
+- **P2P Trading**: Direct trades with other users
 - Check community channels for current exchange listings
 
 ### Mine INT
@@ -400,9 +332,9 @@ intcoin-cli getblockchaininfo
 intcoin-cli getrawmempool
 ```
 
-**Increase fee** (if needed):
+**Bump fee** (if RBF-enabled):
 ```bash
-intcoin-cli settxfee 0.0001  # Higher fee
+intcoin-cli bumpfee <txid>  # Replace with higher fee
 ```
 
 ### Can't connect to peers
@@ -423,7 +355,7 @@ addnode=seed3.international-coin.org
 1. ✅ **Encrypt wallet** with strong passphrase
 2. ✅ **Backup regularly** to multiple locations (USB, paper)
 3. ✅ **Never share** private keys or seed phrases
-4. ✅ **Use hardware wallets** for large amounts (see [HARDWARE_WALLET.md](HARDWARE_WALLET.md))
+4. ✅ **Use strong passphrases** for wallet encryption
 5. ✅ **Verify addresses** before sending (check twice!)
 
 ### Node Security
@@ -440,7 +372,7 @@ addnode=seed3.international-coin.org
 3. ✅ **Avoid address reuse**: Don't publish addresses publicly
 4. ✅ **Mobile privacy**: Use high FPR for bloom filters
 
-See: [PRIVACY.md](PRIVACY.md), [SECURITY.md](../SECURITY.md)
+See: [SECURITY.md](SECURITY.md)
 
 ---
 
@@ -452,9 +384,8 @@ See: [PRIVACY.md](PRIVACY.md), [SECURITY.md](../SECURITY.md)
 - [Mining Guide](MINING.md) - Advanced mining
 - [RPC Commands](RPC.md) - Full command reference
 
-**New Features (v1.5.3)**:
-- [P2P Security Hardening](NETWORK.md) - Enhanced network resilience
-- [Reconnection Queue](NETWORK.md) - Fast reconnection for NAT'd peers
+**Additional Documentation**:
+- [P2P Security Hardening](P2P_SECURITY.md) - Enhanced network resilience
 - [Fee Bumping](RPC.md) - RBF transaction acceleration
 - [Compact Block Filters](RPC.md) - BIP 157/158 lightweight client support
 

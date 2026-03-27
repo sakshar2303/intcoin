@@ -1,6 +1,6 @@
 # INTcoin CLI (intcoin-cli)
 
-**Version**: 1.5.12
+**Version**: 1.0.0
 **Last Updated**: March 3, 2026
 **Total Commands**: 193
 
@@ -411,7 +411,7 @@ Common error codes:
 
 ---
 
-## New Commands (v1.5.3)
+## Additional Commands
 
 ### Testing Commands
 
@@ -741,12 +741,6 @@ intcoin-cli addnode "192.168.1.100:2210" "add"
 
 # Ban peer
 intcoin-cli setban "192.168.1.100" "add" 86400
-
-# Get connection failure statistics (v1.5.12)
-intcoin-cli getconnectionstats
-
-# Get reconnection queue stats
-intcoin-cli getreconnectionstats
 ```
 
 ### Scripting Examples
@@ -805,5 +799,5 @@ done
 
 - [RPC.md](RPC.md) - Complete RPC reference
 - [WALLET.md](WALLET.md) - Wallet operations
-- [NETWORK.md](NETWORK.md) - Network configuration
+- [P2P_NETWORK.md](P2P_NETWORK.md) - Network configuration
 - [QT_WALLET.md](QT_WALLET.md) - Qt wallet guide

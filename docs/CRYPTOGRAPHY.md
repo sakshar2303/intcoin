@@ -1,6 +1,6 @@
 # INTcoin Cryptography
 
-**Version**: 1.5.7
+**Version**: 1.0.0
 **Status**: ✅ Production (100%)
 **Tests**: 57/57 test suites passing
 **Last Updated**: March 3, 2026
@@ -271,7 +271,7 @@ crypto_auth_hmacsha256_final(&state, hmac);
 
 ### Overview
 
-**New in v1.3.0:** INTcoin implements cryptographic signing and verification of UTXO snapshots for AssumeUTXO functionality, enabling instant blockchain synchronization with quantum-resistant security guarantees.
+INTcoin implements cryptographic signing and verification of UTXO snapshots for AssumeUTXO functionality, enabling instant blockchain synchronization with quantum-resistant security guarantees.
 
 ### Use Case
 

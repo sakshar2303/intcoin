@@ -1,6 +1,6 @@
 # INTcoin Architecture
 
-**Version**: 1.5.19
+**Version**: 1.0.0
 **Last Updated**: March 15, 2026
 
 ---
@@ -14,14 +14,13 @@
 5. [Storage Layer](#storage-layer)
 6. [Consensus Layer](#consensus-layer)
 7. [Application Layer](#application-layer)
-8. [Enhanced Mempool Architecture](#enhanced-mempool-architecture) **(New in v1.2.0)**
-9. [Mobile & SPV Architecture](#mobile-and-spv-architecture) **(New in v1.2.0)**
-10. [Monitoring & Metrics](#monitoring-and-metrics-architecture) **(New in v1.2.0)**
-11. [Cross-Chain Architecture](#cross-chain-architecture) **(New in v1.2.0)**
-12. [IBD Optimization Architecture](#ibd-optimization-architecture) **(New in v1.3.0)**
-13. [Address Indexing Architecture](#address-indexing-architecture) **(New in v1.7.0)**
-14. [Security Model](#security-model)
-15. [Anti-Fork Protection](#anti-fork-protection)
+8. [Enhanced Mempool Architecture](#enhanced-mempool-architecture)
+9. [IBD Optimization Architecture](#ibd-optimization-architecture)
+10. [Address Indexing Architecture](#address-indexing-architecture)
+11. [Security Model](#security-model)
+12. [Anti-Fork Protection](#anti-fork-protection)
+13. [Performance Considerations](#performance-considerations)
+14. [Future Enhancements](#future-enhancements)
 
 ---
 
@@ -33,23 +32,12 @@ INTcoin v1.0.0 is designed as a multi-layered system with clear separation of co
 ┌──────────────────────────────────────────────────────────────────┐
 │                    Application Layer                             │
 │  Desktop: Qt Wallet, CLI                                         │
-│  Mobile: iOS/Android SPV Wallets                                 │
 │  Services: RPC API, Lightning Network, Block Explorer            │
 └──────────────────────────────────────────────────────────────────┘
                                ▲
 ┌──────────────────────────────────────────────────────────────────┐
-│               Address Indexing Layer                    │
-│  UTXO Index | Balance Cache | Rich List | Event Log | TxoSpender │
-└──────────────────────────────────────────────────────────────────┘
-                               ▲
-┌──────────────────────────────────────────────────────────────────┐
-│                  Cross-Chain Layer                      │
-│  Atomic Swaps | Bridges (ETH, BTC, BSC) | HTLC Contracts        │
-└──────────────────────────────────────────────────────────────────┘
-                               ▲
-┌──────────────────────────────────────────────────────────────────┐
-│              Monitoring & Metrics Layer                 │
-│  Prometheus Metrics | HTTP Endpoint | Grafana Integration        │
+│               Address Indexing Layer                             │
+│  UTXO Index | Balance Cache | Rich List | Event Log             │
 └──────────────────────────────────────────────────────────────────┘
                                ▲
 ┌──────────────────────────────────────────────────────────────────┐
@@ -63,19 +51,19 @@ INTcoin v1.0.0 is designed as a multi-layered system with clear separation of co
 └──────────────────────────────────────────────────────────────────┘
                                ▲
 ┌──────────────────────────────────────────────────────────────────┐
-│                Enhanced Mempool Layer                   │
+│                Enhanced Mempool Layer                            │
 │  6-Level Priority | Persistence | Dependency Tracking            │
 └──────────────────────────────────────────────────────────────────┘
                                ▲
 ┌──────────────────────────────────────────────────────────────────┐
 │                    Network Layer                                 │
-│  Full Node P2P | SPV Protocol | Bloom Filters │
-│  Peer Discovery | Message Protocol | Privacy (Tor/I2P)           │
+│  Full Node P2P | Peer Discovery | Message Protocol               │
+│  Privacy (Tor/I2P) | V2 Encrypted Transport                     │
 └──────────────────────────────────────────────────────────────────┘
                                ▲
 ┌──────────────────────────────────────────────────────────────────┐
 │                    Storage Layer                                 │
-│  RocksDB | Block Index | UTXO Set | Mempool Persistence          │
+│  LevelDB | Block Index | UTXO Set | Mempool Persistence          │
 └──────────────────────────────────────────────────────────────────┘
                                ▲
 ┌──────────────────────────────────────────────────────────────────┐
@@ -84,12 +72,12 @@ INTcoin v1.0.0 is designed as a multi-layered system with clear separation of co
 └──────────────────────────────────────────────────────────────────┘
 ```
 
-### New in v1.2.0-beta
+### Feature Highlights
 
 - **Enhanced Mempool**: 6-level priority system with persistence
-- **Mobile & SPV**: Lightweight mobile wallets with Bloom filters
-- **Monitoring**: Enterprise-grade Prometheus metrics
-- **Cross-Chain**: Atomic swaps and bridge infrastructure
+- **Lightning Network**: Layer 2 payment channels with BOLT compliance
+- **Block Explorer**: Integrated web interface for blockchain data
+- **Privacy Networks**: Tor and I2P support for anonymous connections
 
 ---
 
@@ -358,7 +346,7 @@ int1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh
 
 ### Modular P2P Architecture
 
-INTcoin v1.5.0 introduces a modular P2P architecture, splitting the network layer into focused components:
+INTcoin uses a modular P2P architecture, splitting the network layer into focused components:
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -419,7 +407,7 @@ public:
     void DiscoverPeers();
     void SyncBlockchain();
 
-    // v1.5.0: CConnman integration
+    // CConnman integration
     connman::CConnman* GetConnman();
 };
 ```
@@ -564,38 +552,6 @@ The network layer includes comprehensive discovery and security enhancements:
 
 See [P2P Network Documentation](P2P_NETWORK.md) for complete details.
 
-### Hardware Wallet Integration
-
-Post-quantum hardware wallet support for Ledger and Trezor devices:
-
-```
-┌──────────────────────────────────────────────────────────────┐
-│                  HardwareWalletManager                        │
-├──────────────────────────────────────────────────────────────┤
-│  ┌──────────────────┐  ┌──────────────────┐                  │
-│  │   LedgerWallet   │  │   TrezorWallet   │                  │
-│  │   (APDU/HID)     │  │   (Protobuf/USB) │                  │
-│  └──────────────────┘  └──────────────────┘                  │
-│  ┌──────────────────────────────────────────────────────────┐│
-│  │                 HSM Module                                ││
-│  │  Dilithium5 Key Generation | Signing | Key Backup        ││
-│  └──────────────────────────────────────────────────────────┘│
-└──────────────────────────────────────────────────────────────┘
-```
-
-#### Device Support
-- Ledger: Nano S, Nano X, Nano S Plus, Stax
-- Trezor: Model One, Model T, Safe 3
-
-#### Features
-- Post-quantum Dilithium5 signatures (NIST Level 5)
-- 8 key slots for different purposes
-- Watch-only address import
-- Transaction signing with on-device confirmation
-- Encrypted key backup/restore
-
-See [Hardware Wallet Documentation](HARDWARE_WALLET.md) for complete details.
-
 ---
 
 ## Storage Layer
@@ -717,7 +673,7 @@ Batch operations now use RAII for exception safety:
 
 ```cpp
 class BlockchainDB {
-    // Before v1.5.14: rocksdb::WriteBatch* batch_;  (manual new/delete)
+    // Using RAII for automatic cleanup
     std::unique_ptr<rocksdb::WriteBatch> batch_;  // Automatic cleanup
 
     Result<void> BeginBatch();   // Uses std::make_unique
@@ -736,13 +692,7 @@ Benefits:
 Backup engine operations now use RAII wrapper for exception safety:
 
 ```cpp
-// Before v1.5.16: Manual management, risk of leak on exception
-rocksdb::BackupEngine* backup_engine = nullptr;
-rocksdb::BackupEngine::Open(..., &backup_engine);
-// ... if exception thrown here, backup_engine leaks
-backup_engine->Close();
-
-// After v1.5.16: RAII wrapper
+// RAII wrapper for exception safety
 rocksdb::BackupEngine* raw_engine = nullptr;
 rocksdb::BackupEngine::Open(..., &raw_engine);
 std::unique_ptr<rocksdb::BackupEngine> backup_engine(raw_engine);
@@ -1023,40 +973,27 @@ split_amount[route] = total_amount × weight[route]
 ✅ **Flexible Strategies**: 4 optimization strategies available
 
 **Implementation Files**:
-- `src/lightning/v2/multipath_payments.cpp` - Core MPP/AMP logic
-- `src/lightning/v2/routing.cpp` - Path finding algorithms
-- `src/lightning/v2/network_explorer.cpp` - Network graph management
-
-**Documentation**: See [`docs/LIGHTNING_V2.md`](LIGHTNING_V2.md) for comprehensive technical details.
+- `src/lightning/multipath_payments.cpp` - Core MPP/AMP logic
+- `src/lightning/routing.cpp` - Path finding algorithms
+- `src/lightning/network_explorer.cpp` - Network graph management
 
 ---
 
 ## IBD Optimization Architecture
 
-*New in v1.3.0-beta*
-
 ### Overview
 
-INTcoin v1.3.0 introduces advanced Initial Block Download (IBD) optimizations to dramatically reduce synchronization time for new nodes.
+INTcoin includes AssumeUTXO support to dramatically reduce synchronization time for new nodes.
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │                  Traditional IBD (~12 hours)                 │
 │  Genesis Block → Block 1 → ... → Block 1,000,000 → Latest   │
-│  (Single-threaded validation)                                │
+│  (Sequential validation)                                     │
 └─────────────────────────────────────────────────────────────┘
 
 ┌─────────────────────────────────────────────────────────────┐
-│           Parallel IBD (~3 hours) - 4x faster                │
-│  ┌─────┐  ┌─────┐  ┌─────┐  ┌─────┐                       │
-│  │ T1  │  │ T2  │  │ T3  │  │ T4  │  8-core validation     │
-│  └─────┘  └─────┘  └─────┘  └─────┘                       │
-│    ▼        ▼        ▼        ▼                             │
-│  Parallel Block Validation → Sequential UTXO Validation      │
-└─────────────────────────────────────────────────────────────┘
-
-┌─────────────────────────────────────────────────────────────┐
-│        AssumeUTXO + Parallel (~5 min) - 150x faster         │
+│           AssumeUTXO (~5 min) - 150x faster                 │
 │  [Download Snapshot] → [Verify Dilithium5 Sig]              │
 │          ▼                                                   │
 │  [Load UTXO @ 1M] → [Sync Latest Blocks] = Instant Sync!    │
@@ -1064,47 +1001,6 @@ INTcoin v1.3.0 introduces advanced Initial Block Download (IBD) optimizations to
 │  [Background Historical Validation] (low priority)           │
 └─────────────────────────────────────────────────────────────┘
 ```
-
-### Parallel Block Validation
-
-**Architecture:**
-
-```cpp
-class ParallelBlockProcessor {
-public:
-    struct Config {
-        uint32_t num_threads = 0;        // 0 = auto-detect CPU cores
-        uint32_t max_queue_size = 1000;  // Maximum pending blocks
-        bool enable_out_of_order = true; // Out-of-order validation
-    };
-
-    ValidationFuture SubmitBlock(const Block& block, CBlockIndex* index);
-    uint32_t ProcessValidatedBlocks(); // Sequential consensus ordering
-    void WaitForCompletion();
-    ValidationStats GetStats() const;
-};
-```
-
-**Validation Stages:**
-
-```
-Stage 1: Parallel (ThreadPool)        Stage 2: Sequential (Main Thread)
-┌─────────────────────────────┐       ┌──────────────────────────────┐
-│ • Header validation         │       │ • UTXO validation            │
-│ • PoW verification          │ ───>  │ • Double-spend checks        │
-│ • Merkle root               │       │ • Script execution           │
-│ • Transaction structure     │       │ • Blockchain state update    │
-│ • Timestamp checks          │       │ • Consensus ordering         │
-└─────────────────────────────┘       └──────────────────────────────┘
-```
-
-**Performance:**
-
-| CPU Cores | Traditional | Parallel | Speedup |
-|-----------|-------------|----------|---------|
-| 4 cores   | 12 hours    | 5 hours  | 2.4x    |
-| 8 cores   | 12 hours    | 3.5 hours| 3.4x    |
-| 16 cores  | 12 hours    | 2.8 hours| 4.3x    |
 
 ### AssumeUTXO Architecture
 
@@ -1186,82 +1082,15 @@ Progress: [=========>           ] 45%              Ready!
 | **Sync to latest** | ~2 min | Recent blocks only |
 | **Total** | **~5 min** | vs 12 hours traditional |
 
-### Integration with Consensus
-
-**Validation Pipeline:**
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                      Block Download (P2P)                    │
-└──────────────────────────┬──────────────────────────────────┘
-                           ▼
-┌─────────────────────────────────────────────────────────────┐
-│              ParallelBlockProcessor::SubmitBlock()           │
-│  • Check basic structure                                     │
-│  • Add to validation queue                                   │
-└──────────────────────────┬──────────────────────────────────┘
-                           ▼
-┌─────────────────────────────────────────────────────────────┐
-│                ThreadPool Workers (N threads)                │
-│  ┌────────┐  ┌────────┐  ┌────────┐  ┌────────┐           │
-│  │Worker 1│  │Worker 2│  │Worker 3│  │Worker N│           │
-│  └───┬────┘  └───┬────┘  └───┬────┘  └───┬────┘           │
-│      │ Validate  │ Validate  │ Validate  │ Validate        │
-│      │ Block A   │ Block B   │ Block C   │ Block D         │
-│      └───────────┴───────────┴───────────┘                 │
-└──────────────────────────┬──────────────────────────────────┘
-                           ▼
-┌─────────────────────────────────────────────────────────────┐
-│           Validated Blocks Queue (Unordered)                │
-│  [Block A] [Block D] [Block B] [Block C]                    │
-└──────────────────────────┬──────────────────────────────────┘
-                           ▼
-┌─────────────────────────────────────────────────────────────┐
-│       ParallelBlockProcessor::ProcessValidatedBlocks()       │
-│  • Sort by height (consensus order)                          │
-│  • Validate UTXO dependencies (sequential)                   │
-│  • Update blockchain state                                   │
-└──────────────────────────┬──────────────────────────────────┘
-                           ▼
-┌─────────────────────────────────────────────────────────────┐
-│                   Blockchain Updated                         │
-└─────────────────────────────────────────────────────────────┘
-```
-
 ### File Locations
 
-**Parallel Validation:**
-- `include/intcoin/ibd/parallel_validation.h`
-- `src/ibd/parallel_validation.cpp`
-- `tests/test_parallel_validation.cpp`
-
-**AssumeUTXO:**
 - `include/intcoin/ibd/assume_utxo.h`
 - `src/ibd/assume_utxo.cpp`
 - `tests/test_ibd_integration.cpp`
 
-**Documentation:**
-- `docs/IBD_OPTIMIZATION.md` - Complete technical documentation
-
 ### API Example
 
 ```cpp
-// Configure parallel validation
-ParallelBlockProcessor::Config config;
-config.num_threads = 8;  // or 0 for auto
-config.max_queue_size = 1000;
-config.enable_out_of_order = true;
-
-ParallelBlockProcessor processor(config);
-
-// Validate blocks in parallel
-for (const Block& block : blocks) {
-    auto future = processor.SubmitBlock(block, block_index);
-}
-
-// Process validated blocks in consensus order
-uint32_t processed = processor.ProcessValidatedBlocks();
-
 // AssumeUTXO snapshot loading
 AssumeUTXOManager manager;
 manager.LoadSnapshot("snapshot-1000000.dat");
@@ -1276,17 +1105,10 @@ if (result.valid) {
 
 ### Security Considerations
 
-**Parallel Validation:**
-- ✅ Out-of-order validation safe (cryptographic checks only)
-- ✅ Consensus ordering enforced in ProcessValidatedBlocks()
-- ✅ Thread-safe with mutex protection
-- ✅ No race conditions in UTXO access
-
-**AssumeUTXO:**
-- ✅ SHA3-256 integrity protection
-- ✅ Dilithium5 post-quantum signatures
-- ✅ Background validation ensures full verification
-- ✅ Hardcoded checkpoints for maximum trust
+- SHA3-256 integrity protection
+- Dilithium5 post-quantum signatures
+- Background validation ensures full verification
+- Hardcoded checkpoints for maximum trust
 
 **References:**
 - See [IBD_OPTIMIZATION.md](IBD_OPTIMIZATION.md) for complete details
@@ -1315,17 +1137,11 @@ The Address Indexing layer provides O(1) lookups for address-related queries, en
 │  │  Address UTXO   │  │  Balance Cache  │  │  Spending Index │    │
 │  │     Index       │  │   + Rich List   │  │                 │    │
 │  │  Prefix: 'U'    │  │  Prefix: '$','r'│  │  Prefix: 'X'    │    │
-│  └────────┬────────┘  └────────┬────────┘  └────────┬────────┘    │
-│           │                    │                    │              │
-│  ┌────────▼────────────────────▼────────────────────▼────────┐    │
-│  │                   TxoSpender Index                         │    │
-│  │  Forward: txospender:o:<txid><vout> → SpenderInfo         │    │
-│  │  Reverse: txospender:r:<spending_txid><spent_txid><vout>  │    │
-│  └─────────────────────────────────────────────────────────────┘   │
+│  └─────────────────┘  └─────────────────┘  └─────────────────┘    │
 │                                                                     │
 │  ┌─────────────────────────────────────────────────────────────┐   │
-│  │                   Unified History API                      │    │
-│  │              GetAddressHistory() - Phase 3                 │    │
+│  │                   Unified History API                       │   │
+│  │              GetAddressHistory()                            │   │
 │  └─────────────────────────────────────────────────────────────┘   │
 │                                                                     │
 │  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐    │
@@ -1335,7 +1151,7 @@ The Address Indexing layer provides O(1) lookups for address-related queries, en
 └────────────────────────────────────────────────────────────────────┘
                              │
 ┌────────────────────────────▼───────────────────────────────────────┐
-│                      Storage Layer (RocksDB)                        │
+│                      Storage Layer (LevelDB)                        │
 └────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -1349,87 +1165,6 @@ The Address Indexing layer provides O(1) lookups for address-related queries, en
 | `X` | Address Spend | address + tx_hash | SpentInfo |
 | `E` | Event Topic | topic + block + tx + index | EventLogEntry |
 | `A` | Event Contract | address + block + tx + index | EventLogEntry |
-| `txospender:o:` | TxoSpender Forward | txid + vout | SpenderInfo (spending_txid, block_hash, block_height, input_index) |
-| `txospender:r:` | TxoSpender Reverse | spending_txid + spent_txid + vout | (empty, for reverse lookup) |
-
-### TxoSpenderIndex
-
-
-
-The TxoSpenderIndex tracks which transaction spent each output, enabling efficient lookup of spending information for any UTXO. This is essential for block explorers and wallet history queries.
-
-**Source Files**:
-- `include/intcoin/txospenderindex.h` - TxoSpenderIndex class definition
-- `src/index/txospenderindex.cpp` - Implementation
-
-**Key Features**:
-
-| Feature | Description |
-|---------|-------------|
-| Forward Lookup | Given an outpoint (txid:vout), find the spending transaction |
-| Reverse Lookup | Given a spending transaction, find all outputs it consumed |
-| Reorg Safe | Implements BaseIndex interface with WriteBlock/RewindBlock |
-| Block Explorer | Essential for displaying transaction input sources |
-
-**Data Stored Per Spent Output**:
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `spending_txid` | uint256 | Transaction that spent this output |
-| `block_hash` | uint256 | Block containing the spending transaction |
-| `block_height` | uint64 | Height of the block |
-| `input_index` | uint32 | Index of the input within the spending transaction |
-
-**Database Key Format**:
-
-```
-Forward lookup (output → spender):
-  Key:   txospender:o:<txid><vout>
-  Value: <spending_txid><block_hash><block_height><input_index>
-
-Reverse lookup (spender → outputs):
-  Key:   txospender:r:<spending_txid><spent_txid><vout>
-  Value: (empty - key contains all information)
-```
-
-**BaseIndex Interface**:
-
-The TxoSpenderIndex implements the standard BaseIndex interface:
-
-```cpp
-class TxoSpenderIndex : public BaseIndex {
-public:
-    // Index a block's spending information
-    bool WriteBlock(const Block& block, uint64_t height) override;
-
-    // Remove spending information during reorganization
-    bool RewindBlock(const Block& block, uint64_t height) override;
-
-    // Query methods
-    std::optional<SpenderInfo> GetSpender(const OutPoint& outpoint) const;
-    std::vector<OutPoint> GetSpentOutputs(const uint256& spending_txid) const;
-};
-```
-
-**Usage Example**:
-
-```cpp
-// Find who spent a specific output
-OutPoint outpoint{txid, 0};
-auto spender = txospender_index->GetSpender(outpoint);
-if (spender) {
-    LOG_INFO("Output spent by {} in block {} at height {}",
-             spender->spending_txid.ToString(),
-             spender->block_hash.ToString(),
-             spender->block_height);
-}
-
-// Find all outputs consumed by a transaction
-auto spent_outputs = txospender_index->GetSpentOutputs(spending_txid);
-for (const auto& outpoint : spent_outputs) {
-    LOG_INFO("Consumed {}:{}", outpoint.tx_hash.ToString(), outpoint.index);
-}
-```
 
 ### Index Update Flow
 
@@ -1524,7 +1259,7 @@ The `intcoin-reindex` CLI tool provides:
    - Verify addresses
    - Use multisig for large amounts
 
-4. **Defensive Coding Patterns** (v1.5.17+)
+4. **Defensive Coding Patterns**
    - Use `Result::GetValue()` instead of direct pointer dereference
    - Use 128-bit arithmetic for financial calculations that may overflow
    - Use `std::copy_n` with explicit sizes instead of iterator-based copies
@@ -1593,8 +1328,6 @@ Transactions can optionally reference a specific block hash via the `block_ref` 
 
 ## Enhanced Mempool Architecture
 
-*New in v1.2.0-beta*
-
 ### Priority System
 
 ```cpp
@@ -1659,210 +1392,6 @@ Priority-based eviction order:
 
 ---
 
-## Mobile and SPV Architecture
-
-*New in v1.2.0-beta*
-
-### SPV Client Architecture
-
-```
-┌────────────────────────────────────────────────────┐
-│              Mobile Wallet (iOS/Android)           │
-│  ┌──────────────┐    ┌────────────────────────┐   │
-│  │  UI Layer    │◄───┤  Wallet Logic          │   │
-│  └──────────────┘    └────────────────────────┘   │
-│         ▲                      ▲                   │
-│  ┌──────────────────────────────────────────┐     │
-│  │         SPV Client Core                  │     │
-│  │  ┌────────────┐    ┌──────────────────┐  │     │
-│  │  │ Bloom      │    │  Merkle Proof    │  │     │
-│  │  │ Filter     │    │  Verifier        │  │     │
-│  │  └────────────┘    └──────────────────┘  │     │
-│  │  ┌────────────┐    ┌──────────────────┐  │     │
-│  │  │ Header     │    │  Checkpoint      │  │     │
-│  │  │ Chain      │    │  Validator       │  │     │
-│  │  └────────────┘    └──────────────────┘  │     │
-│  └──────────────────────────────────────────┘     │
-│                      ▲                             │
-│  ┌──────────────────────────────────────────┐     │
-│  │        Network Protocol Handler           │     │
-│  │   filterload | getdata | merkleblock      │     │
-│  └──────────────────────────────────────────┘     │
-└────────────────────────────────────────────────────┘
-                      ▲
-                      │ P2P Network
-                      ▼
-┌────────────────────────────────────────────────────┐
-│              Full Node (intcoind)                  │
-│  - Maintains full blockchain                       │
-│  - Serves filtered blocks to SPV clients           │
-│  - Provides merkle proofs                          │
-└────────────────────────────────────────────────────┘
-```
-
-### Bloom Filter Implementation
-
-```cpp
-class BloomFilter {
-private:
-    std::vector<uint8_t> data_;      // Bit array
-    uint32_t num_hash_funcs_;        // k hash functions
-    uint32_t tweak_;                 // Randomization
-    uint8_t flags_;                  // Update mode
-
-public:
-    // Create filter: n elements, p false positive rate
-    BloomFilter(uint32_t n, double p, uint32_t tweak, uint8_t flags);
-
-    void Insert(const std::vector<uint8_t>& element);
-    bool Contains(const std::vector<uint8_t>& element) const;
-    bool IsRelevantAndUpdate(const Transaction& tx);
-};
-```
-
-**Bandwidth Savings**: 99.9% reduction vs full node
-- Full node: 100+ GB initial + 1-5 GB/day
-- SPV client: ~50 MB headers + <1 MB/day
-
-**Files**: `src/bloom.cpp`, `src/spv.cpp`, `mobile/ios/`, `mobile/android/`
-
----
-
-## Monitoring and Metrics Architecture
-
-*New in v1.2.0-beta*
-
-### Metrics Collection System
-
-```
-┌────────────────────────────────────────────────────┐
-│              INTcoin Core Daemon                   │
-│  ┌──────────────────────────────────────────────┐  │
-│  │  Blockchain  │  Mempool  │  Network  │ Mining│  │
-│  └───────┬──────┴─────┬─────┴────┬──────┴───┬───┘  │
-│          │            │          │          │      │
-│  ┌───────▼────────────▼──────────▼──────────▼───┐  │
-│  │         Metrics Registry                     │  │
-│  │  ┌────────────┐  ┌────────────┐  ┌─────────┐│  │
-│  │  │  Counters  │  │   Gauges   │  │Histograms│  │
-│  │  └────────────┘  └────────────┘  └─────────┘│  │
-│  │  - blocks_processed  - height    - duration │  │
-│  │  - tx_processed      - mempool   - fees     │  │
-│  │  - bytes_sent        - peers     - sizes    │  │
-│  └──────────────────────────────────────────────┘  │
-│                      │                             │
-│  ┌──────────────────▼──────────────────────────┐  │
-│  │      HTTP Metrics Server (port 9090)        │  │
-│  │  GET /metrics → Prometheus text format      │  │
-│  └──────────────────────────────────────────────┘  │
-└────────────────────────────────────────────────────┘
-                      │
-                      │ HTTP GET /metrics
-                      ▼
-┌────────────────────────────────────────────────────┐
-│              Prometheus Server                     │
-│  - Scrapes metrics every 15s                       │
-│  - Stores time series data                         │
-│  - Evaluates alert rules                           │
-└────────────────────────────────────────────────────┘
-                      │
-                      ▼
-┌────────────────────────────────────────────────────┐
-│              Grafana Dashboards                    │
-│  - Visualizes metrics                              │
-│  - Real-time monitoring                            │
-│  - Alert notifications                             │
-└────────────────────────────────────────────────────┘
-```
-
-### Metrics Categories
-
-1. **Blockchain**: blocks, transactions, difficulty, height
-2. **Mempool**: size, fees, priority breakdown, acceptance rate
-3. **Network**: peers, bandwidth, message latency
-4. **Mining**: hashrate, blocks mined, duration
-5. **SPV**: header sync, bloom filters loaded
-6. **System**: memory, CPU, disk I/O
-
-**Files**: `src/metrics/`, `include/intcoin/metrics.h`
-
----
-
-## Cross-Chain Architecture
-
-*New in v1.2.0-beta*
-
-### Atomic Swap Flow
-
-```
-Chain A (INTcoin)                    Chain B (External)
-     │                                      │
-     │  1. Generate secret S                │
-     │  2. Create HTLC: hash(S), locktime   │
-     │─────────────────────────────────────►│
-     │                                      │
-     │◄─────────────────────────────────────│
-     │  3. Create HTLC: hash(S), locktime/2 │
-     │                                      │
-     │  4. Claim with secret S              │
-     │─────────────────────────────────────►│
-     │                                      │
-     │  (S is now revealed on Chain B)      │
-     │                                      │
-     │◄─────────────────────────────────────│
-     │  5. Claim with revealed secret S     │
-     │                                      │
-     │  ✅ Swap Complete                    │
-```
-
-### Bridge Architecture
-
-```
-┌────────────────────────────────────────────────────┐
-│              INTcoin Blockchain                    │
-│  ┌──────────────────────────────────────────────┐  │
-│  │  User deposits INT to bridge contract        │  │
-│  └─────────────┬────────────────────────────────┘  │
-└────────────────┼───────────────────────────────────┘
-                 │
-                 ▼
-┌────────────────────────────────────────────────────┐
-│           Bridge Validator Network                 │
-│  ┌────────┐  ┌────────┐  ┌────────┐  ┌────────┐  │
-│  │Valid 1 │  │Valid 2 │  │Valid 3 │  │Valid 4 │  │
-│  └────────┘  └────────┘  └────────┘  └────────┘  │
-│  Multi-sig: 3 of 5 validators required            │
-│  - Monitor deposit events                          │
-│  - Verify merkle proofs                            │
-│  - Sign mint transactions                          │
-└────────────────┬───────────────────────────────────┘
-                 │
-                 ▼
-┌────────────────────────────────────────────────────┐
-│         Ethereum Smart Contract                    │
-│  ┌──────────────────────────────────────────────┐  │
-│  │  Mint wINT (ERC-20) to user's ETH address   │  │
-│  └──────────────────────────────────────────────┘  │
-└────────────────────────────────────────────────────┘
-```
-
-### Security Features
-
-- **Multi-sig validation**: 3 of 5 validators must approve
-- **Rate limiting**: Maximum $100K per hour
-- **Circuit breaker**: Emergency pause mechanism
-- **Merkle proof verification**: Cryptographic proof of deposits
-- **Replay protection**: Each bridge transaction has unique nonce
-
-**Supported Networks**:
-- Ethereum (ERC-20 wINT)
-- BTC (HTLC-based)
-- Binance Smart Chain (BEP-20 wINT)
-
-**Files**: `src/bridge/`, `src/atomic_swap/`
-
----
-
 ## Performance Considerations
 
 ### Scalability
@@ -1875,36 +1404,22 @@ Chain A (INTcoin)                    Chain B (External)
 ### Optimizations
 
 1. **UTXO Caching**: In-memory UTXO set
-2. **Block Validation**: Parallel signature verification
+2. **Block Validation**: Signature verification
 3. **Network**: Connection pooling, compression
-4. **Storage**: Pruning, leveldb compression
+4. **Storage**: Pruning, LevelDB compression
 
 ---
 
 ## Future Enhancements
 
-### Implemented in v1.2.0-beta ✅
-- ✅ **Cross-Chain Atomic Swaps**: HTLC-based trustless swaps
-- ✅ **Cross-Chain Bridges**: Ethereum, BTC, BSC integration
-- ✅ **Mobile Wallets**: iOS and Android SPV clients
-- ✅ **Enterprise Monitoring**: Prometheus + Grafana
-
-### Implemented in v1.4.0+ ✅
-- ✅ **Hardware Wallet Support**: Ledger Nano S/X/S Plus integration
-- ✅ **Lightning Network Mobile**: Mobile Lightning wallet integration
-- ✅ **High-Performance Event Polling**: epoll/kqueue/WSAPoll for 10-100x scalability
-- ✅ **Multi-Path Payments**: BOLT 14 MPP support
-- ✅ **Watchtowers**: Breach detection and remediation
-
 ### Planned for Future Releases
-- **Additional Bridge Networks**: Polygon, Arbitrum, Avalanche
 - **Enhanced Privacy**: Confidential Transactions
-- **Schnorr Signatures**: Aggregate signatures for efficiency
-- **Taproot**: Advanced scripting privacy
-- **Sidechains**: Experimental feature deployment
+- **Cross-Chain Atomic Swaps**: HTLC-based trustless swaps
+- **Mobile Wallets**: iOS and Android SPV clients
+- **Hardware Wallet Support**: Ledger/Trezor integration
 - **Zero-Knowledge Proofs**: Enhanced privacy layer
 
 ---
 
-**Last Updated**: March 3, 2026
-**Version**: 1.5.7
+**Last Updated**: March 27, 2026
+**Version**: 1.0.0

@@ -494,7 +494,9 @@ uint256 BlockFilter::ComputeFilterHash() const {
 uint256 BlockFilter::ComputeHeader(const uint256& prevHeader) const {
     auto hasher = crypto::CreateSHA3_256();
 
-    // FilterHeader = SHA256(FilterHash || PrevFilterHeader)
+    // FilterHeader = SHA3-256(FilterHash || PrevFilterHeader)
+    // Note: INTcoin uses SHA3-256 instead of BIP 158's SHA256 for consistency
+    // with the rest of the codebase. Both output 32 bytes.
     uint256 filterHash = ComputeFilterHash();
 
     std::vector<uint8_t> data(64);

@@ -1,6 +1,6 @@
 # INTcoin - Linux Installation Guide
 
-**Version**: 1.6.0
+**Version**: 1.0.0
 **Platform**: Linux (Debian, Ubuntu, Fedora, Arch, etc.)
 **Last Updated**: March 17, 2026
 

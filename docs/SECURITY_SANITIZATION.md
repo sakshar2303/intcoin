@@ -1,6 +1,6 @@
 # Input Sanitization & Security Hardening
 
-**Version**: 1.5.17
+**Version**: 1.0.0
 **Last Updated**: March 3, 2026
 **Status**: Production Ready
 
@@ -54,7 +54,7 @@ if (!result.has_value()) {
 }
 ```
 
-#### 128-bit Arithmetic for Financial Calculations (v1.5.17)
+#### 128-bit Arithmetic for Financial Calculations
 
 For calculations where the product of two `uint64_t` values may exceed 64-bit range, use `__uint128_t`:
 

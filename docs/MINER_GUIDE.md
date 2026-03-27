@@ -121,7 +121,7 @@ benchmark=false
 --rpc-user=<user>       RPC username
 --rpc-password=<pass>   RPC password
 --retry-delay=<sec>     Retry delay on connection failure (default: 5)
---connect-only          Enable connect-only mode on daemon (v1.5.7+)
+--connect-only          Enable connect-only mode on daemon
 ```
 
 ### Performance Options
@@ -326,7 +326,7 @@ Log format:
 
 ---
 
-## NAT and Port Forwarding (v1.5.9)
+## NAT and Port Forwarding
 
 Most home miners operate behind a NAT router with a dynamically assigned IP address. INTcoin includes automatic solutions for these scenarios.
 
@@ -445,7 +445,7 @@ upnp=1
 
 ---
 
-## Connect-Only Mode (v1.5.7)
+## Connect-Only Mode
 
 ### Overview
 
@@ -521,7 +521,7 @@ connect=51.155.97.192:2210
    ```
 
 3. **Use encrypted connections**
-   - Enable SSL/TLS if pool supports it
+   - The miner uses V2 encrypted transport (Kyber1024 + ChaCha20-Poly1305)
 
 4. **Monitor resource usage**
    ```bash

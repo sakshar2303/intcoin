@@ -4,6 +4,8 @@ This document describes INTcoin's peer-to-peer network layer, including peer dis
 
 **Note:** INTcoin's P2P implementation is original code designed for post-quantum security (SHA3-256 hashing, Dilithium5 signatures, Kyber1024 key exchange), not a port from other projects.
 
+**Implementation Status:** This document includes both implemented features and planned enhancements. Features marked with RPC commands that don't exist (e.g., `getdandelioninfo`, `geterlayinfo`, `setportmapping`) are planned for future releases. Core P2P functionality (peer discovery, connection management, V2 encrypted transport) is implemented.
+
 ## Overview
 
 INTcoin uses a decentralized P2P network for propagating blocks and transactions. The network layer provides:
@@ -179,7 +181,7 @@ Benefits:
 
 Prevents address manager poisoning by testing addresses before eviction.
 
-**Activation Status:** Test-before-evict is **automatically activated** when P2PNode starts (v1.4.0+). The cryptographic bucket key is initialized with secure random bytes and the eviction test callback is configured to perform TCP connection tests.
+**Activation Status:** Test-before-evict is **automatically activated** when P2PNode starts. The cryptographic bucket key is initialized with secure random bytes and the eviction test callback is configured to perform TCP connection tests.
 
 **How It Works:**
 1. When a new address would evict an existing successful address from a bucket
@@ -187,7 +189,7 @@ Prevents address manager poisoning by testing addresses before eviction.
 3. A connection test is performed to verify if the address is still reachable
 4. Only if the test fails is the address actually evicted
 
-**Automatic Activation (v1.4.0+):**
+**Automatic Activation:**
 
 P2PNode automatically initializes test-before-evict during startup:
 
@@ -321,7 +323,7 @@ When the node detects its external IP (via incoming peer's `addrlocal` or `Local
 2. Filters the address from outgoing ADDR relay
 3. Rejects the address in incoming ADDR messages
 
-**Root Cause Fixed:** Prior to v1.5.4, nodes behind NAT could accumulate self-addresses in `peers.dat` via ADDR relay. These addresses would persist across restarts, causing the node to repeatedly attempt self-connections and reduce effective peer count.
+**Root Cause Fixed:** Previously, nodes behind NAT could accumulate self-addresses in `peers.dat` via ADDR relay. These addresses would persist across restarts, causing the node to repeatedly attempt self-connections and reduce effective peer count.
 
 ## Peer Discovery
 
@@ -1250,7 +1252,7 @@ GOOD_TX_REWARD = 1                             // Ban score reduction
 MAX_DEEP_LOCATOR_ATTEMPTS = 5                  // Was 3
 FORK_RETRY_INTERVAL = 5 minutes                // Was 10 minutes
 
-// Rate limiting (v1.5.3 - thread-safe with steady_clock)
+// Rate limiting (thread-safe with steady_clock)
 MEMPOOL_MIN_INTERVAL = 30 seconds              // New: rate limit mempool requests
 MAX_RECENT_MESSAGES = 1000                     // Hard cap on per-peer message tracking
 
@@ -1276,7 +1278,7 @@ VERACK_TIMEOUT = 360 seconds                     // Handshake timeout
 
 ## P2P Security Hardening
 
-v1.5.10 implements comprehensive security hardening addressing concurrency safety, protocol validation, resource management, and error handling.
+INTcoin implements comprehensive security hardening addressing concurrency safety, protocol validation, resource management, and error handling.
 
 ### Concurrency Fixes
 
@@ -1474,7 +1476,7 @@ if (fee_rate > MAX_REASONABLE_FEE_RATE) {
 
 ### Geo-Aware Peer Selection
 
-v1.5.7 introduces intelligent peer selection prioritizing quality and diversity:
+INTcoin includes intelligent peer selection prioritizing quality and diversity:
 
 #### Quality Metrics
 
@@ -1650,7 +1652,7 @@ ConnectOnlyStatus status = node.GetConnectOnlyStatus();
 
 ### Dynamic IP Change Monitoring
 
-ISPs can rotate dynamic IPs at any time, breaking P2P connections and potentially causing chain forks for miners. v1.5.8 implements comprehensive IP change detection and recovery.
+ISPs can rotate dynamic IPs at any time, breaking P2P connections and potentially causing chain forks for miners. INTcoin implements comprehensive IP change detection and recovery.
 
 #### Problem Scenario
 
@@ -1881,7 +1883,7 @@ When corruption is detected with auto-restart enabled:
 
 ### Thread-Safe Rate Limiting
 
-v1.5.3 rewrites the rate limiting system for thread safety and clock manipulation resistance:
+The rate limiting system is designed for thread safety and clock manipulation resistance:
 
 **Changes:**
 | Component | Before | After |
@@ -1895,7 +1897,7 @@ v1.5.3 rewrites the rate limiting system for thread safety and clock manipulatio
 The previous `IsInvRateLimited()` had a time window boundary exploit where the first message after each second boundary was always allowed. The new implementation uses a proper sliding window:
 
 ```cpp
-// v1.5.3: Atomic sliding window - no boundary exploit
+// Atomic sliding window - no boundary exploit
 bool IsInvRateLimited() {
     int64_t now_ns = SteadyNowNs();
     int64_t window_start = inv_window_start_ns.load();
@@ -1923,7 +1925,7 @@ New rate limit prevents DoS via repeated MEMPOOL requests that force full mempoo
 | Behavior | Silently ignore rate-limited requests |
 
 ```cpp
-// v1.5.3: Rate limit MEMPOOL requests
+// Rate limit MEMPOOL requests
 if (peer->IsMempoolRateLimited()) {
     continue;  // Silently ignore
 }
@@ -1964,7 +1966,7 @@ When at `MAX_INBOUND` capacity, the node now evicts multiple peers to create hea
 | Eviction headroom | 3 peers | Prevents thrashing under sustained attack |
 
 ```cpp
-// v1.5.3: Evict up to 3 peers to create headroom
+// Evict up to 3 peers to create headroom
 static constexpr size_t EVICTION_HEADROOM = 3;
 for (size_t i = 0; i < EVICTION_HEADROOM; ++i) {
     auto evicted = EvictLowestQualityPeer();
@@ -1984,7 +1986,7 @@ Added guards against `select()` undefined behavior when socket file descriptors 
 | AcceptConnections | Return early if listen socket fd >= FD_SETSIZE |
 
 ```cpp
-// v1.5.3: Guard against FD_SETSIZE overflow
+// Guard against FD_SETSIZE overflow
 if (test_socket >= FD_SETSIZE) {
     CloseSocket(test_socket);
     return false;  // Skip this eviction test
@@ -1998,7 +2000,7 @@ On systems with many connections, socket file descriptors can exceed `FD_SETSIZE
 Fixed potential integer underflow in user agent string parsing:
 
 ```cpp
-// v1.5.3: Bounds check before subtraction
+// Bounds check before subtraction
 if (slash_pos != std::string::npos && slash_pos > 0 && slash_pos + 1 < user_agent.size()) {
     std::string name_part = user_agent.substr(1, slash_pos - 1);
     std::string version_part = user_agent.substr(slash_pos + 1);
@@ -2035,7 +2037,7 @@ Tracks consecutive checksum errors to detect permanently desynchronized streams:
 | Reset on valid message | Counter cleared |
 
 ```cpp
-// v1.5.3: Track consecutive checksum failures
+// Track consecutive checksum failures
 uint32_t error_count = consecutive_checksum_errors.fetch_add(1) + 1;
 if (error_count > MAX_CONSECUTIVE_CHECKSUM_ERRORS) {
     // Stream permanently desynchronized - disconnect
@@ -2060,7 +2062,7 @@ if (inbound_count.load() >= MAX_INBOUND) return;
 inbound_count++;  // Race: multiple threads could increment
 ```
 
-**v1.5.3 (atomic):**
+**Atomic reservation:**
 ```cpp
 // Atomically reserve a slot using compare_exchange
 size_t current = inbound_count.load();
@@ -2083,7 +2085,7 @@ The fix uses `compare_exchange_weak` to atomically increment the counter only if
 
 ### DoS Protection Hardening
 
-v1.5.1 includes significant DoS protection improvements:
+INTcoin includes significant DoS protection improvements:
 
 **Receive Buffer Sizing:**
 | Parameter | Old Value | New Value | Reason |
@@ -2111,7 +2113,7 @@ This dramatically reduces the memory impact of INV flooding attacks while still 
 The reconnection queue (for NAT'd peers) now verifies ban status before reconnecting:
 
 ```cpp
-// v1.5.1: Check if peer was banned while in queue
+// Check if peer was banned while in queue
 if (impl_->ban_manager.IsBanned(entry.address.ip)) {
     // Skip reconnection - peer is banned
     continue;
@@ -2732,7 +2734,7 @@ GETDATA and GETHEADERS requests are now rate-limited per peer:
 | INV | 500ms | Prevent inventory flooding |
 
 ```cpp
-// In Peer class (v1.5.1 values)
+// In Peer class
 static constexpr auto GETDATA_MIN_INTERVAL = std::chrono::milliseconds(100);
 static constexpr auto GETHEADERS_MIN_INTERVAL = std::chrono::milliseconds(2000);
 static constexpr auto INV_MIN_INTERVAL = std::chrono::milliseconds(500);
@@ -3514,7 +3516,7 @@ INTcoin provides comprehensive RPC methods for network monitoring and diagnostic
 
 | Method | Description |
 |--------|-------------|
-| `getrawaddrman` | Debug address manager state (dumps new/tried tables, v1.5.3) |
+| `getrawaddrman` | Debug address manager state (dumps new/tried tables) |
 | `getpeerbanscores` | Ban scores for all connected peers |
 | `getforkinfo` | Detected chain forks from peers |
 | `getpqcinfo` | Post-quantum crypto adoption stats (Dilithium5/Kyber1024) |
@@ -3532,7 +3534,7 @@ INTcoin provides comprehensive RPC methods for network monitoring and diagnostic
 | `setban` | Add/remove IP ban |
 | `clearbanned` | Clear all bans |
 | `setnetworkactive` | Enable/disable P2P networking |
-| `sendmsgtopeer` | Send P2P message to specific peer (debugging, v1.5.3) |
+| `sendmsgtopeer` | Send P2P message to specific peer (debugging) |
 
 ### Debug Address Manager
 
@@ -3850,5 +3852,4 @@ Two-transaction packages use the optimized legacy 1p1c path for efficiency.
 
 - [P2P Security](P2P_SECURITY.md) - DoS protection, rate limiting, misbehavior scoring
 - [Architecture](ARCHITECTURE.md) - System architecture overview
-- [Privacy](PRIVACY.md) - Tor/I2P privacy features
 - [RPC](RPC.md) - Network RPC methods

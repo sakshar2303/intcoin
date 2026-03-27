@@ -4,7 +4,7 @@
 **Last Updated**: March 2026
 **Status**: Production
 
-This document describes the mining system for INTcoin, including solo mining, pool operation, and the CPU miner implementation.
+This document describes the mining system for INTcoin, including solo mining, external pool compatibility, and the standalone miner.
 
 ## v1.0.0 Features
 
@@ -21,7 +21,7 @@ This document describes the mining system for INTcoin, including solo mining, po
 - [Mining Algorithm](#mining-algorithm)
 - [Architecture](#architecture)
 - [Solo Mining](#solo-mining)
-- [Pool Operator Guide](#pool-operator-guide)
+- [External Pool Compatibility](#external-pool-compatibility)
 - [Configuration](#configuration)
 - [Performance](#performance)
 - [Troubleshooting](#troubleshooting)
@@ -175,104 +175,11 @@ Time: 2025-12-03 14:30:00
 
 ---
 
-## Pool Operator Guide
+## External Pool Compatibility
 
-INTcoin provides two options for pool operators:
+Pool operators can use external pool software that connects to INTcoin via RPC.
 
-1. **Built-in Pool Server** (v1.4.6+) - Integrated Stratum server with PPLNS/PPS support
-2. **External Pool Software** - Use NOMP, MPOS, or custom software via GetBlockTemplate RPC
-
-### Built-in Pool Server (Recommended)
-
-INTcoin v1.4.6 includes a complete built-in pool server with:
-
-- **Stratum V1/V2 Protocol** - Accept connections from any standard miner
-- **Worker Management** - Track miners, shares, and hashrates
-- **VarDiff** - Automatic difficulty adjustment per worker
-- **PPLNS/PPS Payouts** - Configurable payout schemes
-- **Block Maturity Tracking** - 100-confirmation requirement enforced
-- **RPC Management** - Full pool control via RPC methods
-
-#### Starting the Pool Server
-
-```bash
-# Start daemon with built-in pool server
-./intcoind -poolserver \
-    -poolport=3333 \
-    -pooladdress=int1qyourpooladdress... \
-    -poolfee=1.0 \
-    -poolscheme=pplns
-
-# Or via configuration file (~/.intcoin/intcoin.conf)
-poolserver=1
-poolport=3333
-pooladdress=int1qyourpooladdress...
-poolfee=1.0
-poolscheme=pplns
-```
-
-#### Pool Configuration Options
-
-| Option | Description | Default |
-|--------|-------------|---------|
-| `-poolserver` | Enable built-in pool server | false |
-| `-poolport` | Stratum V1 port | 3333 |
-| `-poolportv2` | Stratum V2 port (0=disabled) | 3334 |
-| `-pooladdress` | Pool payout address | Required |
-| `-poolfee` | Pool fee percentage | 1.0 |
-| `-poolscheme` | Payout scheme (pps/pplns/solo) | pplns |
-| `-poolpplnswindow` | PPLNS window size (shares) | 10000 |
-| `-poolminpayout` | Minimum payout (INT) | 1000 |
-| `-poolpayoutinterval` | Payout interval (seconds) | 3600 |
-| `-poolmaxworkers` | Maximum total workers | 10000 |
-| `-poolworkertimeout` | Worker timeout (seconds) | 300 |
-
-#### Pool Management RPC
-
-```bash
-# Get pool statistics
-./intcoin-cli pool_getinfo
-
-# List all workers
-./intcoin-cli pool_getworkers
-
-# Get specific worker stats
-./intcoin-cli pool_getworker "miner01"
-
-# List pending blocks (waiting for maturity)
-./intcoin-cli pool_getpendingblocks
-
-# Trigger manual payout processing
-./intcoin-cli pool_triggerpayout
-```
-
-#### Miner Connection
-
-Miners connect using standard Stratum protocol:
-
-```bash
-# Using intcoin-miner
-./intcoin-miner \
-    --pool \
-    --pool-host=pool.example.com \
-    --pool-port=3333 \
-    --pool-user=int1qyouraddress.worker1 \
-    --pool-password=x \
-    --threads=4
-
-# Using any Stratum-compatible miner
-# URL: stratum+tcp://pool.example.com:3333
-# User: int1qyouraddress.worker1
-# Pass: x
-```
-
----
-
-### External Pool Software
-
-Alternatively, pool operators can use external pool software that connects to INTcoin via RPC.
-
-#### Architecture
+### Architecture
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -407,11 +314,10 @@ Pool operators must construct the coinbase transaction:
 
 ### Pool Software Compatibility
 
-INTcoin supports both built-in and external pool software:
+INTcoin is compatible with standard pool software via GetBlockTemplate RPC:
 
 | Software | Status | Notes |
 |----------|--------|-------|
-| **Built-in** | ✅ Recommended | Native pool server with PPLNS/PPS (v1.4.6+) |
 | **NOMP** | ✅ Compatible | Node-open-mining-portal, most popular |
 | **MPOS** | ✅ Compatible | Mining Portal Open Source (PHP) |
 | **Yiimp** | ✅ Compatible | Multi-algo pool software |
@@ -491,16 +397,6 @@ INTcoin supports both built-in and external pool software:
 }
 ```
 
-### Payout Schemes
-
-Pool operators must implement their own payout tracking:
-
-| Scheme | Description | Risk |
-|--------|-------------|------|
-| **PPS** | Pay Per Share - fixed rate per share | Pool bears variance |
-| **PPLNS** | Pay Per Last N Shares - proportional | Miners bear variance |
-| **SOLO** | Full block reward to finder | Highest variance |
-
 ### Block Maturity
 
 INTcoin blocks require **100 confirmations** before coinbase outputs are spendable:
@@ -523,23 +419,6 @@ Pool operators should track block maturity before crediting payouts.
 | `validateaddress` | Verify worker payout addresses |
 | `sendmany` | Batch payouts to multiple addresses |
 | `estimatesmartfee` | Fee estimation for payouts |
-
-### Stratum Protocol Notes
-
-INTcoin miners support Stratum V1 and V2:
-
-**Stratum V1** (standard):
-- Compatible with existing infrastructure
-- Plain TCP or TLS
-- Standard `mining.subscribe`, `mining.authorize`, `mining.notify`
-
-**Stratum V2** (enhanced):
-- Kyber1024 post-quantum encrypted transport
-- Noise_NX protocol for key exchange
-- Binary protocol (more efficient)
-- Job declaration protocol support
-
-**Note**: INTcoin provides Stratum *client* implementations. Pool operators must run their own Stratum *server* (e.g., via NOMP, CK Pool, or custom implementation).
 
 ### Monitoring
 
@@ -861,4 +740,4 @@ CAmount subsidy = params.GetBlockSubsidy(height);
 ---
 
 **Last Updated**: February 28, 2026
-**Status**: Complete - v1.5.3 Production Ready with 57 tests and 192 RPC methods
+**Status**: Complete - Production Ready with 57 tests and 192 RPC methods

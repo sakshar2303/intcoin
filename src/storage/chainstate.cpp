@@ -4,6 +4,7 @@
 
 #include <storage/chainstate.h>
 
+#include <blockfilter/blockfilterindex.h>
 #include <pow/difficulty.h>
 #include <util/logging.h>
 #include <util/serialize.h>
@@ -551,6 +552,15 @@ bool ChainStateManager::DisconnectBlock(CBlockIndex* pindex, CCoinsViewCache& vi
         }
     }
 
+    // Update BIP 157/158 block filter index (remove filter for disconnected block)
+    if (blockfilter::IsBlockFilterIndexEnabled()) {
+        if (!blockfilter::GetBasicBlockFilterIndex().RemoveBlock(pindex->nHeight)) {
+            logging::GetLogger().Debug(logging::Category::DB, "chainstate.cpp:DisconnectBlock",
+                "WARNING: Failed to remove block filter: hash=" + hash_short + "...");
+            // Non-fatal: block filter index is optional
+        }
+    }
+
     logging::GetLogger().Debug(logging::Category::VALIDATION, "chainstate.cpp:DisconnectBlock",
         "Block disconnected: hash=" + hash_short + "... height=" + std::to_string(pindex->nHeight) +
         " restored_coins=" + std::to_string(restoredCoins) + " removed_coins=" + std::to_string(removedCoins));
@@ -572,8 +582,9 @@ bool ChainStateManager::ConnectBlock(CBlockIndex* pindex, CCoinsViewCache& view)
         return false;
     }
 
-    // Collect spent coins for undo data
+    // Collect spent coins for undo data and block filter index
     BlockUndo undo;
+    std::vector<CScript> spentScripts;  // For BIP 157/158 block filter index
     size_t spentCoins = 0;
     size_t addedCoins = 0;
 
@@ -587,6 +598,9 @@ bool ChainStateManager::ConnectBlock(CBlockIndex* pindex, CCoinsViewCache& view)
                 const auto& txin = tx->vin[inIdx];
                 Coin coin;
                 if (view.SpendCoin(txin.prevout, coin)) {
+                    // Collect spent scriptPubKey for block filter
+                    spentScripts.emplace_back(coin.out.scriptPubKey.begin(), coin.out.scriptPubKey.end());
+
                     // Serialize coin for undo
                     DataStream ss;
                     ss << coin;
@@ -617,6 +631,15 @@ bool ChainStateManager::ConnectBlock(CBlockIndex* pindex, CCoinsViewCache& view)
     // Mark block as having undo data
     pindex->nStatus |= BlockStatus::BLOCK_HAVE_UNDO;
     WriteBlockIndexToDB(*pindex);
+
+    // Update BIP 157/158 block filter index
+    if (blockfilter::IsBlockFilterIndexEnabled()) {
+        if (!blockfilter::GetBasicBlockFilterIndex().AddBlock(block, pindex->nHeight, spentScripts)) {
+            logging::GetLogger().Debug(logging::Category::DB, "chainstate.cpp:ConnectBlock",
+                "WARNING: Failed to update block filter index: hash=" + hash_short + "...");
+            // Non-fatal: block filter index is optional
+        }
+    }
 
     logging::GetLogger().Debug(logging::Category::VALIDATION, "chainstate.cpp:ConnectBlock",
         "Block connected: hash=" + hash_short + "... height=" + std::to_string(pindex->nHeight) +

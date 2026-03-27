@@ -1,11 +1,10 @@
 # INTcoin Initial Block Download (IBD) Optimization
 
-**Version**: 1.5.2
-**Status**: Production Ready (Parallel Validation + AssumeUTXO + Batch Writes)
-**Tests**: 50/50 test suites passing (100%)
-**Last Updated**: February 28, 2026
+**Version**: 1.0.0
+**Status**: Design Document (Planned Features)
+**Last Updated**: March 2026
 
-INTcoin implements advanced Initial Block Download (IBD) optimizations to reduce sync time for new nodes, combining parallel block validation with cryptographically signed UTXO snapshots.
+This document describes planned IBD optimizations for future INTcoin releases. These features are not yet implemented.
 
 ---
 
@@ -24,25 +23,18 @@ INTcoin implements advanced Initial Block Download (IBD) optimizations to reduce
 
 ## Overview
 
-Traditional blockchain synchronization is single-threaded and requires validating every block from genesis. INTcoin v1.0.0 introduces two major IBD optimizations:
+Traditional blockchain synchronization is single-threaded and requires validating every block from genesis. Future INTcoin releases will introduce IBD optimizations:
 
-### 1. **Parallel Block Validation**
+### 1. **Parallel Block Validation** (Planned)
 - Multi-threaded validation of block structure and Proof-of-Work
 - Thread pool architecture with configurable worker threads
 - Out-of-order validation with consensus-ordered block acceptance
-- 3-5x faster IBD on multi-core systems
 
-### 2. **AssumeUTXO Snapshots**
+### 2. **AssumeUTXO Snapshots** (Planned)
 - Cryptographically signed UTXO snapshots at checkpoint heights
 - Instant sync to recent blockchain state
 - Background validation of historical blocks
 - Post-quantum signatures (Dilithium5) for snapshot authenticity
-
-```
-Traditional IBD:        [Genesis → Block 1M] = ~12 hours
-Parallel IBD:           [Genesis → Block 1M] = ~3-4 hours  (3x faster)
-AssumeUTXO + Parallel:  [Snapshot → Latest] = ~5 minutes (instant sync)
-```
 
 ---
 

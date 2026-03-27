@@ -23,8 +23,6 @@
 ### Enhanced RPC Methods
 - **Enhanced `sendtoaddress`**: Parameters for `subtractfeefromamount`, `replaceable`, `conf_target`
 - **Enhanced `listunspent`**: Full filtering with `minconf`, `maxconf`, `addresses`, `include_unsafe`, `query_options`
-- **Wallet Flags**: `setwalletflag` method for configuring wallet behaviors (avoid_reuse for privacy)
-- **Wallet Migration**: `migratewallet` method for migrating to descriptor format
 - **Amount Validation**: All INT amounts validated against overflow and maximum supply
 
 ### Institutional Features
@@ -33,7 +31,6 @@
 - Compact Block Filters: BIP 157/158 for lightweight clients
 - Fee Bumping: RBF with bumpfee and pstbumpfee methods
 - Advanced Coin Selection: Branch & Bound, Single Random Draw, Knapsack algorithms
-- Mobile Wallets: Native iOS and Android SPV wallets
 - Cross-Chain: Atomic swap and bridge support
 
 ---
@@ -63,11 +60,10 @@ The INTcoin wallet implements a hierarchical deterministic (HD) wallet based on 
 
 ### Wallet Types
 
-INTcoin v1.0.0 offers three wallet implementations:
+INTcoin v1.0.0 offers two wallet implementations:
 
 1. **Desktop Qt Wallet** - Full-featured GUI wallet with Lightning Network support
-2. **Mobile Wallets** - iOS and Android SPV wallets for on-the-go usage
-3. **CLI Wallet** - Command-line interface for advanced users and automation
+2. **CLI Wallet** - Command-line interface for advanced users and automation
 
 ### Key Features
 
@@ -75,7 +71,6 @@ INTcoin v1.0.0 offers three wallet implementations:
 - **BIP39 Mnemonic**: 12/24-word recovery phrases
 - **BIP44 Derivation**: Standard derivation paths (m/44'/2210'/0'/...)
 - **Post-Quantum Keys**: Dilithium5 signatures (NIST Level 5)
-- **SPV Support (Mobile)**: Lightweight verification with Bloom filters
 - **RocksDB Storage**: Persistent, fast key-value storage
 - **Encryption**: Optional wallet encryption with passphrase
 - **Backup/Restore**: Full wallet backup and recovery
@@ -83,9 +78,6 @@ INTcoin v1.0.0 offers three wallet implementations:
 
 ### Related Documentation
 
-- **Mobile Wallets**: See [MOBILE_WALLET.md](MOBILE_WALLET.md) for iOS/Android usage
-- **Mobile Development**: See [MOBILE_SDK.md](MOBILE_SDK.md) for SDK documentation
-- **SPV Technical Details**: See [SPV_AND_BLOOM_FILTERS.md](SPV_AND_BLOOM_FILTERS.md)
 - **Qt Desktop Wallet**: See [QT_WALLET_GUIDE.md](QT_WALLET_GUIDE.md)
 
 ### Architecture
@@ -809,88 +801,6 @@ if (unlock_result.IsOk()) {
 }
 ```
 
-### Configuring Wallet Flags
-
-Wallet flags control various behaviors and privacy settings. Use the `setwalletflag` RPC method to configure them.
-
-```bash
-# Enable avoid_reuse flag for improved privacy
-intcoin-cli setwalletflag "avoid_reuse" true
-
-# Disable the flag
-intcoin-cli setwalletflag "avoid_reuse" false
-```
-
-**JSON-RPC:**
-
-```bash
-curl -X POST -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"1.0","method":"setwalletflag","params":["avoid_reuse", true],"id":1}' \
-  http://user:pass@127.0.0.1:2211
-```
-
-**Response:**
-
-```json
-{
-  "flag_name": "avoid_reuse",
-  "flag_state": true,
-  "warnings": ""
-}
-```
-
-**Supported Wallet Flags:**
-
-| Flag | Description |
-|------|-------------|
-| `avoid_reuse` | Avoid address reuse for improved privacy (marks previously used addresses as unsafe) |
-
-### Migrating Wallet Format
-
-INTcoin wallets use descriptor format by default, but older wallets or imported wallets may use legacy format. Use `migratewallet` to migrate or check status.
-
-```bash
-# Migrate currently loaded wallet
-intcoin-cli migratewallet
-
-# Migrate specific wallet with optional passphrase
-intcoin-cli migratewallet "legacy_wallet" "mypassphrase"
-```
-
-**JSON-RPC:**
-
-```bash
-curl -X POST -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"1.0","method":"migratewallet","params":[],"id":1}' \
-  http://user:pass@127.0.0.1:2211
-```
-
-**Response (Migration successful):**
-
-```json
-{
-  "wallet_name": "wallet.dat",
-  "watchonly_name": "wallet_watchonly.dat",
-  "solvables_name": "wallet_solvables.dat",
-  "backup_path": "/path/to/backup/wallet.dat.bak"
-}
-```
-
-**Response (Already in descriptor format):**
-
-```json
-{
-  "status": "already-migrated"
-}
-```
-
-**Important notes:**
-
-- INTcoin descriptor format provides improved security through explicit output script descriptors
-- Migration creates automatic backups of original wallet files
-- Complex scripts may result in separate watchonly and solvables wallets
-- Wallet must be loaded before migration (or specify wallet name)
-
 ---
 
 ## Address Management
@@ -1086,9 +996,9 @@ for (const auto& input : signed_tx.inputs) {
 }
 ```
 
-#### Partial Signing (Multisig/Hardware Wallets)
+#### Partial Signing (Multisig)
 
-For multisig or hardware wallet workflows, use PST (Partially Signed Transactions):
+For multisig workflows, use PST (Partially Signed Transactions):
 
 ```cpp
 // Create PST for external signing
@@ -1156,7 +1066,6 @@ Coming soon
 
 INTcoin implements BIP 174-style PSTs adapted for post-quantum cryptography, enabling:
 
-- **Hardware Wallet Workflows**: Create transactions on hot wallet, sign on cold wallet
 - **Multisig Coordination**: Collect signatures from multiple parties
 - **Air-Gapped Signing**: Transfer unsigned transactions via QR codes or files
 
@@ -2096,7 +2005,6 @@ INTcoin wallet provides quantum-resistant security through:
 - Address generation (receive and change)
 - Basic balance tracking
 - Wallet encryption/unlock/lock infrastructure
-- Hardware wallet integration (Ledger Nano S/X/S Plus)
 
 ### In Progress 🔄
 
@@ -2105,13 +2013,13 @@ INTcoin wallet provides quantum-resistant security through:
 - UTXO management and blockchain scanning
 - Full wallet encryption with Kyber1024
 
-### Implemented in v1.4.0+ ✅
+### Implemented Features
 
-- ✅ PST (Partially Signed Transactions) for multisig workflows
-- ✅ Output Descriptors (`dil5()`, `multi()`, `sortedmulti()`)
-- ✅ Watch-only wallet support (xpub only)
-- ✅ Coin control (manual UTXO selection)
-- ✅ Replace-by-fee (RBF)
+- PST (Partially Signed Transactions) for multisig workflows
+- Output Descriptors (`dil5()`, `multi()`, `sortedmulti()`)
+- Watch-only wallet support (xpub only)
+- Coin control (manual UTXO selection)
+- Replace-by-fee (RBF)
 
 ---
 
@@ -2124,5 +2032,5 @@ INTcoin wallet provides quantum-resistant security through:
 
 ---
 
-**Last Updated**: March 1, 2026
-**Version**: 1.5.4
+**Last Updated**: March 27, 2026
+**Version**: 1.0.0

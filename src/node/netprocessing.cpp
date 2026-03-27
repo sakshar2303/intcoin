@@ -3,6 +3,7 @@
 // file LICENSE or http://opensource.org/licenses/MIT.
 
 #include <node/netprocessing.h>
+#include <blockfilter/blockfilterindex.h>
 #include <consensus/amount.h>
 #include <consensus/dos_protection.h>
 #include <consensus/validation.h>
@@ -59,6 +60,7 @@ std::string FormatServices(uint64_t services) {
     std::string result;
     if (services & net::NODE_NETWORK) result += "NETWORK ";
     if (services & net::NODE_NETWORK_LIMITED) result += "NETWORK_LIMITED ";
+    if (services & net::NODE_COMPACT_FILTERS) result += "COMPACT_FILTERS ";
     if (services & net::NODE_PQ) result += "POST_QUANTUM ";
     if (result.empty()) result = "NONE";
     return result;
@@ -2351,6 +2353,10 @@ void NetProcessing::SendVersion(uint64_t peerId) {
     net::CVersionMessage version;
     version.nVersion = net::PROTOCOL_VERSION;
     version.nServices = net::NODE_NETWORK | net::NODE_PQ;
+    // Advertise BIP 157/158 compact block filter support if enabled
+    if (blockfilter::IsBlockFilterIndexEnabled()) {
+        version.nServices |= net::NODE_COMPACT_FILTERS;
+    }
     version.nTime = GetTime();
     version.addrTo = peer->GetAddress();
 
@@ -3791,46 +3797,280 @@ bool NetProcessing::ProcessFeeFilterMessage(uint64_t peerId, const std::vector<u
 // Compact Filter Message Handlers (BIP157/158)
 // ============================================================================
 
+// BIP 157 constants
+static constexpr size_t MAX_GETCFILTERS_SIZE = 1000;   // Max filters per request
+static constexpr size_t MAX_GETCFHEADERS_SIZE = 2000;  // Max headers per request
+static constexpr size_t CFCHECKPT_INTERVAL = 1000;     // Checkpoint every 1000 blocks
+
 bool NetProcessing::ProcessGetCFiltersMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
-    // SECURITY: We do not advertise NODE_COMPACT_FILTERS, so receiving this
-    // message indicates peer is either buggy or probing our implementation.
-    // BIP157 requires peers to only request from nodes advertising the service.
-    // Apply small penalty and ignore - repeated requests will disconnect.
-    Misbehaving(peerId, 1);
-    return true;
+    // Check if block filter index is enabled
+    if (!blockfilter::IsBlockFilterIndexEnabled()) {
+        // We don't advertise NODE_COMPACT_FILTERS if index is disabled
+        Misbehaving(peerId, 1);
+        return true;
+    }
+
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessGetCFiltersMessage",
+        "Processing GETCFILTERS from peer " + std::to_string(peerId));
+
+    try {
+        DataStream ss(payload);
+
+        // Parse: filter_type (1) + start_height (4) + stop_hash (32)
+        uint8_t filterType;
+        uint32_t startHeight;
+        uint256 stopHash;
+
+        ss >> filterType >> startHeight >> stopHash;
+
+        // Only support basic filter type (0x00)
+        if (filterType != static_cast<uint8_t>(blockfilter::FilterType::BASIC)) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessGetCFiltersMessage",
+                "REJECTED: Peer " + std::to_string(peerId) + " requested unsupported filter type " +
+                std::to_string(filterType));
+            Misbehaving(peerId, 10);
+            return false;
+        }
+
+        // Lookup stop block height
+        int32_t stopHeight = -1;
+        if (m_chainState) {
+            auto* pindex = m_chainState->GetBlockIndex(stopHash);
+            if (pindex) {
+                stopHeight = pindex->nHeight;
+            }
+        }
+
+        if (stopHeight < 0 || static_cast<uint32_t>(stopHeight) < startHeight) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessGetCFiltersMessage",
+                "REJECTED: Peer " + std::to_string(peerId) + " invalid filter range");
+            Misbehaving(peerId, 10);
+            return false;
+        }
+
+        // Limit number of filters per request
+        uint32_t count = stopHeight - startHeight + 1;
+        if (count > MAX_GETCFILTERS_SIZE) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessGetCFiltersMessage",
+                "REJECTED: Peer " + std::to_string(peerId) + " requested too many filters: " +
+                std::to_string(count));
+            Misbehaving(peerId, 10);
+            return false;
+        }
+
+        auto& filterIndex = blockfilter::GetBasicBlockFilterIndex();
+
+        // Send CFILTER messages for each block
+        for (uint32_t height = startHeight; height <= static_cast<uint32_t>(stopHeight); ++height) {
+            auto filter = filterIndex.GetFilter(static_cast<int32_t>(height));
+            if (!filter) {
+                // Filter not available - stop sending
+                break;
+            }
+
+            // Build CFILTER response: filter_type (1) + block_hash (32) + filter_data (var)
+            DataStream response;
+            response << filterType;
+            response << filter->GetBlockHash();
+
+            // Serialize filter data
+            auto filterData = filter->Encode();
+            response << VARINT(filterData.size());
+            response.write(reinterpret_cast<const char*>(filterData.data()), filterData.size());
+
+            m_connman->SendMessage(peerId, std::string(net::msg::CFILTER),
+                std::vector<uint8_t>(response.data(), response.data() + response.size()));
+        }
+
+        return true;
+
+    } catch (const std::exception& e) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessGetCFiltersMessage",
+            "REJECTED: Peer " + std::to_string(peerId) + " malformed GETCFILTERS: " + std::string(e.what()));
+        Misbehaving(peerId, 10);
+        return false;
+    }
 }
 
 bool NetProcessing::ProcessCFilterMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
-    // SECURITY: We never request compact filters (full node), so receiving
-    // unsolicited CFILTER messages is suspicious. Apply small penalty.
+    // As a full node, we don't request or process CFILTER messages
+    // Receiving unsolicited filters is suspicious
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessCFilterMessage",
+        "Ignoring unsolicited CFILTER from peer " + std::to_string(peerId));
     Misbehaving(peerId, 1);
     return true;
 }
 
 bool NetProcessing::ProcessGetCFHeadersMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
-    // SECURITY: We do not advertise NODE_COMPACT_FILTERS.
-    // BIP157 requires peers to only request from nodes advertising the service.
-    Misbehaving(peerId, 1);
-    return true;
+    // Check if block filter index is enabled
+    if (!blockfilter::IsBlockFilterIndexEnabled()) {
+        Misbehaving(peerId, 1);
+        return true;
+    }
+
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessGetCFHeadersMessage",
+        "Processing GETCFHEADERS from peer " + std::to_string(peerId));
+
+    try {
+        DataStream ss(payload);
+
+        // Parse: filter_type (1) + start_height (4) + stop_hash (32)
+        uint8_t filterType;
+        uint32_t startHeight;
+        uint256 stopHash;
+
+        ss >> filterType >> startHeight >> stopHash;
+
+        // Only support basic filter type
+        if (filterType != static_cast<uint8_t>(blockfilter::FilterType::BASIC)) {
+            Misbehaving(peerId, 10);
+            return false;
+        }
+
+        // Lookup stop block height
+        int32_t stopHeight = -1;
+        if (m_chainState) {
+            auto* pindex = m_chainState->GetBlockIndex(stopHash);
+            if (pindex) {
+                stopHeight = pindex->nHeight;
+            }
+        }
+
+        if (stopHeight < 0 || static_cast<uint32_t>(stopHeight) < startHeight) {
+            Misbehaving(peerId, 10);
+            return false;
+        }
+
+        // Limit number of headers per request
+        uint32_t count = stopHeight - startHeight + 1;
+        if (count > MAX_GETCFHEADERS_SIZE) {
+            Misbehaving(peerId, 10);
+            return false;
+        }
+
+        auto& filterIndex = blockfilter::GetBasicBlockFilterIndex();
+
+        // Get previous filter header (at startHeight - 1)
+        uint256 prevHeader;
+        if (startHeight > 0) {
+            prevHeader = filterIndex.GetFilterHeader(static_cast<int32_t>(startHeight) - 1);
+        }
+        // prevHeader is all zeros for genesis block (no previous header)
+
+        // Get filter hashes
+        auto headers = filterIndex.GetFilterHeaders(static_cast<int32_t>(startHeight), stopHeight);
+
+        // Build CFHEADERS response: filter_type (1) + stop_hash (32) + prev_header (32) + filter_hashes (var)
+        DataStream response;
+        response << filterType;
+        response << stopHash;
+        response << prevHeader;
+        response << VARINT(headers.size());
+
+        for (const auto& [filterHash, filterHeader] : headers) {
+            response << filterHash;
+        }
+
+        m_connman->SendMessage(peerId, std::string(net::msg::CFHEADERS),
+            std::vector<uint8_t>(response.data(), response.data() + response.size()));
+
+        return true;
+
+    } catch (const std::exception& e) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessGetCFHeadersMessage",
+            "REJECTED: Peer " + std::to_string(peerId) + " malformed GETCFHEADERS: " + std::string(e.what()));
+        Misbehaving(peerId, 10);
+        return false;
+    }
 }
 
 bool NetProcessing::ProcessCFHeadersMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
-    // SECURITY: We never request compact filter headers (full node).
-    // Unsolicited CFHEADERS messages are suspicious.
+    // As a full node, we don't request or process CFHEADERS messages
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessCFHeadersMessage",
+        "Ignoring unsolicited CFHEADERS from peer " + std::to_string(peerId));
     Misbehaving(peerId, 1);
     return true;
 }
 
 bool NetProcessing::ProcessGetCFCheckptMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
-    // SECURITY: We do not advertise NODE_COMPACT_FILTERS.
-    // BIP157 requires peers to only request from nodes advertising the service.
-    Misbehaving(peerId, 1);
-    return true;
+    // Check if block filter index is enabled
+    if (!blockfilter::IsBlockFilterIndexEnabled()) {
+        Misbehaving(peerId, 1);
+        return true;
+    }
+
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessGetCFCheckptMessage",
+        "Processing GETCFCHECKPT from peer " + std::to_string(peerId));
+
+    try {
+        DataStream ss(payload);
+
+        // Parse: filter_type (1) + stop_hash (32)
+        uint8_t filterType;
+        uint256 stopHash;
+
+        ss >> filterType >> stopHash;
+
+        // Only support basic filter type
+        if (filterType != static_cast<uint8_t>(blockfilter::FilterType::BASIC)) {
+            Misbehaving(peerId, 10);
+            return false;
+        }
+
+        // Lookup stop block height
+        int32_t stopHeight = -1;
+        if (m_chainState) {
+            auto* pindex = m_chainState->GetBlockIndex(stopHash);
+            if (pindex) {
+                stopHeight = pindex->nHeight;
+            }
+        }
+
+        if (stopHeight < 0) {
+            Misbehaving(peerId, 10);
+            return false;
+        }
+
+        auto& filterIndex = blockfilter::GetBasicBlockFilterIndex();
+
+        // Build checkpoint headers (every CFCHECKPT_INTERVAL blocks)
+        std::vector<uint256> checkpoints;
+        for (int32_t height = CFCHECKPT_INTERVAL;
+             height <= stopHeight;
+             height += static_cast<int32_t>(CFCHECKPT_INTERVAL)) {
+            uint256 header = filterIndex.GetFilterHeader(height);
+            if (!header.IsNull()) {
+                checkpoints.push_back(header);
+            }
+        }
+
+        // Build CFCHECKPT response: filter_type (1) + stop_hash (32) + filter_headers (var)
+        DataStream response;
+        response << filterType;
+        response << stopHash;
+        response << VARINT(checkpoints.size());
+
+        for (const auto& header : checkpoints) {
+            response << header;
+        }
+
+        m_connman->SendMessage(peerId, std::string(net::msg::CFCHECKPT),
+            std::vector<uint8_t>(response.data(), response.data() + response.size()));
+
+        return true;
+
+    } catch (const std::exception& e) {
+        logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessGetCFCheckptMessage",
+            "REJECTED: Peer " + std::to_string(peerId) + " malformed GETCFCHECKPT: " + std::string(e.what()));
+        Misbehaving(peerId, 10);
+        return false;
+    }
 }
 
 bool NetProcessing::ProcessCFCheckptMessage(uint64_t peerId, const std::vector<uint8_t>& payload) {
-    // SECURITY: We never request compact filter checkpoints (full node).
-    // Unsolicited CFCHECKPT messages are suspicious.
+    // As a full node, we don't request or process CFCHECKPT messages
+    logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessCFCheckptMessage",
+        "Ignoring unsolicited CFCHECKPT from peer " + std::to_string(peerId));
     Misbehaving(peerId, 1);
     return true;
 }

@@ -83,268 +83,6 @@ This affects mempool transaction handling and fee estimation.
 
 ---
 
-### Database Management RPCs
-
-### Database Management RPC Methods
-
-New methods for blockchain database maintenance and diagnostics:
-
-- `compactdb` - Trigger RocksDB compaction
-  - Parameters: none
-  - Returns: `{success, message, space_reclaimed_mb}`
-  - **Effect**: Triggers manual compaction to reclaim disk space
-
-- `backupblockchain` - Create database backup
-  - Parameters: `[destination_path]` (string, required)
-  - Returns: `{success, path, size_bytes, duration_ms}`
-  - **Effect**: Creates full backup using RocksDB BackupEngine
-
-- `verifydb` - Verify database integrity
-  - Parameters: `[level]` (string, optional) - "quick", "standard", "thorough", "full"
-  - Returns: `{valid, level, blocks_checked, issues, duration_ms}`
-  - **Levels**: quick (seconds), standard (minutes), thorough (10-30min), full (hours)
-
-- `repairdb` - Attempt database repair
-  - Parameters: `[options]` (object, optional) - `{rebuild_indexes, rebuild_utxo, truncate_height}`
-  - Returns: `{success, repairs_attempted, repairs_succeeded, message}`
-  - **Effect**: Rebuilds corrupted indexes or truncates chain
-
-- `getdatabasestats` - Get detailed statistics
-  - Parameters: none
-  - Returns: `{block_data_size, utxo_size, index_size, undo_data_size, pending_compactions, live_sst_files, rocksdb_version}`
-
-- `getdbinfo` - Get database summary
-  - Parameters: none
-  - Returns: `{path, size_gb, blocks, utxo_count, is_open, version}`
-
-- `getcorruptionlog` - View corruption log
-  - Parameters: `[limit]` (int, optional, default 100)
-  - Returns: Array of `{timestamp, type, description, database_path, repair_attempted, repair_success}`
-
-- `clearcorruptionlog` - Clear old log entries
-  - Parameters: `[max_age_days]` (int, optional, default 30)
-  - Returns: `{success, entries_removed}`
-
-**Example:**
-```bash
-# Verify database integrity (quick check)
-./intcoin-cli verifydb quick
-# {"valid": true, "level": "quick", "blocks_checked": 150000, "issues": []}
-
-# Create backup
-./intcoin-cli backupblockchain "/backup/intcoin-2026-03-03"
-# {"success": true, "path": "/backup/intcoin-2026-03-03", "size_bytes": 5368709120}
-
-# Get database stats
-./intcoin-cli getdatabasestats
-# {"block_data_size": 4294967296, "utxo_size": 536870912, "live_sst_files": 42}
-```
-
-### Wallet Recovery RPC Methods
-
-New methods for wallet integrity verification and recovery:
-
-- `verifywallet` - Verify wallet integrity
-  - Parameters: none
-  - Returns: `{valid, database_ok, keys_ok, transactions_ok, addresses_ok, issues, duration_ms}`
-  - **Effect**: Checks SQLite integrity, key derivation, address validity
-
-- `recoverwallet` - Recover wallet from seed
-  - Parameters: `[address_lookahead]` (int, optional, default 100), `[rebuild_addresses]` (bool, optional, default true), `[rebuild_transactions]` (bool, optional, default true)
-  - Returns: `{success, addresses_recovered, transactions_recovered, duration_ms, message}`
-  - **Effect**: Re-derives addresses from HD seed and rescans blockchain
-
-- `exportrecoverydata` - Export recovery data
-  - Parameters: `[path]` (string, required), `[passphrase]` (string, optional)
-  - Returns: `{success, path, warning}`
-  - **Effect**: Exports mnemonic and addresses to file for emergency recovery
-  - **Warning**: Contains sensitive data - store securely!
-
-**Example:**
-```bash
-# Verify wallet integrity
-./intcoin-cli verifywallet
-# {
-#   "valid": true,
-#   "database_ok": true,
-#   "keys_ok": true,
-#   "transactions_ok": true,
-#   "addresses_ok": true,
-#   "issues": [],
-#   "duration_ms": 127
-# }
-
-# Recover wallet with extended lookahead
-./intcoin-cli recoverwallet 500 true true
-# {
-#   "success": true,
-#   "addresses_recovered": 523,
-#   "transactions_recovered": 89,
-#   "duration_ms": 45230,
-#   "message": "Wallet recovery completed..."
-# }
-
-# Export recovery data (requires unlocked wallet)
-./intcoin-cli exportrecoverydata "/secure/wallet-recovery.txt"
-# {
-#   "success": true,
-#   "path": "/secure/wallet-recovery.txt",
-#   "warning": "Recovery data exported. Contains sensitive information..."
-# }
-```
-
----
-
-### Network Statistics RPCs
-
-### Dynamic IP Change Monitoring
-
-New RPC methods for monitoring and handling dynamic IP changes (critical for NAT'd miners):
-
-- `getexternalip` - Get current external IP address and discovery information
-  - Parameters: none
-  - Returns: `{ip, port, confirmed, discovery_method, peer_reports, discovered_at, last_verified}`
-  - **Discovery methods**: `peer_consensus`, `stun`, `manual`, `unknown`
-
-- `checkipchange` - Force immediate check for external IP change
-  - Parameters: `[use_stun]` (boolean, optional) - true to use STUN, false for peer consensus
-  - Returns: `{ip_changed, method, current_ip, port, message}`
-  - **Effect**: Checks for IP change; if detected, triggers recovery actions
-
-- `setipmonitor` - Configure IP change monitoring behavior
-  - Parameters: JSON object with optional fields:
-    - `enabled` (boolean) - Enable/disable monitoring
-    - `stun_enabled` (boolean) - Enable STUN protocol discovery
-    - `peer_check_interval` (int) - Seconds between peer consensus checks
-    - `stun_check_interval` (int) - Seconds between STUN checks
-    - `auto_reconnect` (boolean) - Auto-reconnect peers on IP change
-    - `auto_reannounce` (boolean) - Re-announce address on IP change
-    - `ip_change_threshold` (int) - Peer reports needed to trigger change
-  - Returns: Current configuration with success status
-
-- `getipchangestats` - Get IP change monitoring statistics
-  - Parameters: none
-  - Returns: `{ip_changes_detected, stun_checks_performed, stun_checks_failed, peer_ip_reports, reconnections_triggered, reannouncements_sent, current_ip, last_ip, last_change_time}`
-
-**Example:**
-```bash
-# Get current external IP
-./intcoin-cli getexternalip
-# {
-#   "ip": "203.0.113.50",
-#   "port": 2210,
-#   "confirmed": true,
-#   "discovery_method": "stun",
-#   "peer_reports": 5
-# }
-
-# Force IP check via STUN
-./intcoin-cli checkipchange true
-# {"method": "stun", "ip_changed": false, "current_ip": "203.0.113.50"}
-
-# Configure aggressive STUN checking for miners
-./intcoin-cli setipmonitor '{"stun_enabled": true, "stun_check_interval": 60}'
-
-# Monitor IP change statistics
-./intcoin-cli getipchangestats
-# {
-#   "ip_changes_detected": 2,
-#   "stun_checks_performed": 48,
-#   "current_ip": "5.6.7.8",
-#   "last_ip": "1.2.3.4"
-# }
-```
-
-**Use Case**: Miners and nodes behind NAT with dynamic IP addresses can proactively detect IP changes before they cause chain forks from mining in isolation.
-
----
-
-### Fee Estimation & NAT Support
-
-### UPnP/NAT-PMP Port Mapping
-
-New RPC methods for automatic port forwarding configuration:
-
-- `getportmapping` - Get current port mapping status
-  - Parameters: none
-  - Returns: `{active, protocol, gateway_ip, external_ip, external_port, internal_port, lease_duration, last_refreshed, stats}`
-  - **Protocols**: `UPnP` (IGDv1/v2), `NAT-PMP`
-
-- `setportmapping` - Configure automatic port mapping
-  - Parameters: JSON object with optional fields:
-    - `enabled` (boolean) - Enable/disable automatic port mapping
-    - `upnp_enabled` (boolean) - Enable UPnP protocol
-    - `natpmp_enabled` (boolean) - Enable NAT-PMP protocol
-    - `external_port` (int) - Preferred external port (default: 2210)
-    - `lease_duration` (int) - Lease duration in seconds
-    - `refresh_interval` (int) - Refresh interval in seconds
-  - Returns: Current configuration with success status
-
-**Example:**
-```bash
-# Check current port mapping status
-./intcoin-cli getportmapping
-# {
-#   "active": true,
-#   "protocol": "UPnP",
-#   "gateway_ip": "192.168.1.1",
-#   "external_ip": "203.0.113.50",
-#   "external_port": 2210,
-#   "internal_port": 2210
-# }
-
-# Enable UPnP and NAT-PMP port mapping
-./intcoin-cli setportmapping '{"enabled": true, "upnp_enabled": true, "natpmp_enabled": true}'
-
-# Disable automatic port mapping
-./intcoin-cli setportmapping '{"enabled": false}'
-```
-
-**Use Case**: Automatically configure router port forwarding for nodes behind NAT routers that support UPnP or NAT-PMP protocols.
-
----
-
-### Connect-Only Mode
-
-### Connect-Only Mode (Standalone Miners)
-
-New RPC methods for standalone miners to disable peer discovery and inbound connections:
-
-- `setconnectonly` - Enable or disable connect-only mode
-  - Parameters: `enable` (boolean)
-  - Returns: `{success, enabled}`
-  - **Effect**: When enabled, closes listen socket and disables peer discovery. Manual outbound connections remain functional.
-
-- `getconnectonlystatus` - Get current connect-only mode status
-  - Parameters: none
-  - Returns: `{enabled, discovery_disabled, inbound_disabled, manual_connections, connect_targets}`
-
-**Example:**
-```bash
-# Enable connect-only mode
-./intcoin-cli setconnectonly true
-# {"success": true, "enabled": true}
-
-# Check status
-./intcoin-cli getconnectonlystatus
-# {
-#   "enabled": true,
-#   "discovery_disabled": true,
-#   "inbound_disabled": true,
-#   "manual_connections": 1,
-#   "connect_targets": ["51.155.97.192:2210"]
-# }
-```
-
-**Use Case**: Standalone miners connecting to a trusted full node can reduce overhead by disabling automatic peer discovery and inbound connection handling.
-
----
-
-### Address Validation
-
-### Hardware Wallet Methods
-- `enumeratesigners` - List connected external hardware wallet signers (Ledger, Trezor)
-
 ### PST Enhancements
 - `descriptorprocesspst` - Process PST using output descriptors (enhanced multi-input support)
 
@@ -358,7 +96,7 @@ When RPC credentials are not configured, only read-only "safe" methods are allow
 
 **Safe Methods** (allowed without auth):
 - Blockchain: `getblockchaininfo`, `getblockcount`, `getblockhash`, `getblock`, `getblockheader`, `getchaintips`, `getdifficulty`, `getbestblockhash`, `getblockstats`, `getchaintxstats`, `getmempoolinfo`, `getrawmempool`, `getmempoolentry`, `gettxoutsetinfo`, `gettxout`, `getblockfilter`
-- Network: `getnetworkinfo`, `getpeerinfo`, `getconnectioncount`, `getnettotals`, `getaddednodeinfo`, `listbanned`, `ping`, `getnetworkstats`
+- Network: `getnetworkinfo`, `getpeerinfo`, `getconnectioncount`, `getnettotals`, `getaddednodeinfo`, `listbanned`, `ping`
 - Utility: `help`, `uptime`, `validateaddress`, `estimatesmartfee`, `getdescriptorinfo`, `verifymessage`
 - Mining: `getmininginfo`, `getnetworkhashps`
 - Control: `getmemoryinfo`, `getrpcinfo`
@@ -393,10 +131,6 @@ All string parameters now validated against length limits:
 Full suite of network diagnostic methods:
 - `getnettotals` - Network traffic statistics
 - `getaddrmaninfo` - Address manager information by network type
-- `getpeerbanscores` - Ban scores for all connected peers
-- `getforkinfo` - Detected chain fork information
-- `getpqcinfo` - Post-quantum crypto adoption statistics
-- `getreconnectionstats` - Reconnection queue statistics 
 - `getreconnectionqueue` - Current reconnection queue entries
 - `getconnectionstats` - Connection failure and disconnect statistics 
 
@@ -441,7 +175,7 @@ Added industry-standard error codes for better client compatibility:
 - `payjoin_stats` - Get Payjoin statistics
 
 ### Implemented Feature Parity
-All wallet methods from v1.4.5 planned section are now implemented:
+All planned wallet methods are now implemented:
 - `keypoolrefill` - Refill keypool with pre-generated addresses
 - `listlockunspent` - List temporarily locked UTXOs
 - `listreceivedbyaddress` - List balances by receiving address
@@ -716,10 +450,7 @@ All wallet methods from v1.4.5 planned section are now implemented:
   - Core: hashblock, hashtx, rawblock, rawtx
   - Lightning: lnchanopen, lnchanclose, lnpaysent, lnpayrecv, lninvoice
 
-### Post-Quantum Cryptography Methods (3 methods)
-- `getpqcinfo` - Get Dilithium5/Kyber1024 network adoption statistics
-  - Parameters: none
-  - Returns: `{protocol_version, signature_algorithm, key_encapsulation, connections: {total, v2_encrypted, v1_legacy, dilithium5_verified}, security_level, quantum_resistant}`
+### Post-Quantum Cryptography Methods (2 methods)
 - `getzmqnotifications` - List all active ZMQ notification endpoints
   - Parameters: none
   - Returns: `[{type, address, hwm}]` for each of 9 topics
@@ -766,14 +497,11 @@ All wallet methods from v1.4.5 planned section are now implemented:
 ### Address Indexing
 
 - **Unified Address Indexing Infrastructure**: Complete backend support for address queries
-- **Address Index Methods** (backend implemented, RPC planned for v1.7.x):
+- **Address Index Methods** (requires `-addressindex=1`):
+  - `getaddresstxids` - All transaction IDs involving an address
   - `getaddressbalance` - O(1) cached balance lookup
   - `getaddressutxos` - All UTXOs for an address
   - `getaddresshistory` - Unified send/receive history with running balance
-  - `getaddressmempool` - Pending unconfirmed transactions
-  - `getrichlist` - Top addresses by balance
-  - `getaddressrank` - Address position in rich list
-  - `getaddressstats` - Transaction count, first/last seen
 - **Event Log Index Methods** (backend implemented):
   - `getlogsbytopic` - Query contract logs by topic hash
   - `getlogsbycontract` - Query logs by contract address
@@ -784,9 +512,7 @@ All wallet methods from v1.4.5 planned section are now implemented:
 - **Fork Prevention & Ban Enforcement**: Automatic peer banning when ban score threshold exceeded
 - **Deep Reorg Punishment**: +100 ban score penalty for reorganization attempts >6 blocks
 - **Resync Support**: CLI flags `-resync` and `-reindex` for blockchain maintenance
-- **6 New RPC Methods**:
-  - `getpeerbanscores` - View ban scores for all connected peers
-  - `getforkinfo` - Get detected chain fork information
+- **4 New RPC Methods**:
   - `setbanthreshold` - Configure automatic ban threshold
   - `getbanthreshold` - Get current ban threshold
   - `getresyncstatus` - Check blockchain sync/reindex status
@@ -1592,44 +1318,6 @@ Open an outbound connection to a specified peer with a specific connection type.
 
 ---
 
-#### `getreconnectionstats`
-
-Returns statistics about the reconnection queue for outbound peers. 
-
-**Parameters**: None
-
-**Returns**: `object` - Reconnection queue statistics
-- `total_queued`: Total peers ever queued for reconnection
-- `successful`: Successful reconnections
-- `failed`: Failed after maximum retries
-- `expired`: Expired from queue (5+ minutes old)
-- `current_queue_size`: Current number of entries in queue
-
-**Example**:
-```bash
-./intcoin-cli getreconnectionstats
-```
-
-```json
-{
-  "result": {
-    "total_queued": 47,
-    "successful": 38,
-    "failed": 3,
-    "expired": 2,
-    "current_queue_size": 4
-  }
-}
-```
-
-**Notes**:
-- The reconnection queue helps NAT'd peers reconnect quickly after temporary disconnections
-- Only outbound peers that were connected for 30+ seconds are queued
-- Each entry retries up to 3 times before being removed
-- Queue entries expire after 5 minutes
-
----
-
 #### `getreconnectionqueue`
 
 Returns the current reconnection queue entries. 
@@ -1943,139 +1631,6 @@ Mine blocks immediately to specified address (testnet/regtest only).
 **Example**:
 ```bash
 ./intcoin-cli -testnet generatetoaddress 10 "int1qxyz..."
-```
-
----
-
-### Pool Server Methods
-
-These methods are available when the built-in pool server is enabled (`-poolserver` option).
-
-#### `pool_getinfo`
-
-Returns pool server statistics.
-
-**Parameters**: None
-
-**Returns**: `object` - Pool statistics
-
-**Example**:
-```bash
-./intcoin-cli pool_getinfo
-```
-
-```json
-{
-  "result": {
-    "workers_online": 42,
-    "workers_total": 156,
-    "pool_hashrate": 1234567890.0,
-    "pool_hashrate_formatted": "1.23 GH/s",
-    "network_hashrate": 98765432100.0,
-    "network_difficulty": 12345678.9,
-    "current_height": 8500,
-    "blocks_found": 23,
-    "blocks_orphaned": 1,
-    "shares_total": 456789,
-    "total_paid": 2400000000000000,
-    "luck": 105.2
-  }
-}
-```
-
----
-
-#### `pool_getworkers`
-
-Returns statistics for all connected workers.
-
-**Parameters**: None
-
-**Returns**: `array` - Array of worker statistics
-
-**Example**:
-```bash
-./intcoin-cli pool_getworkers
-```
-
-```json
-{
-  "result": [
-    {
-      "name": "miner01",
-      "ip": "192.168.1.100",
-      "difficulty": 16.0,
-      "hashrate": 45000000.0,
-      "hashrate_formatted": "45.00 MH/s",
-      "shares_accepted": 1234,
-      "shares_rejected": 5,
-      "blocks_found": 1,
-      "online": true
-    }
-  ]
-}
-```
-
----
-
-#### `pool_getworker`
-
-Returns statistics for a specific worker.
-
-**Parameters**:
-- `worker_name` (string): Name of the worker
-
-**Returns**: `object` - Worker statistics
-
-**Example**:
-```bash
-./intcoin-cli pool_getworker "miner01"
-```
-
----
-
-#### `pool_getpendingblocks`
-
-Returns list of blocks pending maturity (waiting for 100 confirmations).
-
-**Parameters**: None
-
-**Returns**: `array` - Array of pending blocks
-
-**Example**:
-```bash
-./intcoin-cli pool_getpendingblocks
-```
-
-```json
-{
-  "result": [
-    {
-      "height": 8456,
-      "hash": "0000000abc123...",
-      "reward": 10511363600000000,
-      "finder": "miner01",
-      "confirmations": 44,
-      "mature": false,
-      "paid": false
-    }
-  ]
-}
-```
-
----
-
-#### `pool_triggerpayout`
-
-Manually trigger payout processing.
-
-**Parameters**: None
-
-**Returns**: `boolean` - true on success
-
-**Example**:
-```bash
-./intcoin-cli pool_triggerpayout
 ```
 
 ---
@@ -3391,40 +2946,7 @@ Get comprehensive Lightning Network statistics including channel states and paym
 
 ---
 
-### Post-Quantum Cryptography Methods
-
-#### `getpqcinfo`
-
-Get post-quantum cryptography network statistics showing Dilithium5 and Kyber1024 adoption across the network.
-
-**Parameters**: None
-
-**Returns**: `object` - PQC network statistics
-
-**Example**:
-```bash
-./intcoin-cli getpqcinfo
-```
-
-```json
-{
-  "result": {
-    "protocol_version": 70002,
-    "signature_algorithm": "Dilithium5",
-    "key_encapsulation": "Kyber1024",
-    "connections": {
-      "total": 12,
-      "v2_encrypted": 8,
-      "v1_legacy": 4,
-      "dilithium5_verified": 10
-    },
-    "security_level": "NIST Level 5",
-    "quantum_resistant": true
-  }
-}
-```
-
----
+### ZMQ Notifications
 
 #### `getzmqnotifications`
 
@@ -3750,41 +3272,6 @@ Process PST with descriptors.
 - Alternative to `walletprocesspst` using explicit descriptors
 - Useful for offline signing workflows
 - Does not require a loaded wallet
-
----
-
-#### `enumeratesigners`
-
-List external hardware signers.
-
-**Parameters**: None
-
-**Returns**: `array` - List of detected hardware signing devices
-
-**Example**:
-```bash
-./intcoin-cli enumeratesigners
-```
-
-```json
-{
-  "result": {
-    "signers": [
-      {
-        "fingerprint": "ab12cd34",
-        "name": "Ledger Nano S",
-        "model": "Nano S",
-        "path": "/dev/hidraw0"
-      }
-    ]
-  }
-}
-```
-
-**Notes**:
-- Requires `-signer` option or HWI to be configured
-- Detects USB-connected hardware wallets
-- Returns empty array if no signers found
 
 ---
 
@@ -5138,7 +4625,7 @@ intcoin-cli coinjoin_queue <amount>
 
 ### coinjoin_addcommitment
 
-Add a blinded output commitment to a session (v1.5.0 - privacy enhancement).
+Add a blinded output commitment to a session (privacy enhancement).
 
 **Syntax**:
 ```bash
@@ -5396,65 +4883,7 @@ intcoin-cli dandelion_gettxinfo <tx_hash>
 
 ## Fork Prevention and Ban Enforcement Methods
 
-*New in v1.6.3*
-
 These methods provide visibility into peer ban scores and fork detection, enabling automatic protection against malicious peers attempting deep reorganizations or fork attacks.
-
-### getpeerbanscores
-
-Get ban scores for all connected peers.
-
-**Syntax**:
-```bash
-intcoin-cli getpeerbanscores
-```
-
-**Response**:
-```json
-[
-  {
-    "id": 1,
-    "address": "51.155.97.192:2210",
-    "ban_score": 25,
-    "threshold": 100,
-    "percent_to_ban": 25.0
-  },
-  {
-    "id": 2,
-    "address": "87.106.23.239:2210",
-    "ban_score": 0,
-    "threshold": 100,
-    "percent_to_ban": 0.0
-  }
-]
-```
-
-### getforkinfo
-
-Get information about detected chain forks from peers.
-
-**Syntax**:
-```bash
-intcoin-cli getforkinfo
-```
-
-**Response**:
-```json
-{
-  "detected_forks": [
-    {
-      "peer_id": 3,
-      "peer_address": "74.208.112.43:2210",
-      "fork_height": 12340,
-      "fork_hash": "000000abc...",
-      "our_hash_at_height": "000000def...",
-      "depth": 5,
-      "first_seen": 1705689600
-    }
-  ],
-  "count": 1
-}
-```
 
 ### setbanthreshold
 
@@ -5509,8 +4938,6 @@ intcoin-cli getbanthreshold
 ---
 
 ## Resync and Maintenance Methods
-
-*New in v1.6.3*
 
 Methods for blockchain maintenance, resynchronization, and reindexing.
 
@@ -5582,7 +5009,7 @@ intcoind -testnet -resync
 
 ## Address Indexing Methods
 
-*New in v1.7.0*
+*Requires `-addressindex=1` to be enabled*
 
 Methods for efficient address queries using the unified indexing infrastructure. These methods provide O(1) lookups for address data.
 
@@ -5809,7 +5236,7 @@ intcoin-cli rebuildaddressbalance
 
 ## Event Log Query Methods
 
-*New in v1.7.0*
+*Requires event log indexing to be enabled*
 
 Methods for querying smart contract event logs using optimized indexes.
 
@@ -5881,8 +5308,6 @@ intcoin-cli getlogsbycontract "contract_address" from_block to_block limit
 ---
 
 ## Index Maintenance CLI
-
-*New in v1.7.0*
 
 The `intcoin-reindex` tool provides index verification and rebuild capabilities.
 

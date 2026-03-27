@@ -202,7 +202,7 @@ config.persist_on_shutdown = true;  // Save to disk on shutdown
 The mempool can persist across daemon restarts:
 
 - **File**: `mempool.dat` in the data directory
-- **Format**: Custom binary serialization with magic bytes (v2 format in v1.5.14)
+- **Format**: Custom binary serialization with magic bytes (v2 format)
 - **On shutdown**: Automatically persists if `persist_on_shutdown = true`
 - **On startup**: Automatically restores from disk with validation
 
@@ -333,47 +333,6 @@ if (recent_rejects_.count(tx_key) > 0) {
     return Result<void>::Error("Transaction recently rejected");
 }
 ```
-
----
-
-## RPC Methods
-
-### getmempoolfeeratediagram
-
-Get mempool fee rate distribution as a cumulative fee diagram.
-
-**Returns**: Array of fee rate data points showing cumulative transaction weight and fees.
-
-**Response Format**:
-```json
-[
-  {
-    "weight": 1000,
-    "fee": 50000
-  },
-  {
-    "weight": 2500,
-    "fee": 125000
-  },
-  ...
-]
-```
-
-**Description**:
-- `weight`: Cumulative transaction weight in vBytes from lowest fee rate upward
-- `fee`: Cumulative fees in INTS for transactions up to this weight threshold
-- Useful for visualizing mempool fee distribution and predicting confirmation times
-- Can be used to create fee rate histograms or estimate fees for different confirmation targets
-
-**Example**:
-```bash
-intcoin-cli getmempoolfeeratediagram
-```
-
-This visualization helps users understand:
-- Fee pressure in the mempool
-- Expected confirmation times at different fee rates
-- Optimal fee selection for their transaction urgency
 
 ---
 

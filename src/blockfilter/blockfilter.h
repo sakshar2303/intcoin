@@ -238,14 +238,16 @@ public:
     const GCSFilter& GetFilter() const { return m_filter; }
 
     /**
-     * Compute the filter hash (single SHA256).
+     * Compute the filter hash (SHA3-256).
+     * Note: INTcoin uses SHA3-256 instead of BIP 158's SHA256 for
+     * consistency with the rest of the codebase. Both output 32 bytes.
      */
     uint256 ComputeFilterHash() const;
 
     /**
      * Compute the filter header.
      *
-     * FilterHeader = SHA256(FilterHash || PrevFilterHeader)
+     * FilterHeader = SHA3-256(FilterHash || PrevFilterHeader)
      *
      * @param prevHeader Previous filter header in chain
      * @return Filter header for this block

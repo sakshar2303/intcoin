@@ -9,6 +9,7 @@
 #include <consensus/validation.h>
 #include <node/node.h>
 #include <pow/difficulty.h>
+#include <storage/addrindex.h>
 #include <storage/blockstore.h>
 #include <storage/utxo.h>
 #include <util/logging.h>
@@ -1192,6 +1193,171 @@ JSONValue getblockstats(const JSONRPCRequest& request)
 }
 
 // ============================================================================
+// Address Index RPCs
+// ============================================================================
+
+JSONValue getaddresstxids(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "address (string) required");
+    }
+
+    std::string address = request.getParam(0).getString();
+
+    auto& addrIndex = storage::GetAddressIndex();
+    if (!addrIndex.IsInitialized()) {
+        throw JSONRPCError(RPCErrorCode::MISC_ERROR, "Address index not enabled. Start with -addressindex=1");
+    }
+
+    // Get optional limit parameter
+    size_t limit = 0;
+    if (request.paramCount() > 1 && request.getParam(1).isInt()) {
+        limit = static_cast<size_t>(request.getParam(1).getInt());
+    }
+
+    auto history = addrIndex.GetAddressHistory(address, limit);
+
+    JSONArray txids;
+    std::set<std::string> seen;  // Deduplicate txids
+    for (const auto& entry : history) {
+        std::string txidStr = entry.txid.ToString();
+        if (seen.insert(txidStr).second) {
+            txids.push_back(JSONValue{txidStr});
+        }
+    }
+
+    return JSONValue{std::move(txids)};
+}
+
+JSONValue getaddressbalance(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "address (string) required");
+    }
+
+    std::string address = request.getParam(0).getString();
+
+    auto& addrIndex = storage::GetAddressIndex();
+    if (!addrIndex.IsInitialized()) {
+        throw JSONRPCError(RPCErrorCode::MISC_ERROR, "Address index not enabled. Start with -addressindex=1");
+    }
+
+    auto balance = addrIndex.GetAddressBalance(address);
+    if (!balance) {
+        // Return zero balance for addresses with no history
+        JSONObject result;
+        result.emplace_back("balance", JSONValue{int64_t{0}});
+        result.emplace_back("received", JSONValue{int64_t{0}});
+        result.emplace_back("sent", JSONValue{int64_t{0}});
+        result.emplace_back("txcount", JSONValue{int64_t{0}});
+        return JSONValue{std::move(result)};
+    }
+
+    JSONObject result;
+    result.emplace_back("balance", JSONValue{balance->GetBalance()});
+    result.emplace_back("received", JSONValue{balance->total_received});
+    result.emplace_back("sent", JSONValue{balance->total_sent});
+    result.emplace_back("txcount", JSONValue{static_cast<int64_t>(balance->tx_count)});
+
+    return JSONValue{std::move(result)};
+}
+
+JSONValue getaddressutxos(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "address (string) required");
+    }
+
+    std::string address = request.getParam(0).getString();
+
+    auto& addrIndex = storage::GetAddressIndex();
+    if (!addrIndex.IsInitialized()) {
+        throw JSONRPCError(RPCErrorCode::MISC_ERROR, "Address index not enabled. Start with -addressindex=1");
+    }
+
+    // Get all history entries for this address
+    auto history = addrIndex.GetAddressHistory(address);
+
+    // Build a map of outputs created
+    std::map<std::pair<std::string, uint32_t>, storage::AddressHistoryEntry> outputs;
+
+    for (const auto& entry : history) {
+        std::string txidStr = entry.txid.ToString();
+        if (!entry.is_input) {
+            // Output created
+            outputs[{txidStr, entry.vout_index}] = entry;
+        }
+    }
+
+    // Filter to only unspent outputs by checking against the UTXO set
+    auto& chainman = GetChainman();
+    JSONArray utxos;
+
+    for (const auto& [key, entry] : outputs) {
+        const auto& [txidStr, vout] = key;
+        uint256 txid;
+        txid.SetHex(txidStr);
+
+        // Check if this output is still in the UTXO set
+        COutPoint outpoint(txid, vout);
+        auto coin = chainman.GetUTXOSet().GetCoin(outpoint);
+        if (coin && !coin->IsSpent()) {
+            JSONObject utxo;
+            utxo.emplace_back("txid", JSONValue{txidStr});
+            utxo.emplace_back("vout", JSONValue{static_cast<int64_t>(vout)});
+            utxo.emplace_back("amount", JSONValue{entry.value});
+            utxo.emplace_back("height", JSONValue{static_cast<int64_t>(entry.block_height)});
+            utxo.emplace_back("confirmations", JSONValue{chainman.ActiveHeight() - entry.block_height + 1});
+            utxos.push_back(JSONValue{std::move(utxo)});
+        }
+    }
+
+    return JSONValue{std::move(utxos)};
+}
+
+JSONValue getaddresshistory(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "address (string) required");
+    }
+
+    std::string address = request.getParam(0).getString();
+
+    auto& addrIndex = storage::GetAddressIndex();
+    if (!addrIndex.IsInitialized()) {
+        throw JSONRPCError(RPCErrorCode::MISC_ERROR, "Address index not enabled. Start with -addressindex=1");
+    }
+
+    // Get optional parameters
+    size_t limit = 100;
+    size_t offset = 0;
+    if (request.paramCount() > 1 && request.getParam(1).isInt()) {
+        limit = static_cast<size_t>(request.getParam(1).getInt());
+    }
+    if (request.paramCount() > 2 && request.getParam(2).isInt()) {
+        offset = static_cast<size_t>(request.getParam(2).getInt());
+    }
+
+    auto history = addrIndex.GetAddressHistory(address, limit, offset);
+
+    JSONArray entries;
+    for (const auto& entry : history) {
+        JSONObject obj;
+        obj.emplace_back("txid", JSONValue{entry.txid.ToString()});
+        obj.emplace_back("height", JSONValue{static_cast<int64_t>(entry.block_height)});
+        obj.emplace_back("timestamp", JSONValue{entry.timestamp});
+        obj.emplace_back("type", JSONValue{entry.is_input ? "send" : "receive"});
+        obj.emplace_back("amount", JSONValue{entry.value});
+        if (!entry.is_input) {
+            obj.emplace_back("vout", JSONValue{static_cast<int64_t>(entry.vout_index)});
+        }
+        entries.push_back(JSONValue{std::move(obj)});
+    }
+
+    return JSONValue{std::move(entries)};
+}
+
+// ============================================================================
 // Registration
 // ============================================================================
 
@@ -1433,6 +1599,58 @@ void RegisterBlockchainRPCCommands(RPCServer& server)
             {RPCResult::Type::OBJ, "block statistics"},
             {"getblockstats 1000", "getblockstats \"blockhash\""},
             getblockstats
+        },
+        // Address Index RPCs
+        {
+            "getaddresstxids",
+            RPCCategory::BLOCKCHAIN,
+            "Returns the transaction IDs for an address.\n"
+            "Requires -addressindex=1 to be enabled.",
+            {
+                {"address", RPCArg::Type::STR, RPCArg::Flags::NONE, "The address to query"},
+                {"limit", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Maximum number of txids to return (0 = no limit)"}
+            },
+            {RPCResult::Type::ARR, "array of txids"},
+            {"getaddresstxids \"int1q...\"", "getaddresstxids \"int1q...\" 100"},
+            getaddresstxids
+        },
+        {
+            "getaddressbalance",
+            RPCCategory::BLOCKCHAIN,
+            "Returns the balance for an address.\n"
+            "Requires -addressindex=1 to be enabled.",
+            {
+                {"address", RPCArg::Type::STR, RPCArg::Flags::NONE, "The address to query"}
+            },
+            {RPCResult::Type::OBJ, "balance info (balance, received, sent, txcount)"},
+            {"getaddressbalance \"int1q...\""},
+            getaddressbalance
+        },
+        {
+            "getaddressutxos",
+            RPCCategory::BLOCKCHAIN,
+            "Returns the unspent outputs for an address.\n"
+            "Requires -addressindex=1 to be enabled.",
+            {
+                {"address", RPCArg::Type::STR, RPCArg::Flags::NONE, "The address to query"}
+            },
+            {RPCResult::Type::ARR, "array of UTXO objects (txid, vout, amount, height, confirmations)"},
+            {"getaddressutxos \"int1q...\""},
+            getaddressutxos
+        },
+        {
+            "getaddresshistory",
+            RPCCategory::BLOCKCHAIN,
+            "Returns the transaction history for an address.\n"
+            "Requires -addressindex=1 to be enabled.",
+            {
+                {"address", RPCArg::Type::STR, RPCArg::Flags::NONE, "The address to query"},
+                {"limit", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Maximum entries to return (default: 100)"},
+                {"offset", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Number of entries to skip (default: 0)"}
+            },
+            {RPCResult::Type::ARR, "array of history entries (txid, height, timestamp, type, amount)"},
+            {"getaddresshistory \"int1q...\"", "getaddresshistory \"int1q...\" 50 0"},
+            getaddresshistory
         },
     };
 

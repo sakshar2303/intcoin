@@ -1,6 +1,6 @@
 # INTcoin Consensus Mechanism
 
-**Version**: 1.7.0
+**Version**: 1.0.0
 **Status**: Production (Consensus Safety Enhancements)
 **Tests**: 86/86 test suites passing (100%)
 **Last Updated**: March 14, 2026
@@ -936,7 +936,7 @@ if (reorg_depth > MAX_REORG_DEPTH) {
 | `include/intcoin/blockchain.h` | Reorg method declarations |
 | `tests/test_fork_protection.cpp` | Reorg test coverage (8 tests) |
 
-### v1.4.5 Fixes
+### Chain Synchronization Fixes
 
 Critical fixes for chain synchronization issues:
 
@@ -1125,7 +1125,7 @@ Target = mantissa × 256^(exponent-3)
 
 ### Implementation
 
-The v1.7.0 implementation uses O(1) direct construction instead of the previous O(n) byte-shifting:
+The current implementation uses O(1) direct construction instead of the previous O(n) byte-shifting:
 
 ```cpp
 uint256 GetTargetFromBits(uint32_t nBits) {
@@ -1227,7 +1227,7 @@ cd build
 
 ## Consensus Safety Enhancements
 
-This section documents critical consensus safety improvements implemented in v1.7.0.
+This section documents critical consensus safety improvements.
 
 ### 1. Automatic Checkpoints
 

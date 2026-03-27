@@ -466,7 +466,7 @@ This prevents:
 - Path traversal in address lookups
 - Invalid bech32 prefix/checksum
 
-## Phase 1 Security Fixes (v1.6.0)
+## Security Fixes
 
 ### HexDecode Input Validation
 
