@@ -197,6 +197,18 @@ public:
      */
     WalletState GetState() const;
 
+    /**
+     * Get the wallet database path.
+     */
+    std::string GetPath() const;
+
+    /**
+     * Backup the wallet to a file.
+     * @param destination Path to backup file
+     * @return WalletError::OK on success
+     */
+    WalletError BackupWallet(const std::string& destination);
+
     // =========================================================================
     // Encryption
     // =========================================================================
@@ -220,6 +232,11 @@ public:
      * Check if wallet is locked.
      */
     bool IsLocked() const;
+
+    /**
+     * Check if wallet is encrypted.
+     */
+    bool IsEncrypted() const;
 
     /**
      * Change the wallet encryption passphrase.
@@ -264,6 +281,33 @@ public:
      * Set address label.
      */
     WalletError SetAddressLabel(const std::string& address, const std::string& label);
+
+    /**
+     * Get all addresses with a specific label.
+     */
+    std::vector<std::string> GetAddressesByLabel(const std::string& label) const;
+
+    /**
+     * Get all unique labels in the wallet.
+     */
+    std::vector<std::string> GetAllLabels() const;
+
+    /**
+     * Info about amounts received by an address.
+     */
+    struct ReceivedByAddressInfo {
+        CAmount amount{0};
+        int confirmations{0};
+        std::string label;
+        std::vector<std::string> txids;
+    };
+
+    /**
+     * Get received amounts per address.
+     * @param minconf Minimum confirmations
+     * @return Map of address -> received info
+     */
+    std::map<std::string, ReceivedByAddressInfo> GetReceivedByAddress(int minconf = 1) const;
 
     /**
      * Import a watch-only address.
@@ -714,6 +758,7 @@ private:
     void LoadTransactionsFromDB();
     void NotifyBalanceChanged();
     bool IsMineOutput(const CTxOut& txout) const;
+    std::vector<AddressInfo> ListAddressesLocked(const std::string& purpose = "") const;
 };
 
 } // namespace wallet

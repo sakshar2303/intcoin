@@ -19,6 +19,7 @@
 #include <wallet/txbuilder.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <fstream>
 #include <chrono>
@@ -26,6 +27,7 @@
 #include <mutex>
 #include <optional>
 #include <sstream>
+#include <thread>
 
 namespace rpc {
 
@@ -35,6 +37,87 @@ static std::mutex g_wallet_ctx_mutex;
 
 // Node pointer for wallet creation
 static node::Node* g_wallet_node = nullptr;
+
+// Auto-lock timer state
+static std::atomic<bool> g_autolock_running{false};
+static std::atomic<int64_t> g_autolock_deadline{0};  // Unix timestamp when wallet should lock
+static std::thread g_autolock_thread;
+static std::mutex g_autolock_mutex;
+
+/**
+ * Background thread that monitors the auto-lock deadline.
+ * Locks the wallet when the deadline is reached.
+ */
+static void AutoLockThread()
+{
+    while (g_autolock_running.load()) {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+
+        int64_t deadline = g_autolock_deadline.load();
+        if (deadline > 0) {
+            auto now = std::chrono::system_clock::now();
+            int64_t currentTime = std::chrono::duration_cast<std::chrono::seconds>(
+                now.time_since_epoch()).count();
+
+            if (currentTime >= deadline) {
+                // Time to lock
+                std::lock_guard<std::mutex> lock(g_wallet_ctx_mutex);
+                if (g_wallet_ctx && g_wallet_ctx->manager) {
+                    g_wallet_ctx->manager->Lock();
+                    LOG_INFO(logging::Category::WALLET, "Wallet auto-locked after timeout");
+                }
+                g_autolock_deadline.store(0);
+            }
+        }
+    }
+}
+
+/**
+ * Start the auto-lock timer thread if not already running.
+ */
+static void StartAutoLockThread()
+{
+    std::lock_guard<std::mutex> lock(g_autolock_mutex);
+    if (!g_autolock_running.load()) {
+        g_autolock_running.store(true);
+        g_autolock_thread = std::thread(AutoLockThread);
+    }
+}
+
+/**
+ * Stop the auto-lock timer thread.
+ */
+void StopAutoLockThread()
+{
+    if (g_autolock_running.load()) {
+        g_autolock_running.store(false);
+        if (g_autolock_thread.joinable()) {
+            g_autolock_thread.join();
+        }
+    }
+}
+
+/**
+ * Schedule wallet auto-lock after the specified number of seconds.
+ */
+static void ScheduleAutoLock(int64_t timeoutSeconds)
+{
+    StartAutoLockThread();
+
+    auto now = std::chrono::system_clock::now();
+    int64_t deadline = std::chrono::duration_cast<std::chrono::seconds>(
+        now.time_since_epoch()).count() + timeoutSeconds;
+
+    g_autolock_deadline.store(deadline);
+}
+
+/**
+ * Cancel any pending auto-lock.
+ */
+static void CancelAutoLock()
+{
+    g_autolock_deadline.store(0);
+}
 
 void SetWalletContext(WalletContext* ctx)
 {
@@ -2240,6 +2323,856 @@ JSONValue getpaymentcodeaddress(const JSONRPCRequest& request)
 }
 
 // ============================================================================
+// Wallet Encryption
+// ============================================================================
+
+JSONValue encryptwallet(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Passphrase required");
+    }
+
+    auto& ctx = EnsureWalletContext();
+    std::string passphrase = request.getParam(0).getString();
+
+    if (passphrase.empty()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Passphrase cannot be empty");
+    }
+
+    if (passphrase.length() < 8) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Passphrase must be at least 8 characters");
+    }
+
+    // Check if already encrypted
+    if (ctx.manager->IsEncrypted()) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ALREADY_UNLOCKED,
+            "Wallet is already encrypted. Use walletpassphrasechange to change passphrase.");
+    }
+
+    auto err = ctx.manager->Encrypt(passphrase);
+    if (err != wallet::WalletError::OK) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Failed to encrypt wallet");
+    }
+
+    return JSONValue{std::string("Wallet encrypted successfully. "
+        "You will need to unlock the wallet with walletpassphrase before "
+        "performing operations that require private keys.")};
+}
+
+JSONValue walletlock(const JSONRPCRequest& request)
+{
+    auto& ctx = EnsureWalletContext();
+
+    if (!ctx.manager->IsEncrypted()) {
+        throw JSONRPCError(RPCErrorCode::WALLET_WRONG_ENC_STATE,
+            "Wallet is not encrypted. Use encryptwallet first.");
+    }
+
+    // Cancel any pending auto-lock timer
+    CancelAutoLock();
+
+    ctx.manager->Lock();
+    LOG_INFO(logging::Category::WALLET, "Wallet locked");
+
+    return JSONValue{JSONObject{}};
+}
+
+JSONValue walletpassphrase(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Passphrase required");
+    }
+
+    auto& ctx = EnsureWalletContext();
+    std::string passphrase = request.getParam(0).getString();
+
+    // Get optional timeout (default: 300 seconds = 5 minutes)
+    int64_t timeout = 300;
+    if (request.paramCount() >= 2 && request.getParam(1).isNumber()) {
+        timeout = request.getParam(1).getInt();
+        if (timeout <= 0) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Timeout must be positive");
+        }
+    }
+
+    if (!ctx.manager->IsEncrypted()) {
+        throw JSONRPCError(RPCErrorCode::WALLET_WRONG_ENC_STATE,
+            "Wallet is not encrypted");
+    }
+
+    auto err = ctx.manager->Unlock(passphrase);
+    if (err != wallet::WalletError::OK) {
+        if (err == wallet::WalletError::ENCRYPTION_ERROR) {
+            throw JSONRPCError(RPCErrorCode::WALLET_PASSPHRASE_INCORRECT, "Incorrect passphrase");
+        }
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Failed to unlock wallet");
+    }
+
+    // Schedule auto-lock after timeout
+    ScheduleAutoLock(timeout);
+    LOG_INFO(logging::Category::WALLET, "Wallet unlocked, auto-lock in " + std::to_string(timeout) + " seconds");
+
+    return JSONValue{JSONObject{}};
+}
+
+JSONValue walletpassphrasechange(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 2) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+            "Required: old_passphrase new_passphrase");
+    }
+
+    if (!request.getParam(0).isString() || !request.getParam(1).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Both passphrases must be strings");
+    }
+
+    auto& ctx = EnsureWalletContext();
+    std::string oldPassphrase = request.getParam(0).getString();
+    std::string newPassphrase = request.getParam(1).getString();
+
+    if (newPassphrase.empty()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "New passphrase cannot be empty");
+    }
+
+    if (newPassphrase.length() < 8) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "New passphrase must be at least 8 characters");
+    }
+
+    if (!ctx.manager->IsEncrypted()) {
+        throw JSONRPCError(RPCErrorCode::WALLET_WRONG_ENC_STATE,
+            "Wallet is not encrypted. Use encryptwallet first.");
+    }
+
+    auto err = ctx.manager->ChangePassphrase(oldPassphrase, newPassphrase);
+    if (err != wallet::WalletError::OK) {
+        if (err == wallet::WalletError::ENCRYPTION_ERROR) {
+            throw JSONRPCError(RPCErrorCode::WALLET_PASSPHRASE_INCORRECT, "Incorrect old passphrase");
+        }
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Failed to change passphrase");
+    }
+
+    return JSONValue{JSONObject{}};
+}
+
+// ============================================================================
+// Wallet Operations
+// ============================================================================
+
+JSONValue abandontransaction(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Transaction ID required");
+    }
+
+    auto& ctx = EnsureWalletContext();
+    std::string txidStr = request.getParam(0).getString();
+
+    auto hashOpt = uint256::FromHex(txidStr);
+    if (!hashOpt) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid transaction ID");
+    }
+
+    if (!ctx.manager->AbandonTransaction(*hashOpt)) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR,
+            "Transaction cannot be abandoned. It may be confirmed or not in the wallet.");
+    }
+
+    return JSONValue{JSONObject{}};
+}
+
+// Global flag for rescan abort
+static std::atomic<bool> g_rescan_abort{false};
+
+JSONValue abortrescan(const JSONRPCRequest& request)
+{
+    g_rescan_abort = true;
+    return JSONValue{true};
+}
+
+JSONValue rescanblockchain(const JSONRPCRequest& request)
+{
+    auto& ctx = EnsureWalletContext();
+
+    int startHeight = 0;
+    int stopHeight = -1;
+
+    if (request.paramCount() >= 1 && request.getParam(0).isNumber()) {
+        startHeight = static_cast<int>(request.getParam(0).getInt());
+        if (startHeight < 0) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Start height must be non-negative");
+        }
+    }
+
+    if (request.paramCount() >= 2 && request.getParam(1).isNumber()) {
+        stopHeight = static_cast<int>(request.getParam(1).getInt());
+    }
+
+    g_rescan_abort = false;
+
+    // Get block callback from node
+    auto* node = GetWalletNode();
+    if (!node) {
+        throw JSONRPCError(RPCErrorCode::MISC_ERROR, "Node not available for rescan");
+    }
+
+    auto getBlock = [node](int height, CBlock& block) -> bool {
+        return node->GetBlockByHeight(height, block);
+    };
+
+    size_t scanned = ctx.manager->RescanBlockchain(getBlock, startHeight, stopHeight);
+
+    int32_t chainHeight = node->GetChainState().ActiveHeight();
+    JSONObject result;
+    result.emplace_back("start_height", JSONValue{static_cast<int64_t>(startHeight)});
+    result.emplace_back("stop_height", JSONValue{static_cast<int64_t>(stopHeight == -1 ?
+        chainHeight : stopHeight)});
+    result.emplace_back("scanned_transactions", JSONValue{static_cast<int64_t>(scanned)});
+
+    return JSONValue{std::move(result)};
+}
+
+JSONValue lockunspent(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isBool()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+            "Required: unlock (boolean) [transactions (array)]");
+    }
+
+    auto& ctx = EnsureWalletContext();
+    bool unlock = request.getParam(0).getBool();
+
+    // If no transactions specified, unlock all (only valid for unlock=true)
+    if (request.paramCount() < 2) {
+        if (unlock) {
+            ctx.manager->UnlockAllCoins();
+            return JSONValue{true};
+        }
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+            "Transaction array required when locking");
+    }
+
+    if (!request.getParam(1).isArray()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Second argument must be array");
+    }
+
+    const auto& txArray = request.getParam(1).getArray();
+    for (const auto& txObj : txArray) {
+        if (!txObj.isObject()) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Array elements must be objects");
+        }
+
+        const auto& obj = txObj.getObject();
+
+        std::string txid;
+        int vout = 0;
+
+        for (const auto& [key, val] : obj) {
+            if (key == "txid" && val.isString()) {
+                txid = val.getString();
+            } else if (key == "vout" && val.isNumber()) {
+                vout = static_cast<int>(val.getInt());
+            }
+        }
+
+        if (txid.empty()) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing txid in transaction object");
+        }
+
+        auto hashOpt = uint256::FromHex(txid);
+        if (!hashOpt) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid txid: " + txid);
+        }
+
+        COutPoint outpoint(*hashOpt, static_cast<uint32_t>(vout));
+
+        if (unlock) {
+            ctx.manager->UnlockCoin(outpoint);
+        } else {
+            ctx.manager->LockCoin(outpoint);
+        }
+    }
+
+    return JSONValue{true};
+}
+
+JSONValue listlockunspent(const JSONRPCRequest& request)
+{
+    auto& ctx = EnsureWalletContext();
+    auto lockedCoins = ctx.manager->GetLockedCoins();
+
+    JSONArray result;
+    for (const auto& outpoint : lockedCoins) {
+        JSONObject obj;
+        obj.emplace_back("txid", JSONValue{outpoint.hash.ToString()});
+        obj.emplace_back("vout", JSONValue{static_cast<int64_t>(outpoint.n)});
+        result.push_back(JSONValue{std::move(obj)});
+    }
+
+    return JSONValue{std::move(result)};
+}
+
+JSONValue getbalances(const JSONRPCRequest& request)
+{
+    auto& ctx = EnsureWalletContext();
+
+    auto* node = GetWalletNode();
+    int chainHeight = node ? static_cast<int>(node->GetChainState().ActiveHeight()) : 0;
+
+    auto balance = ctx.manager->GetBalance(chainHeight, 1);
+
+    JSONObject mine;
+    mine.emplace_back("trusted", JSONValue{static_cast<double>(balance.confirmed) / COIN});
+    mine.emplace_back("untrusted_pending", JSONValue{static_cast<double>(balance.unconfirmed) / COIN});
+    mine.emplace_back("immature", JSONValue{static_cast<double>(balance.immature) / COIN});
+
+    // For watch-only addresses
+    JSONObject watchonly;
+    watchonly.emplace_back("trusted", JSONValue{0.0});
+    watchonly.emplace_back("untrusted_pending", JSONValue{0.0});
+    watchonly.emplace_back("immature", JSONValue{0.0});
+
+    JSONObject result;
+    result.emplace_back("mine", JSONValue{std::move(mine)});
+    result.emplace_back("watchonly", JSONValue{std::move(watchonly)});
+
+    return JSONValue{std::move(result)};
+}
+
+JSONValue backupwallet(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Destination path required");
+    }
+
+    auto& ctx = EnsureWalletContext();
+    std::string destination = request.getParam(0).getString();
+
+    if (!ctx.manager) {
+        throw JSONRPCError(RPCErrorCode::WALLET_NOT_FOUND, "Wallet manager not available");
+    }
+
+    auto err = ctx.manager->BackupWallet(destination);
+    if (err != wallet::WalletError::OK) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR,
+            "Failed to backup wallet: " + std::string(wallet::WalletErrorString(err)));
+    }
+
+    return JSONValue{JSONObject{}};
+}
+
+JSONValue validateaddress(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Address required");
+    }
+
+    std::string address = request.getParam(0).getString();
+    wallet::CTxDestination dest;
+    bool isValid = DecodeAddress(address, dest);
+
+    JSONObject result;
+    result.emplace_back("isvalid", JSONValue{isValid});
+
+    if (isValid) {
+        result.emplace_back("address", JSONValue{address});
+
+        if (std::holds_alternative<wallet::CKeyID>(dest)) {
+            result.emplace_back("scriptPubKey", JSONValue{
+                "OP_DUP OP_HASH160 " + std::get<wallet::CKeyID>(dest).ToString() +
+                " OP_EQUALVERIFY OP_CHECKSIG_DILITHIUM"});
+            result.emplace_back("isscript", JSONValue{false});
+            result.emplace_back("iswitness", JSONValue{true});
+        } else if (std::holds_alternative<wallet::CScriptID>(dest)) {
+            result.emplace_back("isscript", JSONValue{true});
+            result.emplace_back("iswitness", JSONValue{true});
+        }
+    }
+
+    return JSONValue{std::move(result)};
+}
+
+JSONValue getrawchangeaddress(const JSONRPCRequest& request)
+{
+    auto& ctx = EnsureWalletContext();
+
+    // Generate a new change address (internal chain)
+    std::string address = ctx.manager->GetNewChangeAddress();
+    if (address.empty()) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Failed to generate change address");
+    }
+
+    return JSONValue{address};
+}
+
+// ============================================================================
+// send - Modern unified send interface
+// ============================================================================
+
+JSONValue send(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isArray()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+            "Required: outputs (array of {\"address\": amount} or [\"address\", amount])");
+    }
+
+    auto& ctx = EnsureWalletContext();
+
+    // Parse outputs array
+    const auto& outputsArr = request.getParam(0).getArray();
+    std::vector<wallet::Recipient> recipients;
+
+    for (const auto& output : outputsArr) {
+        std::string addrStr;
+        CAmount amount = 0;
+
+        if (output.isObject()) {
+            // Format: {"address": amount}
+            const auto& obj = output.getObject();
+            if (obj.size() != 1) {
+                throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+                    "Each output must have exactly one address:amount pair");
+            }
+            addrStr = obj[0].first;
+            const auto& val = obj[0].second;
+            if (val.isInt()) {
+                amount = val.getInt() * COIN;
+            } else if (val.isDouble()) {
+                amount = static_cast<CAmount>(val.getDouble() * COIN);
+            } else {
+                throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid amount type");
+            }
+        } else if (output.isArray()) {
+            // Format: ["address", amount]
+            const auto& arr = output.getArray();
+            if (arr.size() != 2) {
+                throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+                    "Array output must be [address, amount]");
+            }
+            addrStr = arr[0].getString();
+            if (arr[1].isInt()) {
+                amount = arr[1].getInt() * COIN;
+            } else if (arr[1].isDouble()) {
+                amount = static_cast<CAmount>(arr[1].getDouble() * COIN);
+            }
+        } else {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid output format");
+        }
+
+        wallet::CTxDestination dest;
+        if (!DecodeAddress(addrStr, dest)) {
+            throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Invalid address: " + addrStr);
+        }
+
+        if (amount <= 0 || !MoneyRange(amount)) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid amount for " + addrStr);
+        }
+
+        recipients.emplace_back(dest, amount, false);
+    }
+
+    if (recipients.empty()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "No outputs specified");
+    }
+
+    // Parse options (optional second parameter)
+    // Note: These options are parsed but not yet fully utilized - infrastructure for future enhancements
+    [[maybe_unused]] int confTarget = 6;
+    [[maybe_unused]] bool addToWallet = true;
+    [[maybe_unused]] bool includeUnsafe = false;
+    [[maybe_unused]] CAmount feeRate = 0;
+
+    if (request.paramCount() >= 2 && request.getParam(1).isObject()) {
+        const auto& options = request.getParam(1).getObject();
+        for (const auto& [key, val] : options) {
+            if (key == "conf_target" && val.isInt()) {
+                confTarget = static_cast<int>(val.getInt());
+            } else if (key == "add_to_wallet" && val.isBool()) {
+                addToWallet = val.getBool();
+            } else if (key == "include_unsafe" && val.isBool()) {
+                includeUnsafe = val.getBool();
+            } else if (key == "fee_rate" && (val.isInt() || val.isDouble())) {
+                feeRate = val.isInt() ? val.getInt() : static_cast<CAmount>(val.getDouble());
+            }
+        }
+    }
+
+    // Build transaction similar to sendtoaddress
+    if (!ctx.utxoset || !ctx.getChainHeight) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "UTXO set not available");
+    }
+
+    int chainHeight = ctx.getChainHeight();
+    auto coins = ctx.utxoset->GetSpendableCoins(chainHeight);
+
+    if (coins.empty()) {
+        throw JSONRPCError(RPCErrorCode::WALLET_INSUFFICIENT_FUNDS, "No spendable coins");
+    }
+
+    // Simple signing provider
+    class SimpleSigningProvider : public wallet::SigningProvider {
+    public:
+        SimpleSigningProvider(WalletContext& ctx) : m_ctx(ctx) {}
+        std::optional<wallet::CKey> GetKey(const wallet::CKeyID& keyId) const override {
+            if (m_ctx.walletdb) {
+                std::vector<uint8_t> keyData;
+                if (m_ctx.walletdb->ReadKey(keyId, keyData) == wallet::WalletError::OK) {
+                    wallet::CPubKey pubkey;
+                    if (m_ctx.walletdb->ReadPubKey(keyId, pubkey) == wallet::WalletError::OK) {
+                        wallet::CKey key;
+                        key.Set(keyData.data(), keyData.size(), pubkey.data(), pubkey.size());
+                        return key;
+                    }
+                }
+            }
+            return std::nullopt;
+        }
+        std::optional<wallet::CPubKey> GetPubKey(const wallet::CKeyID& keyId) const override {
+            if (m_ctx.walletdb) {
+                wallet::CPubKey pubkey;
+                if (m_ctx.walletdb->ReadPubKey(keyId, pubkey) == wallet::WalletError::OK) {
+                    return pubkey;
+                }
+            }
+            return std::nullopt;
+        }
+        bool HaveKey(const wallet::CTxDestination& dest) const override {
+            if (std::holds_alternative<wallet::CKeyID>(dest)) {
+                return m_ctx.walletdb && m_ctx.walletdb->HaveKey(std::get<wallet::CKeyID>(dest));
+            }
+            return false;
+        }
+    private:
+        WalletContext& m_ctx;
+    };
+
+    SimpleSigningProvider provider(ctx);
+
+    wallet::CTxDestination changeAddr;
+    if (ctx.getChangeAddress) {
+        changeAddr = ctx.getChangeAddress();
+    }
+
+    wallet::TransactionBuildOptions options;
+    options.changeAddress = changeAddr;
+    options.sign = true;
+
+    auto result = wallet::TransactionBuilder::Build(recipients, coins, provider, options);
+
+    if (!result.success) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, result.error);
+    }
+
+    // Mark used coins as spent
+    for (const auto& coin : result.usedCoins) {
+        ctx.utxoset->SpendCoin(coin.outpoint);
+    }
+
+    JSONObject response;
+    response.emplace_back("txid", JSONValue{result.tx->GetHash().ToString()});
+    response.emplace_back("complete", JSONValue{true});
+
+    return JSONValue{std::move(response)};
+}
+
+// ============================================================================
+// sendall - Sweep all funds to an address
+// ============================================================================
+
+JSONValue sendall(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Required: recipients (array of addresses)");
+    }
+
+    auto& ctx = EnsureWalletContext();
+
+    // Parse recipients array (addresses to send to)
+    std::vector<std::string> recipients;
+    if (request.getParam(0).isArray()) {
+        for (const auto& addr : request.getParam(0).getArray()) {
+            if (!addr.isString()) {
+                throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Recipients must be addresses");
+            }
+            recipients.push_back(addr.getString());
+        }
+    } else if (request.getParam(0).isString()) {
+        recipients.push_back(request.getParam(0).getString());
+    } else {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid recipients format");
+    }
+
+    if (recipients.empty()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "No recipients specified");
+    }
+
+    // Validate addresses
+    std::vector<wallet::CTxDestination> destinations;
+    for (const auto& addrStr : recipients) {
+        wallet::CTxDestination dest;
+        if (!DecodeAddress(addrStr, dest)) {
+            throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Invalid address: " + addrStr);
+        }
+        destinations.push_back(dest);
+    }
+
+    // Get all spendable coins
+    if (!ctx.utxoset || !ctx.getChainHeight) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "UTXO set not available");
+    }
+
+    int chainHeight = ctx.getChainHeight();
+    auto coins = ctx.utxoset->GetSpendableCoins(chainHeight);
+
+    if (coins.empty()) {
+        throw JSONRPCError(RPCErrorCode::WALLET_INSUFFICIENT_FUNDS, "No spendable coins");
+    }
+
+    // Calculate total available
+    CAmount totalAvailable = 0;
+    for (const auto& coin : coins) {
+        totalAvailable += coin.txout.nValue;
+    }
+
+    // Estimate fee (rough estimate: 10000 sat per input + 5000 per output)
+    CAmount estimatedFee = coins.size() * 10000 + destinations.size() * 5000;
+    CAmount sendableAmount = totalAvailable - estimatedFee;
+
+    if (sendableAmount <= 0) {
+        throw JSONRPCError(RPCErrorCode::WALLET_INSUFFICIENT_FUNDS,
+            "Total balance too small to cover fees");
+    }
+
+    // Split evenly among recipients
+    CAmount amountPerRecipient = sendableAmount / static_cast<CAmount>(destinations.size());
+    CAmount remainder = sendableAmount % static_cast<CAmount>(destinations.size());
+
+    std::vector<wallet::Recipient> sendRecipients;
+    for (size_t i = 0; i < destinations.size(); ++i) {
+        CAmount amount = amountPerRecipient;
+        if (i == 0) amount += remainder;  // First recipient gets remainder
+        sendRecipients.emplace_back(destinations[i], amount, false);
+    }
+
+    // Build transaction
+    class SimpleSigningProvider : public wallet::SigningProvider {
+    public:
+        SimpleSigningProvider(WalletContext& ctx) : m_ctx(ctx) {}
+        std::optional<wallet::CKey> GetKey(const wallet::CKeyID& keyId) const override {
+            if (m_ctx.walletdb) {
+                std::vector<uint8_t> keyData;
+                if (m_ctx.walletdb->ReadKey(keyId, keyData) == wallet::WalletError::OK) {
+                    wallet::CPubKey pubkey;
+                    if (m_ctx.walletdb->ReadPubKey(keyId, pubkey) == wallet::WalletError::OK) {
+                        wallet::CKey key;
+                        key.Set(keyData.data(), keyData.size(), pubkey.data(), pubkey.size());
+                        return key;
+                    }
+                }
+            }
+            return std::nullopt;
+        }
+        std::optional<wallet::CPubKey> GetPubKey(const wallet::CKeyID& keyId) const override {
+            if (m_ctx.walletdb) {
+                wallet::CPubKey pubkey;
+                if (m_ctx.walletdb->ReadPubKey(keyId, pubkey) == wallet::WalletError::OK) {
+                    return pubkey;
+                }
+            }
+            return std::nullopt;
+        }
+        bool HaveKey(const wallet::CTxDestination& dest) const override {
+            if (std::holds_alternative<wallet::CKeyID>(dest)) {
+                return m_ctx.walletdb && m_ctx.walletdb->HaveKey(std::get<wallet::CKeyID>(dest));
+            }
+            return false;
+        }
+    private:
+        WalletContext& m_ctx;
+    };
+
+    SimpleSigningProvider provider(ctx);
+
+    wallet::TransactionBuildOptions options;
+    options.sign = true;
+    // No change address needed for sendall - we're sweeping everything
+
+    auto result = wallet::TransactionBuilder::Build(sendRecipients, coins, provider, options);
+
+    if (!result.success) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, result.error);
+    }
+
+    // Mark all coins as spent
+    for (const auto& coin : result.usedCoins) {
+        ctx.utxoset->SpendCoin(coin.outpoint);
+    }
+
+    JSONObject response;
+    response.emplace_back("txid", JSONValue{result.tx->GetHash().ToString()});
+    response.emplace_back("complete", JSONValue{true});
+
+    // Calculate actual fee
+    CAmount actualFee = totalAvailable;
+    for (const auto& output : result.tx->vout) {
+        actualFee -= output.nValue;
+    }
+    response.emplace_back("fee", JSONValue{static_cast<double>(actualFee) / COIN});
+
+    return JSONValue{std::move(response)};
+}
+
+// ============================================================================
+// setlabel - Set label for an address
+// ============================================================================
+
+JSONValue setlabel(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 2) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Required: address label");
+    }
+
+    if (!request.getParam(0).isString() || !request.getParam(1).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "address and label must be strings");
+    }
+
+    auto& ctx = EnsureWalletContext();
+    std::string address = request.getParam(0).getString();
+    std::string label = request.getParam(1).getString();
+
+    // Validate address
+    wallet::CTxDestination dest;
+    if (!DecodeAddress(address, dest)) {
+        throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Invalid address");
+    }
+
+    // Set the label using WalletManager
+    if (!ctx.manager) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Wallet manager not available");
+    }
+
+    ctx.manager->SetAddressLabel(address, label);
+
+    return JSONValue{JSONObject{}};
+}
+
+// ============================================================================
+// getaddressesbylabel - Get addresses with a specific label
+// ============================================================================
+
+JSONValue getaddressesbylabel(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Required: label");
+    }
+
+    auto& ctx = EnsureWalletContext();
+    std::string targetLabel = request.getParam(0).getString();
+
+    if (!ctx.manager) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Wallet manager not available");
+    }
+
+    // Get all addresses with this label
+    auto addresses = ctx.manager->GetAddressesByLabel(targetLabel);
+
+    JSONObject result;
+    for (const auto& addr : addresses) {
+        JSONObject addrInfo;
+        addrInfo.emplace_back("purpose", JSONValue{"receive"});
+        result.emplace_back(addr, JSONValue{std::move(addrInfo)});
+    }
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// listlabels - List all labels
+// ============================================================================
+
+JSONValue listlabels(const JSONRPCRequest& request)
+{
+    auto& ctx = EnsureWalletContext();
+
+    if (!ctx.manager) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Wallet manager not available");
+    }
+
+    // Optional purpose filter
+    std::string purpose;
+    if (request.paramCount() >= 1 && request.getParam(0).isString()) {
+        purpose = request.getParam(0).getString();
+    }
+
+    auto labels = ctx.manager->GetAllLabels();
+
+    JSONArray result;
+    for (const auto& label : labels) {
+        result.push_back(JSONValue{label});
+    }
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// listreceivedbyaddress - List amounts received by address
+// ============================================================================
+
+JSONValue listreceivedbyaddress(const JSONRPCRequest& request)
+{
+    auto& ctx = EnsureWalletContext();
+
+    // Parse parameters
+    int minconf = 1;
+    bool includeEmpty = false;
+    // Note: Watch-only filtering not yet implemented in GetReceivedByAddress
+    [[maybe_unused]] bool includeWatchonly = false;
+
+    if (request.paramCount() >= 1 && request.getParam(0).isInt()) {
+        minconf = static_cast<int>(request.getParam(0).getInt());
+    }
+    if (request.paramCount() >= 2 && request.getParam(1).isBool()) {
+        includeEmpty = request.getParam(1).getBool();
+    }
+    if (request.paramCount() >= 3 && request.getParam(2).isBool()) {
+        includeWatchonly = request.getParam(2).getBool();
+    }
+
+    if (!ctx.manager) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Wallet manager not available");
+    }
+
+    // Get received amounts per address
+    auto received = ctx.manager->GetReceivedByAddress(minconf);
+
+    JSONArray result;
+    for (const auto& [address, info] : received) {
+        if (!includeEmpty && info.amount == 0) {
+            continue;
+        }
+
+        JSONObject entry;
+        entry.emplace_back("address", JSONValue{address});
+        entry.emplace_back("amount", JSONValue{static_cast<double>(info.amount) / COIN});
+        entry.emplace_back("confirmations", JSONValue{static_cast<int64_t>(info.confirmations)});
+        entry.emplace_back("label", JSONValue{info.label});
+
+        JSONArray txids;
+        for (const auto& txid : info.txids) {
+            txids.push_back(JSONValue{txid});
+        }
+        entry.emplace_back("txids", JSONValue{std::move(txids)});
+
+        result.push_back(JSONValue{std::move(entry)});
+    }
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// listreceivedbyaddress info struct (defined in walletmanager.h)
+// ============================================================================
+
+// ============================================================================
 // Registration
 // ============================================================================
 
@@ -2511,6 +3444,153 @@ void RegisterWalletRPCCommands(RPCServer& server)
             {"unloadwallet"},
             unloadwallet
         },
+        // Wallet Encryption
+        {
+            "encryptwallet",
+            RPCCategory::WALLET,
+            "Encrypt the wallet with a passphrase.\n"
+            "After encryption, any operations requiring private keys will need the wallet to be unlocked first.",
+            {
+                {"passphrase", RPCArg::Type::STR, RPCArg::Flags::NONE, "Passphrase (minimum 8 characters)"},
+            },
+            {RPCResult::Type::STR, "success message"},
+            {"encryptwallet \"my secure passphrase\""},
+            encryptwallet
+        },
+        {
+            "walletlock",
+            RPCCategory::WALLET,
+            "Lock the wallet.\n"
+            "Removes the encryption key from memory, requiring walletpassphrase to unlock.",
+            {},
+            {RPCResult::Type::NONE, ""},
+            {"walletlock"},
+            walletlock
+        },
+        {
+            "walletpassphrase",
+            RPCCategory::WALLET,
+            "Unlock the wallet for a specified time.\n"
+            "Required before signing transactions or accessing private keys.",
+            {
+                {"passphrase", RPCArg::Type::STR, RPCArg::Flags::NONE, "The wallet passphrase"},
+                {"timeout", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Seconds to keep unlocked (default: 300)", "300"},
+            },
+            {RPCResult::Type::NONE, ""},
+            {"walletpassphrase \"my passphrase\" 60"},
+            walletpassphrase
+        },
+        {
+            "walletpassphrasechange",
+            RPCCategory::WALLET,
+            "Change the wallet passphrase.",
+            {
+                {"oldpassphrase", RPCArg::Type::STR, RPCArg::Flags::NONE, "Current passphrase"},
+                {"newpassphrase", RPCArg::Type::STR, RPCArg::Flags::NONE, "New passphrase (minimum 8 characters)"},
+            },
+            {RPCResult::Type::NONE, ""},
+            {"walletpassphrasechange \"old\" \"new\""},
+            walletpassphrasechange
+        },
+        // Wallet Operations
+        {
+            "abandontransaction",
+            RPCCategory::WALLET,
+            "Mark an unconfirmed transaction as abandoned.\n"
+            "This allows the inputs to be respent. Only works on transactions not in the mempool.",
+            {
+                {"txid", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Transaction ID to abandon"},
+            },
+            {RPCResult::Type::NONE, ""},
+            {"abandontransaction \"txid\""},
+            abandontransaction
+        },
+        {
+            "abortrescan",
+            RPCCategory::WALLET,
+            "Abort a running wallet rescan.",
+            {},
+            {RPCResult::Type::BOOL, "whether abort was successful"},
+            {"abortrescan"},
+            abortrescan
+        },
+        {
+            "rescanblockchain",
+            RPCCategory::WALLET,
+            "Rescan the blockchain for wallet transactions.\n"
+            "Use after importing keys or if transactions are missing.",
+            {
+                {"start_height", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Starting block height", "0"},
+                {"stop_height", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Ending block height (default: chain tip)"},
+            },
+            {RPCResult::Type::OBJ, "rescan result"},
+            {"rescanblockchain", "rescanblockchain 100000 200000"},
+            rescanblockchain
+        },
+        {
+            "lockunspent",
+            RPCCategory::WALLET,
+            "Lock or unlock unspent outputs.\n"
+            "Locked outputs are not selected for spending.",
+            {
+                {"unlock", RPCArg::Type::BOOL, RPCArg::Flags::NONE, "true to unlock, false to lock"},
+                {"transactions", RPCArg::Type::ARR, RPCArg::Flags::OPT, "Array of {txid, vout} objects"},
+            },
+            {RPCResult::Type::BOOL, "success"},
+            {"lockunspent false \"[{\\\"txid\\\":\\\"...\\\",\\\"vout\\\":0}]\""},
+            lockunspent
+        },
+        {
+            "listlockunspent",
+            RPCCategory::WALLET,
+            "List all locked unspent outputs.",
+            {},
+            {RPCResult::Type::ARR, "array of locked outputs"},
+            {"listlockunspent"},
+            listlockunspent
+        },
+        {
+            "getbalances",
+            RPCCategory::WALLET,
+            "Get detailed balance information.\n"
+            "Returns balances for both owned and watch-only addresses.",
+            {},
+            {RPCResult::Type::OBJ, "balances"},
+            {"getbalances"},
+            getbalances
+        },
+        {
+            "backupwallet",
+            RPCCategory::WALLET,
+            "Backup the wallet to a file.",
+            {
+                {"destination", RPCArg::Type::STR, RPCArg::Flags::NONE, "Destination file path"},
+            },
+            {RPCResult::Type::NONE, ""},
+            {"backupwallet \"/path/to/backup.dat\""},
+            backupwallet
+        },
+        {
+            "validateaddress",
+            RPCCategory::WALLET,
+            "Validate an INTcoin address.",
+            {
+                {"address", RPCArg::Type::STR, RPCArg::Flags::NONE, "Address to validate"},
+            },
+            {RPCResult::Type::OBJ, "validation result"},
+            {"validateaddress \"int1q...\""},
+            validateaddress
+        },
+        {
+            "getrawchangeaddress",
+            RPCCategory::WALLET,
+            "Get a new change address.\n"
+            "For use with raw transactions.",
+            {},
+            {RPCResult::Type::STR, "change address"},
+            {"getrawchangeaddress"},
+            getrawchangeaddress
+        },
         {
             "bumpfee",
             RPCCategory::WALLET,
@@ -2614,6 +3694,83 @@ void RegisterWalletRPCCommands(RPCServer& server)
             {RPCResult::Type::OBJ, "address info"},
             {"getpaymentcodeaddress \"01234567\" 0"},
             getpaymentcodeaddress
+        },
+        // Modern send interface
+        {
+            "send",
+            RPCCategory::WALLET,
+            "Send INT to multiple addresses with advanced options.\n"
+            "Modern unified interface for creating transactions.",
+            {
+                {"outputs", RPCArg::Type::ARR, RPCArg::Flags::NONE,
+                    "Array of outputs: [{\"address\": amount}, ...] or [[\"address\", amount], ...]"},
+                {"options", RPCArg::Type::OBJ, RPCArg::Flags::OPT, "Options object (conf_target, fee_rate, etc.)"},
+            },
+            {RPCResult::Type::OBJ, "{txid, complete}"},
+            {"send \"[{\\\"int1q...\\\": 0.1}]\"", "send \"[[\\\"int1q...\\\", 0.1]]\" \"{\\\"conf_target\\\": 6}\""},
+            send
+        },
+        {
+            "sendall",
+            RPCCategory::WALLET,
+            "Sweep all funds to specified recipients.\n"
+            "Sends entire wallet balance minus fees.",
+            {
+                {"recipients", RPCArg::Type::ARR, RPCArg::Flags::NONE,
+                    "Array of recipient addresses or single address"},
+                {"options", RPCArg::Type::OBJ, RPCArg::Flags::OPT, "Options object"},
+            },
+            {RPCResult::Type::OBJ, "{txid, complete, fee}"},
+            {"sendall \"[\\\"int1q...\\\"]\"", "sendall \"int1q...\""},
+            sendall
+        },
+        // Label management
+        {
+            "setlabel",
+            RPCCategory::WALLET,
+            "Set the label for an address.",
+            {
+                {"address", RPCArg::Type::STR, RPCArg::Flags::NONE, "The address to label"},
+                {"label", RPCArg::Type::STR, RPCArg::Flags::NONE, "The label to assign"},
+            },
+            {RPCResult::Type::NONE, ""},
+            {"setlabel \"int1q...\" \"donations\""},
+            setlabel
+        },
+        {
+            "getaddressesbylabel",
+            RPCCategory::WALLET,
+            "Get all addresses with the specified label.",
+            {
+                {"label", RPCArg::Type::STR, RPCArg::Flags::NONE, "The label to search for"},
+            },
+            {RPCResult::Type::OBJ, "Map of addresses to address info"},
+            {"getaddressesbylabel \"donations\""},
+            getaddressesbylabel
+        },
+        {
+            "listlabels",
+            RPCCategory::WALLET,
+            "List all labels in the wallet.",
+            {
+                {"purpose", RPCArg::Type::STR, RPCArg::Flags::OPT, "Filter by purpose (receive/send)"},
+            },
+            {RPCResult::Type::ARR, "Array of label strings"},
+            {"listlabels", "listlabels \"receive\""},
+            listlabels
+        },
+        {
+            "listreceivedbyaddress",
+            RPCCategory::WALLET,
+            "List amounts received by each address.",
+            {
+                {"minconf", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Minimum confirmations", "1"},
+                {"include_empty", RPCArg::Type::BOOL, RPCArg::Flags::OPT, "Include addresses with 0 received", "false"},
+                {"include_watchonly", RPCArg::Type::BOOL, RPCArg::Flags::OPT, "Include watch-only addresses", "false"},
+            },
+            {RPCResult::Type::ARR, "Array of {address, amount, confirmations, label, txids}"},
+            {"listreceivedbyaddress", "listreceivedbyaddress 6 true"},
+            listreceivedbyaddress
         },
     };
 

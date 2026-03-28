@@ -9,11 +9,13 @@
 #include <crypto/impl/sha3/sha3.h>
 #include <crypto/impl/chacha20poly1305/chacha20poly1305.h>
 #include <primitives/address.h>
+#include <script/script.h>
 #include <util/base64.h>
 #include <util/logging.h>
 
 #include <algorithm>
 #include <chrono>
+#include <fstream>
 #include <iomanip>
 #include <sstream>
 
@@ -258,6 +260,40 @@ WalletState WalletManager::GetState() const
     return m_state;
 }
 
+std::string WalletManager::GetPath() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_path;
+}
+
+WalletError WalletManager::BackupWallet(const std::string& destination)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (!m_open || m_path.empty()) {
+        return WalletError::DATABASE_ERROR;
+    }
+
+    // Copy wallet file to destination
+    std::ifstream src(m_path, std::ios::binary);
+    if (!src) {
+        return WalletError::DATABASE_ERROR;
+    }
+
+    std::ofstream dst(destination, std::ios::binary);
+    if (!dst) {
+        return WalletError::DATABASE_ERROR;
+    }
+
+    dst << src.rdbuf();
+
+    if (!dst.good()) {
+        return WalletError::DATABASE_ERROR;
+    }
+
+    return WalletError::OK;
+}
+
 // ============================================================================
 // Encryption
 // ============================================================================
@@ -469,6 +505,12 @@ bool WalletManager::IsLocked() const
     return m_state == WalletState::LOCKED;
 }
 
+bool WalletManager::IsEncrypted() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_db && m_db->IsEncrypted();
+}
+
 WalletError WalletManager::ChangePassphrase(const std::string& oldPassphrase,
                                              const std::string& newPassphrase)
 {
@@ -666,10 +708,9 @@ std::optional<AddressInfo> WalletManager::GetAddressInfo(const std::string& addr
     return info;
 }
 
-std::vector<AddressInfo> WalletManager::ListAddresses(const std::string& purpose) const
+std::vector<AddressInfo> WalletManager::ListAddressesLocked(const std::string& purpose) const
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
-
+    // Caller must hold m_mutex
     std::vector<AddressInfo> result;
 
     auto entries = m_db->GetAddressBook();
@@ -690,6 +731,12 @@ std::vector<AddressInfo> WalletManager::ListAddresses(const std::string& purpose
     return result;
 }
 
+std::vector<AddressInfo> WalletManager::ListAddresses(const std::string& purpose) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return ListAddressesLocked(purpose);
+}
+
 WalletError WalletManager::SetAddressLabel(const std::string& address, const std::string& label)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -700,6 +747,82 @@ WalletError WalletManager::SetAddressLabel(const std::string& address, const std
     }
 
     return m_db->WriteAddressLabel(*dest, label);
+}
+
+std::vector<std::string> WalletManager::GetAddressesByLabel(const std::string& label) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<std::string> result;
+
+    // Get all addresses and filter by label
+    auto addresses = ListAddressesLocked();
+    for (const auto& info : addresses) {
+        if (info.label == label) {
+            result.push_back(info.address);
+        }
+    }
+
+    return result;
+}
+
+std::vector<std::string> WalletManager::GetAllLabels() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::set<std::string> labelSet;
+
+    // Get all addresses and collect unique labels
+    auto addresses = ListAddressesLocked();
+    for (const auto& info : addresses) {
+        if (!info.label.empty()) {
+            labelSet.insert(info.label);
+        }
+    }
+
+    return std::vector<std::string>(labelSet.begin(), labelSet.end());
+}
+
+std::map<std::string, WalletManager::ReceivedByAddressInfo> WalletManager::GetReceivedByAddress(int minconf) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::map<std::string, ReceivedByAddressInfo> result;
+
+    // Initialize result with all addresses
+    auto addresses = ListAddressesLocked();
+    for (const auto& info : addresses) {
+        ReceivedByAddressInfo recvInfo;
+        recvInfo.label = info.label;
+        recvInfo.confirmations = 0;
+        result[info.address] = recvInfo;
+    }
+
+    // Iterate over all transactions in the cache
+    for (const auto& [txid, wtx] : m_transactions) {
+        int confirmations = wtx.GetDepthInMainChain(m_bestBlockHeight);
+        if (confirmations < minconf) {
+            continue;
+        }
+
+        // Sum outputs to our addresses
+        if (wtx.tx) {
+            for (size_t i = 0; i < wtx.tx->vout.size(); ++i) {
+                CTxDestination dest;
+                CScript scriptPubKey(wtx.tx->vout[i].scriptPubKey);
+                if (ExtractDestination(scriptPubKey, dest)) {
+                    std::string outAddr = EncodeAddress(dest);
+                    auto it = result.find(outAddr);
+                    if (it != result.end()) {
+                        it->second.amount += wtx.tx->vout[i].nValue;
+                        it->second.txids.push_back(txid.ToString());
+                        if (confirmations > it->second.confirmations) {
+                            it->second.confirmations = confirmations;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return result;
 }
 
 WalletError WalletManager::ImportWatchOnlyAddress(const std::string& address, const std::string& label)

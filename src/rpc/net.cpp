@@ -679,6 +679,24 @@ JSONValue getnodeaddresses(const JSONRPCRequest& request)
 }
 
 // ============================================================================
+// setnetworkactive
+// ============================================================================
+
+JSONValue setnetworkactive(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isBool()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "state (boolean) required");
+    }
+
+    bool state = request.getParam(0).getBool();
+    auto& connman = GetConnman();
+
+    connman.SetNetworkActive(state);
+
+    return JSONValue{connman.GetNetworkActive()};
+}
+
+// ============================================================================
 // Registration
 // ============================================================================
 
@@ -832,6 +850,18 @@ void RegisterNetworkRPCCommands(RPCServer& server)
             {RPCResult::Type::ARR, "array of address objects"},
             {"getnodeaddresses", "getnodeaddresses 10", "getnodeaddresses 5 \"ipv4\""},
             getnodeaddresses
+        },
+        {
+            "setnetworkactive",
+            RPCCategory::NETWORK,
+            "Enable or disable all P2P network activity.\n"
+            "When disabled, all connections are dropped and no new connections are made.",
+            {
+                {"state", RPCArg::Type::BOOL, RPCArg::Flags::NONE, "true to enable, false to disable"},
+            },
+            {RPCResult::Type::BOOL, "network active state after the call"},
+            {"setnetworkactive true", "setnetworkactive false"},
+            setnetworkactive
         },
     };
 

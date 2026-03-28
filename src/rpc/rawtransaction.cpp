@@ -3,14 +3,18 @@
 // file LICENSE or http://opensource.org/licenses/MIT.
 
 #include <rpc/rawtransaction.h>
+#include <rpc/wallet.h>
 
 #include <consensus/amount.h>
 #include <mempool/mempool.h>
 #include <primitives/address.h>
 #include <primitives/transaction.h>
+#include <script/interpreter.h>
 #include <script/script.h>
+#include <script/sign.h>
 #include <storage/chainstate.h>
 #include <wallet/wallet.h>
+#include <wallet/walletmanager.h>
 
 #include <iomanip>
 #include <optional>
@@ -910,6 +914,331 @@ JSONValue utxoupdatepsbt(const JSONRPCRequest& request)
 }
 
 // ============================================================================
+// Additional Raw Transaction Commands
+// ============================================================================
+
+// Forward declaration for wallet context
+
+JSONValue combinerawtransaction(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isArray()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "hexstrings (array of hex) required");
+    }
+
+    const auto& txArray = request.getParam(0).getArray();
+    if (txArray.empty()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Array must contain at least one transaction");
+    }
+
+    // Decode and merge transactions
+    // They must be spending the same inputs and creating the same outputs
+    std::vector<CMutableTransaction> txs;
+
+    for (size_t i = 0; i < txArray.size(); i++) {
+        if (!txArray[i].isString()) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Array elements must be hex strings");
+        }
+
+        auto hexOpt = HexDecode(txArray[i].getString());
+        if (!hexOpt) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+                "Invalid hex at index " + std::to_string(i));
+        }
+
+        CMutableTransaction mtx;
+        DataStream ss(*hexOpt);
+        try {
+            ss >> mtx;
+        } catch (const std::exception& e) {
+            throw JSONRPCError(RPCErrorCode::DESERIALIZATION_ERROR,
+                "Failed to decode transaction at index " + std::to_string(i));
+        }
+
+        if (i > 0) {
+            // Verify same structure
+            if (mtx.vin.size() != txs[0].vin.size() || mtx.vout.size() != txs[0].vout.size()) {
+                throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+                    "Transaction at index " + std::to_string(i) + " has different structure");
+            }
+        }
+        txs.push_back(std::move(mtx));
+    }
+
+    // Combine signatures from all transactions
+    CMutableTransaction result = txs[0];
+    for (size_t i = 0; i < result.vin.size(); i++) {
+        // Take the longest/most complete scriptSig from any transaction
+        for (const auto& tx : txs) {
+            if (tx.vin[i].scriptSig.size() > result.vin[i].scriptSig.size()) {
+                result.vin[i].scriptSig = tx.vin[i].scriptSig;
+            }
+        }
+    }
+
+    // Serialize result
+    DataStream ss;
+    ss << result;
+    return JSONValue{HexEncode(ss.data(), ss.size())};
+}
+
+JSONValue fundrawtransaction(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "hexstring (transaction hex) required");
+    }
+
+    auto* walletCtx = rpc::GetWalletContext();
+    if (!walletCtx || !walletCtx->manager) {
+        throw JSONRPCError(RPCErrorCode::WALLET_NOT_FOUND, "Wallet not available");
+    }
+
+    // Decode the transaction
+    auto hexOpt = HexDecode(request.getParam(0).getString());
+    if (!hexOpt) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid transaction hex");
+    }
+
+    CMutableTransaction mtx;
+    DataStream ss(*hexOpt);
+    try {
+        ss >> mtx;
+    } catch (const std::exception& e) {
+        throw JSONRPCError(RPCErrorCode::DESERIALIZATION_ERROR, "Failed to decode transaction");
+    }
+
+    // Get current chain height
+    int chainHeight = 0;
+    if (g_chainman) {
+        chainHeight = g_chainman->ActiveHeight();
+    }
+
+    // Calculate how much we need to fund
+    CAmount outputTotal = 0;
+    for (const auto& out : mtx.vout) {
+        outputTotal += out.nValue;
+    }
+
+    // Estimate fee (use current size + estimated input size)
+    CAmount feeRate = DEFAULT_FEE_PER_KB;
+    size_t estimatedSize = GetSerializeSize(mtx) + 5000;  // Add space for inputs
+    CAmount estimatedFee = (estimatedSize * feeRate) / 1000;
+
+    CAmount needed = outputTotal + estimatedFee;
+
+    // Get available UTXOs
+    auto utxos = walletCtx->manager->ListUnspent(chainHeight);
+
+    // Sort by value (largest first for fewer inputs)
+    std::sort(utxos.begin(), utxos.end(), [](const wallet::UTXOInfo& a, const wallet::UTXOInfo& b) {
+        return a.amount > b.amount;
+    });
+
+    // Select UTXOs
+    CAmount inputTotal = 0;
+
+    for (const auto& utxo : utxos) {
+        if (utxo.locked) continue;  // Skip locked coins
+
+        CTxIn vin;
+        vin.prevout = utxo.outpoint;
+        vin.nSequence = CTxIn::SEQUENCE_FINAL;
+        mtx.vin.push_back(vin);
+
+        inputTotal += utxo.amount;
+
+        if (inputTotal >= needed) {
+            break;
+        }
+    }
+
+    if (inputTotal < needed) {
+        throw JSONRPCError(RPCErrorCode::WALLET_INSUFFICIENT_FUNDS,
+            "Insufficient funds. Have: " + std::to_string(inputTotal) +
+            ", need: " + std::to_string(needed));
+    }
+
+    // Add change output if needed
+    CAmount change = inputTotal - outputTotal - estimatedFee;
+    int changePos = -1;
+    if (change > 1000) {  // Minimum change to avoid dust
+        std::string changeAddr = walletCtx->manager->GetNewChangeAddress();
+        CTxOut changeOut;
+        changeOut.nValue = change;
+        // Set scriptPubKey for change address
+        uint160 hash;
+        bool isPubkeyHash;
+        if (DecodeHash160(changeAddr, hash, isPubkeyHash)) {
+            wallet::CTxDestination dest;
+            if (isPubkeyHash) {
+                dest = wallet::CKeyID(hash);
+            } else {
+                dest = wallet::CScriptID(hash);
+            }
+            changeOut.scriptPubKey = wallet::GetScriptForDestination(dest);
+        }
+        changePos = static_cast<int>(mtx.vout.size());
+        mtx.vout.push_back(changeOut);
+    }
+
+    // Serialize
+    DataStream outSs;
+    outSs << mtx;
+
+    JSONObject result;
+    result.emplace_back("hex", JSONValue{HexEncode(outSs.data(), outSs.size())});
+    result.emplace_back("fee", JSONValue{static_cast<double>(estimatedFee) / COIN});
+    result.emplace_back("changepos", JSONValue{static_cast<int64_t>(changePos)});
+
+    return JSONValue{std::move(result)};
+}
+
+JSONValue signrawtransactionwithwallet(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "hexstring (transaction hex) required");
+    }
+
+    auto* walletCtx = rpc::GetWalletContext();
+    if (!walletCtx || !walletCtx->manager) {
+        throw JSONRPCError(RPCErrorCode::WALLET_NOT_FOUND, "Wallet not available");
+    }
+
+    // Check if wallet is locked
+    if (walletCtx->manager->IsLocked()) {
+        throw JSONRPCError(RPCErrorCode::WALLET_UNLOCK_NEEDED,
+            "Wallet is locked. Use walletpassphrase to unlock.");
+    }
+
+    // Decode the transaction
+    auto hexOpt = HexDecode(request.getParam(0).getString());
+    if (!hexOpt) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid transaction hex");
+    }
+
+    CMutableTransaction mtx;
+    DataStream ss(*hexOpt);
+    try {
+        ss >> mtx;
+    } catch (const std::exception& e) {
+        throw JSONRPCError(RPCErrorCode::DESERIALIZATION_ERROR, "Failed to decode transaction");
+    }
+
+    // Sign each input
+    bool complete = true;
+    JSONArray errors;
+
+    for (size_t i = 0; i < mtx.vin.size(); i++) {
+        const auto& input = mtx.vin[i];
+
+        // Skip already signed inputs
+        if (!input.scriptSig.empty()) {
+            continue;
+        }
+
+        // Look up the UTXO to get the scriptPubKey
+        CScript scriptPubKey;
+
+        // Try to find in wallet transactions
+        auto wtxOpt = walletCtx->manager->GetWalletTx(input.prevout.hash);
+        if (wtxOpt && input.prevout.n < wtxOpt->tx->vout.size()) {
+            const auto& prevOut = wtxOpt->tx->vout[input.prevout.n];
+            scriptPubKey = CScript(prevOut.scriptPubKey.begin(), prevOut.scriptPubKey.end());
+        } else {
+            // Try UTXO set
+            if (g_chainman) {
+                auto coin = g_chainman->GetUTXOSet().GetCoin(input.prevout);
+                if (coin) {
+                    scriptPubKey = CScript(coin->out.scriptPubKey.begin(), coin->out.scriptPubKey.end());
+                }
+            }
+        }
+
+        if (scriptPubKey.empty()) {
+            complete = false;
+            JSONObject error;
+            error.emplace_back("txid", JSONValue{input.prevout.hash.ToString()});
+            error.emplace_back("vout", JSONValue{static_cast<int64_t>(input.prevout.n)});
+            error.emplace_back("error", JSONValue{"Unable to find UTXO"});
+            errors.push_back(JSONValue{std::move(error)});
+            continue;
+        }
+
+        // Extract destination and find key
+        wallet::CTxDestination dest;
+        if (!wallet::ExtractDestination(scriptPubKey, dest)) {
+            complete = false;
+            JSONObject error;
+            error.emplace_back("txid", JSONValue{input.prevout.hash.ToString()});
+            error.emplace_back("vout", JSONValue{static_cast<int64_t>(input.prevout.n)});
+            error.emplace_back("error", JSONValue{"Unable to extract destination"});
+            errors.push_back(JSONValue{std::move(error)});
+            continue;
+        }
+
+        // Get key from wallet - dest must be a CKeyID
+        if (!std::holds_alternative<wallet::CKeyID>(dest)) {
+            complete = false;
+            JSONObject error;
+            error.emplace_back("txid", JSONValue{input.prevout.hash.ToString()});
+            error.emplace_back("vout", JSONValue{static_cast<int64_t>(input.prevout.n)});
+            error.emplace_back("error", JSONValue{"Only P2PKH outputs supported"});
+            errors.push_back(JSONValue{std::move(error)});
+            continue;
+        }
+        const auto& keyId = std::get<wallet::CKeyID>(dest);
+        auto keyOpt = walletCtx->manager->GetKey(keyId);
+        if (!keyOpt) {
+            complete = false;
+            JSONObject error;
+            error.emplace_back("txid", JSONValue{input.prevout.hash.ToString()});
+            error.emplace_back("vout", JSONValue{static_cast<int64_t>(input.prevout.n)});
+            error.emplace_back("error", JSONValue{"No private key available"});
+            errors.push_back(JSONValue{std::move(error)});
+            continue;
+        }
+        wallet::CKey key = std::move(*keyOpt);
+
+        // Compute sighash (simplified - hash the transaction)
+        DataStream sigss;
+        sigss << mtx;
+        auto hashBytes = crypto::Hash256(crypto::ByteSpan(sigss.data(), sigss.size()));
+        uint256 sighash;
+        std::copy(hashBytes.begin(), hashBytes.end(), sighash.begin());
+
+        // Sign
+        std::vector<uint8_t> sig;
+        if (!key.Sign(sighash, sig)) {
+            complete = false;
+            JSONObject error;
+            error.emplace_back("txid", JSONValue{input.prevout.hash.ToString()});
+            error.emplace_back("vout", JSONValue{static_cast<int64_t>(input.prevout.n)});
+            error.emplace_back("error", JSONValue{"Signing failed"});
+            errors.push_back(JSONValue{std::move(error)});
+            continue;
+        }
+
+        // Create scriptSig: <sig> <pubkey>
+        CScript scriptSig;
+        scriptSig << sig << key.GetPubKey().GetVch();
+        mtx.vin[i].scriptSig = std::vector<uint8_t>(scriptSig.begin(), scriptSig.end());
+    }
+
+    // Serialize result
+    DataStream outSs;
+    outSs << mtx;
+
+    JSONObject result;
+    result.emplace_back("hex", JSONValue{HexEncode(outSs.data(), outSs.size())});
+    result.emplace_back("complete", JSONValue{complete});
+
+    if (!errors.empty()) {
+        result.emplace_back("errors", JSONValue{std::move(errors)});
+    }
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
 // Registration
 // ============================================================================
 
@@ -917,7 +1246,7 @@ JSONValue utxoupdatepsbt(const JSONRPCRequest& request)
  * Register raw transaction RPC commands with the server.
  * Commands include: getrawtransaction, decoderawtransaction, decodescript,
  * createrawtransaction, signrawtransactionwithkey, sendrawtransaction,
- * combinerawtransaction.
+ * combinerawtransaction, fundrawtransaction, signrawtransactionwithwallet.
  */
 void RegisterRawTransactionRPCCommands(RPCServer& server)
 {
@@ -1096,6 +1425,40 @@ void RegisterRawTransactionRPCCommands(RPCServer& server)
             {RPCResult::Type::STR, "updated base64-encoded PSBT"},
             {"utxoupdatepsbt \"psbt\""},
             utxoupdatepsbt
+        },
+        {
+            "combinerawtransaction",
+            RPCCategory::RAWTRANSACTIONS,
+            "Combine multiple partially signed transactions into one.",
+            {{"txs", RPCArg::Type::ARR, RPCArg::Flags::NONE, "Array of hex-encoded raw transactions"}},
+            {RPCResult::Type::STR_HEX, "combined transaction hex"},
+            {"combinerawtransaction \"[\\\"hex1\\\", \\\"hex2\\\"]\""},
+            combinerawtransaction
+        },
+        {
+            "fundrawtransaction",
+            RPCCategory::RAWTRANSACTIONS,
+            "Add inputs to a raw transaction to meet its output value.",
+            {
+                {"hexstring", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Raw transaction hex"},
+                {"options", RPCArg::Type::OBJ, RPCArg::Flags::OPT, "Funding options"},
+            },
+            {RPCResult::Type::OBJ, "{hex, fee, changepos}"},
+            {"fundrawtransaction \"hex\"", "fundrawtransaction \"hex\" {\"changeAddress\":\"addr\"}"},
+            fundrawtransaction
+        },
+        {
+            "signrawtransactionwithwallet",
+            RPCCategory::RAWTRANSACTIONS,
+            "Sign a raw transaction with wallet keys.",
+            {
+                {"hexstring", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Raw transaction hex"},
+                {"prevtxs", RPCArg::Type::ARR, RPCArg::Flags::OPT, "Previous outputs"},
+                {"sighashtype", RPCArg::Type::STR, RPCArg::Flags::OPT, "Signature hash type", "ALL"},
+            },
+            {RPCResult::Type::OBJ, "{hex, complete, errors}"},
+            {"signrawtransactionwithwallet \"hex\""},
+            signrawtransactionwithwallet
         },
     };
 

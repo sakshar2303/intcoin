@@ -204,6 +204,23 @@ void ConnectionManager::Stop()
     CleanupSocketSubsystem();
 }
 
+void ConnectionManager::SetNetworkActive(bool active)
+{
+    bool wasActive = m_networkActive.exchange(active);
+
+    if (wasActive == active) {
+        return;  // No change
+    }
+
+    if (active) {
+        LOG_INFO(logging::Category::NET, "Network activity enabled");
+    } else {
+        LOG_INFO(logging::Category::NET, "Network activity disabled - disconnecting peers");
+        // Disconnect all non-manual peers when disabling network
+        DisconnectAll();
+    }
+}
+
 PeerId ConnectionManager::Connect(const CService& addr, ConnectionType connType)
 {
     std::string addrStr = addr.ToString();
@@ -212,6 +229,13 @@ PeerId ConnectionManager::Connect(const CService& addr, ConnectionType connType)
     if (!m_running.load()) {
         logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:Connect",
             "Cannot connect to " + addrStr + ": connection manager not running");
+        return -1;
+    }
+
+    // Don't make new connections when network is inactive (allow manual connections)
+    if (!m_networkActive.load() && connType != ConnectionType::MANUAL) {
+        logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:Connect",
+            "Cannot connect to " + addrStr + ": network is inactive");
         return -1;
     }
 

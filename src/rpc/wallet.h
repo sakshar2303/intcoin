@@ -277,6 +277,12 @@ JSONValue getpaymentcodeaddress(const JSONRPCRequest& request);
  */
 void RegisterWalletRPCCommands(RPCServer& server);
 
+/**
+ * Stop the wallet auto-lock timer thread.
+ * Should be called during node shutdown.
+ */
+void StopAutoLockThread();
+
 } // namespace rpc
 
 #endif // INTCOIN_RPC_WALLET_H

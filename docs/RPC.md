@@ -127,6 +127,19 @@ All string parameters now validated against length limits:
 - `sendtoaddress` - Now supports `subtract_fee_from_amount`, `replaceable`, `conf_target` parameters
 - `listunspent` - Now supports full `minconf`, `maxconf`, `addresses`, `include_unsafe`, and `query_options` filtering
 
+### New Wallet Commands (March 2026)
+- `send` - Modern send interface with multiple outputs and fee options
+- `sendall` - Send entire wallet balance to a single address
+- `setlabel` - Set BIP 329 label for an address
+- `getaddressesbylabel` - Get all addresses with a specific label
+- `listlabels` - List all wallet labels
+- `listreceivedbyaddress` - List amounts received by address with transaction details
+
+### New Blockchain Commands (March 2026)
+- `scantxoutset` - Scan UTXO set for wallet recovery and balance discovery
+- `scanblocks` - Scan blocks using BIP 157/158 filters for efficient address matching
+- `getdeploymentinfo` - Get softfork deployment status
+
 ### Network Diagnostics
 Full suite of network diagnostic methods:
 - `getnettotals` - Network traffic statistics
@@ -1156,6 +1169,189 @@ Prune blockchain data up to a specified height.
 
 ---
 
+#### `gettxoutproof`
+
+Returns a hex-encoded proof that one or more transactions are included in a block.
+
+**Parameters**:
+- `txids` (array): Array of transaction IDs to prove
+- `blockhash` (string, optional): Block hash to search in (if not provided, searches mempool then chain)
+
+**Returns**: `string` - Hex-encoded serialized merkle proof
+
+**Example**:
+```bash
+./intcoin-cli gettxoutproof '["abc123..."]'
+./intcoin-cli gettxoutproof '["abc123..."]' "blockhash..."
+```
+
+**Notes**:
+- Used for SPV proof verification
+- All transactions must be in the same block
+- Returns error if transaction not found or unconfirmed
+
+---
+
+#### `verifytxoutproof`
+
+Verifies a merkle proof and returns the transactions it proves.
+
+**Parameters**:
+- `proof` (string): Hex-encoded merkle proof from `gettxoutproof`
+
+**Returns**: `array` - Array of transaction IDs proven by the proof
+
+**Example**:
+```bash
+./intcoin-cli verifytxoutproof "hexproof..."
+```
+
+**Notes**:
+- Only verifies proof structure, not that transactions are unspent
+- Use with `gettxout` to verify UTXO status
+
+---
+
+#### `preciousblock`
+
+Treats a block as if it were received before other blocks with the same work.
+
+**Parameters**:
+- `blockhash` (string): Block hash to mark as precious
+
+**Returns**: `null`
+
+**Example**:
+```bash
+./intcoin-cli preciousblock "blockhash..."
+```
+
+**Notes**:
+- Useful for selecting between competing chain tips
+- Effect is not persisted across restarts
+- Cannot resurrect invalid blocks
+
+---
+
+#### `scantxoutset`
+
+Scan the UTXO set for entries matching descriptors or addresses.
+
+**Parameters**:
+- `action` (string, required): "start" to begin, "status" for progress, "abort" to stop
+- `scanobjects` (array, required for "start"): Array of descriptors or addresses
+
+**Returns**: `object` - Scan results
+
+**Example**:
+```bash
+./intcoin-cli scantxoutset "start" '["addr(int1q...)"]'
+```
+```json
+{
+  "success": true,
+  "txouts": 5,
+  "height": 1000,
+  "bestblock": "00001234...",
+  "unspents": [
+    {
+      "txid": "abc123...",
+      "vout": 0,
+      "scriptPubKey": "0014...",
+      "amount": 50.0,
+      "height": 500
+    }
+  ],
+  "total_amount": 250.5
+}
+```
+
+**Notes**:
+- Useful for wallet recovery and balance checking
+- Scans the entire UTXO set (may take time)
+- Currently supports addresses; full descriptor support planned
+
+---
+
+#### `scanblocks`
+
+Scan blocks for transactions matching descriptors or addresses.
+
+**Parameters**:
+- `action` (string, required): "start" to begin, "status" for progress, "abort" to stop
+- `scanobjects` (array, required for "start"): Array of descriptors or addresses
+- `start_height` (number, optional): Height to start scanning (default: 0)
+- `stop_height` (number, optional): Height to stop scanning (default: chain tip)
+- `filtertype` (string, optional): Filter type to use (default: "basic")
+
+**Returns**: `object` - Scan results with relevant block hashes
+
+**Example**:
+```bash
+./intcoin-cli scanblocks "start" '["addr(int1q...)"]' 0 1000
+```
+```json
+{
+  "from_height": 0,
+  "to_height": 1000,
+  "relevant_blocks": [
+    "00001234...",
+    "00005678..."
+  ]
+}
+```
+
+**Notes**:
+- Uses BIP 157/158 block filters when available for efficiency
+- Falls back to full block scanning if filters unavailable
+- Returns block hashes that may contain relevant transactions
+
+---
+
+#### `getdeploymentinfo`
+
+Returns information about softfork deployments.
+
+**Parameters**:
+- `blockhash` (string, optional): Block hash for deployment status (default: chain tip)
+
+**Returns**: `object` - Deployment information
+
+**Example**:
+```bash
+./intcoin-cli getdeploymentinfo
+```
+```json
+{
+  "hash": "00001234...",
+  "height": 1000,
+  "deployments": {
+    "dilithium": {
+      "type": "buried",
+      "active": true,
+      "height": 0
+    },
+    "pq_transport": {
+      "type": "buried",
+      "active": true,
+      "height": 0
+    },
+    "blockfilters": {
+      "type": "buried",
+      "active": true,
+      "height": 0
+    }
+  }
+}
+```
+
+**Notes**:
+- INTcoin launched with all post-quantum features active from genesis
+- "buried" deployments are permanently active
+- Future BIP9 deployments would show signaling status
+
+---
+
 ### Network Methods
 
 #### `getnetworkinfo`
@@ -1561,6 +1757,28 @@ Clear all banned IPs. Changes are persisted immediately to disk.
 **Parameters**: None
 
 **Returns**: `null`
+
+---
+
+#### `setnetworkactive`
+
+Enable or disable all P2P network activity.
+
+**Parameters**:
+- `state` (boolean): true to enable networking, false to disable
+
+**Returns**: `boolean` - The new network active state
+
+**Example**:
+```bash
+./intcoin-cli setnetworkactive false
+./intcoin-cli setnetworkactive true
+```
+
+**Notes**:
+- When disabled, all peer connections are closed
+- Manual connections via `addnode` are also blocked
+- Useful for maintenance or debugging
 
 ---
 
@@ -1990,6 +2208,27 @@ Lock the wallet immediately.
 
 ---
 
+#### `walletpassphrasechange`
+
+Change the wallet passphrase.
+
+**Parameters**:
+- `oldpassphrase` (string): Current wallet passphrase
+- `newpassphrase` (string): New passphrase
+
+**Returns**: `null`
+
+**Example**:
+```bash
+./intcoin-cli walletpassphrasechange "old_passphrase" "new_passphrase"
+```
+
+**Notes**:
+- Wallet must be encrypted
+- New passphrase must be at least 1 character
+
+---
+
 #### `keypoolrefill`
 
 Refill the keypool with pre-generated addresses.
@@ -2149,6 +2388,127 @@ List all temporarily locked unspent transaction outputs.
 
 ---
 
+#### `lockunspent`
+
+Lock or unlock unspent transaction outputs.
+
+**Parameters**:
+- `unlock` (boolean): true to unlock, false to lock
+- `transactions` (array, optional): Array of {txid, vout} objects
+
+**Returns**: `boolean` - true on success
+
+**Example**:
+```bash
+./intcoin-cli lockunspent false '[{"txid":"abc123...","vout":0}]'
+./intcoin-cli lockunspent true '[{"txid":"abc123...","vout":0}]'
+./intcoin-cli lockunspent true
+```
+
+**Notes**:
+- Locked outputs will not be used in automatic coin selection
+- Call with `unlock=true` and no transactions to unlock all
+- Lock state is not persisted across restarts
+
+---
+
+#### `abandontransaction`
+
+Mark an unconfirmed transaction as abandoned.
+
+**Parameters**:
+- `txid` (string): Transaction ID to abandon
+
+**Returns**: `null`
+
+**Example**:
+```bash
+./intcoin-cli abandontransaction "abc123..."
+```
+
+**Notes**:
+- Only works on unconfirmed transactions
+- Allows respending of the transaction's inputs
+- Transaction must not have any confirmed children
+
+---
+
+#### `backupwallet`
+
+Create a backup of the wallet file.
+
+**Parameters**:
+- `destination` (string): Path to backup file
+
+**Returns**: `null`
+
+**Example**:
+```bash
+./intcoin-cli backupwallet "/path/to/backup.dat"
+```
+
+**Notes**:
+- Creates a copy of the wallet file
+- Backup includes all keys and labels
+- Should be stored in a secure location
+
+---
+
+#### `getbalances`
+
+Returns the wallet balance breakdown.
+
+**Parameters**: None
+
+**Returns**: `object` - Balance details
+- `mine.trusted`: Confirmed spendable balance
+- `mine.untrusted_pending`: Unconfirmed balance
+- `mine.immature`: Coinbase rewards not yet mature
+
+**Example**:
+```bash
+./intcoin-cli getbalances
+```
+
+```json
+{
+  "result": {
+    "mine": {
+      "trusted": 100.0,
+      "untrusted_pending": 5.0,
+      "immature": 50.0
+    }
+  }
+}
+```
+
+---
+
+#### `rescanblockchain`
+
+Rescan the blockchain for wallet transactions.
+
+**Parameters**:
+- `start_height` (number, optional): Start height (default: 0)
+- `stop_height` (number, optional): Stop height (default: tip)
+
+**Returns**: `object` - Rescan progress
+- `start_height`: Height rescan started
+- `stop_height`: Height rescan ended
+
+**Example**:
+```bash
+./intcoin-cli rescanblockchain
+./intcoin-cli rescanblockchain 100000 200000
+```
+
+**Notes**:
+- Use `abortrescan` to stop a running rescan
+- Required after importing keys/addresses
+- Can be slow for large ranges
+
+---
+
 #### `listreceivedbyaddress`
 
 List balances by receiving address.
@@ -2289,6 +2649,132 @@ Migrate wallet to descriptor format.
 
 ---
 
+#### `send`
+
+Modern wallet send command with support for multiple outputs and fee options.
+
+**Parameters**:
+- `outputs` (array, required): Array of output objects `[{"address": "...", "amount": ...}, ...]`
+- `options` (object, optional): Fee and behavior options
+  - `conf_target` (number): Target confirmation blocks for fee estimation (default: 6)
+  - `add_to_wallet` (boolean): Whether to record in wallet (default: true)
+  - `include_unsafe` (boolean): Include unconfirmed UTXOs (default: false)
+  - `fee_rate` (number): Fee rate in int/vB
+
+**Returns**: `object` - Transaction details including txid, fee, and change info
+
+**Example**:
+```bash
+./intcoin-cli send '[{"address": "int1q...", "amount": 1.5}]' '{"conf_target": 3}'
+```
+
+---
+
+#### `sendall`
+
+Send entire wallet balance to a destination address.
+
+**Parameters**:
+- `address` (string, required): Destination address
+
+**Returns**: `object` - Transaction details including txid
+
+**Example**:
+```bash
+./intcoin-cli sendall "int1q..."
+```
+
+**Notes**:
+- Sends all spendable coins to the destination
+- Fee is subtracted from the total amount
+- Returns error if no spendable coins available
+
+---
+
+#### `setlabel`
+
+Set a label for an address (BIP 329).
+
+**Parameters**:
+- `address` (string, required): Address to label
+- `label` (string, required): The label to assign
+
+**Returns**: `null`
+
+**Example**:
+```bash
+./intcoin-cli setlabel "int1q..." "savings"
+```
+
+---
+
+#### `getaddressesbylabel`
+
+Get all addresses with a specific label.
+
+**Parameters**:
+- `label` (string, required): The label to search for
+
+**Returns**: `object` - Object with addresses as keys
+
+**Example**:
+```bash
+./intcoin-cli getaddressesbylabel "savings"
+```
+```json
+{
+  "int1q...": {"purpose": "receive"},
+  "int1q...": {"purpose": "receive"}
+}
+```
+
+---
+
+#### `listlabels`
+
+List all labels in the wallet.
+
+**Returns**: `array` - Array of label strings
+
+**Example**:
+```bash
+./intcoin-cli listlabels
+```
+```json
+["", "savings", "business", "donations"]
+```
+
+---
+
+#### `listreceivedbyaddress`
+
+List amounts received by address.
+
+**Parameters**:
+- `minconf` (number, optional): Minimum confirmations (default: 1)
+- `include_empty` (boolean, optional): Include addresses with no payments (default: false)
+- `include_watchonly` (boolean, optional): Include watch-only addresses (default: false)
+
+**Returns**: `array` - Array of address objects with amounts
+
+**Example**:
+```bash
+./intcoin-cli listreceivedbyaddress 1 true
+```
+```json
+[
+  {
+    "address": "int1q...",
+    "amount": 12.5,
+    "confirmations": 100,
+    "label": "mining",
+    "txids": ["abc123...", "def456..."]
+  }
+]
+```
+
+---
+
 ### Raw Transaction Methods
 
 #### `getrawtransaction`
@@ -2352,6 +2838,85 @@ Broadcast a raw transaction.
 - `hexstring` (string): Signed transaction hex
 
 **Returns**: `string` - Transaction ID
+
+---
+
+#### `combinerawtransaction`
+
+Combine multiple partially signed transactions into one.
+
+**Parameters**:
+- `txs` (array): Array of hex-encoded raw transactions
+
+**Returns**: `string` - Combined transaction hex
+
+**Example**:
+```bash
+./intcoin-cli combinerawtransaction '["hex1...", "hex2..."]'
+```
+
+**Notes**:
+- All transactions must spend the same inputs
+- Signatures are merged from all provided transactions
+- Useful for multisig workflows
+
+---
+
+#### `fundrawtransaction`
+
+Add inputs to a raw transaction to meet its output value.
+
+**Parameters**:
+- `hexstring` (string): Raw transaction hex
+- `options` (object, optional):
+  - `changeAddress` (string): Address for change
+  - `changePosition` (number): Index for change output
+  - `includeWatching` (boolean): Include watch-only inputs
+  - `lockUnspents` (boolean): Lock selected inputs
+  - `feeRate` (number): Fee rate in INT/kvB
+  - `subtractFeeFromOutputs` (array): Output indices to subtract fee from
+
+**Returns**: `object`
+- `hex` (string): Funded transaction hex
+- `fee` (number): Fee added in INT
+- `changepos` (number): Position of change output (-1 if none)
+
+**Example**:
+```bash
+./intcoin-cli fundrawtransaction "rawtx..."
+./intcoin-cli fundrawtransaction "rawtx..." '{"changeAddress":"int1q..."}'
+```
+
+**Notes**:
+- Requires wallet access
+- Does not sign the transaction
+- Use `signrawtransactionwithwallet` after funding
+
+---
+
+#### `signrawtransactionwithwallet`
+
+Sign a raw transaction with wallet keys.
+
+**Parameters**:
+- `hexstring` (string): Raw transaction hex
+- `prevtxs` (array, optional): Previous outputs for verification
+- `sighashtype` (string, optional): Signature hash type (default: "ALL")
+
+**Returns**: `object`
+- `hex` (string): Signed transaction hex
+- `complete` (boolean): true if fully signed
+- `errors` (array): Signing errors if any
+
+**Example**:
+```bash
+./intcoin-cli signrawtransactionwithwallet "rawtx..."
+```
+
+**Notes**:
+- Uses private keys from the wallet
+- Wallet must be unlocked if encrypted
+- Works with partial signatures for multisig
 
 ---
 

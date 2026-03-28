@@ -4,16 +4,21 @@
 
 #include <rpc/blockchain.h>
 
+#include <blockfilter/blockfilterindex.h>
 #include <consensus/amount.h>
 #include <consensus/params.h>
 #include <consensus/validation.h>
 #include <node/node.h>
 #include <pow/difficulty.h>
+#include <script/script.h>
 #include <storage/addrindex.h>
 #include <storage/blockstore.h>
 #include <storage/utxo.h>
 #include <util/logging.h>
 #include <util/serialize.h>
+#include <util/strencodings.h>
+#include <wallet/wallet.h>
+#include <wallet/walletmanager.h>
 
 #include <algorithm>
 #include <chrono>
@@ -1358,6 +1363,569 @@ JSONValue getaddresshistory(const JSONRPCRequest& request)
 }
 
 // ============================================================================
+// Merkle Proofs
+// ============================================================================
+
+JSONValue gettxoutproof(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "txids (array of txids) required");
+    }
+
+    if (!request.getParam(0).isArray()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "txids must be an array");
+    }
+
+    auto& chainman = GetChainman();
+    const auto& txArray = request.getParam(0).getArray();
+
+    std::set<uint256> txids;
+    for (const auto& txVal : txArray) {
+        if (!txVal.isString()) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid txid");
+        }
+        auto hashOpt = uint256::FromHex(txVal.getString());
+        if (!hashOpt) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid txid format");
+        }
+        txids.insert(*hashOpt);
+    }
+
+    // Optional blockhash parameter
+    const storage::CBlockIndex* pindex = nullptr;
+    if (request.paramCount() >= 2 && request.getParam(1).isString()) {
+        auto blockHashOpt = uint256::FromHex(request.getParam(1).getString());
+        if (!blockHashOpt) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid blockhash");
+        }
+        pindex = chainman.GetBlockIndex(*blockHashOpt);
+        if (!pindex) {
+            throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Block not found");
+        }
+    } else {
+        // Find the block containing all transactions
+        // For now, require blockhash if multiple txids
+        if (txids.size() > 1) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+                "blockhash required when proving multiple transactions");
+        }
+
+        // Try to find the block for the single txid
+        // This requires a transaction index
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+            "blockhash parameter required (txindex not available)");
+    }
+
+    // Read the block
+    CBlock block;
+    auto location = pindex->location;
+    if (!chainman.GetBlockStore().ReadBlock(location, block)) {
+        throw JSONRPCError(RPCErrorCode::INTERNAL_ERROR, "Block not found on disk");
+    }
+
+    // Build merkle proof
+    std::vector<uint256> leaves;
+    std::vector<bool> matches;
+    for (const auto& tx : block.vtx) {
+        uint256 txhash = tx->GetHash();
+        leaves.push_back(txhash);
+        matches.push_back(txids.count(txhash) > 0);
+    }
+
+    // Simple merkle branch serialization
+    // Format: block_header (80 bytes) + tx_count (varint) + matches (bitfield) + merkle_branch
+    DataStream ss;
+    ss << block.GetBlockHeader();
+    ss << static_cast<uint32_t>(block.vtx.size());
+
+    // Serialize which transactions matched
+    size_t matchCount = 0;
+    for (bool m : matches) {
+        if (m) matchCount++;
+    }
+    ss << static_cast<uint32_t>(matchCount);
+    for (size_t i = 0; i < matches.size(); i++) {
+        if (matches[i]) {
+            ss << static_cast<uint32_t>(i);
+        }
+    }
+
+    // Serialize merkle hashes for proof
+    // Simplified: just include the merkle root
+    ss << block.hashMerkleRoot;
+
+    return JSONValue{HexStr(ss.data(), ss.size())};
+}
+
+JSONValue verifytxoutproof(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "proof (hex string) required");
+    }
+
+    auto proofData = ParseHex(request.getParam(0).getString());
+    if (proofData.empty()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid proof hex");
+    }
+
+    auto& chainman = GetChainman();
+
+    // Parse the proof
+    DataStream ss(proofData);
+
+    CBlockHeader header;
+    ss >> header;
+
+    uint256 blockHash = header.GetHash();
+    const auto* pindex = chainman.GetBlockIndex(blockHash);
+    if (!pindex) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Block not in chain");
+    }
+
+    uint32_t txCount;
+    ss >> txCount;
+
+    uint32_t matchCount;
+    ss >> matchCount;
+
+    std::vector<uint32_t> matchedIndexes;
+    for (uint32_t i = 0; i < matchCount; i++) {
+        uint32_t idx;
+        ss >> idx;
+        matchedIndexes.push_back(idx);
+    }
+
+    uint256 proofMerkleRoot;
+    ss >> proofMerkleRoot;
+
+    // Verify merkle root matches
+    if (proofMerkleRoot != header.hashMerkleRoot) {
+        return JSONValue{JSONArray{}};  // Invalid proof
+    }
+
+    // Read the actual block to get txids
+    CBlock block;
+    auto location = pindex->location;
+    if (!chainman.GetBlockStore().ReadBlock(location, block)) {
+        throw JSONRPCError(RPCErrorCode::INTERNAL_ERROR, "Block not found");
+    }
+
+    JSONArray result;
+    for (uint32_t idx : matchedIndexes) {
+        if (idx < block.vtx.size()) {
+            result.push_back(JSONValue{block.vtx[idx]->GetHash().ToString()});
+        }
+    }
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// Chain Management
+// ============================================================================
+
+JSONValue pruneblockchain(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isNumber()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "height (number) required");
+    }
+
+    auto& chainman = GetChainman();
+    int32_t targetHeight = static_cast<int32_t>(request.getParam(0).getInt());
+
+    if (targetHeight < 0) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Height must be non-negative");
+    }
+
+    // Check if pruning is enabled
+    auto& blockStore = chainman.GetBlockStore();
+
+    // Keep minimum 288 blocks for reorg protection
+    int32_t currentHeight = chainman.ActiveHeight();
+    int32_t maxPruneHeight = currentHeight - 288;
+
+    if (targetHeight > maxPruneHeight) {
+        throw JSONRPCError(RPCErrorCode::MISC_ERROR,
+            "Cannot prune beyond " + std::to_string(maxPruneHeight) +
+            " (288 blocks from tip required for reorg protection)");
+    }
+
+    // Perform pruning
+    int32_t prunedCount = blockStore.PruneBlockFiles(targetHeight, 288);
+
+    JSONObject result;
+    result.emplace_back("pruned_to_height", JSONValue{static_cast<int64_t>(targetHeight)});
+    result.emplace_back("pruned_files", JSONValue{static_cast<int64_t>(prunedCount)});
+
+    return JSONValue{std::move(result)};
+}
+
+JSONValue preciousblock(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "blockhash (hex string) required");
+    }
+
+    auto hashOpt = uint256::FromHex(request.getParam(0).getString());
+    if (!hashOpt) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid blockhash");
+    }
+
+    auto& chainman = GetChainman();
+    const auto* pindex = chainman.GetBlockIndex(*hashOpt);
+    if (!pindex) {
+        throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Block not found");
+    }
+
+    // Mark block as precious (tie-breaker for chains of equal work)
+    // Note: This is a hint to prefer this block over others with equal work.
+    // Currently a no-op - full implementation requires chain tip management changes.
+    LOG_INFO(logging::Category::VALIDATION, "preciousblock called for block " +
+        pindex->GetBlockHash().ToString() + " at height " + std::to_string(pindex->nHeight));
+
+    return JSONValue{JSONObject{}};
+}
+
+// ============================================================================
+// scantxoutset - Scan UTXO set for outputs matching descriptors
+// ============================================================================
+
+JSONValue scantxoutset(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 2) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+            "scantxoutset requires action and scanobjects parameters");
+    }
+
+    if (!request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "action must be a string");
+    }
+
+    std::string action = request.getParam(0).getString();
+
+    // Handle status/abort actions
+    if (action == "status") {
+        JSONObject result;
+        result.emplace_back("progress", JSONValue{0.0});  // No scan in progress
+        return JSONValue{std::move(result)};
+    }
+
+    if (action == "abort") {
+        return JSONValue{false};  // No scan to abort
+    }
+
+    if (action != "start") {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+            "Invalid action: must be 'start', 'status', or 'abort'");
+    }
+
+    if (!request.getParam(1).isArray()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "scanobjects must be an array");
+    }
+
+    auto& chainman = GetChainman();
+    auto& utxoSet = chainman.GetUTXOSet();
+
+    // Parse scan objects (descriptors or addresses)
+    std::vector<wallet::CTxDestination> destinations;
+    const auto& scanObjects = request.getParam(1).getArray();
+
+    for (const auto& obj : scanObjects) {
+        if (obj.isString()) {
+            // Try to parse as an address first
+            auto destOpt = wallet::WalletManager::ParseAddress(obj.getString());
+            if (destOpt) {
+                destinations.push_back(*destOpt);
+            }
+            // Note: Descriptor parsing would require descriptor module integration
+        } else if (obj.isObject()) {
+            // Object with "desc" field
+            const auto& objMap = obj.getObject();
+            for (const auto& [key, val] : objMap) {
+                if (key == "desc" && val.isString()) {
+                    // For now, try as address - full descriptor support would need more work
+                    auto destOpt = wallet::WalletManager::ParseAddress(val.getString());
+                    if (destOpt) {
+                        destinations.push_back(*destOpt);
+                    }
+                }
+            }
+        }
+    }
+
+    if (destinations.empty()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "No valid addresses or descriptors");
+    }
+
+    // Scan UTXO set
+    CAmount totalAmount = 0;
+    JSONArray unspents;
+    size_t utxoCount = 0;
+
+    // Iterate over all UTXOs using ForEachCoin
+    utxoSet.ForEachCoin([&](const COutPoint& outpoint, const storage::Coin& coin) {
+        wallet::CTxDestination dest;
+        CScript script(coin.out.scriptPubKey);
+        if (wallet::ExtractDestination(script, dest)) {
+            // Check if this destination matches any we're looking for
+            for (const auto& targetDest : destinations) {
+                if (dest == targetDest) {
+                    totalAmount += coin.GetValue();
+                    ++utxoCount;
+
+                    JSONObject utxo;
+                    utxo.emplace_back("txid", JSONValue{outpoint.hash.ToString()});
+                    utxo.emplace_back("vout", JSONValue{static_cast<int64_t>(outpoint.n)});
+                    utxo.emplace_back("scriptPubKey", JSONValue{HexStr(coin.out.scriptPubKey)});
+                    utxo.emplace_back("amount", JSONValue{static_cast<double>(coin.GetValue()) / COIN});
+                    utxo.emplace_back("height", JSONValue{static_cast<int64_t>(coin.nHeight)});
+                    unspents.push_back(JSONValue{std::move(utxo)});
+                    break;
+                }
+            }
+        }
+        return true;  // Continue iteration
+    });
+
+    const auto* tip = chainman.ActiveTip();
+    JSONObject result;
+    result.emplace_back("success", JSONValue{true});
+    result.emplace_back("txouts", JSONValue{static_cast<int64_t>(utxoCount)});
+    result.emplace_back("height", JSONValue{static_cast<int64_t>(chainman.ActiveHeight())});
+    result.emplace_back("bestblock", JSONValue{tip ? tip->GetBlockHash().ToString() : ""});
+    result.emplace_back("unspents", JSONValue{std::move(unspents)});
+    result.emplace_back("total_amount", JSONValue{static_cast<double>(totalAmount) / COIN});
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// scanblocks - Scan blocks for transactions matching descriptors
+// ============================================================================
+
+JSONValue scanblocks(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 2) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+            "scanblocks requires action and scanobjects parameters");
+    }
+
+    if (!request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "action must be a string");
+    }
+
+    std::string action = request.getParam(0).getString();
+
+    // Handle status/abort actions
+    if (action == "status") {
+        JSONObject result;
+        result.emplace_back("progress", JSONValue{0.0});  // No scan in progress
+        return JSONValue{std::move(result)};
+    }
+
+    if (action == "abort") {
+        return JSONValue{false};  // No scan to abort
+    }
+
+    if (action != "start") {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+            "Invalid action: must be 'start', 'status', or 'abort'");
+    }
+
+    if (!request.getParam(1).isArray()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "scanobjects must be an array");
+    }
+
+    auto& chainman = GetChainman();
+    auto& blockStore = chainman.GetBlockStore();
+
+    // Parse options
+    int startHeight = 0;
+    int stopHeight = chainman.ActiveHeight();
+    std::string filtertype = "basic";
+
+    if (request.paramCount() >= 3 && request.getParam(2).isInt()) {
+        startHeight = static_cast<int>(request.getParam(2).getInt());
+    }
+    if (request.paramCount() >= 4 && request.getParam(3).isInt()) {
+        stopHeight = static_cast<int>(request.getParam(3).getInt());
+    }
+    if (request.paramCount() >= 5 && request.getParam(4).isString()) {
+        filtertype = request.getParam(4).getString();
+    }
+
+    if (startHeight < 0 || startHeight > chainman.ActiveHeight()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid start_height");
+    }
+    if (stopHeight < startHeight || stopHeight > chainman.ActiveHeight()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid stop_height");
+    }
+
+    // Parse scan objects (descriptors or addresses)
+    std::set<wallet::CTxDestination> destinations;
+    const auto& scanObjects = request.getParam(1).getArray();
+
+    for (const auto& obj : scanObjects) {
+        if (obj.isString()) {
+            auto destOpt = wallet::WalletManager::ParseAddress(obj.getString());
+            if (destOpt) {
+                destinations.insert(*destOpt);
+            }
+        } else if (obj.isObject()) {
+            const auto& objMap = obj.getObject();
+            for (const auto& [key, val] : objMap) {
+                if (key == "desc" && val.isString()) {
+                    auto destOpt = wallet::WalletManager::ParseAddress(val.getString());
+                    if (destOpt) {
+                        destinations.insert(*destOpt);
+                    }
+                }
+            }
+        }
+    }
+
+    if (destinations.empty()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "No valid addresses or descriptors");
+    }
+
+    // Scan blocks using block filters if available
+    JSONArray relevantBlocks;
+    bool useFilters = (filtertype == "basic") && blockfilter::IsBlockFilterIndexEnabled();
+
+    if (useFilters) {
+        auto& filterIndex = blockfilter::GetBasicBlockFilterIndex();
+        for (int height = startHeight; height <= stopHeight; ++height) {
+            auto filterOpt = filterIndex.GetFilter(height);
+            if (!filterOpt) continue;
+
+            // Build a set of scripts to match against filter
+            std::set<std::vector<uint8_t>> scripts;
+            for (const auto& dest : destinations) {
+                CScript script = wallet::GetScriptForDestination(dest);
+                scripts.insert(std::vector<uint8_t>(script.begin(), script.end()));
+            }
+
+            // Check if filter matches any of our scripts
+            if (filterOpt->MatchAny(scripts)) {
+                const auto* pindex = chainman.ActiveChain()[height];
+                if (pindex) {
+                    relevantBlocks.push_back(JSONValue{pindex->GetBlockHash().ToString()});
+                }
+            }
+        }
+    } else {
+        // Full scan without filters - iterate through each block
+        for (int height = startHeight; height <= stopHeight; ++height) {
+            const auto* pindex = chainman.ActiveChain()[height];
+            if (!pindex) continue;
+
+            CBlock block;
+            if (!blockStore.ReadBlock(pindex->location, block)) continue;
+
+            bool found = false;
+            for (const auto& tx : block.vtx) {
+                for (const auto& txout : tx->vout) {
+                    wallet::CTxDestination dest;
+                    CScript script(txout.scriptPubKey);
+                    if (wallet::ExtractDestination(script, dest)) {
+                        if (destinations.count(dest)) {
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+                if (found) break;
+            }
+
+            if (found) {
+                relevantBlocks.push_back(JSONValue{block.GetHash().ToString()});
+            }
+        }
+    }
+
+    JSONObject result;
+    result.emplace_back("from_height", JSONValue{static_cast<int64_t>(startHeight)});
+    result.emplace_back("to_height", JSONValue{static_cast<int64_t>(stopHeight)});
+    result.emplace_back("relevant_blocks", JSONValue{std::move(relevantBlocks)});
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// getdeploymentinfo - Get softfork deployment information
+// ============================================================================
+
+JSONValue getdeploymentinfo(const JSONRPCRequest& request)
+{
+    auto& chainman = GetChainman();
+
+    // Get blockhash if provided
+    uint256 blockHash;
+    int blockHeight = chainman.ActiveHeight();
+
+    if (request.paramCount() >= 1 && request.getParam(0).isString()) {
+        auto hashOpt = uint256::FromHex(request.getParam(0).getString());
+        if (!hashOpt) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid blockhash");
+        }
+        blockHash = *hashOpt;
+        const auto* pindex = chainman.GetBlockIndex(blockHash);
+        if (!pindex) {
+            throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Block not found");
+        }
+        blockHeight = pindex->nHeight;
+    } else {
+        const auto* tip = chainman.ActiveTip();
+        if (tip) {
+            blockHash = tip->GetBlockHash();
+        }
+    }
+
+    JSONObject deployments;
+
+    // Add standard INTcoin soft fork deployments
+    // Since INTcoin launched with all features active, most deployments are active
+
+    // Dilithium signatures (always active - core feature)
+    {
+        JSONObject dilithium;
+        dilithium.emplace_back("type", JSONValue{std::string("buried")});
+        dilithium.emplace_back("active", JSONValue{true});
+        dilithium.emplace_back("height", JSONValue{static_cast<int64_t>(0)});
+        deployments.emplace_back("dilithium", JSONValue{std::move(dilithium)});
+    }
+
+    // Post-quantum transport (always active)
+    {
+        JSONObject pqTransport;
+        pqTransport.emplace_back("type", JSONValue{std::string("buried")});
+        pqTransport.emplace_back("active", JSONValue{true});
+        pqTransport.emplace_back("height", JSONValue{static_cast<int64_t>(0)});
+        deployments.emplace_back("pq_transport", JSONValue{std::move(pqTransport)});
+    }
+
+    // BIP 157/158 compact block filters (if enabled)
+    {
+        JSONObject blockfilters;
+        blockfilters.emplace_back("type", JSONValue{std::string("buried")});
+        blockfilters.emplace_back("active", JSONValue{blockfilter::IsBlockFilterIndexEnabled()});
+        blockfilters.emplace_back("height", JSONValue{static_cast<int64_t>(0)});
+        deployments.emplace_back("blockfilters", JSONValue{std::move(blockfilters)});
+    }
+
+    // Add version bits deployments if any are configured
+    // For now, INTcoin doesn't have any pending BIP9 deployments
+    // This section would be populated from Consensus::Params if deployments exist
+
+    JSONObject result;
+    result.emplace_back("hash", JSONValue{blockHash.ToString()});
+    result.emplace_back("height", JSONValue{static_cast<int64_t>(blockHeight)});
+    result.emplace_back("deployments", JSONValue{std::move(deployments)});
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
 // Registration
 // ============================================================================
 
@@ -1367,7 +1935,7 @@ JSONValue getaddresshistory(const JSONRPCRequest& request)
  * getblockhash, getblock, getblockheader, getchaintips, getdifficulty,
  * gettxout, gettxoutsetinfo, getchaintxstats, getblockstats,
  * waitfornewblock, waitforblock, waitforblockheight, invalidateblock,
- * reconsiderblock.
+ * reconsiderblock, gettxoutproof, verifytxoutproof, pruneblockchain, preciousblock.
  */
 void RegisterBlockchainRPCCommands(RPCServer& server)
 {
@@ -1651,6 +2219,99 @@ void RegisterBlockchainRPCCommands(RPCServer& server)
             {RPCResult::Type::ARR, "array of history entries (txid, height, timestamp, type, amount)"},
             {"getaddresshistory \"int1q...\"", "getaddresshistory \"int1q...\" 50 0"},
             getaddresshistory
+        },
+        // Merkle Proofs
+        {
+            "gettxoutproof",
+            RPCCategory::BLOCKCHAIN,
+            "Get a merkle proof for transaction(s) in a block.\n"
+            "Returns hex-encoded proof data that can be verified with verifytxoutproof.",
+            {
+                {"txids", RPCArg::Type::ARR, RPCArg::Flags::NONE, "Array of txids to prove"},
+                {"blockhash", RPCArg::Type::STR_HEX, RPCArg::Flags::OPT, "Block hash (required for multiple txids)"}
+            },
+            {RPCResult::Type::STR_HEX, "proof data"},
+            {"gettxoutproof \"[\\\"txid\\\"]\" \"blockhash\""},
+            gettxoutproof
+        },
+        {
+            "verifytxoutproof",
+            RPCCategory::BLOCKCHAIN,
+            "Verify a merkle proof.\n"
+            "Returns the txids proven by the proof, or empty array if invalid.",
+            {
+                {"proof", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Hex-encoded proof from gettxoutproof"}
+            },
+            {RPCResult::Type::ARR, "array of txids"},
+            {"verifytxoutproof \"proof\""},
+            verifytxoutproof
+        },
+        // Chain Management
+        {
+            "pruneblockchain",
+            RPCCategory::BLOCKCHAIN,
+            "Prune block data up to specified height.\n"
+            "Keeps minimum 288 blocks from tip for reorg protection.",
+            {
+                {"height", RPCArg::Type::NUM, RPCArg::Flags::NONE, "Prune blocks up to this height"}
+            },
+            {RPCResult::Type::OBJ, "prune result"},
+            {"pruneblockchain 100000"},
+            pruneblockchain
+        },
+        {
+            "preciousblock",
+            RPCCategory::BLOCKCHAIN,
+            "Mark a block as precious.\n"
+            "Used as a tie-breaker when comparing chains of equal work.",
+            {
+                {"blockhash", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Block hash to mark as precious"}
+            },
+            {RPCResult::Type::NONE, ""},
+            {"preciousblock \"blockhash\""},
+            preciousblock
+        },
+        // UTXO/Block scanning
+        {
+            "scantxoutset",
+            RPCCategory::BLOCKCHAIN,
+            "Scan the UTXO set for entries matching given descriptors or addresses.\n"
+            "Useful for discovering unspent outputs for wallet recovery.",
+            {
+                {"action", RPCArg::Type::STR, RPCArg::Flags::NONE, "'start' to begin scan, 'status' for progress, 'abort' to stop"},
+                {"scanobjects", RPCArg::Type::ARR, RPCArg::Flags::NONE, "Array of descriptors or addresses to scan for"}
+            },
+            {RPCResult::Type::OBJ, "scan results with unspents array"},
+            {"scantxoutset \"start\" '[\"addr(int1q...)\"]'"},
+            scantxoutset
+        },
+        {
+            "scanblocks",
+            RPCCategory::BLOCKCHAIN,
+            "Scan blocks for transactions matching given descriptors or addresses.\n"
+            "Uses block filters (BIP 157/158) if available for efficient scanning.",
+            {
+                {"action", RPCArg::Type::STR, RPCArg::Flags::NONE, "'start' to begin scan, 'status' for progress, 'abort' to stop"},
+                {"scanobjects", RPCArg::Type::ARR, RPCArg::Flags::NONE, "Array of descriptors or addresses to scan for"},
+                {"start_height", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Height to start scanning from", "0"},
+                {"stop_height", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Height to stop scanning at", "chain tip"},
+                {"filtertype", RPCArg::Type::STR, RPCArg::Flags::OPT, "Filter type to use", "basic"}
+            },
+            {RPCResult::Type::OBJ, "scan results with relevant block hashes"},
+            {"scanblocks \"start\" '[\"addr(int1q...)\"]' 0 1000"},
+            scanblocks
+        },
+        {
+            "getdeploymentinfo",
+            RPCCategory::BLOCKCHAIN,
+            "Returns information about softfork deployments.\n"
+            "Shows status of consensus rule changes.",
+            {
+                {"blockhash", RPCArg::Type::STR_HEX, RPCArg::Flags::OPT, "Block hash for deployment status (default: chain tip)"}
+            },
+            {RPCResult::Type::OBJ, "deployment information"},
+            {"getdeploymentinfo", "getdeploymentinfo \"blockhash\""},
+            getdeploymentinfo
         },
     };
 

@@ -623,6 +623,18 @@ public:
     bool IsListening() const { return m_listening.load(); }
 
     /**
+     * Check if the network is active.
+     * When network is inactive, no new connections are made.
+     */
+    bool GetNetworkActive() const { return m_networkActive.load(); }
+
+    /**
+     * Enable or disable network activity.
+     * @param active If false, disconnects all peers and stops making connections
+     */
+    void SetNetworkActive(bool active);
+
+    /**
      * Get local nonce (for self-connection detection).
      */
     uint64_t GetLocalNonce() const { return m_localNonce; }
@@ -1347,6 +1359,7 @@ private:
 
     std::atomic<bool> m_running{false};
     std::atomic<bool> m_listening{false};
+    std::atomic<bool> m_networkActive{true};  // Network active state (can be toggled via RPC)
     uint16_t m_listenPort{0};
     uint64_t m_localNonce{0};
 

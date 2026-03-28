@@ -3874,8 +3874,8 @@ bool NetProcessing::ProcessGetCFiltersMessage(uint64_t peerId, const std::vector
             response << filter->GetBlockHash();
 
             // Serialize filter data
-            auto filterData = filter->Encode();
-            response << VARINT(filterData.size());
+            auto filterData = filter->GetFilter().GetEncoded();
+            response << CompactSize(filterData.size());
             response.write(reinterpret_cast<const char*>(filterData.data()), filterData.size());
 
             m_connman->SendMessage(peerId, std::string(net::msg::CFILTER),
@@ -3965,7 +3965,7 @@ bool NetProcessing::ProcessGetCFHeadersMessage(uint64_t peerId, const std::vecto
         response << filterType;
         response << stopHash;
         response << prevHeader;
-        response << VARINT(headers.size());
+        response << CompactSize(headers.size());
 
         for (const auto& [filterHash, filterHeader] : headers) {
             response << filterHash;
@@ -4048,7 +4048,7 @@ bool NetProcessing::ProcessGetCFCheckptMessage(uint64_t peerId, const std::vecto
         DataStream response;
         response << filterType;
         response << stopHash;
-        response << VARINT(checkpoints.size());
+        response << CompactSize(checkpoints.size());
 
         for (const auto& header : checkpoints) {
             response << header;
