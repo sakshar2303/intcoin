@@ -129,6 +129,8 @@ target_link_libraries(intcoin-miner
         intcoin_crypto
         intcoin_primitives
         intcoin_script
+        intcoin_storage
+        intcoin_blockfilter
 )
 target_include_directories(intcoin-miner PRIVATE ${CMAKE_SOURCE_DIR}/src)
 set_target_properties(intcoin-miner PROPERTIES

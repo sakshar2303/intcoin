@@ -53,7 +53,7 @@ struct WatchtowerState {
     int64_t timestamp{0};
 
     // Hint for finding the commitment tx (first 16 bytes of txid)
-    std::array<uint8_t, 16> txid_hint;
+    std::array<uint8_t, 16> txid_hint{};
 
     /**
      * Compute the txid hint from a commitment transaction.

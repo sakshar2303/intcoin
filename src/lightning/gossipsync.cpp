@@ -276,9 +276,9 @@ bool ReplyChannelRangeMessage::Deserialize(const std::vector<uint8_t>& data) {
     uint16_t len = (static_cast<uint16_t>(data[41]) << 8) |
                    static_cast<uint16_t>(data[42]);
 
-    if (data.size() < 43 + len) return false;
+    if (data.size() < 43 + static_cast<size_t>(len)) return false;
 
-    encoded_short_channel_ids.assign(data.begin() + 43, data.begin() + 43 + len);
+    encoded_short_channel_ids.assign(data.begin() + 43, data.begin() + 43 + static_cast<ptrdiff_t>(len));
 
     // Parse TLV for timestamps (simplified)
     // ...
@@ -324,9 +324,9 @@ bool QueryShortChannelIdsMessage::Deserialize(const std::vector<uint8_t>& data) 
     uint16_t len = (static_cast<uint16_t>(data[32]) << 8) |
                    static_cast<uint16_t>(data[33]);
 
-    if (data.size() < 34 + len) return false;
+    if (data.size() < 34 + static_cast<size_t>(len)) return false;
 
-    encoded_short_channel_ids.assign(data.begin() + 34, data.begin() + 34 + len);
+    encoded_short_channel_ids.assign(data.begin() + 34, data.begin() + 34 + static_cast<ptrdiff_t>(len));
 
     return true;
 }
