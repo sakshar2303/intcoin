@@ -394,10 +394,10 @@ jobs:
   # Fedora Build (Container)
   # ============================================================================
   build-fedora:
-    name: Build Qt Wallet (Fedora 40)
+    name: Build Qt Wallet (Fedora 43)
     runs-on: ubuntu-24.04
     container:
-      image: fedora:40
+      image: fedora:43
 
     steps:
     - name: Install dependencies
