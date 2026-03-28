@@ -56,9 +56,9 @@
 
 | Network | P2P Port | RPC Port | Lightning | Explorer |
 |---------|----------|----------|-----------|----------|
-| Mainnet | 2210     | 2211     | 9735      | 2280     |
-| Testnet | 12210    | 12211    | 19735     | 12280    |
-| Signet  | 32210    | 32211    | 39735     | 32280    |
+| Mainnet | 2210     | 2211     | 2216      | 2280     |
+| Testnet | 12210    | 12211    | 12216     | 12280    |
+| Signet  | 32210    | 32211    | 32216     | 32280    |
 
 ### Seed Nodes
 
@@ -250,8 +250,8 @@ INTcoin includes an experimental Lightning Network implementation for instant, l
 
 | Network | Lightning P2P |
 |---------|---------------|
-| Mainnet | 9735          |
-| Testnet | 19735         |
+| Mainnet | 2216          |
+| Testnet | 12216         |
 
 ### Lightning Commands
 

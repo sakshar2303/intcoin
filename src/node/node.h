@@ -96,7 +96,7 @@ struct NodeConfig {
     // Lightning Network
     bool enableLightning{false};
     std::string lightningAlias;
-    uint16_t lightningPort{9735};
+    uint16_t lightningPort{2216};  // INTcoin-specific to prevent cross-chain contamination
     bool lightningAutopilot{false};
 
     // Wallet

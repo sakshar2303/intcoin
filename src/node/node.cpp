@@ -849,7 +849,7 @@ bool Node::InitLightning() {
 
     // Network-specific configuration
     if (m_config.network == net::ChainType::TESTNET) {
-        lnConfig.listen_port = m_config.lightningPort + 10000;  // 19735 for testnet
+        lnConfig.listen_port = m_config.lightningPort + 10000;  // 12216 for testnet
     }
 
     // Get wallet manager if available (optional for Lightning)
