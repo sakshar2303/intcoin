@@ -643,19 +643,8 @@ JSONValue generatetoaddress(const JSONRPCRequest& request)
         // Calculate merkle root
         block.hashMerkleRoot = BlockMerkleRoot(block);
 
-        // Mine the block (find valid nonce)
-        uint256 target = CompactToTarget(block.nBits);
-
-        bool found = false;
-        for (uint64_t nonce = 0; nonce < maxTries; ++nonce) {
-            block.nNonce = static_cast<uint32_t>(nonce);
-
-            uint256 blockHash = block.GetHash();
-            if (blockHash <= target) {
-                found = true;
-                break;
-            }
-        }
+        // Mine the block using RandomX (ASIC-resistant PoW)
+        bool found = mining::GetPoW().Mine(block, 0, static_cast<uint32_t>(std::min(maxTries, static_cast<uint64_t>(UINT32_MAX))));
 
         if (!found) {
             throw JSONRPCError(RPCErrorCode::MISC_ERROR, "Could not find valid nonce");
@@ -823,19 +812,9 @@ JSONValue generateblock(const JSONRPCRequest& request)
     block.hashMerkleRoot = BlockMerkleRoot(block);
 
     // Mine the block (find valid nonce)
-    uint256 target = CompactToTarget(block.nBits);
-    static constexpr uint64_t MAX_TRIES = 1000000;
-
-    bool found = false;
-    for (uint64_t nonce = 0; nonce < MAX_TRIES; ++nonce) {
-        block.nNonce = static_cast<uint32_t>(nonce);
-
-        uint256 blockHash = block.GetHash();
-        if (blockHash <= target) {
-            found = true;
-            break;
-        }
-    }
+    // Mine the block using RandomX (ASIC-resistant PoW)
+    static constexpr uint32_t MAX_TRIES = 1000000;
+    bool found = mining::GetPoW().Mine(block, 0, MAX_TRIES);
 
     if (!found) {
         throw JSONRPCError(RPCErrorCode::MISC_ERROR,
