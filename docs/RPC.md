@@ -194,155 +194,141 @@ All planned wallet methods are now implemented:
 - `listreceivedbyaddress` - List balances by receiving address
 - `send` - Modern transaction sending interface
 
-### Institutional Wallet Features
+### Institutional Features
 
-### Institutional Wallet Management (4 methods)
-- `inst_createwallet` - Create institutional wallet with policy controls
-  - Parameters: `name`, `password`, `flags`, `disable_private_keys` (optional)
-  - Returns: `{status, message, flags}`
-- `inst_loadwallet` - Load existing institutional wallet
-  - Parameters: `name`, `password`
-  - Returns: `{status, locked}`
-- `inst_getwalletinfo` - Get wallet info with flags and policy
+INTcoin provides enterprise-grade institutional custody features including audit logging,
+role-based access control (RBAC), spending policies, address whitelisting, and external
+signer (HSM) integration.
+
+#### Audit Commands (2 methods)
+- `getauditlog` - Get recent audit log entries
+  - Parameters: `count` (optional, default 100), `category` (optional), `actor` (optional)
+  - Returns: Array of audit events with id, category, severity, action, actor, source_ip, result
+- `getauditstats` - Get audit log statistics
   - Parameters: none
-  - Returns: `{name, balance_confirmed, balance_unconfirmed, locked, flags, spending_policy, external_signer, audit_log}`
-- `inst_setwalletflags` - Set institutional wallet flags
-  - Parameters: `flags` (bitmask)
-  - Returns: `{status, flags}`
+  - Returns: `{total_events, error_count, warning_count, enabled}`
 
-### Institutional Wallet Flags
-| Flag | Value | Description |
-|------|-------|-------------|
-| `DISABLE_PRIVATE_KEYS` | 0x01 | Watch-only wallet, no private keys |
-| `EXTERNAL_SIGNER` | 0x02 | Keys managed by external HSM |
-| `BLANK` | 0x04 | Empty wallet, no HD seed |
-| `REQUIRE_MULTI_APPROVAL` | 0x10 | All transactions require multi-party approval |
-| `ENFORCE_SPENDING_LIMITS` | 0x20 | Daily/monthly/per-tx limits enforced |
-| `REQUIRE_DESTINATION_LIST` | 0x40 | Only send to whitelisted addresses |
-| `REQUIRE_AUDIT_LOGGING` | 0x80 | All operations logged |
-| `CUSTODY_MODE` | 0x100 | Full custody management enabled |
-| `COLD_STORAGE` | 0x200 | Keys in air-gapped storage |
+```bash
+# Get last 50 transaction events
+./intcoin-cli getauditlog 50 "tx_created"
 
-### Spending Policy Methods (5 methods)
-- `inst_getspendingpolicy` - Get current spending policy
+# Get audit stats
+./intcoin-cli getauditstats
+```
+
+#### RBAC Commands (4 methods)
+- `rbac_createuser` - Create a new RBAC user
+  - Parameters: `userid`, `name`, `email`, `password`
+  - Returns: `true` on success
+- `rbac_listusers` - List all RBAC users
   - Parameters: none
-  - Returns: `{whitelist_only, single_approval_threshold_ints, dual_approval_threshold_ints, per_transaction_limit, daily_limit, monthly_limit}`
-- `inst_setspendingpolicy` - Update spending policy
-  - Parameters: `whitelist_only`, `single_approval_threshold`, `dual_approval_threshold`
-  - Returns: `{status}`
-- `inst_setlimits` - Set spending limits
-  - Parameters: `per_tx_limit`, `daily_limit`, `monthly_limit` (all in INTS)
-  - Returns: `{status}`
-- `inst_whitelist` - Manage address whitelist
-  - Parameters: `action` (add/remove/list/enable/disable), `address` (optional)
-  - Returns: `{status, address}` or `{addresses, enabled}`
-- `inst_blacklist` - Manage address blacklist
-  - Parameters: `action` (add/remove/list), `address` (optional)
-  - Returns: `{status, address}` or `{addresses}`
-
-### Coin Control Methods (3 methods)
-- `inst_listunspent` - List UTXOs with institutional filters
-  - Parameters: `minconf`, `maxconf`, `addresses`, `include_locked` (all optional)
-  - Returns: `[{txid, vout, address, amount_ints, confirmations, is_change, is_coinbase, is_locked, label}]`
-- `inst_lockunspent` - Lock or unlock UTXOs
-  - Parameters: `unlock` (boolean), `transactions` (array of {txid, vout})
-  - Returns: `{status}`
-- `inst_listlockunspent` - List locked UTXOs
+  - Returns: Array of users with id, name, email, enabled, mfa_enabled, roles
+- `rbac_listroles` - List all RBAC roles
   - Parameters: none
-  - Returns: `[{txid, vout}]`
+  - Returns: Array of roles with name, description, builtin, permissions, limits
+- `rbac_assignrole` - Assign a role to a user
+  - Parameters: `userid`, `rolename`
+  - Returns: `true` on success
 
-### Multi-Party Approval Workflow (7 methods)
-- `inst_createtx` - Create transaction with policy check
-  - Parameters: `destination`, `amount`, `require_approval` (optional)
-  - Returns: `{success, psbt, requires_approval, approval_request_id, error}`
-- `inst_requestapproval` - Request multi-party approval
-  - Parameters: `psbt`, `destination`, `amount`, `fee`, `memo`
-  - Returns: `{request_id, status}`
-- `inst_listapprovals` - List pending approval requests
-  - Parameters: `status`, `approver` (optional)
-  - Returns: `[{request_id, destination, amount_ints, approvals_required, approvals_received, status, created_at, expires_at}]`
-- `inst_getapproval` - Get approval request details
-  - Parameters: `request_id`
-  - Returns: `{request_id, destination, amount_ints, memo, approvals_required, creator, psbt, approvals}`
-- `inst_approve` - Approve a pending request
-  - Parameters: `request_id`, `approver_id`, `comment` (optional)
-  - Returns: `{success, request_id}`
-- `inst_reject` - Reject a pending request
-  - Parameters: `request_id`, `rejector_id`, `reason`
-  - Returns: `{success, request_id}`
-- `inst_execute` - Execute an approved transaction
-  - Parameters: `request_id`
-  - Returns: `{success, txid}`
+```bash
+# Create a new user
+./intcoin-cli rbac_createuser "alice" "Alice" "alice@example.com" "SecurePass123!"
 
-### Audit Logging Methods (3 methods)
-- `inst_getauditlog` - Query audit log entries
-  - Parameters: `start_time`, `end_time`, `event_type`, `actor`, `limit` (all optional)
-  - Returns: `[{sequence_number, entry_id, event_type, timestamp, actor_id, description, wallet_id, transaction_id, address, amount_ints, entry_hash}]`
-- `inst_exportauditlog` - Export audit log to JSON file
-  - Parameters: `filepath`, `start_time`, `end_time`
-  - Returns: `{success, filepath}`
-- `inst_verifyauditlog` - Verify audit log integrity (hash chain)
+# List users
+./intcoin-cli rbac_listusers
+
+# Assign operator role to alice
+./intcoin-cli rbac_assignrole "alice" "operator"
+```
+
+#### Policy Commands (4 methods)
+- `policy_list` - List all spending policies
   - Parameters: none
-  - Returns: `{verified, entry_count, latest_hash}`
+  - Returns: Array of policies with id, name, description, enabled, rules_count
+- `policy_evaluate` - Evaluate spending policies for a transaction
+  - Parameters: `amount`, `destination`, `userid` (optional), `walletid` (optional)
+  - Returns: `{allowed, action, message, triggered_policy, triggered_rule}`
+- `policy_pendingapprovals` - List pending approval requests
+  - Parameters: `approverid` (optional)
+  - Returns: Array of pending approvals with amount, destination, approvals received/required
+- `policy_approve` - Submit approval decision
+  - Parameters: `requestid`, `approverid`, `approved` (boolean), `comment` (optional)
+  - Returns: `true` on success
 
-### External Signer (HSM) Methods (5 methods)
-- `inst_listsigners` - List available external signing devices
-  - Parameters: none
-  - Returns: `[{device_id, device_name, manufacturer, model, firmware_version, supports_dilithium5, supports_kyber1024, supports_psbt}]`
-- `inst_connectsigner` - Connect to external signing device
-  - Parameters: `device_id`
-  - Returns: `{connected}`
-- `inst_disconnectsigner` - Disconnect from external signing device
-  - Parameters: none
-  - Returns: `{disconnected}`
-- `inst_getsignerinfo` - Get connected signer information
-  - Parameters: none
-  - Returns: `{device_id, device_name, manufacturer, model, firmware_version, supports_dilithium5, supports_kyber1024, master_fingerprint}`
-- `inst_displayaddress` - Display address on HSM for verification
-  - Parameters: `address`, `derivation_path`
-  - Returns: `{displayed}`
+```bash
+# List policies
+./intcoin-cli policy_list
 
-### PSBT Workflow Methods (4 methods)
-- `inst_createpsbt` - Create unsigned PSBT with coin control
-  - Parameters: `outputs`, `coin_control` (optional)
-  - Returns: `{psbt}`
-- `inst_signpsbt` - Sign PSBT using HSM or local keys
-  - Parameters: `psbt`
-  - Returns: `{psbt, complete}`
-- `inst_finalizepsbt` - Finalize PSBT for broadcast
-  - Parameters: `psbt`
-  - Returns: `{psbt, complete}`
-- `inst_broadcastpsbt` - Broadcast finalized PSBT
-  - Parameters: `psbt`
-  - Returns: `{txid}`
+# Evaluate a transaction against policies
+./intcoin-cli policy_evaluate 1000000 "int1q..."
 
-### Watch-Only Methods (2 methods)
-- `inst_exportwatchonly` - Export watch-only wallet descriptor
+# List pending approvals for alice
+./intcoin-cli policy_pendingapprovals "alice"
+
+# Approve a request
+./intcoin-cli policy_approve "req123" "alice" true "Approved"
+```
+
+#### Whitelist Commands (3 methods)
+- `whitelist_add` - Add address to whitelist
+  - Parameters: `address`, `label`, `addedby`, `walletid` (optional), `description` (optional)
+  - Returns: Entry ID
+- `whitelist_list` - List whitelisted addresses
+  - Parameters: `walletid` (optional)
+  - Returns: Array of entries with id, address, label, status, added_by
+- `whitelist_check` - Check if address is whitelisted
+  - Parameters: `address`, `amount`, `walletid` (optional)
+  - Returns: `{allowed, reason, pending_approval, in_cooldown, remaining_daily_limit}`
+
+```bash
+# Add address to whitelist
+./intcoin-cli whitelist_add "int1q..." "Exchange Withdrawal" "admin"
+
+# List whitelisted addresses
+./intcoin-cli whitelist_list
+
+# Check if address is whitelisted for a specific amount
+./intcoin-cli whitelist_check "int1q..." 1000000
+```
+
+#### External Signer Commands (2 methods)
+- `signer_list` - List configured external signers
   - Parameters: none
-  - Returns: `{descriptor}`
-- `inst_importwatchonly` - Import watch-only wallet from descriptor
-  - Parameters: `descriptor`
-  - Returns: `{success}`
+  - Returns: Array of signers with id, name, type, status
+- `signer_enumeratekeys` - Enumerate keys on an external signer
+  - Parameters: `signerid`
+  - Returns: Array of keys with key_id, label, derivation_path, algorithm, can_sign, can_export
 
-### Audit Event Types
-| Event Type | Value | Description |
-|------------|-------|-------------|
-| `WALLET_CREATED` | 0 | Wallet was created |
-| `WALLET_OPENED` | 1 | Wallet was opened |
-| `WALLET_CLOSED` | 2 | Wallet was closed |
-| `WALLET_LOCKED` | 3 | Wallet was locked |
-| `WALLET_UNLOCKED` | 4 | Wallet was unlocked |
-| `KEY_GENERATED` | 6 | New key was generated |
-| `ADDRESS_GENERATED` | 9 | New address was generated |
-| `TX_CREATED` | 12 | Transaction was created |
-| `TX_SIGNED` | 13 | Transaction was signed |
-| `TX_BROADCAST` | 14 | Transaction was broadcast |
-| `APPROVAL_REQUESTED` | 17 | Approval was requested |
-| `APPROVAL_GRANTED` | 18 | Approval was granted |
-| `APPROVAL_REJECTED` | 19 | Approval was rejected |
-| `POLICY_UPDATED` | 22 | Spending policy was updated |
-| `AUTH_FAILURE` | 26 | Authentication failed |
-| `PERMISSION_DENIED` | 27 | Permission was denied |
+```bash
+# List external signers
+./intcoin-cli signer_list
+
+# Enumerate keys on a signer
+./intcoin-cli signer_enumeratekeys "signer_1"
+```
+
+#### Audit Categories
+| Category | Description |
+|----------|-------------|
+| `auth_login` | Successful authentication |
+| `auth_failed` | Failed authentication attempt |
+| `auth_logout` | User logout |
+| `tx_created` | Transaction created |
+| `tx_signed` | Transaction signed |
+| `tx_broadcast` | Transaction broadcast |
+| `policy_violation` | Policy rule violated |
+| `whitelist_added` | Address added to whitelist |
+| `whitelist_removed` | Address removed from whitelist |
+| `role_assigned` | Role assigned to user |
+| `role_revoked` | Role revoked from user |
+
+#### Signer Types
+| Type | Description |
+|------|-------------|
+| `hsm` | Hardware Security Module (PKCS#11) |
+| `hardware_wallet` | Hardware wallet (USB) |
+| `remote` | Remote signing service (HTTPS) |
+| `air_gapped` | Air-gapped device (QR code exchange) |
 
 ---
 

@@ -469,6 +469,8 @@ private:
     bool InitRPC();
     bool InitWallet();
     void ShutdownWallet();
+    bool InitInstitutional();
+    void ShutdownInstitutional();
     bool InitLightning();
     void ShutdownRPC();
     bool InitExplorer();

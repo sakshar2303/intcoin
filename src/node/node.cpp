@@ -15,6 +15,11 @@
 #include <rpc/descriptor.h>
 #include <rpc/httpserver.h>
 #include <rpc/institutional.h>
+#include <institutional/audit.h>
+#include <institutional/rbac.h>
+#include <institutional/policy.h>
+#include <institutional/whitelist.h>
+#include <institutional/externalsigner.h>
 #include <rpc/mempool.h>
 #include <rpc/mining.h>
 #include <rpc/net.h>
@@ -169,7 +174,21 @@ bool Node::Initialize(const NodeConfig& config) {
         return false;
     }
 
+    // Initialize institutional features (audit, RBAC, policy, whitelist, signers)
+    if (!InitInstitutional()) {
+        ShutdownWallet();
+        ShutdownRPC();
+        m_syncManager.reset();
+        m_connman.reset();
+        m_mempool.reset();
+        m_chainState.reset();
+        crypto::Shutdown();
+        m_state.store(NodeState::SHUTDOWN);
+        return false;
+    }
+
     if (m_config.enableExplorer && !InitExplorer()) {
+        ShutdownInstitutional();
         ShutdownWallet();
         ShutdownRPC();
         m_syncManager.reset();
@@ -184,6 +203,7 @@ bool Node::Initialize(const NodeConfig& config) {
     // Initialize Lightning Network if enabled
     if (m_config.enableLightning && !InitLightning()) {
         ShutdownExplorer();
+        ShutdownInstitutional();
         ShutdownWallet();
         ShutdownRPC();
         m_syncManager.reset();
@@ -699,6 +719,38 @@ void Node::ShutdownWallet() {
     LOG_INFO(logging::Category::WALLET, "Wallet shutdown complete");
 }
 
+bool Node::InitInstitutional() {
+    std::string instDir = (m_config.datadir / "institutional").string();
+
+    // Create institutional directory if it doesn't exist
+    std::error_code ec;
+    std::filesystem::create_directories(instDir, ec);
+    if (ec) {
+        LOG_ERROR(logging::Category::WALLET, "Failed to create institutional directory: " + ec.message());
+        return false;
+    }
+
+    // Initialize all institutional modules
+    institutional::AuditLog::GetInstance().Initialize(instDir);
+    institutional::RBAC::GetInstance().Initialize(instDir);
+    institutional::PolicyManager::GetInstance().Initialize(instDir);
+    institutional::WhitelistManager::GetInstance().Initialize(instDir);
+    institutional::ExternalSignerManager::GetInstance().Initialize(instDir);
+
+    LOG_INFO(logging::Category::WALLET, "Institutional modules initialized");
+    return true;
+}
+
+void Node::ShutdownInstitutional() {
+    institutional::ExternalSignerManager::GetInstance().Shutdown();
+    institutional::WhitelistManager::GetInstance().Shutdown();
+    institutional::PolicyManager::GetInstance().Shutdown();
+    institutional::RBAC::GetInstance().Shutdown();
+    institutional::AuditLog::GetInstance().Shutdown();
+
+    LOG_INFO(logging::Category::WALLET, "Institutional modules shutdown complete");
+}
+
 bool Node::CreateWallet(std::string& mnemonic, std::string& error) {
     if (m_config.disableWallet) {
         error = "Wallet is disabled";
@@ -1036,6 +1088,9 @@ void Node::Shutdown() {
 
     // Shutdown explorer
     ShutdownExplorer();
+
+    // Shutdown institutional modules
+    ShutdownInstitutional();
 
     // Shutdown wallet (before RPC so wallet context is cleared properly)
     ShutdownWallet();
