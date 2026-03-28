@@ -291,10 +291,10 @@ jobs:
   # Debian Build (Container)
   # ============================================================================
   build-debian:
-    name: Build Qt Wallet (Debian 12)
+    name: Build Qt Wallet (Debian 13)
     runs-on: ubuntu-24.04
     container:
-      image: debian:bookworm
+      image: debian:trixie
 
     steps:
     - name: Install dependencies

@@ -126,10 +126,10 @@ jobs:
   # Debian Build and Test
   # ============================================================================
   build-debian:
-    name: Debian 12 (Bookworm)
+    name: Debian 13 (Trixie)
     runs-on: ubuntu-24.04
     container:
-      image: debian:bookworm
+      image: debian:trixie
 
     steps:
     - name: Install git and dependencies
