@@ -247,7 +247,7 @@ set_tests_properties(lightning_tests PROPERTIES LABELS "lightning")
 
 # Institutional adoption tests
 add_test(NAME institutional_tests COMMAND test_intcoin --run_test=audit_tests --run_test=rbac_tests --run_test=policy_tests_institutional --run_test=whitelist_tests --run_test=externalsigner_tests --run_test=institutional_integration_tests)
-set_tests_properties(institutional_tests PROPERTIES LABELS "institutional")
+set_tests_properties(institutional_tests PROPERTIES LABELS "institutional" TIMEOUT 600)
 
 endif() # BUILD_TESTS
 
