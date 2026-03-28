@@ -2132,11 +2132,12 @@ std::string Node::ExecuteRPC(const std::string& method, const std::vector<std::s
         int depth = 0;
         bool inString = false;
         size_t end = start;
-        for (; end < result.size(); ++end) {
+        while (end < result.size()) {
             char c = result[end];
             if (inString) {
                 if (c == '\\' && end + 1 < result.size()) {
-                    end++;  // Skip escaped char
+                    end += 2;  // Skip escape sequence
+                    continue;
                 } else if (c == '"') {
                     inString = false;
                 }
@@ -2147,6 +2148,7 @@ std::string Node::ExecuteRPC(const std::string& method, const std::vector<std::s
                 else if (c == ',' && depth == 0) break;
             }
             if (depth < 0) break;
+            ++end;
         }
 
         return result.substr(start, end - start);

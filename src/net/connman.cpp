@@ -1918,7 +1918,8 @@ CNetAddr ConnectionManager::GetExternalIPFromConsensus() const
         }
     }
 
-    if (bestCount >= MIN_PEERS_FOR_IP_CONSENSUS) {
+    // bestCount > 0 implies bestCount >= MIN_PEERS_FOR_IP_CONSENSUS due to loop condition
+    if (bestCount > 0) {
         return static_cast<CNetAddr>(bestAddr);
     }
     return CNetAddr{};
@@ -2646,11 +2647,12 @@ bool ConnectionManager::WouldImproveDiversity(const CNetAddr& addr) const
     size_t totalOutbound = m_peerManager.GetOutboundCount();
 
     // If we have fewer groups than half our outbound connections, prefer new groups
+    // At this point existingCount > 0, so adding to this group won't improve diversity
     if (totalOutbound > 0 && totalGroups < (totalOutbound / 2 + 1)) {
-        return existingCount == 0;
+        return false;
     }
 
-    // Otherwise, allow connections even to existing groups (but caller may prefer new groups)
+    // We have enough group diversity, allow connections to existing groups
     return false;
 }
 

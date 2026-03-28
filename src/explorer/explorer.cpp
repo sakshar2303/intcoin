@@ -2165,8 +2165,9 @@ std::string Explorer::HandleAddressTxsRequest(const std::string& address, int pa
         return R"({"error": "Address index not available", "code": 503})";
     }
 
+    page = std::max(page, 0);
     limit = std::min(std::max(limit, 1), 100);
-    size_t offset = page * limit;
+    size_t offset = static_cast<size_t>(page) * static_cast<size_t>(limit);
 
     auto history = m_addrindex->GetAddressHistory(address, limit, offset);
 

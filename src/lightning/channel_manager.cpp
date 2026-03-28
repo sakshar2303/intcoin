@@ -495,13 +495,13 @@ void IntegratedChannelManager::HandleError(
         // Use peer_id -> channel mapping for efficient lookup
         auto peer_channels_it = m_peer_to_channels.find(peer_id);
         if (peer_channels_it != m_peer_to_channels.end()) {
-            for (const auto& channel_id : peer_channels_it->second) {
-                channels_to_close.push_back(channel_id);
+            for (const auto& ch_id : peer_channels_it->second) {
+                channels_to_close.push_back(ch_id);
             }
         }
 
-        for (const auto& channel_id : channels_to_close) {
-            auto fc_result = ForceCloseChannel(channel_id);
+        for (const auto& ch_id : channels_to_close) {
+            auto fc_result = ForceCloseChannel(ch_id);
             if (fc_result.first == ChannelResult::OK && m_broadcast_callback) {
                 m_broadcast_callback(fc_result.second);
             }

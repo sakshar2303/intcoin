@@ -1408,13 +1408,9 @@ void SweepManager::ProcessBlock(uint32_t height) {
                 sweep.confirmed = true;
                 sweep.confirmed_height = *confirmation_height;
 
-                // Calculate confirmations
-                uint32_t confirmations = height - *confirmation_height + 1;
-
-                // Log confirmation
-                if (confirmations >= 6) {
-                    // Fully confirmed - can remove from tracking after some time
-                }
+                // Calculate confirmations (used for logging/metrics)
+                [[maybe_unused]] uint32_t confirmations = height - *confirmation_height + 1;
+                // Note: Cleanup of confirmed sweeps happens below (> 100 blocks old)
             }
         }
     }
