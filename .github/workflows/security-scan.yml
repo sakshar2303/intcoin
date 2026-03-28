@@ -97,6 +97,52 @@ jobs:
         category: "/language:cpp"
 
   # ============================================================================
+  # CodeQL Analysis - Windows
+  # ============================================================================
+  codeql-windows:
+    name: CodeQL Analysis (Windows)
+    runs-on: [self-hosted, windows, x64]
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Initialize CodeQL
+      uses: github/codeql-action/init@v4
+      with:
+        languages: cpp
+        config-file: ./.github/codeql/codeql-config.yml
+        build-mode: manual
+
+    - name: Setup MSVC environment
+      uses: ilammy/msvc-dev-cmd@v1
+
+    - name: Configure CMake
+      shell: pwsh
+      run: |
+        cmake -B build -G Ninja `
+          -DCMAKE_BUILD_TYPE=Release `
+          -DCMAKE_PREFIX_PATH="C:\deps\liboqs;C:\deps\randomx;C:\deps\boost;C:\deps\openssl;C:\deps\leveldb" `
+          -DRELAXED_DEPENDENCIES=ON `
+          -DWARNINGS_AS_ERRORS=OFF `
+          -DBUILD_TESTS=OFF `
+          -DBUILD_WALLET_QT=ON `
+          -DQt6_DIR="C:\Qt\6.7.0\msvc2019_64\lib\cmake\Qt6"
+
+    - name: Build
+      shell: pwsh
+      run: cmake --build build --config Release
+
+    - name: Perform CodeQL Analysis
+      uses: github/codeql-action/analyze@v4
+      with:
+        category: "/language:cpp/os:windows"
+
+  # ============================================================================
   # Dependency Scanning
   # ============================================================================
   dependency-scan:
