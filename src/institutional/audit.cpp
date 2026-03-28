@@ -358,30 +358,32 @@ AuditLog::~AuditLog() {
 }
 
 void AuditLog::Initialize(const std::filesystem::path& dataDir, bool enableSyslog) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
 
-    if (m_initialized) {
-        return;
+        if (m_initialized) {
+            return;
+        }
+
+        // Create file sink
+        FileAuditSink::Config fileConfig;
+        fileConfig.basePath = dataDir / "audit";
+        fileConfig.jsonFormat = true;
+        fileConfig.maxFileSizeBytes = 100 * 1024 * 1024; // 100 MB
+        fileConfig.maxFiles = 90; // 90 days
+
+        m_sinks.push_back(std::make_shared<FileAuditSink>(fileConfig));
+
+        // Optionally create syslog sink
+        if (enableSyslog) {
+            SyslogAuditSink::Config syslogConfig;
+            m_sinks.push_back(std::make_shared<SyslogAuditSink>(syslogConfig));
+        }
+
+        m_initialized = true;
     }
 
-    // Create file sink
-    FileAuditSink::Config fileConfig;
-    fileConfig.basePath = dataDir / "audit";
-    fileConfig.jsonFormat = true;
-    fileConfig.maxFileSizeBytes = 100 * 1024 * 1024; // 100 MB
-    fileConfig.maxFiles = 90; // 90 days
-
-    m_sinks.push_back(std::make_shared<FileAuditSink>(fileConfig));
-
-    // Optionally create syslog sink
-    if (enableSyslog) {
-        SyslogAuditSink::Config syslogConfig;
-        m_sinks.push_back(std::make_shared<SyslogAuditSink>(syslogConfig));
-    }
-
-    m_initialized = true;
-
-    // Log startup
+    // Log startup (outside lock to avoid deadlock - Log() acquires m_mutex)
     Log(AuditCategory::SYSTEM_STARTUP, "audit_initialized", "", "", "", "",
         {{"version", "1.0"}}, AuditSeverity::INFO);
 }

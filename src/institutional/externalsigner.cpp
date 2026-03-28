@@ -681,7 +681,10 @@ void ExternalSignerManager::Shutdown() {
         return;
     }
 
-    DisconnectAll();
+    // Inline disconnect logic to avoid deadlock (DisconnectAll() also acquires m_mutex)
+    for (auto& [id, signer] : m_signers) {
+        signer->Disconnect();
+    }
     SaveConfigs();
     m_signers.clear();
     m_initialized = false;
