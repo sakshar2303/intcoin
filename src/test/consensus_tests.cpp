@@ -102,9 +102,9 @@ BOOST_AUTO_TEST_SUITE(consensus_params_tests)
 BOOST_AUTO_TEST_CASE(genesis_block) {
     auto params = Consensus::MainnetParams();
 
-    // Verify genesis block hash (March 9, 2026 - BCC headline, RandomX PoW)
+    // Verify genesis block hash (March 9, 2026 - BCC headline, RandomX v2 PoW)
     BOOST_CHECK_EQUAL(params.hashGenesisBlock.ToString(),
-                      "8c14a2a7b69d03109a557294ed36c568176b9c9bb15714fcee42f651536b2ed6");
+                      "5e8cfa9b98c62972385b80de968cc6872f0d14a77b9c4fa067e32e13e56d0ef5");
 
     // Verify genesis block merkle root
     BOOST_CHECK_EQUAL(params.genesisBlock.hashMerkleRoot.ToString(),
@@ -114,7 +114,7 @@ BOOST_AUTO_TEST_CASE(genesis_block) {
     BOOST_CHECK_EQUAL(params.genesisBlock.nVersion, 1);
     BOOST_CHECK_EQUAL(params.genesisBlock.nTime, 1773014400u);  // Mar 9, 2026
     BOOST_CHECK_EQUAL(params.genesisBlock.nBits, 0x1f040000u);
-    BOOST_CHECK_EQUAL(params.genesisBlock.nNonce, 25692u);
+    BOOST_CHECK_EQUAL(params.genesisBlock.nNonce, 10656u);
     BOOST_CHECK(params.genesisBlock.hashPrevBlock.IsNull());
 
     // Verify genesis has exactly one transaction (coinbase)

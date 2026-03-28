@@ -55,59 +55,59 @@ static CBlock CreateGenesisBlockWithMessage(const char* pszTimestamp, uint32_t n
 /**
  * Build the genesis block for INTcoin Mainnet.
  *
- * INTcoin Mainnet Genesis Block (RandomX PoW):
+ * INTcoin Mainnet Genesis Block (RandomX v2 PoW):
  * - Timestamp: March 9, 2026 00:00:00 UTC (1773014400)
  * - Message: "BCC 09/Mar/2026 Global turmoil to hit growth and push up inflation"
  * - Initial reward: 105,113,636 INT (provably unspendable via OP_RETURN)
  * - nBits: 0x1f040000
- * - nNonce: 25692
+ * - nNonce: 10656
  *
- * Block Hash (SHA3): 8c14a2a7b69d03109a557294ed36c568176b9c9bb15714fcee42f651536b2ed6
+ * Block Hash (SHA3): 5e8cfa9b98c62972385b80de968cc6872f0d14a77b9c4fa067e32e13e56d0ef5
  * Merkle Root: e29823550de87f1b1ebf0f4a4042e4136b4db872d9d1e3bf5b5ae41cbf36b228
  */
 static CBlock CreateMainnetGenesisBlock()
 {
     return CreateGenesisBlockWithMessage(
         "BCC 09/Mar/2026 Global turmoil to hit growth and push up inflation",
-        1773014400, 25692, 0x1f040000, 1, 105113636LL * COIN);
+        1773014400, 10656, 0x1f040000, 1, 105113636LL * COIN);
 }
 
 /**
  * Build the genesis block for INTcoin Testnet.
  *
- * Different message prevents cross-chain mining with mainnet (RandomX PoW).
+ * Different message prevents cross-chain mining with mainnet (RandomX v2 PoW).
  * - Timestamp: March 15, 2026 (1773572906)
  * - Message: "testnet:0001c971e15558a084d0cd7e1b6c1f63331e45c5b0d2ccb1ae341d797ac5ce88"
  * - nBits: 0x1f040000
- * - nNonce: 7113
+ * - nNonce: 2369
  *
- * Block Hash (SHA3): a82a7fd3cba340a9a284f22f2422b3c078e04cae45b86655ca9d570c846444c9
+ * Block Hash (SHA3): 86b8c9cd7cdd05874c0a0f36a022c15d265d0b3c985881c64d044cc6d4bb6a73
  * Merkle Root: 9d612edf4c8adc674621222e0a8423dc4a9e7d2b6ff765fd97a3bff9911e52e1
  */
 static CBlock CreateTestnetGenesisBlock()
 {
     return CreateGenesisBlockWithMessage(
         "testnet:0001c971e15558a084d0cd7e1b6c1f63331e45c5b0d2ccb1ae341d797ac5ce88",
-        1773572906, 7113, 0x1f040000, 1, 105113636LL * COIN);
+        1773572906, 2369, 0x1f040000, 1, 105113636LL * COIN);
 }
 
 /**
  * Build the genesis block for INTcoin Signet.
  *
- * Different message prevents cross-chain mining with mainnet/testnet (RandomX PoW).
+ * Different message prevents cross-chain mining with mainnet/testnet (RandomX v2 PoW).
  * - Timestamp: March 15, 2026 (1773572906)
  * - Message: "signet:0001c971e15558a084d0cd7e1b6c1f63331e45c5b0d2ccb1ae341d797ac5ce88"
  * - nBits: 0x1f040000
- * - nNonce: 9401
+ * - nNonce: 2196
  *
- * Block Hash (SHA3): 84481095613215eab1f2eb2a65b6d4a254c4f047a5f959c6f1bcafaf2d59e9db
+ * Block Hash (SHA3): 98eb54cc6117a041c8256b0ade50730c25bb47ce46b7e191fe627fd695fbe360
  * Merkle Root: 811dab8c62f826d3e0482a80a03593344ef948cbda891f5aa9e8d616f29f7cc8
  */
 static CBlock CreateSignetGenesisBlock()
 {
     return CreateGenesisBlockWithMessage(
         "signet:0001c971e15558a084d0cd7e1b6c1f63331e45c5b0d2ccb1ae341d797ac5ce88",
-        1773572906, 9401, 0x1f040000, 1, 105113636LL * COIN);
+        1773572906, 2196, 0x1f040000, 1, 105113636LL * COIN);
 }
 
 /**
