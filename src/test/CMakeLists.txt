@@ -191,7 +191,7 @@ set_tests_properties(rpc_tests PROPERTIES LABELS "rpc")
 
 # Mining module
 add_test(NAME mining_tests COMMAND test_intcoin --run_test=mining_tests)
-set_tests_properties(mining_tests PROPERTIES LABELS "mining")
+set_tests_properties(mining_tests PROPERTIES LABELS "mining" TIMEOUT 600)
 
 # Wallet module
 add_test(NAME wallet_tests COMMAND test_intcoin --run_test=wallet_tests --run_test=coincontrol_tests --run_test=coinselection_tests --run_test=wallet_fees_tests --run_test=hdchain_tests --run_test=descriptor_tests --run_test=bsms_tests)

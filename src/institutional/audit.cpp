@@ -407,7 +407,11 @@ void AuditLog::Shutdown() {
         sink->Flush();
     }
 
+    // Clear all state for clean reinitialization
     m_sinks.clear();
+    m_recentEvents.clear();
+    m_nextEventId = 1;
+    m_stats = Stats{};
     m_initialized = false;
 }
 

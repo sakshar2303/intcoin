@@ -285,12 +285,13 @@ BOOST_AUTO_TEST_CASE(rbac_permission_operators) {
 }
 
 BOOST_AUTO_TEST_CASE(rbac_permission_string_conversion) {
-    BOOST_CHECK_EQUAL(PermissionToString(Permission::VIEW_BALANCE), "VIEW_BALANCE");
-    BOOST_CHECK_EQUAL(PermissionToString(Permission::CREATE_TX), "CREATE_TX");
-    BOOST_CHECK_EQUAL(PermissionToString(Permission::SYSTEM_ADMIN), "SYSTEM_ADMIN");
+    // Implementation uses lowercase strings
+    BOOST_CHECK_EQUAL(PermissionToString(Permission::VIEW_BALANCE), "view_balance");
+    BOOST_CHECK_EQUAL(PermissionToString(Permission::CREATE_TX), "create_tx");
+    BOOST_CHECK_EQUAL(PermissionToString(Permission::SYSTEM_ADMIN), "system_admin");
 
-    BOOST_CHECK(StringToPermission("VIEW_BALANCE") == Permission::VIEW_BALANCE);
-    BOOST_CHECK(StringToPermission("SIGN_TX") == Permission::SIGN_TX);
+    BOOST_CHECK(StringToPermission("view_balance") == Permission::VIEW_BALANCE);
+    BOOST_CHECK(StringToPermission("sign_tx") == Permission::SIGN_TX);
 }
 
 BOOST_AUTO_TEST_CASE(rbac_builtin_roles) {

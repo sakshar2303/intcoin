@@ -47,6 +47,10 @@ void WhitelistManager::Shutdown() {
     }
 
     SaveState();
+
+    // Clear all state for clean reinitialization
+    m_entries.clear();
+    m_dailySpent.clear();
     m_initialized = false;
 }
 

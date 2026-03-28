@@ -51,7 +51,12 @@ void RBAC::Shutdown() {
     }
 
     SaveState();
+
+    // Clear all state for clean reinitialization
     m_sessions.clear();
+    m_users.clear();
+    m_roles.clear();
+    m_passwords.clear();
     m_initialized = false;
 }
 

@@ -46,6 +46,10 @@ void PolicyManager::Shutdown() {
     }
 
     SaveState();
+
+    // Clear all state for clean reinitialization
+    m_policies.clear();
+    m_pendingApprovals.clear();
     m_initialized = false;
 }
 
