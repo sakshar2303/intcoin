@@ -94,6 +94,9 @@ bool RandomXPoW::Initialize(const std::string& epochKey) {
     // Determine RandomX flags based on hardware capabilities
     m_impl->flags = randomx_get_flags();
 
+    // Enable RandomX v2 algorithm (consensus change in v2.0)
+    m_impl->flags |= RANDOMX_FLAG_V2;
+
     // Light mode uses cache only (256MB) instead of full dataset (2GB)
     m_impl->light_mode = m_lightMode;
     if (m_impl->light_mode) {

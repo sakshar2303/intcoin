@@ -140,12 +140,12 @@ jobs:
       uses: actions/cache@v4
       with:
         path: ~/randomx
-        key: ${{ runner.os }}-randomx-1.2.1-portable-v2
+        key: ${{ runner.os }}-randomx-2.0-portable-v2
 
     - name: Build RandomX (Linux - portable)
       if: steps.cache-randomx.outputs.cache-hit != 'true' && matrix.os == 'ubuntu-24.04'
       run: |
-        git clone --branch v1.2.1 https://github.com/tevador/RandomX.git ~/randomx-src
+        git clone --branch v2.0 https://github.com/tevador/RandomX.git ~/randomx-src
         cd ~/randomx-src
         mkdir build && cd build
         # Build with portable flags
@@ -161,7 +161,7 @@ jobs:
     - name: Build RandomX (macOS)
       if: steps.cache-randomx.outputs.cache-hit != 'true' && matrix.os == 'macos-latest'
       run: |
-        git clone --branch v1.2.1 https://github.com/tevador/RandomX.git ~/randomx-src
+        git clone --branch v2.0 https://github.com/tevador/RandomX.git ~/randomx-src
         cd ~/randomx-src
         mkdir build && cd build
         cmake \
@@ -178,7 +178,7 @@ jobs:
         REM Self-hosted runner should have RandomX pre-installed
         REM If not, build from source:
         if not exist "%RANDOMX_ROOT%" (
-          git clone --branch v1.2.1 https://github.com/tevador/RandomX.git C:\randomx-src
+          git clone --branch v2.0 https://github.com/tevador/RandomX.git C:\randomx-src
           cd C:\randomx-src
           mkdir build && cd build
           cmake -G "Visual Studio 17 2022" -A x64 -DCMAKE_INSTALL_PREFIX=C:\randomx -DCMAKE_BUILD_TYPE=Release ..
@@ -341,12 +341,12 @@ jobs:
       uses: actions/cache@v4
       with:
         path: ~/randomx
-        key: debian-release-randomx-1.2.1-portable
+        key: debian-release-randomx-2.0-portable
 
     - name: Build RandomX
       if: steps.cache-randomx-debian.outputs.cache-hit != 'true'
       run: |
-        git clone --branch v1.2.1 https://github.com/tevador/RandomX.git ~/randomx-src
+        git clone --branch v2.0 https://github.com/tevador/RandomX.git ~/randomx-src
         cd ~/randomx-src
         mkdir build && cd build
         cmake \
@@ -443,12 +443,12 @@ jobs:
       uses: actions/cache@v4
       with:
         path: ~/randomx
-        key: fedora-release-randomx-1.2.1-portable
+        key: fedora-release-randomx-2.0-portable
 
     - name: Build RandomX
       if: steps.cache-randomx-fedora.outputs.cache-hit != 'true'
       run: |
-        git clone --branch v1.2.1 https://github.com/tevador/RandomX.git ~/randomx-src
+        git clone --branch v2.0 https://github.com/tevador/RandomX.git ~/randomx-src
         cd ~/randomx-src
         mkdir build && cd build
         cmake \

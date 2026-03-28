@@ -89,8 +89,8 @@ RUN git clone --depth 1 --branch 0.15.0 https://github.com/open-quantum-safe/lib
     ninja install && \
     cd ../.. && rm -rf liboqs-src
 
-# Build RandomX v1.2.1 for MinGW (ASIC-resistant PoW)
-RUN git clone --depth 1 --branch v1.2.1 https://github.com/tevador/RandomX.git randomx-src && \
+# Build RandomX v2.0 for MinGW (ASIC-resistant PoW)
+RUN git clone --depth 1 --branch v2.0 https://github.com/tevador/RandomX.git randomx-src && \
     cd randomx-src && \
     mkdir build && cd build && \
     cmake .. \

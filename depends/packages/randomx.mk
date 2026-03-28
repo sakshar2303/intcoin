@@ -1,10 +1,10 @@
 # RandomX package definition
 # Provides: ASIC-resistant proof-of-work algorithm
 
-randomx_version := 1.2.1
+randomx_version := 2.0
 randomx_download_path := https://github.com/tevador/RandomX/archive/refs/tags
 randomx_file_name := v$(randomx_version).tar.gz
-randomx_sha256_hash := 2e6dd3bed96479332c4c8e4cab2505699ade418a07797f64ee0d4fa394555032
+randomx_sha256_hash := c56a039ee8d2edc3be38d3d14fdb9759cb5dcf20a49f9e0737fdc432a59b2b0e
 
 randomx_dependencies :=
 

@@ -63,12 +63,12 @@ jobs:
       uses: actions/cache@v4
       with:
         path: ~/randomx
-        key: ${{ runner.os }}-randomx-1.2.1
+        key: ${{ runner.os }}-randomx-2.0
 
     - name: Build RandomX
       if: steps.cache-randomx.outputs.cache-hit != 'true'
       run: |
-        git clone --branch v1.2.1 https://github.com/tevador/RandomX.git ~/randomx-src
+        git clone --branch v2.0 https://github.com/tevador/RandomX.git ~/randomx-src
         cd ~/randomx-src
         mkdir build && cd build
         cmake -DCMAKE_INSTALL_PREFIX=$HOME/randomx -DCMAKE_BUILD_TYPE=Release ..
