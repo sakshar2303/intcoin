@@ -5500,6 +5500,159 @@ intcoin-cli getbanthreshold
 | Block validation failure | 20 | After 5 violations |
 | Protocol violations | 10 | After 10 violations |
 
+### getforkstats
+
+Get fork protection statistics.
+
+**Syntax**:
+```bash
+intcoin-cli getforkstats
+```
+
+**Response**:
+```json
+{
+  "total_reorgs": 5,
+  "shallow_reorgs": 4,
+  "deep_reorgs": 1,
+  "rejected_reorgs": 0,
+  "checkpoint_violations": 0,
+  "max_reorg_depth": 3,
+  "current_height": 12345,
+  "last_block_time": 1711987200,
+  "chain_locked": false,
+  "finality_enforced": true,
+  "finality_depth": 100
+}
+```
+
+### getforkevents
+
+Get recent fork events.
+
+**Syntax**:
+```bash
+intcoin-cli getforkevents [count]
+```
+
+**Parameters**:
+- `count` (optional): Number of events to return (default: 10, max: 1000)
+
+**Response**:
+```json
+[
+  {
+    "type": "SHALLOW_REORG",
+    "height": 12340,
+    "old_tip": "00001234...",
+    "new_tip": "00005678...",
+    "reorg_depth": 2,
+    "timestamp": 1711987000,
+    "details": "2-block reorg"
+  }
+]
+```
+
+### getcheckpoints
+
+List all active checkpoints.
+
+**Syntax**:
+```bash
+intcoin-cli getcheckpoints
+```
+
+**Response**:
+```json
+[
+  {
+    "height": 0,
+    "hash": "0001c971e15558a084d0cd7e1b6c1f63331e45c5b0d2ccb1ae341d797ac5ce88",
+    "name": "Genesis"
+  }
+]
+```
+
+### addcheckpoint
+
+Add a custom checkpoint. The block must exist at the specified height.
+
+**Syntax**:
+```bash
+intcoin-cli addcheckpoint <height> <hash> [name]
+```
+
+**Parameters**:
+- `height` (required): Block height
+- `hash` (required): Block hash
+- `name` (optional): Checkpoint description
+
+**Response**:
+```json
+true
+```
+
+### lockchain
+
+Lock the chain to prevent all reorgs.
+
+**Syntax**:
+```bash
+intcoin-cli lockchain
+```
+
+**Response**:
+```json
+true
+```
+
+**Warning**: When the chain is locked, the node will not follow reorganizations, even valid ones. Use with caution.
+
+### unlockchain
+
+Unlock the chain to allow reorgs again.
+
+**Syntax**:
+```bash
+intcoin-cli unlockchain
+```
+
+**Response**:
+```json
+true
+```
+
+### getreorghistory
+
+Get recent reorganization history with detailed information.
+
+**Syntax**:
+```bash
+intcoin-cli getreorghistory [count]
+```
+
+**Parameters**:
+- `count` (optional): Number of entries (default: 10, max: 100)
+
+**Response**:
+```json
+[
+  {
+    "from_tip": "00001234...",
+    "to_tip": "00005678...",
+    "fork_point": "0000abcd...",
+    "from_height": 12340,
+    "to_height": 12341,
+    "fork_height": 12338,
+    "blocks_disconnected": 2,
+    "blocks_connected": 3,
+    "depth": 2,
+    "timestamp": 1711987000,
+    "result": "SHALLOW_REORG"
+  }
+]
+```
+
 ---
 
 ## Resync and Maintenance Methods

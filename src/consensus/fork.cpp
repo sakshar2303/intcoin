@@ -810,9 +810,10 @@ bool ShouldAssumeValid(const uint256& block_hash, int32_t height,
 std::vector<Checkpoint> GetMainnetCheckpoints() {
     std::vector<Checkpoint> checkpoints;
 
-    // Genesis block (from MEMORY.md)
+    // Genesis block - Mar 9, 2026 00:00:00 UTC
+    // Message: "BCC 09/Mar/2026 Global turmoil to hit growth and push up inflation"
     uint256 genesis_hash;
-    genesis_hash.SetHex("00001931f73bf17aeb4ec53d35a10b3473f21d955eb8d8b01a14d5f665a2891b");
+    genesis_hash.SetHex("0001c971e15558a084d0cd7e1b6c1f63331e45c5b0d2ccb1ae341d797ac5ce88");
     checkpoints.emplace_back(0, genesis_hash, "Genesis");
 
     // Add more checkpoints as chain matures
@@ -823,9 +824,10 @@ std::vector<Checkpoint> GetMainnetCheckpoints() {
 std::vector<Checkpoint> GetTestnetCheckpoints() {
     std::vector<Checkpoint> checkpoints;
 
-    // Testnet genesis
+    // Testnet genesis - Mar 15, 2026
+    // Message: "testnet:0001c971e15558a084d0cd7e1b6c1f63331e45c5b0d2ccb1ae341d797ac5ce88"
     uint256 testnet_genesis_hash;
-    testnet_genesis_hash.SetHex("000035e0a7891537d9a0ebcc67459b3264b118f7fd90aac0aac7962d25a43f1b");
+    testnet_genesis_hash.SetHex("0003e16fa92030188fac9a6bc43e2b5f676f52225cbf34ca393a2dd368e988cf");
     checkpoints.emplace_back(0, testnet_genesis_hash, "Testnet Genesis");
 
     return checkpoints;
@@ -834,9 +836,10 @@ std::vector<Checkpoint> GetTestnetCheckpoints() {
 std::vector<Checkpoint> GetSignetCheckpoints() {
     std::vector<Checkpoint> checkpoints;
 
-    // Signet genesis
+    // Signet genesis - Mar 15, 2026
+    // Message: "signet:0001c971e15558a084d0cd7e1b6c1f63331e45c5b0d2ccb1ae341d797ac5ce88"
     uint256 signet_genesis_hash;
-    signet_genesis_hash.SetHex("00002d1e0948ad0556351432f650d9ae6d4faae7ed257f4ee48c09e788670101");
+    signet_genesis_hash.SetHex("0003dc034da1b9c1968d636db16c1c83270e6bced32c82517d61ee0d8f6c985e");
     checkpoints.emplace_back(0, signet_genesis_hash, "Signet Genesis");
 
     return checkpoints;
@@ -931,6 +934,50 @@ ForkProtection& GetForkProtection() {
 
 bool IsForkProtectionInitialized() {
     return g_fork_protection_initialized.load();
+}
+
+// ============================================================================
+// Precious Block Implementation
+// ============================================================================
+
+void ForkProtection::SetPreciousBlock(const uint256& hash) {
+    std::lock_guard<std::mutex> lock(m_precious_mutex);
+    m_precious_block = hash;
+    Log("Precious block set: " + hash.ToString());
+}
+
+uint256 ForkProtection::GetPreciousBlock() const {
+    std::lock_guard<std::mutex> lock(m_precious_mutex);
+    return m_precious_block;
+}
+
+void ForkProtection::ClearPreciousBlock() {
+    std::lock_guard<std::mutex> lock(m_precious_mutex);
+    m_precious_block = uint256();
+    Log("Precious block cleared");
+}
+
+bool ForkProtection::IsPreciousBlock(const uint256& hash) const {
+    std::lock_guard<std::mutex> lock(m_precious_mutex);
+    return !m_precious_block.IsNull() && m_precious_block == hash;
+}
+
+int ForkProtection::CompareTips(const uint256& tip1, const CAmount& work1,
+                                 const uint256& tip2, const CAmount& work2) const {
+    // Compare by work first
+    if (work1 > work2) return 1;
+    if (work1 < work2) return -1;
+
+    // Equal work - check precious block
+    std::lock_guard<std::mutex> lock(m_precious_mutex);
+    if (!m_precious_block.IsNull()) {
+        // Prefer the chain containing the precious block
+        if (tip1 == m_precious_block) return 1;
+        if (tip2 == m_precious_block) return -1;
+    }
+
+    // Truly equal - prefer the one we saw first (no change)
+    return 0;
 }
 
 void ShutdownForkProtection() {

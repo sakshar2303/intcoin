@@ -6,6 +6,7 @@
 
 #include <blockfilter/blockfilterindex.h>
 #include <consensus/amount.h>
+#include <consensus/fork.h>
 #include <consensus/params.h>
 #include <consensus/validation.h>
 #include <node/node.h>
@@ -1577,11 +1578,21 @@ JSONValue preciousblock(const JSONRPCRequest& request)
         throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Block not found");
     }
 
+    // Block must be valid
+    if (!pindex->IsValid(storage::BlockStatus::VALID_TRANSACTIONS)) {
+        throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Block is invalid");
+    }
+
     // Mark block as precious (tie-breaker for chains of equal work)
-    // Note: This is a hint to prefer this block over others with equal work.
-    // Currently a no-op - full implementation requires chain tip management changes.
-    LOG_INFO(logging::Category::VALIDATION, "preciousblock called for block " +
-        pindex->GetBlockHash().ToString() + " at height " + std::to_string(pindex->nHeight));
+    auto& node = GetNode();
+    node.GetForkProtection().SetPreciousBlock(*hashOpt);
+
+    LOG_INFO(logging::Category::VALIDATION, "preciousblock: marked block " +
+        pindex->GetBlockHash().ToString() + " at height " + std::to_string(pindex->nHeight) +
+        " as precious");
+
+    // Trigger best chain activation in case this changes the preferred tip
+    chainman.ActivateBestChain();
 
     return JSONValue{JSONObject{}};
 }
@@ -1921,6 +1932,198 @@ JSONValue getdeploymentinfo(const JSONRPCRequest& request)
     result.emplace_back("hash", JSONValue{blockHash.ToString()});
     result.emplace_back("height", JSONValue{static_cast<int64_t>(blockHeight)});
     result.emplace_back("deployments", JSONValue{std::move(deployments)});
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
+// Fork Protection RPCs
+// ============================================================================
+
+JSONValue getforkstats(const JSONRPCRequest& request)
+{
+    auto& node = GetNode();
+    auto& fp = node.GetForkProtection();
+    auto stats = fp.GetStats();
+
+    JSONObject result;
+    result.emplace_back("total_reorgs", JSONValue{static_cast<int64_t>(stats.total_reorgs)});
+    result.emplace_back("shallow_reorgs", JSONValue{static_cast<int64_t>(stats.shallow_reorgs)});
+    result.emplace_back("deep_reorgs", JSONValue{static_cast<int64_t>(stats.deep_reorgs)});
+    result.emplace_back("rejected_reorgs", JSONValue{static_cast<int64_t>(stats.rejected_reorgs)});
+    result.emplace_back("checkpoint_violations", JSONValue{static_cast<int64_t>(stats.checkpoint_violations)});
+    result.emplace_back("max_reorg_depth", JSONValue{static_cast<int64_t>(stats.max_reorg_seen)});
+    result.emplace_back("current_height", JSONValue{static_cast<int64_t>(stats.current_height)});
+    result.emplace_back("last_block_time", JSONValue{static_cast<int64_t>(stats.last_block_time)});
+    result.emplace_back("chain_locked", JSONValue{fp.IsChainLocked()});
+    result.emplace_back("finality_enforced", JSONValue{fp.IsFinalityEnforced()});
+    result.emplace_back("finality_depth", JSONValue{static_cast<int64_t>(fp.GetFinalityDepth())});
+
+    // Precious block info
+    uint256 preciousBlock = fp.GetPreciousBlock();
+    if (!preciousBlock.IsNull()) {
+        result.emplace_back("precious_block", JSONValue{preciousBlock.ToString()});
+    }
+
+    return JSONValue{std::move(result)};
+}
+
+JSONValue getforkevents(const JSONRPCRequest& request)
+{
+    int count = 10;
+    if (request.paramCount() >= 1 && request.getParam(0).isInt()) {
+        count = static_cast<int>(request.getParam(0).getInt());
+        if (count < 1) count = 1;
+        if (count > 1000) count = 1000;
+    }
+
+    auto& node = GetNode();
+    auto events = node.GetForkProtection().GetRecentEvents(static_cast<size_t>(count));
+
+    JSONArray result;
+    for (const auto& event : events) {
+        JSONObject obj;
+        obj.emplace_back("type", JSONValue{std::string(consensus::ForkResultToString(event.type))});
+        obj.emplace_back("height", JSONValue{static_cast<int64_t>(event.height)});
+        obj.emplace_back("old_tip", JSONValue{event.old_tip.ToString()});
+        obj.emplace_back("new_tip", JSONValue{event.new_tip.ToString()});
+        obj.emplace_back("reorg_depth", JSONValue{static_cast<int64_t>(event.reorg_depth)});
+        obj.emplace_back("timestamp", JSONValue{static_cast<int64_t>(event.timestamp)});
+        if (!event.details.empty()) {
+            obj.emplace_back("details", JSONValue{event.details});
+        }
+        result.push_back(JSONValue{std::move(obj)});
+    }
+
+    return JSONValue{std::move(result)};
+}
+
+JSONValue getcheckpoints(const JSONRPCRequest& request)
+{
+    auto& node = GetNode();
+    auto checkpoints = node.GetForkProtection().GetCheckpoints();
+
+    JSONArray result;
+    for (const auto& cp : checkpoints) {
+        JSONObject obj;
+        obj.emplace_back("height", JSONValue{static_cast<int64_t>(cp.height)});
+        obj.emplace_back("hash", JSONValue{cp.hash.ToString()});
+        if (!cp.name.empty()) {
+            obj.emplace_back("name", JSONValue{cp.name});
+        }
+        result.push_back(JSONValue{std::move(obj)});
+    }
+
+    return JSONValue{std::move(result)};
+}
+
+JSONValue addcheckpoint(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 2) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "addcheckpoint requires height and hash");
+    }
+
+    if (!request.getParam(0).isInt()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "height must be an integer");
+    }
+    if (!request.getParam(1).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "hash must be a hex string");
+    }
+
+    int32_t height = static_cast<int32_t>(request.getParam(0).getInt());
+    if (height < 0) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "height must be non-negative");
+    }
+
+    auto hashOpt = uint256::FromHex(request.getParam(1).getString());
+    if (!hashOpt) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid hash");
+    }
+
+    std::string name;
+    if (request.paramCount() >= 3 && request.getParam(2).isString()) {
+        name = request.getParam(2).getString();
+    }
+
+    // Verify the block exists at this height
+    auto& chainman = GetChainman();
+    if (height > chainman.ActiveHeight()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Height exceeds current chain height");
+    }
+
+    const auto* pindex = chainman.ActiveChain()[height];
+    if (!pindex || pindex->GetBlockHash() != *hashOpt) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+            "Block hash does not match block at specified height");
+    }
+
+    auto& node = GetNode();
+    node.GetForkProtection().AddCheckpoint(consensus::Checkpoint(height, *hashOpt, name));
+
+    LOG_INFO(logging::Category::VALIDATION, "Added checkpoint at height " +
+        std::to_string(height) + ": " + hashOpt->ToString());
+
+    return JSONValue{true};
+}
+
+JSONValue lockchain(const JSONRPCRequest& request)
+{
+    auto& node = GetNode();
+    auto& fp = node.GetForkProtection();
+
+    if (fp.IsChainLocked()) {
+        throw JSONRPCError(RPCErrorCode::MISC_ERROR, "Chain is already locked");
+    }
+
+    fp.LockChain();
+    LOG_INFO(logging::Category::VALIDATION, "Chain locked - no reorgs allowed");
+
+    return JSONValue{true};
+}
+
+JSONValue unlockchain(const JSONRPCRequest& request)
+{
+    auto& node = GetNode();
+    auto& fp = node.GetForkProtection();
+
+    if (!fp.IsChainLocked()) {
+        throw JSONRPCError(RPCErrorCode::MISC_ERROR, "Chain is not locked");
+    }
+
+    fp.UnlockChain();
+    LOG_INFO(logging::Category::VALIDATION, "Chain unlocked - reorgs allowed");
+
+    return JSONValue{true};
+}
+
+JSONValue getreorghistory(const JSONRPCRequest& request)
+{
+    int count = 10;
+    if (request.paramCount() >= 1 && request.getParam(0).isInt()) {
+        count = static_cast<int>(request.getParam(0).getInt());
+        if (count < 1) count = 1;
+        if (count > 100) count = 100;
+    }
+
+    auto& node = GetNode();
+    auto reorgs = node.GetForkProtection().GetRecentReorgs(static_cast<size_t>(count));
+
+    JSONArray result;
+    for (const auto& reorg : reorgs) {
+        JSONObject obj;
+        obj.emplace_back("from_tip", JSONValue{reorg.from_tip.ToString()});
+        obj.emplace_back("to_tip", JSONValue{reorg.to_tip.ToString()});
+        obj.emplace_back("fork_point", JSONValue{reorg.fork_point.ToString()});
+        obj.emplace_back("from_height", JSONValue{static_cast<int64_t>(reorg.from_height)});
+        obj.emplace_back("to_height", JSONValue{static_cast<int64_t>(reorg.to_height)});
+        obj.emplace_back("fork_height", JSONValue{static_cast<int64_t>(reorg.fork_height)});
+        obj.emplace_back("blocks_disconnected", JSONValue{static_cast<int64_t>(reorg.blocks_disconnected)});
+        obj.emplace_back("blocks_connected", JSONValue{static_cast<int64_t>(reorg.blocks_connected)});
+        obj.emplace_back("depth", JSONValue{static_cast<int64_t>(reorg.depth)});
+        obj.emplace_back("timestamp", JSONValue{static_cast<int64_t>(reorg.timestamp)});
+        obj.emplace_back("result", JSONValue{std::string(consensus::ForkResultToString(reorg.result))});
+        result.push_back(JSONValue{std::move(obj)});
+    }
 
     return JSONValue{std::move(result)};
 }
@@ -2312,6 +2515,85 @@ void RegisterBlockchainRPCCommands(RPCServer& server)
             {RPCResult::Type::OBJ, "deployment information"},
             {"getdeploymentinfo", "getdeploymentinfo \"blockhash\""},
             getdeploymentinfo
+        },
+        // Fork Protection RPCs
+        {
+            "getforkstats",
+            RPCCategory::BLOCKCHAIN,
+            "Get fork protection statistics.\n"
+            "Returns information about reorgs, checkpoint violations, and chain status.",
+            {},
+            {RPCResult::Type::OBJ, "fork statistics"},
+            {"getforkstats"},
+            getforkstats
+        },
+        {
+            "getforkevents",
+            RPCCategory::BLOCKCHAIN,
+            "Get recent fork events.\n"
+            "Returns a list of recent fork/reorg events for monitoring.",
+            {
+                {"count", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Number of events to return (1-1000)", "10"}
+            },
+            {RPCResult::Type::ARR, "array of fork events"},
+            {"getforkevents", "getforkevents 50"},
+            getforkevents
+        },
+        {
+            "getcheckpoints",
+            RPCCategory::BLOCKCHAIN,
+            "List all active checkpoints.\n"
+            "Checkpoints are known-good block hashes that prevent deep reorgs past those points.",
+            {},
+            {RPCResult::Type::ARR, "array of checkpoints"},
+            {"getcheckpoints"},
+            getcheckpoints
+        },
+        {
+            "addcheckpoint",
+            RPCCategory::BLOCKCHAIN,
+            "Add a custom checkpoint.\n"
+            "The block must exist in the active chain at the specified height.",
+            {
+                {"height", RPCArg::Type::NUM, RPCArg::Flags::NONE, "Block height"},
+                {"hash", RPCArg::Type::STR_HEX, RPCArg::Flags::NONE, "Block hash"},
+                {"name", RPCArg::Type::STR, RPCArg::Flags::OPT, "Optional checkpoint name"}
+            },
+            {RPCResult::Type::BOOL, "success"},
+            {"addcheckpoint 1000 \"blockhash\" \"milestone\""},
+            addcheckpoint
+        },
+        {
+            "lockchain",
+            RPCCategory::BLOCKCHAIN,
+            "Lock the chain to prevent all reorgs.\n"
+            "WARNING: This prevents the node from following chain reorganizations.",
+            {},
+            {RPCResult::Type::BOOL, "success"},
+            {"lockchain"},
+            lockchain
+        },
+        {
+            "unlockchain",
+            RPCCategory::BLOCKCHAIN,
+            "Unlock the chain to allow reorgs again.\n"
+            "Reverses the effect of lockchain.",
+            {},
+            {RPCResult::Type::BOOL, "success"},
+            {"unlockchain"},
+            unlockchain
+        },
+        {
+            "getreorghistory",
+            RPCCategory::BLOCKCHAIN,
+            "Get recent reorganization history.\n"
+            "Returns detailed information about recent chain reorganizations.",
+            {
+                {"count", RPCArg::Type::NUM, RPCArg::Flags::OPT, "Number of entries to return (1-100)", "10"}
+            },
+            {RPCResult::Type::ARR, "array of reorg details"},
+            {"getreorghistory", "getreorghistory 20"},
+            getreorghistory
         },
     };
 

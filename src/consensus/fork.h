@@ -5,6 +5,7 @@
 #ifndef INTCOIN_CONSENSUS_FORK_H
 #define INTCOIN_CONSENSUS_FORK_H
 
+#include <consensus/amount.h>
 #include <primitives/block.h>
 #include <primitives/uint256.h>
 #include <net/params.h>
@@ -497,6 +498,47 @@ public:
      */
     std::optional<net::ChainType> GetNetworkType() const;
 
+    // =========================================================================
+    // Precious Block Support
+    // =========================================================================
+
+    /**
+     * Mark a block as precious (tie-breaker for equal-work chains).
+     * When two chains have equal work, the precious block's chain is preferred.
+     * @param hash Block hash to mark as precious
+     */
+    void SetPreciousBlock(const uint256& hash);
+
+    /**
+     * Get the current precious block hash.
+     * @return Precious block hash, or null hash if none set
+     */
+    uint256 GetPreciousBlock() const;
+
+    /**
+     * Clear the precious block designation.
+     */
+    void ClearPreciousBlock();
+
+    /**
+     * Check if a block is the precious block.
+     * @param hash Block hash to check
+     * @return true if this is the precious block
+     */
+    bool IsPreciousBlock(const uint256& hash) const;
+
+    /**
+     * Compare two chain tips, considering precious block preference.
+     * Returns positive if tip1 preferred, negative if tip2 preferred, 0 if equal.
+     * @param tip1 First chain tip
+     * @param work1 Chain work of first tip
+     * @param tip2 Second chain tip
+     * @param work2 Chain work of second tip
+     * @return Comparison result
+     */
+    int CompareTips(const uint256& tip1, const CAmount& work1,
+                    const uint256& tip2, const CAmount& work2) const;
+
 private:
     // Record a fork event
     void RecordEvent(const ForkEvent& event);
@@ -551,6 +593,10 @@ private:
 
     // Network type for checkpoint loading
     std::optional<net::ChainType> m_network_type;
+
+    // Precious block (tie-breaker for equal-work chains)
+    mutable std::mutex m_precious_mutex;
+    uint256 m_precious_block;
 
     // Helper to log with callback
     void Log(const std::string& message) const;
