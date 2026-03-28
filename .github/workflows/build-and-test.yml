@@ -120,7 +120,7 @@ jobs:
     - name: Run tests
       working-directory: build
       timeout-minutes: 30
-      run: ctest --output-on-failure -C $BUILD_TYPE --timeout 300 -E "(MetricsServerTest|IBDIntegrationTest)"
+      run: ctest --output-on-failure -C $BUILD_TYPE --timeout 300 -j4 -E "(MetricsServerTest|IBDIntegrationTest)"
 
   # ============================================================================
   # Debian Build and Test
@@ -215,7 +215,7 @@ jobs:
     - name: Run tests
       working-directory: build
       timeout-minutes: 30
-      run: ctest --output-on-failure -C $BUILD_TYPE --timeout 300 -E "(MetricsServerTest|IBDIntegrationTest)"
+      run: ctest --output-on-failure -C $BUILD_TYPE --timeout 300 -j4 -E "(MetricsServerTest|IBDIntegrationTest)"
 
   # ============================================================================
   # Fedora Build and Test
@@ -302,7 +302,7 @@ jobs:
     - name: Run tests
       working-directory: build
       timeout-minutes: 30
-      run: ctest --output-on-failure -C $BUILD_TYPE --timeout 300 -E "(MetricsServerTest|IBDIntegrationTest)"
+      run: ctest --output-on-failure -C $BUILD_TYPE --timeout 300 -j4 -E "(MetricsServerTest|IBDIntegrationTest)"
 
   # ============================================================================
   # macOS Build and Test
@@ -390,7 +390,7 @@ jobs:
     - name: Run tests
       working-directory: build
       timeout-minutes: 30
-      run: ctest --output-on-failure -C $BUILD_TYPE --timeout 300 -E "(MetricsServerTest|IBDIntegrationTest|ParallelValidationTest)"
+      run: ctest --output-on-failure -C $BUILD_TYPE --timeout 300 -j4 -E "(MetricsServerTest|IBDIntegrationTest|ParallelValidationTest)"
 
   # ============================================================================
   # Sanitizer Build (ASan + UBSan)
@@ -484,7 +484,7 @@ jobs:
         ASAN_OPTIONS: "detect_leaks=1:halt_on_error=1:print_stats=1"
         UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
       run: |
-        ctest --output-on-failure -C Debug --timeout 600 \
+        ctest --output-on-failure -C Debug --timeout 600 -j2 \
           -R "(crypto_tests|primitives_tests|consensus_tests|mempool_tests|script_tests)" \
           || echo "::warning::Some sanitizer tests failed - check output above"
 

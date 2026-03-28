@@ -245,9 +245,24 @@ set_tests_properties(policy_tests PROPERTIES LABELS "policy")
 add_test(NAME lightning_tests COMMAND test_intcoin --run_test=lightning_tests)
 set_tests_properties(lightning_tests PROPERTIES LABELS "lightning")
 
-# Institutional adoption tests
-add_test(NAME institutional_tests COMMAND test_intcoin --run_test=audit_tests --run_test=rbac_tests --run_test=policy_tests_institutional --run_test=whitelist_tests --run_test=externalsigner_tests --run_test=institutional_integration_tests)
-set_tests_properties(institutional_tests PROPERTIES LABELS "institutional" TIMEOUT 600)
+# Institutional adoption tests (split for parallel execution)
+add_test(NAME audit_tests COMMAND test_intcoin --run_test=audit_tests)
+set_tests_properties(audit_tests PROPERTIES LABELS "institutional" TIMEOUT 120)
+
+add_test(NAME rbac_tests COMMAND test_intcoin --run_test=rbac_tests)
+set_tests_properties(rbac_tests PROPERTIES LABELS "institutional" TIMEOUT 120)
+
+add_test(NAME policy_tests_institutional COMMAND test_intcoin --run_test=policy_tests_institutional)
+set_tests_properties(policy_tests_institutional PROPERTIES LABELS "institutional" TIMEOUT 120)
+
+add_test(NAME whitelist_tests COMMAND test_intcoin --run_test=whitelist_tests)
+set_tests_properties(whitelist_tests PROPERTIES LABELS "institutional" TIMEOUT 120)
+
+add_test(NAME externalsigner_tests COMMAND test_intcoin --run_test=externalsigner_tests)
+set_tests_properties(externalsigner_tests PROPERTIES LABELS "institutional" TIMEOUT 120)
+
+add_test(NAME institutional_integration_tests COMMAND test_intcoin --run_test=institutional_integration_tests)
+set_tests_properties(institutional_integration_tests PROPERTIES LABELS "institutional" TIMEOUT 180)
 
 endif() # BUILD_TESTS
 
