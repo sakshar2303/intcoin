@@ -14,6 +14,7 @@
 #include <rpc/control.h>
 #include <rpc/descriptor.h>
 #include <rpc/httpserver.h>
+#include <rpc/institutional.h>
 #include <rpc/mempool.h>
 #include <rpc/mining.h>
 #include <rpc/net.h>
@@ -23,7 +24,6 @@
 #include <rpc/wallet.h>
 #include <rpc/wallet_bsms.h>
 #include <rpc/lightning.h>
-#include <rpc/wallet.h>
 #include <storage/blockstore.h>
 #include <sync/ibd.h>
 #include <util/config.h>
@@ -551,6 +551,7 @@ bool Node::InitRPC() {
     rpc::RegisterDescriptorRPCCommands(rpc::GetRPCServer());
     rpc::RegisterLightningRPCCommands(rpc::GetRPCServer());
     rpc::RegisterBlockFilterRPCCommands(rpc::GetRPCServer());
+    rpc::RegisterInstitutionalRPCCommands(rpc::GetRPCServer());
 
     // Configure HTTP server
     rpc::HTTPServerConfig httpConfig;

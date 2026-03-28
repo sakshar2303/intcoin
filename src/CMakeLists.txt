@@ -65,6 +65,9 @@ add_subdirectory(explorer)
 # Blockchain Indexes
 add_subdirectory(index)
 
+# Institutional (enterprise/custody features)
+add_subdirectory(institutional)
+
 # Benchmarks
 add_subdirectory(bench)
 
@@ -81,6 +84,7 @@ target_link_libraries(intcoind
         intcoin_sync
         intcoin_pst
         intcoin_wallet
+        intcoin_institutional
         intcoin_mining
         intcoin_rpc
         intcoin_storage

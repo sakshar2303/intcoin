@@ -82,6 +82,9 @@ set(TEST_SOURCES
 
     # Lightning Network tests
     lightning_tests.cpp
+
+    # Institutional adoption tests (audit, RBAC, policy, whitelist, signers)
+    institutional_tests.cpp
 )
 
 # Qt tests - only when GUI is enabled
@@ -114,6 +117,7 @@ target_link_libraries(test_intcoin
         intcoin_util
         intcoin_policy
         intcoin_lightning
+        intcoin_institutional
         Boost::unit_test_framework
 )
 
@@ -240,6 +244,10 @@ set_tests_properties(policy_tests PROPERTIES LABELS "policy")
 # Lightning Network tests
 add_test(NAME lightning_tests COMMAND test_intcoin --run_test=lightning_tests)
 set_tests_properties(lightning_tests PROPERTIES LABELS "lightning")
+
+# Institutional adoption tests
+add_test(NAME institutional_tests COMMAND test_intcoin --run_test=audit_tests --run_test=rbac_tests --run_test=policy_tests_institutional --run_test=whitelist_tests --run_test=externalsigner_tests --run_test=institutional_integration_tests)
+set_tests_properties(institutional_tests PROPERTIES LABELS "institutional")
 
 endif() # BUILD_TESTS
 
