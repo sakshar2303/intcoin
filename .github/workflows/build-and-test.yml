@@ -123,6 +123,188 @@ jobs:
       run: ctest --output-on-failure -C $BUILD_TYPE --timeout 300 -E "(MetricsServerTest|IBDIntegrationTest)"
 
   # ============================================================================
+  # Debian Build and Test
+  # ============================================================================
+  build-debian:
+    name: Debian 12 (Bookworm)
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:bookworm
+
+    steps:
+    - name: Install git and dependencies
+      run: |
+        apt-get update
+        apt-get install -y --no-install-recommends \
+          git \
+          ca-certificates \
+          build-essential \
+          cmake \
+          ninja-build \
+          ccache \
+          libssl-dev \
+          libboost-system-dev \
+          libboost-filesystem-dev \
+          libboost-thread-dev \
+          libboost-chrono-dev \
+          libboost-program-options-dev \
+          libboost-test-dev \
+          libboost-dev \
+          libleveldb-dev \
+          libsnappy-dev \
+          libcurl4-openssl-dev \
+          libsodium-dev \
+          libjsoncpp-dev \
+          libzmq3-dev \
+          libevent-dev
+
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Cache liboqs
+      id: cache-liboqs-debian
+      uses: actions/cache@v4
+      with:
+        path: ~/liboqs
+        key: debian-liboqs-0.15.0
+
+    - name: Build liboqs
+      if: steps.cache-liboqs-debian.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch 0.15.0 https://github.com/open-quantum-safe/liboqs.git ~/liboqs-src
+        cd ~/liboqs-src
+        mkdir build && cd build
+        cmake -GNinja -DCMAKE_INSTALL_PREFIX=$HOME/liboqs -DCMAKE_BUILD_TYPE=Release ..
+        ninja
+        ninja install
+
+    - name: Cache RandomX
+      id: cache-randomx-debian
+      uses: actions/cache@v4
+      with:
+        path: ~/randomx
+        key: debian-randomx-1.2.1
+
+    - name: Build RandomX
+      if: steps.cache-randomx-debian.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch v1.2.1 https://github.com/tevador/RandomX.git ~/randomx-src
+        cd ~/randomx-src
+        mkdir build && cd build
+        cmake -DCMAKE_INSTALL_PREFIX=$HOME/randomx -DCMAKE_BUILD_TYPE=Release ..
+        make -j$(nproc)
+        make install
+
+    - name: Configure CMake
+      run: |
+        cmake -B build \
+          -DCMAKE_BUILD_TYPE=$BUILD_TYPE \
+          -DCMAKE_PREFIX_PATH="$HOME/liboqs;$HOME/randomx" \
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+          -DBUILD_TESTS=ON \
+          -DBUILD_WALLET_QT=OFF \
+          -DUSE_MARCH_NATIVE=OFF \
+          -GNinja
+
+    - name: Build
+      run: cmake --build build --config $BUILD_TYPE -j$(nproc)
+
+    - name: Run tests
+      working-directory: build
+      timeout-minutes: 30
+      run: ctest --output-on-failure -C $BUILD_TYPE --timeout 300 -E "(MetricsServerTest|IBDIntegrationTest)"
+
+  # ============================================================================
+  # Fedora Build and Test
+  # ============================================================================
+  build-fedora:
+    name: Fedora 40
+    runs-on: ubuntu-24.04
+    container:
+      image: fedora:40
+
+    steps:
+    - name: Install dependencies
+      run: |
+        dnf install -y \
+          git \
+          gcc-c++ \
+          cmake \
+          ninja-build \
+          ccache \
+          openssl-devel \
+          boost-devel \
+          leveldb-devel \
+          snappy-devel \
+          libcurl-devel \
+          libsodium-devel \
+          jsoncpp-devel \
+          zeromq-devel \
+          libevent-devel
+
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Cache liboqs
+      id: cache-liboqs-fedora
+      uses: actions/cache@v4
+      with:
+        path: ~/liboqs
+        key: fedora-liboqs-0.15.0
+
+    - name: Build liboqs
+      if: steps.cache-liboqs-fedora.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch 0.15.0 https://github.com/open-quantum-safe/liboqs.git ~/liboqs-src
+        cd ~/liboqs-src
+        mkdir build && cd build
+        cmake -GNinja -DCMAKE_INSTALL_PREFIX=$HOME/liboqs -DCMAKE_BUILD_TYPE=Release ..
+        ninja
+        ninja install
+
+    - name: Cache RandomX
+      id: cache-randomx-fedora
+      uses: actions/cache@v4
+      with:
+        path: ~/randomx
+        key: fedora-randomx-1.2.1
+
+    - name: Build RandomX
+      if: steps.cache-randomx-fedora.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch v1.2.1 https://github.com/tevador/RandomX.git ~/randomx-src
+        cd ~/randomx-src
+        mkdir build && cd build
+        cmake -DCMAKE_INSTALL_PREFIX=$HOME/randomx -DCMAKE_BUILD_TYPE=Release ..
+        make -j$(nproc)
+        make install
+
+    - name: Configure CMake
+      run: |
+        cmake -B build \
+          -DCMAKE_BUILD_TYPE=$BUILD_TYPE \
+          -DCMAKE_PREFIX_PATH="$HOME/liboqs;$HOME/randomx" \
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+          -DBUILD_TESTS=ON \
+          -DBUILD_WALLET_QT=OFF \
+          -DUSE_MARCH_NATIVE=OFF \
+          -GNinja
+
+    - name: Build
+      run: cmake --build build --config $BUILD_TYPE -j$(nproc)
+
+    - name: Run tests
+      working-directory: build
+      timeout-minutes: 30
+      run: ctest --output-on-failure -C $BUILD_TYPE --timeout 300 -E "(MetricsServerTest|IBDIntegrationTest)"
+
+  # ============================================================================
   # macOS Build and Test
   # ============================================================================
   build-macos:
