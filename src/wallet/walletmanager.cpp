@@ -792,6 +792,7 @@ std::map<std::string, WalletManager::ReceivedByAddressInfo> WalletManager::GetRe
         ReceivedByAddressInfo recvInfo;
         recvInfo.label = info.label;
         recvInfo.confirmations = 0;
+        recvInfo.isWatchonly = info.iswatchonly;
         result[info.address] = recvInfo;
     }
 

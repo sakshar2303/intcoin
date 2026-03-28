@@ -300,6 +300,7 @@ public:
         int confirmations{0};
         std::string label;
         std::vector<std::string> txids;
+        bool isWatchonly{false};
     };
 
     /**

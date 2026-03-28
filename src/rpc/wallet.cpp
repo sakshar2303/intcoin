@@ -3124,8 +3124,7 @@ JSONValue listreceivedbyaddress(const JSONRPCRequest& request)
     // Parse parameters
     int minconf = 1;
     bool includeEmpty = false;
-    // Note: Watch-only filtering not yet implemented in GetReceivedByAddress
-    [[maybe_unused]] bool includeWatchonly = false;
+    bool includeWatchonly = false;
 
     if (request.paramCount() >= 1 && request.getParam(0).isInt()) {
         minconf = static_cast<int>(request.getParam(0).getInt());
@@ -3146,7 +3145,13 @@ JSONValue listreceivedbyaddress(const JSONRPCRequest& request)
 
     JSONArray result;
     for (const auto& [address, info] : received) {
+        // Skip empty addresses unless requested
         if (!includeEmpty && info.amount == 0) {
+            continue;
+        }
+
+        // Skip watch-only addresses unless requested
+        if (info.isWatchonly && !includeWatchonly) {
             continue;
         }
 
@@ -3161,6 +3166,11 @@ JSONValue listreceivedbyaddress(const JSONRPCRequest& request)
             txids.push_back(JSONValue{txid});
         }
         entry.emplace_back("txids", JSONValue{std::move(txids)});
+
+        // Include involvesWatchonly field if applicable
+        if (info.isWatchonly) {
+            entry.emplace_back("involvesWatchonly", JSONValue{true});
+        }
 
         result.push_back(JSONValue{std::move(entry)});
     }

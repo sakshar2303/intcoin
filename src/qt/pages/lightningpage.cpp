@@ -7,6 +7,7 @@
 #include <qt/intcoinamount.h>
 #include <qt/models/lightningchannelmodel.h>
 #include <qt/models/lightningpaymentmodel.h>
+#include <qt/models/lightningpeermodel.h>
 #include <qt/dialogs/openchanneldialog.h>
 #include <qt/dialogs/closechanneldialog.h>
 #include <qt/dialogs/createinvoicedialog.h>
@@ -53,6 +54,9 @@ LightningPage::~LightningPage()
     }
     if (m_paymentModel) {
         m_paymentModel->setAutoRefreshInterval(0);
+    }
+    if (m_peerModel) {
+        m_peerModel->setAutoRefreshInterval(0);
     }
 }
 
@@ -287,21 +291,58 @@ void LightningPage::setupPeersTab(QWidget* tab)
 {
     QVBoxLayout* layout = new QVBoxLayout(tab);
 
-    // Peer table (simple table widget for now)
+    // Peer table with model
+    m_peerModel = new LightningPeerModel(m_nodeInterface, this);
+
     m_peerTable = new QTableView(tab);
+    m_peerTable->setModel(m_peerModel);
     m_peerTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_peerTable->setSelectionMode(QAbstractItemView::SingleSelection);
     m_peerTable->setAlternatingRowColors(true);
+    m_peerTable->setSortingEnabled(true);
+    m_peerTable->setContextMenuPolicy(Qt::CustomContextMenu);
     m_peerTable->verticalHeader()->hide();
+    m_peerTable->horizontalHeader()->setStretchLastSection(true);
+
+    // Column widths
+    m_peerTable->setColumnWidth(static_cast<int>(PeerColumn::Status), 100);
+    m_peerTable->setColumnWidth(static_cast<int>(PeerColumn::NodeId), 150);
+    m_peerTable->setColumnWidth(static_cast<int>(PeerColumn::Alias), 150);
+    m_peerTable->setColumnWidth(static_cast<int>(PeerColumn::Address), 200);
+    m_peerTable->setColumnWidth(static_cast<int>(PeerColumn::Channels), 80);
+    m_peerTable->setColumnWidth(static_cast<int>(PeerColumn::BytesSent), 100);
+
+    // Context menu for peer actions
+    connect(m_peerTable, &QTableView::customContextMenuRequested,
+            this, [this](const QPoint& pos) {
+        QModelIndex index = m_peerTable->indexAt(pos);
+        if (!index.isValid()) return;
+
+        const auto* peer = m_peerModel->getPeerAtRow(index.row());
+        if (!peer) return;
+
+        QMenu menu(this);
+        QString nodeId = QString::fromStdString(peer->nodeId);
+
+        QAction* copyAction = menu.addAction(tr("Copy Node ID"));
+        connect(copyAction, &QAction::triggered, this, [nodeId]() {
+            QApplication::clipboard()->setText(nodeId);
+        });
+
+        if (peer->connected) {
+            menu.addSeparator();
+            QAction* disconnectAction = menu.addAction(tr("Disconnect"));
+            connect(disconnectAction, &QAction::triggered, this, [this, nodeId]() {
+                if (m_nodeInterface->DisconnectLightningPeer(nodeId.toStdString())) {
+                    m_peerModel->refresh();
+                }
+            });
+        }
+
+        menu.exec(m_peerTable->viewport()->mapToGlobal(pos));
+    });
 
     layout->addWidget(m_peerTable, 1);
-
-    // Note about peers
-    QLabel* noteLabel = new QLabel(
-        tr("<i>Note: Peer management is available through the Channels tab. "
-           "Connected peers with channels are shown in the channel list.</i>"), tab);
-    noteLabel->setWordWrap(true);
-    layout->addWidget(noteLabel);
 
     // Button bar
     QHBoxLayout* buttonLayout = new QHBoxLayout();
@@ -368,8 +409,9 @@ void LightningPage::updateOverview()
 
 void LightningPage::updatePeerList()
 {
-    // TODO: Implement peer list model
-    // For now, peers are visible through channels
+    if (m_peerModel) {
+        m_peerModel->refresh();
+    }
 }
 
 void LightningPage::onLightningStateChanged(bool enabled)

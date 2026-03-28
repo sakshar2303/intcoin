@@ -18,6 +18,7 @@ namespace gui {
 class INodeInterface;
 class LightningChannelModel;
 class LightningPaymentModel;
+class LightningPeerModel;
 
 /**
  * Main Lightning Network page.
@@ -95,6 +96,7 @@ private:
 
     // Peers tab
     QTableView* m_peerTable{nullptr};
+    LightningPeerModel* m_peerModel{nullptr};
     QPushButton* m_connectPeerBtn{nullptr};
     QPushButton* m_disconnectPeerBtn{nullptr};
 };

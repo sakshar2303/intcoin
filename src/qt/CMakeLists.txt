@@ -143,6 +143,8 @@ set(QT_SOURCES
     models/lightningchannelmodel.h
     models/lightningpaymentmodel.cpp
     models/lightningpaymentmodel.h
+    models/lightningpeermodel.cpp
+    models/lightningpeermodel.h
 )
 
 # Resources
