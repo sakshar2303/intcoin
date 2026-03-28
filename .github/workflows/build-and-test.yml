@@ -505,9 +505,13 @@ jobs:
       with:
         submodules: recursive
 
+    - name: Prune Docker build cache
+      run: |
+        docker builder prune -f 2>/dev/null || true
+
     - name: Build Docker image
       run: |
-        docker build -f contrib/docker/Dockerfile.windows-qt -t intcoin-windows:qt .
+        docker build --no-cache -f contrib/docker/Dockerfile.windows-qt -t intcoin-windows:qt .
 
     - name: Build Windows Qt wallet via Docker
       run: |
