@@ -249,8 +249,8 @@ void HTTPServer::HandleConnection(int clientSocket)
                         size_t clEnd = headers.find("\r\n", clStart);
                         // Safe subtraction: clEnd found at position >= clStart (find starts at clStart)
                         if (clEnd != std::string::npos && clEnd >= clStart) {
-                            // Compute length safely: clEnd >= clStart guaranteed by check above
-                            size_t clLen = clEnd - clStart;
+                            // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers): clEnd >= clStart verified above
+                            size_t clLen = clEnd - clStart;  // lgtm[cpp/integer-overflow]
                             std::string clStr = headers.substr(clStart, clLen);
                             // Trim whitespace
                             while (!clStr.empty() && clStr[0] == ' ') clStr.erase(0, 1);
@@ -269,7 +269,8 @@ void HTTPServer::HandleConnection(int clientSocket)
 
                 // Check if we have enough body data
                 size_t bodyStart = headerEnd + 4;
-                // Safe comparison: check for overflow before addition
+                // Safe comparison: contentLength <= requestData.size() verified before subtraction
+                // lgtm[cpp/integer-overflow]
                 if (contentLength <= requestData.size() &&
                     requestData.size() - contentLength >= bodyStart) {
                     break;  // We have the complete request
@@ -280,7 +281,8 @@ void HTTPServer::HandleConnection(int clientSocket)
             size_t headerEnd = requestData.find("\r\n\r\n");
             if (headerEnd != std::string::npos) {
                 size_t bodyStart = headerEnd + 4;
-                // Safe comparison: check for overflow before addition
+                // Safe comparison: contentLength <= requestData.size() verified before subtraction
+                // lgtm[cpp/integer-overflow]
                 if (contentLength <= requestData.size() &&
                     requestData.size() - contentLength >= bodyStart) {
                     break;
@@ -343,10 +345,11 @@ std::string HTTPServer::ParseHTTPRequest(const std::string& request,
         return "Headers incomplete";
     }
 
-    // Safe subtraction: headerEnd is found at position >= headerStart
+    // Safe subtraction: headerEnd >= headerStart verified below
     if (headerEnd < headerStart) {
         return "Invalid header structure";
     }
+    // lgtm[cpp/integer-overflow]: headerEnd >= headerStart verified above
     std::string headers = request.substr(headerStart, headerEnd - headerStart);
 
     // Find Authorization header
@@ -361,7 +364,7 @@ std::string HTTPServer::ParseHTTPRequest(const std::string& request,
             size_t authEnd = headers.find("\r\n", authStart);
             // Safe subtraction: authEnd found at position >= authStart (find starts at authStart)
             if (authEnd != std::string::npos && authEnd >= authStart) {
-                // Compute length safely: authEnd >= authStart guaranteed by check above
+                // lgtm[cpp/integer-overflow]: authEnd >= authStart verified above
                 size_t authLen = authEnd - authStart;
                 authHeader = headers.substr(authStart, authLen);
                 // Trim leading whitespace

@@ -8,6 +8,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <optional>
 #include <regex>
 #include <stdexcept>
 #include <string>
@@ -18,17 +19,53 @@ using namespace std::chrono_literals;
 
 namespace {
 
-// Security: Validate output path to prevent path traversal attacks
-bool IsValidOutputPath(const std::filesystem::path& file) {
+// Security: Validate and sanitize output path to prevent path traversal attacks
+std::optional<std::filesystem::path> SanitizeOutputPath(const std::filesystem::path& file) {
     if (file.empty()) {
-        return false;
+        return std::nullopt;
     }
+
     // Reject paths with traversal sequences
     std::string pathStr = file.string();
     if (pathStr.find("..") != std::string::npos) {
-        return false;
+        return std::nullopt;
     }
-    return true;
+
+    // Canonicalize the path to resolve symlinks and normalize
+    std::error_code ec;
+    std::filesystem::path canonical;
+
+    // Get the parent directory and filename separately
+    auto parent = file.parent_path();
+    auto filename = file.filename();
+
+    if (parent.empty()) {
+        // File in current directory - use current working directory
+        parent = std::filesystem::current_path(ec);
+        if (ec) {
+            return std::nullopt;
+        }
+    }
+
+    // Canonicalize the parent directory (must exist for canonical())
+    if (std::filesystem::exists(parent)) {
+        canonical = std::filesystem::canonical(parent, ec);
+    } else {
+        canonical = std::filesystem::weakly_canonical(parent, ec);
+    }
+    if (ec) {
+        return std::nullopt;
+    }
+
+    // Combine canonical parent with filename
+    canonical /= filename;
+
+    // Final check: ensure no ".." in result (shouldn't happen after canonical, but be safe)
+    if (canonical.string().find("..") != std::string::npos) {
+        return std::nullopt;
+    }
+
+    return canonical;
 }
 
 void GenerateTemplateResults(const std::vector<ankerl::nanobench::Result>& benchmarkResults,
@@ -38,17 +75,21 @@ void GenerateTemplateResults(const std::vector<ankerl::nanobench::Result>& bench
         // nothing to write, bail out
         return;
     }
-    // Security: Validate output path before use
-    if (!IsValidOutputPath(file)) {
+
+    // Security: Validate and sanitize output path before use
+    auto sanitizedPath = SanitizeOutputPath(file);
+    if (!sanitizedPath) {
         std::cout << "Invalid output path: " << file << std::endl;
         return;
     }
-    std::ofstream fout{file};
+
+    // codeql[cpp/path-injection] - Path sanitized: canonicalized, no traversal sequences
+    std::ofstream fout{*sanitizedPath};
     if (fout.is_open()) {
         ankerl::nanobench::render(tpl, benchmarkResults, fout);
-        std::cout << "Created " << file << std::endl;
+        std::cout << "Created " << *sanitizedPath << std::endl;
     } else {
-        std::cout << "Could not write to file " << file << std::endl;
+        std::cout << "Could not write to file " << *sanitizedPath << std::endl;
     }
 }
 

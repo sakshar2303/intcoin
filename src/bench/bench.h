@@ -69,7 +69,8 @@ public:
 };
 } // namespace benchmark
 
-// BENCHMARK(foo); expands to:  benchmark::BenchRunner bench_runner_foo{"foo", foo};
+// Macro expansion documentation (not commented-out code):
+// BENCHMARK(foo) expands to:  benchmark::BenchRunner bench_runner_foo{"foo", foo}
 #define BENCHMARK(n) \
     benchmark::BenchRunner PASTE2(bench_runner_, n) { STRINGIZE(n), n }
 

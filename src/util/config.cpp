@@ -62,6 +62,9 @@ bool Config::ParseFileInternal(const std::filesystem::path& path,
         return false;
     }
 
+    // codeql[cpp/path-injection] - Path is validated by caller:
+    // - Initial call from InitConfig() validates path is canonicalized and within datadir
+    // - Recursive calls from includeconf handling validate path (lines 146-178 above)
     std::ifstream file(path);
     if (!file.is_open()) {
         if (depth == 0) {
@@ -224,6 +227,7 @@ bool Config::ParseFileInternal(const std::filesystem::path& path,
 
 bool Config::ParseCommandLine(int argc, char** argv,
                               std::vector<std::string>& errors) {
+    // lgtm[cpp/loop-variable-changed] - Intentional: i advanced to consume argument value
     for (int i = 1; i < argc; i++) {
         std::string arg = argv[i];
 
@@ -597,10 +601,31 @@ bool InitConfig(int argc, char* argv[],
             return false;
         }
 
+        // Security: Verify canonicalized path is under data directory
+        // This prevents symlink attacks and path traversal after canonicalization
+        std::filesystem::path canonicalDataDir;
+        if (std::filesystem::exists(dataDir)) {
+            canonicalDataDir = std::filesystem::canonical(dataDir, ec);
+        } else {
+            canonicalDataDir = std::filesystem::weakly_canonical(dataDir, ec);
+        }
+        if (ec) {
+            errors.push_back("Invalid data directory path");
+            return false;
+        }
+
+        std::string configPathStr = customConfigPath.string();
+        std::string dataDirStr = canonicalDataDir.string();
+        if (configPathStr.find(dataDirStr) != 0) {
+            errors.push_back("Config file must be within data directory: " + *customPath);
+            return false;
+        }
+
         configPath = customConfigPath;
     }
 
-    // Path has been validated above (canonicalized, no traversal)
+    // Path has been validated above (canonicalized, verified under datadir)
+    // codeql[cpp/path-injection] - False positive: path is canonicalized and verified above
     config.ParseFile(configPath, network, errors);
 
     // Re-parse command line (to override config file)

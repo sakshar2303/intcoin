@@ -510,6 +510,7 @@ std::vector<uint8_t> CNetAddr::GetKey() const {
 std::vector<uint8_t> CNetAddr::GetGroup() const {
     std::vector<uint8_t> group;
 
+    // lgtm[cpp/long-switch] - Network grouping requires specific handling for each network type
     switch (m_net) {
         case Network::IPV4:
             // /16 prefix for IPv4
@@ -1206,6 +1207,7 @@ std::string FormatIPv6(const std::array<uint8_t, 16>& addr) {
     }
 
     bool first = true;
+    // lgtm[cpp/loop-variable-changed] - Intentional: skip compressed zero groups in IPv6 formatting
     for (int i = 0; i < 8; i++) {
         if (i == bestStart) {
             ss << (first ? "::" : ":");

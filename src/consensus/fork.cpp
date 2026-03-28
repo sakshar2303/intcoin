@@ -18,7 +18,7 @@ void LogForkInfo(const char* fmt, Args... args) {
         logging::FormatLogMessage(fmt, args...));
 }
 template<typename... Args>
-void LogForkWarn(const char* fmt, Args... args) {
+void LogForkWarn(const char* fmt, Args... args) {  // lgtm[cpp/unused-static-function]
     logging::GetLogger().Warning(logging::Category::FORK, __FILE__,
         logging::FormatLogMessage(fmt, args...));
 }
@@ -168,12 +168,13 @@ ForkResult ForkProtection::ValidateReorg(const uint256& current_tip, int32_t cur
                     fork_height, current_height);
         return ForkResult::INVALID_CHAIN;
     }
-    // NOLINT: Defensive check - current_height could be negative if caller passes invalid data
-    if (current_height < 0) {
+    // lgtm[cpp/constant-comparison]: Defensive check - current_height could be negative if caller passes invalid data
+    if (current_height < 0) {  // NOLINT(readability-simplify-boolean-expr)
         LogForkError("ForkProtection: Invalid current_height %d (negative)\n", current_height);
         return ForkResult::INVALID_CHAIN;
     }
-    if (new_height < 0) {
+    // lgtm[cpp/constant-comparison]: Defensive check - new_height could be negative if caller passes invalid data
+    if (new_height < 0) {  // NOLINT(readability-simplify-boolean-expr)
         LogForkError("ForkProtection: Invalid new_height %d (negative)\n", new_height);
         return ForkResult::INVALID_CHAIN;
     }
@@ -647,7 +648,7 @@ ReorgDetails ForkProtection::GetReorgDetails(const uint256& from_tip, int32_t fr
     details.fork_point = uint256();
 
     // Determine result without modifying state
-    // NOLINT: Defensive validation of all height parameters from external callers
+    // lgtm[cpp/constant-comparison]: Defensive validation of all height parameters from external callers
     if (fork_height < 0 || fork_height > from_height || from_height < 0 || to_height < 0) {  // NOLINT(readability-simplify-boolean-expr)
         details.result = ForkResult::INVALID_CHAIN;
     } else if (m_chain_locked.load()) {

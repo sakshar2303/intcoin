@@ -1145,7 +1145,7 @@ JSONValue recovery_status(const JSONRPCRequest& request)
  * bsms_coordinator_finalize, bsms_signer_init, bsms_signer_get_descriptor,
  * bsms_signer_parse_descriptor, bsms_parse_token.
  */
-void RegisterBSMSRPCCommands(RPCServer& server)
+void RegisterBSMSRPCCommands(RPCServer& server)  // lgtm[cpp/poorly-documented-function]
 {
     std::vector<RPCCommand> commands = {
         {

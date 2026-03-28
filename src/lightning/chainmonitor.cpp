@@ -1221,6 +1221,7 @@ std::optional<CTransaction> SweepManager::BuildSweep(
     txin.nSequence = 0xFFFFFFFD;  // Enable RBF
 
     // Build appropriate transaction based on type
+    // lgtm[cpp/long-switch] - Sweep transaction builder requires distinct handling for each deadline type
     switch (sweep.type) {
         case DeadlineType::HTLC_TIMEOUT: {
             // Set locktime to CLTV expiry (would be stored in sweep metadata)

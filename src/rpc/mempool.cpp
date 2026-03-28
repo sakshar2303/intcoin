@@ -401,7 +401,8 @@ JSONValue gettxspendingprevout(const JSONRPCRequest& request)
         }
 
         // Validate required fields (vout initialized to -1, set only if found and valid)
-        if (txidStr.empty() || vout < 0) {  // NOLINT: vout < 0 validates field was present
+        // lgtm[cpp/constant-comparison]: vout < 0 checks if the field was missing
+        if (txidStr.empty() || vout < 0) {  // NOLINT(readability-simplify-boolean-expr)
             throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
                 "Each output must have txid (string) and vout (number >= 0)");
         }
@@ -523,7 +524,7 @@ JSONValue getmempoolcluster(const JSONRPCRequest& request)
  * getmempoolancestors, getmempooldescendants, estimatesmartfee,
  * savemempool, testmempoolaccept, getmempoolcluster, gettxspendingprevout.
  */
-void RegisterMempoolRPCCommands(RPCServer& server)
+void RegisterMempoolRPCCommands(RPCServer& server)  // lgtm[cpp/poorly-documented-function]
 {
     std::vector<RPCCommand> commands = {
         {

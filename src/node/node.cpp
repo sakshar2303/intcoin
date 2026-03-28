@@ -252,14 +252,29 @@ bool Node::InitMempool() {
     if (util::GetConfig().GetBool("persistmempool", true)) {
         auto mempoolPath = mempool::Mempool::GetDefaultPath(m_config.datadir);
         if (std::filesystem::exists(mempoolPath)) {
+            // Security: Verify the path is within the validated datadir
+            std::error_code ec;
+            auto canonicalMempoolPath = std::filesystem::canonical(mempoolPath, ec);
+            if (ec) {
+                LOG_ERROR(logging::Category::MEMPOOL, "Invalid mempool path");
+                return false;
+            }
+
+            // Verify path is under datadir (m_config.datadir is already canonical from Initialize)
+            std::string pathStr = canonicalMempoolPath.string();
+            std::string datadirStr = m_config.datadir.string();
+            if (pathStr.find(datadirStr) != 0) {
+                LOG_ERROR(logging::Category::MEMPOOL, "Mempool path outside data directory");
+                return false;
+            }
+
             uint32_t height = 0;
             if (m_chainState && m_chainState->ActiveTip()) {
                 height = m_chainState->ActiveTip()->nHeight;
             }
 
-            // Security: mempoolPath is derived from m_config.datadir which is
-            // validated and canonicalized in Initialize() (lines 61-75)
-            m_mempool->LoadFromDisk(mempoolPath, height);
+            // codeql[cpp/path-injection] - False positive: path verified under canonical datadir
+            m_mempool->LoadFromDisk(canonicalMempoolPath, height);
         }
     }
 

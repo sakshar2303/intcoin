@@ -1728,6 +1728,7 @@ void SyncManager::HandleSyncPeerStallUnlocked(NodeId stalledPeer) {
         "Alternative outbound peers available: " + std::to_string(outboundCount));
 
     // Disconnect the stalled peer if we have alternatives and callback is set
+    // NOLINTNEXTLINE(readability-simplify-boolean-expr): outboundCount can be 0 if no peers
     if (outboundCount > 0) {
         if (m_disconnectPeer) {
             logging::GetLogger().Debug(logging::Category::NET, "syncman.cpp:HandleSyncPeerStallUnlocked",

@@ -70,6 +70,7 @@ std::string UrlDecode(const std::string& str) {
     std::string result;
     result.reserve(str.size());
 
+    // lgtm[cpp/loop-variable-changed] - Intentional: advance i to skip hex digits after %XX decoding
     for (size_t i = 0; i < str.size(); ++i) {
         if (str[i] == '%' && i + 2 < str.size()) {
             char hex[3] = {str[i + 1], str[i + 2], 0};
@@ -1942,6 +1943,7 @@ std::vector<RichListEntry> Explorer::ComputeRichList(size_t limit) const {
         RichListEntry entry;
         entry.address = sorted[i].first;
         entry.balance = sorted[i].second;
+        // NOLINTNEXTLINE(readability-simplify-boolean-expr): guard against division by zero
         entry.percentage = totalSupply > 0 ? (static_cast<double>(sorted[i].second) / totalSupply) * 100.0 : 0.0;
         result.push_back(entry);
     }
@@ -2452,6 +2454,10 @@ std::string Explorer::RenderBlockPage(const std::string& blockId) const {
     return html.str();
 }
 
+/**
+ * Render the HTML page for a single transaction.
+ * Displays transaction details including inputs, outputs, fees, and confirmation status.
+ */
 std::string Explorer::RenderTxPage(const std::string& txid) const {
     std::ostringstream html;
 

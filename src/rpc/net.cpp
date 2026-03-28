@@ -706,7 +706,7 @@ JSONValue setnetworkactive(const JSONRPCRequest& request)
  * addnode, disconnectnode, ping, setban, listbanned, clearbanned,
  * getnettotals, getaddrmaninfo, addpeeraddress, getnodeaddresses.
  */
-void RegisterNetworkRPCCommands(RPCServer& server)
+void RegisterNetworkRPCCommands(RPCServer& server)  // lgtm[cpp/poorly-documented-function]
 {
     std::vector<RPCCommand> commands = {
         {

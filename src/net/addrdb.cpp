@@ -262,6 +262,8 @@ bool SerializeFileDB(const std::string& prefix, const fs::path& path, const Data
     fs::path tmpPath = path.parent_path() / tmpfn;
 
     // Open temp file with restricted permissions (0600 = owner read/write only)
+    // Use FileStream RAII wrapper immediately to ensure proper cleanup
+    FileStream stream;
 #ifndef _WIN32
     // Use open() with explicit mode to avoid world-readable file creation
     int fd = open(tmpPath.string().c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
@@ -272,11 +274,12 @@ bool SerializeFileDB(const std::string& prefix, const fs::path& path, const Data
     }
     FILE* file = fdopen(fd, "wb");
     if (!file) {
-        close(fd);
+        close(fd); // fdopen failed, close the fd manually
         LOG_ERROR(logging::Category::NET,
             "SerializeFileDB: Failed to fdopen " + tmpPath.string());
         return false;
     }
+    stream = FileStream(file); // RAII takes ownership immediately
 #else
     FILE* file = fopen(tmpPath.string().c_str(), "wb");
     if (!file) {
@@ -284,9 +287,8 @@ bool SerializeFileDB(const std::string& prefix, const fs::path& path, const Data
             "SerializeFileDB: Failed to open " + tmpPath.string());
         return false;
     }
+    stream = FileStream(file); // RAII takes ownership immediately
 #endif
-
-    FileStream stream(file);
 
     // Serialize data
     if (!SerializeDB(stream, data)) {
@@ -391,12 +393,14 @@ void DeserializeFileDB(const fs::path& path, Data& data) {
         throw DbNotFoundError();
     }
 
-    FILE* file = fopen(path.string().c_str(), "rb");
-    if (!file) {
-        throw DbNotFoundError();
-    }
-
-    FileStream stream(file);
+    // Use FileStream RAII wrapper to ensure file is closed on all paths
+    FileStream stream([&path]() -> FileStream {
+        FILE* file = fopen(path.string().c_str(), "rb");
+        if (!file) {
+            throw DbNotFoundError();
+        }
+        return FileStream(file);
+    }());
 
     // Check file size limit
     long size = stream.Size();

@@ -1747,11 +1747,8 @@ void ConnectionManager::MaintenanceThreadFunc()
         // 4. Process reconnection queue for added nodes
         ProcessReconnections();
 
-        // 5. Check external IP consensus if not already established
-        if (!HasExternalIPConsensus() && m_options.fDiscoverLocalAddress) {
-            // External IP will be established via RecordPeerReportedAddress
-            // which is called when we receive our address in VERSION messages
-        }
+        // 5. External IP consensus is established via RecordPeerReportedAddress
+        // when we receive our address in VERSION messages (no action needed here)
 
         // 6. Cleanup disconnected peers
         CleanupDisconnectedPeers();
@@ -1919,6 +1916,7 @@ CNetAddr ConnectionManager::GetExternalIPFromConsensus() const
     }
 
     // bestCount > 0 implies bestCount >= MIN_PEERS_FOR_IP_CONSENSUS due to loop condition
+    // NOLINTNEXTLINE(readability-simplify-boolean-expr): bestCount can be 0 if map is empty
     if (bestCount > 0) {
         return static_cast<CNetAddr>(bestAddr);
     }

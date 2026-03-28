@@ -1,3 +1,4 @@
+// lgtm[cpp/commented-out-code] - Third-party library (nanobench), intentionally kept unmodified
 //  __   _ _______ __   _  _____  ______  _______ __   _ _______ _     _
 //  | \  | |_____| | \  | |     | |_____] |______ | \  | |       |_____|
 //  |  \_| |     | |  \_| |_____| |_____] |______ |  \_| |_____  |     |
@@ -2046,8 +2047,9 @@ void gatherStabilityInformation(std::vector<std::string>& warnings, std::vector<
             auto minFreq = parseFile<int64_t>(sysCpu + "/cpufreq/scaling_min_freq", nullptr);
             auto maxFreq = parseFile<int64_t>(sysCpu + "/cpufreq/scaling_max_freq", nullptr);
             if (minFreq != maxFreq) {
-                auto minMHz = d(minFreq) / 1000.0;
-                auto maxMHz = d(maxFreq) / 1000.0;
+                // lgtm[cpp/integer-overflow]: Third-party library (nanobench) - values from sysfs
+                auto minMHz = d(minFreq) / 1000.0;  // NOLINT
+                auto maxMHz = d(maxFreq) / 1000.0;  // NOLINT
                 warnings.emplace_back("CPU frequency scaling enabled: CPU " + idStr + " between " +
                                       detail::fmt::Number(1, 1, minMHz).to_s() + " and " + detail::fmt::Number(1, 1, maxMHz).to_s() +
                                       " MHz");

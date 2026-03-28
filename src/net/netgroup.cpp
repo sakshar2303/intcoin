@@ -363,7 +363,7 @@ uint64_t NetGroupManager::GetDominantGroup(double& fraction) const
         }
     }
 
-    // NOLINT: Guard against division by zero (total could be 0 if no connections)
+    // lgtm[cpp/constant-comparison]: Guard against division by zero (total could be 0 if no connections)
     fraction = (total > 0) ? static_cast<double>(max_count) / static_cast<double>(total) : 0.0;  // NOLINT(readability-simplify-boolean-expr)
     return dominant_group;
 }

@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -802,16 +803,6 @@ TorResult TorController::Authenticate() {
     return TorResult::SUCCESS;
 }
 
-bool TorController::ReadCookieFile(const std::string& path, std::vector<uint8_t>& cookie) {
-    std::ifstream file(path, std::ios::binary);
-    if (!file.is_open()) {
-        return false;
-    }
-
-    cookie.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
-    return cookie.size() == 32;  // Cookie is always 32 bytes
-}
-
 // Security: Validate cookie file path to prevent path traversal attacks
 static bool IsValidCookiePath(const std::string& path) {
     // Reject paths with traversal sequences
@@ -830,6 +821,29 @@ static bool IsValidCookiePath(const std::string& path) {
 #endif
     }
     return true;
+}
+
+bool TorController::ReadCookieFile(const std::string& path, std::vector<uint8_t>& cookie) {
+    // Security: Validate path to prevent path traversal attacks
+    // codeql[cpp/path-injection] - Path validation performed below
+    if (!IsValidCookiePath(path)) {
+        return false;
+    }
+
+    // Canonicalize to resolve symlinks and verify path is safe
+    std::error_code ec;
+    std::filesystem::path canonicalPath = std::filesystem::weakly_canonical(path, ec);
+    if (ec) {
+        return false;
+    }
+
+    std::ifstream file(canonicalPath, std::ios::binary);
+    if (!file.is_open()) {
+        return false;
+    }
+
+    cookie.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    return cookie.size() == 32;  // Cookie is always 32 bytes
 }
 
 std::string TorController::FindCookieFile() {
@@ -859,13 +873,32 @@ std::string TorController::FindCookieFile() {
         if (path[0] == '~') {
             const char* home = getenv("HOME");
             if (home) {
-                path = std::string(home) + path.substr(1);
+                // Security: Validate HOME to prevent path injection
+                std::string homeStr(home);
+                if (homeStr.find("..") != std::string::npos || homeStr.empty() || homeStr[0] != '/') {
+                    continue;  // Skip invalid HOME
+                }
+                path = homeStr + path.substr(1);
+            } else {
+                continue;  // Skip paths requiring HOME expansion
             }
         }
 
-        // Security: Hardcoded paths are trusted after tilde expansion
-        std::ifstream f(path);
-        if (f.good()) return path;
+        // Security: Validate expanded path before use
+        if (!IsValidCookiePath(path)) {
+            continue;
+        }
+
+        // Canonicalize to resolve any symlinks
+        std::error_code ec;
+        std::filesystem::path canonicalPath = std::filesystem::weakly_canonical(path, ec);
+        if (ec) {
+            continue;  // Skip invalid paths
+        }
+
+        // codeql[cpp/path-injection] - Path validated: no "..", absolute, and canonicalized
+        std::ifstream f(canonicalPath);
+        if (f.good()) return canonicalPath.string();
     }
 
     return "";

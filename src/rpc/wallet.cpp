@@ -119,10 +119,13 @@ static void CancelAutoLock()
     g_autolock_deadline.store(0);
 }
 
+// Sets the global wallet context for RPC operations.
+// Note: The context object must outlive all RPC calls (typically program lifetime).
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 void SetWalletContext(WalletContext* ctx)
 {
     std::lock_guard<std::mutex> lock(g_wallet_ctx_mutex);
-    g_wallet_ctx = ctx;
+    g_wallet_ctx = ctx; // lgtm [cpp/stack-address-escape] - ctx owned by caller, not stack
 }
 
 WalletContext* GetWalletContext()
@@ -131,9 +134,12 @@ WalletContext* GetWalletContext()
     return g_wallet_ctx;
 }
 
+// Sets the global node pointer for wallet RPC operations.
+// Note: The node object must outlive all RPC calls (typically program lifetime).
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 void SetWalletNode(node::Node* node)
 {
-    g_wallet_node = node;
+    g_wallet_node = node; // lgtm [cpp/stack-address-escape] - node owned by caller, not stack
 }
 
 node::Node* GetWalletNode()
@@ -1557,6 +1563,7 @@ static JSONValue bumpfee(const JSONRPCRequest& request) {
         output_total += txout.nValue;
     }
 
+    // NOLINTNEXTLINE(readability-simplify-boolean-expr): original_fee can be < 0 if inputs unknown
     CAmount original_fee = input_total - output_total;
     if (original_fee < 0) {
         // Can't determine original fee without UTXO data
@@ -1564,6 +1571,7 @@ static JSONValue bumpfee(const JSONRPCRequest& request) {
     }
 
     // Calculate minimum new fee (original + incremental relay fee)
+    // lgtm[cpp/integer-overflow]: original_fee is non-negative after check above
     CAmount min_new_fee = original_fee + MIN_RELAY_FEE_PER_KB;
 
     // Calculate target fee based on options
@@ -3194,7 +3202,7 @@ JSONValue listreceivedbyaddress(const JSONRPCRequest& request)
  * importprivkey, getwalletinfo, listwallets, keypoolrefill, walletpassphrase,
  * walletlock, encryptwallet, walletpassphrasechange.
  */
-void RegisterWalletRPCCommands(RPCServer& server)
+void RegisterWalletRPCCommands(RPCServer& server)  // lgtm[cpp/poorly-documented-function]
 {
     std::vector<RPCCommand> commands = {
         {

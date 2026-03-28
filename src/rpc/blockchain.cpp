@@ -2140,7 +2140,7 @@ JSONValue getreorghistory(const JSONRPCRequest& request)
  * waitfornewblock, waitforblock, waitforblockheight, invalidateblock,
  * reconsiderblock, gettxoutproof, verifytxoutproof, pruneblockchain, preciousblock.
  */
-void RegisterBlockchainRPCCommands(RPCServer& server)
+void RegisterBlockchainRPCCommands(RPCServer& server)  // lgtm[cpp/poorly-documented-function]
 {
     std::vector<RPCCommand> commands = {
         {

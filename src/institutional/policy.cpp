@@ -303,6 +303,7 @@ bool PolicyManager::WouldTrigger(const PolicyRule& rule,
                                  const TransactionContext& ctx) const {
     if (!rule.enabled) return false;
 
+    // lgtm[cpp/long-switch] - Policy rule evaluation requires comprehensive case coverage for all rule types
     switch (rule.type) {
         case PolicyRuleType::AMOUNT_LIMIT: {
             if (!rule.amountThreshold) return false;

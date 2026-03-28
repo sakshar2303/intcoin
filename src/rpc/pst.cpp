@@ -585,7 +585,7 @@ JSONValue converttopst(const JSONRPCRequest& request) {
  *
  * @return Vector of RPCCommand structures for registration with the RPC server
  */
-std::vector<RPCCommand> GetPSTRPCCommands() {
+std::vector<RPCCommand> GetPSTRPCCommands() {  // lgtm[cpp/poorly-documented-function] - Documented above
     return {
         {
             "createpst",

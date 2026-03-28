@@ -7,6 +7,10 @@
 #include <sstream>
 #include <iomanip>
 
+/**
+ * Get the human-readable name for a script opcode.
+ * Returns the standard BIP naming (e.g., "OP_DUP", "OP_CHECKSIG_DILITHIUM").
+ */
 std::string GetOpName(opcodetype opcode) {
     switch (opcode) {
     case OP_0: return "OP_0";
