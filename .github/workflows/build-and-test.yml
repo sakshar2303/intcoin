@@ -489,72 +489,38 @@ jobs:
           || echo "::warning::Some sanitizer tests failed - check output above"
 
   # ============================================================================
-  # Windows Build and Test (Self-hosted)
+  # Windows Qt Wallet (Cross-compile via Docker)
   # ============================================================================
   build-windows:
-    name: Windows (Self-hosted)
-    runs-on: [self-hosted, windows, x64]
+    name: Windows x64 Qt Wallet (Cross-compile)
+    runs-on: [self-hosted, windows-cross]
 
     steps:
+    - name: Clean up previous build (Docker creates root-owned files)
+      run: |
+        docker run --rm -v ${{ github.workspace }}:/src alpine rm -rf /src/build-windows /src/build-windows-qt /src/output /src/intcoin-*.zip 2>/dev/null || true
+
     - name: Checkout code
       uses: actions/checkout@v4
       with:
         submodules: recursive
 
-    - name: Setup MSVC environment
-      uses: ilammy/msvc-dev-cmd@v1
-      with:
-        arch: amd64
-
-    - name: Cache dependencies
-      id: cache-deps-win
-      uses: actions/cache@v4
-      with:
-        path: |
-          C:\deps\liboqs
-          C:\deps\randomx
-          C:\deps\boost
-          C:\deps\openssl
-          C:\deps\leveldb
-        key: windows-deps-v2
-
-    - name: Build dependencies (if not cached)
-      if: steps.cache-deps-win.outputs.cache-hit != 'true'
-      shell: pwsh
+    - name: Build Docker image
       run: |
-        # Dependencies should be pre-installed on self-hosted runner
-        # This step is a fallback if cache is cold
-        Write-Host "Using pre-installed dependencies from C:\deps"
+        docker build -f contrib/docker/Dockerfile.windows-qt -t intcoin-windows:qt .
 
-    - name: Configure CMake
-      shell: pwsh
+    - name: Build Windows Qt wallet via Docker
       run: |
-        cmake -B build -G Ninja `
-          -DCMAKE_BUILD_TYPE=$env:BUILD_TYPE `
-          -DCMAKE_PREFIX_PATH="C:\deps\liboqs;C:\deps\randomx;C:\deps\boost;C:\deps\openssl;C:\deps\leveldb" `
-          -DBUILD_TESTS=ON `
-          -DBUILD_WALLET_QT=ON `
-          -DQt6_DIR="C:\Qt\6.7.0\msvc2019_64\lib\cmake\Qt6"
+        docker run --rm \
+          -v ${{ github.workspace }}:/src \
+          intcoin-windows:qt
 
-    - name: Build
-      shell: pwsh
-      run: cmake --build build --config $env:BUILD_TYPE -j $env:NUMBER_OF_PROCESSORS
-
-    - name: Run tests
-      working-directory: build
-      timeout-minutes: 30
-      shell: pwsh
-      run: ctest --output-on-failure -C $env:BUILD_TYPE --timeout 300 -j4 -E "(MetricsServerTest|IBDIntegrationTest)"
-
-    - name: Upload Windows artifacts
-      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
-        name: intcoin-windows-x64
-        path: |
-          build/bin/*.exe
-          build/bin/*.dll
-        retention-days: 7
+        name: intcoin-qt-windows-x64
+        path: output/intcoin-*-qt.zip
+        if-no-files-found: error
 
   # ============================================================================
   # Code Quality Checks
