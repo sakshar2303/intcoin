@@ -452,11 +452,11 @@ BOOST_AUTO_TEST_CASE(rbac_session_management) {
     auto& rbac = RBAC::GetInstance();
     rbac.Initialize(testDir.string());
 
-    // Create user and authenticate
-    BOOST_CHECK(rbac.CreateUser("sessionuser", "Session Test", "session@example.com", "Pass123!@#"));
+    // Create user and authenticate (password must be 12+ chars with upper, lower, digit, special)
+    BOOST_CHECK(rbac.CreateUser("sessionuser", "Session Test", "session@example.com", "SecurePass123!@#"));
     BOOST_CHECK(rbac.AssignRole("sessionuser", "viewer"));
 
-    auto result = rbac.Authenticate("sessionuser", "Pass123!@#", "10.0.0.1");
+    auto result = rbac.Authenticate("sessionuser", "SecurePass123!@#", "10.0.0.1");
     BOOST_REQUIRE(result.success);
 
     // Get session
