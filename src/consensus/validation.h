@@ -7,12 +7,18 @@
 
 #include <consensus/amount.h>
 #include <consensus/params.h>
+#include <pow/difficulty.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <primitives/uint256.h>
 
 #include <ostream>
 #include <string>
+
+// Re-export target/bits functions from pow/difficulty.h for backward compatibility
+using mining::GetTargetFromBits;
+using mining::GetBitsFromTarget;
+using mining::CheckProofOfWorkHash;
 
 /**
  * Validation result for transactions.
@@ -276,31 +282,6 @@ bool CheckBlock(const CBlock& block,
                 BlockValidationState& state,
                 const Consensus::Params& params,
                 int64_t nTimeNow = 0);
-
-/**
- * Convert compact bits to uint256 target.
- *
- * @param nBits Compact difficulty encoding
- * @return Target as uint256
- */
-uint256 GetTargetFromBits(uint32_t nBits);
-
-/**
- * Convert uint256 target to compact bits.
- *
- * @param target Target as uint256
- * @return Compact difficulty encoding
- */
-uint32_t GetBitsFromTarget(const uint256& target);
-
-/**
- * Check if hash meets target.
- *
- * @param hash Block hash
- * @param nBits Compact target
- * @return true if hash <= target
- */
-bool CheckProofOfWorkHash(const uint256& hash, uint32_t nBits);
 
 /**
  * Check if nBits encoding is valid.

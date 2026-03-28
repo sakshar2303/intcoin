@@ -547,9 +547,9 @@ bool ParseArg(const std::string& arg, const std::string& prefix, std::string& va
 void RunBenchmark(int threads) {
     std::cout << "Running hashrate benchmark with " << threads << " thread(s)..." << std::endl;
 
-    // Initialize PoW
+    // Initialize PoW (RandomX - ASIC resistant)
     std::string epochKey = mining::GetEpochKey(0);
-    mining::InitializePoW(epochKey, false);
+    mining::InitializePoW(epochKey);
 
     CBlockHeader header;
     header.nVersion = 1;
@@ -733,9 +733,9 @@ int main(int argc, char* argv[]) {
     std::signal(SIGINT, SignalHandler);
     std::signal(SIGTERM, SignalHandler);
 
-    // Initialize PoW
+    // Initialize PoW (RandomX - ASIC resistant)
     std::string epochKey = mining::GetEpochKey(0);
-    mining::InitializePoW(epochKey, false);
+    mining::InitializePoW(epochKey);
 
     // Print startup info
     std::cout << "INTcoin Miner version " << version::GetVersionString() << std::endl;

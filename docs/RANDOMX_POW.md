@@ -50,11 +50,6 @@ pow.SetLightMode(true);
 // Initialize with epoch key
 pow.Initialize(mining::GetEpochKey(blockHeight));
 
-// Check if using SHA3 fallback (librandomx not available)
-if (pow.IsUsingFallback()) {
-    // Using SHA3-256 fallback
-}
-
 // Hash block header
 uint256 hash = pow.Hash(header);
 
@@ -73,7 +68,7 @@ For convenience, a global PoW instance is available:
 
 ```cpp
 // Initialize at startup
-mining::InitializePoW(epochKey, true);  // true = use RandomX
+mining::InitializePoW(epochKey);
 
 // Access anywhere
 auto& pow = mining::GetPoW();
@@ -125,42 +120,31 @@ pow.SetLightMode(true);  // Cache only
 pow.Initialize(epochKey);
 ```
 
-## Fallback Mechanism
+## Build Requirements
 
-When librandomx is not available (not installed or initialization fails), the implementation automatically falls back to SHA3-256:
-
-```cpp
-mining::RandomXPoW pow;
-pow.Initialize(epochKey);
-
-if (pow.IsUsingFallback()) {
-    // Using SHA3-256 - suitable for testing but not ASIC-resistant
-}
-```
-
-This allows the node to function in environments without RandomX while maintaining compatibility with the network when RandomX is available.
-
-## CMake Configuration
-
-RandomX support is detected at build time:
+RandomX is a **mandatory** dependency. The build will fail if RandomX is not available:
 
 ```cmake
-# Enable/disable RandomX
-option(USE_RANDOMX "Enable RandomX proof-of-work" ON)
-
-# Detection
+# RandomX is REQUIRED - no fallback algorithm
 find_library(RANDOMX_LIB randomx)
 find_path(RANDOMX_INCLUDE randomx.h)
 
-if(RANDOMX_LIB AND RANDOMX_INCLUDE)
-    target_compile_definitions(intcoin_pow PRIVATE HAVE_RANDOMX)
+if(NOT RANDOMX_LIB OR NOT RANDOMX_INCLUDE)
+    message(FATAL_ERROR "RandomX library not found. RandomX is REQUIRED.")
 endif()
+```
+
+Build dependencies with the depends system:
+```bash
+cd depends
+make -j$(nproc)
+cd ..
+cmake -B build --toolchain depends/$(depends/config.guess)/toolchain.cmake
 ```
 
 Build output shows RandomX status:
 ```
--- RandomX found: /usr/local/lib/librandomx.a
--- Use RandomX: ON
+-- RandomX found: /path/to/librandomx.a
 ```
 
 ## Performance
@@ -182,8 +166,6 @@ Typical hash rates on modern hardware:
 
 3. **Epoch Transitions**: The 2048-block epoch ensures regular dataset changes.
 
-4. **Fallback Security**: SHA3-256 fallback is NOT ASIC-resistant. Production nodes should have librandomx installed.
-
 ## API Reference
 
 ### mining::RandomXPoW
@@ -193,7 +175,6 @@ Typical hash rates on modern hardware:
 | `Initialize(epochKey)` | Initialize with epoch key |
 | `Shutdown()` | Release resources |
 | `IsInitialized()` | Check if ready |
-| `IsUsingFallback()` | Check if using SHA3 fallback |
 | `SetLightMode(bool)` | Set light/full mode before init |
 | `IsLightMode()` | Check current mode |
 | `GetEpochKey()` | Get current epoch key |
@@ -207,7 +188,7 @@ Typical hash rates on modern hardware:
 | Function | Description |
 |----------|-------------|
 | `GetPoW()` | Get global PoW instance |
-| `InitializePoW(key, useRandomX)` | Initialize global instance |
+| `InitializePoW(key)` | Initialize global instance |
 | `ShutdownPoW()` | Shutdown global instance |
 | `GetEpochKey(height)` | Get epoch key for height |
 | `GetEpoch(height)` | Get epoch number for height |

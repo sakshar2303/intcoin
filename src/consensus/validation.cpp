@@ -6,6 +6,7 @@
 #include <consensus/dos_protection.h>
 #include <consensus/versionbits.h>
 #include <pow/difficulty.h>
+#include <pow/pow.h>
 #include <util/logging.h>
 #include <util/serialize.h>
 
@@ -174,115 +175,10 @@ bool IsValidBits(uint32_t nBits) {
     return true;
 }
 
-uint256 GetTargetFromBits(uint32_t nBits) {
-    // Compact bits format (standard "nBits" encoding):
-    //   Bits 24-31: exponent (nSize) - number of bytes in the full target
-    //   Bits 0-22:  mantissa (nWord) - the significant 3 bytes
-    //   Bit 23:     sign bit (must be 0 for valid targets)
-    //
-    // Target = mantissa * 256^(exponent-3)
-    //
-    // The mantissa bytes are placed at position [exponent-3, exponent-1] in the
-    // little-endian uint256, with byte 0 of mantissa at position exponent-3.
-    //
-    // This O(1) implementation replaces the previous O(n) byte-shifting algorithm.
-
-    int nSize = (nBits >> 24) & 0xFF;
-    uint32_t nWord = nBits & 0x007FFFFF;
-
-    // Handle negative encoding (sign bit set) - return zero target
-    if (nBits & 0x00800000) {
-        return uint256();
-    }
-
-    // Handle overflow - nSize > 32 would place bytes outside uint256
-    // Also reject nSize > 34 which is clearly invalid
-    if (nSize > 34) {
-        return uint256();
-    }
-
-    // Zero mantissa means zero target
-    if (nWord == 0) {
-        return uint256();
-    }
-
-    // Build target directly in a single pass - O(1) instead of O(nSize)
-    std::array<uint8_t, 32> data{};
-
-    if (nSize <= 3) {
-        // Mantissa is right-shifted to fit in nSize bytes
-        // Example: nSize=2, nWord=0x00ABCD -> target = 0x00AB (shift right by 8)
-        nWord >>= 8 * (3 - nSize);
-        for (int i = 0; i < nSize; i++) {  // nSize <= 3, so i < 32 is always true
-            data[i] = static_cast<uint8_t>(nWord & 0xFF);
-            nWord >>= 8;
-        }
-    } else {
-        // Mantissa is left-shifted by (nSize - 3) bytes
-        // Place 3 mantissa bytes starting at position (nSize - 3)
-        // Since nSize is in range [4, 34] (nSize > 3 and derived from uint8), pos is in [1, 31]
-        int pos = nSize - 3;
-        if (pos + 2 < 32) {
-            // All 3 bytes fit within uint256
-            data[pos] = static_cast<uint8_t>(nWord & 0xFF);
-            data[pos + 1] = static_cast<uint8_t>((nWord >> 8) & 0xFF);
-            data[pos + 2] = static_cast<uint8_t>((nWord >> 16) & 0xFF);
-        } else if (pos + 1 < 32) {
-            // Only 2 bytes fit (pos == 30)
-            data[pos] = static_cast<uint8_t>(nWord & 0xFF);
-            data[pos + 1] = static_cast<uint8_t>((nWord >> 8) & 0xFF);
-        } else {
-            // Only 1 byte fits (pos == 31)
-            data[pos] = static_cast<uint8_t>(nWord & 0xFF);
-        }
-        // Note: pos is always < 32 since nSize comes from uint8 (max 255) minus 3
-    }
-
-    return uint256(std::span<const uint8_t>(data));
-}
-
-uint32_t GetBitsFromTarget(const uint256& target) {
-    // Find the most significant byte
-    int nSize = 32;
-    while (nSize > 0 && target[nSize - 1] == 0) {
-        nSize--;
-    }
-
-    if (nSize == 0) {
-        return 0;
-    }
-
-    uint32_t nWord = 0;
-    if (nSize <= 3) {
-        nWord = target[0] | (static_cast<uint32_t>(target[1]) << 8) |
-                (static_cast<uint32_t>(target[2]) << 16);
-        nWord >>= 8 * (3 - nSize);
-    } else {
-        nWord = static_cast<uint32_t>(target[nSize - 3]) |
-                (static_cast<uint32_t>(target[nSize - 2]) << 8) |
-                (static_cast<uint32_t>(target[nSize - 1]) << 16);
-    }
-
-    // Handle sign bit
-    if (nWord & 0x00800000) {
-        nWord >>= 8;
-        nSize++;
-    }
-
-    return (static_cast<uint32_t>(nSize) << 24) | nWord;
-}
-
-bool CheckProofOfWorkHash(const uint256& hash, uint32_t nBits) {
-    uint256 target = GetTargetFromBits(nBits);
-
-    // Check that target is not zero
-    if (target.IsNull()) {
-        return false;
-    }
-
-    // Check hash <= target
-    return hash <= target;
-}
+// Use implementations from pow/difficulty.h
+using mining::GetTargetFromBits;
+using mining::GetBitsFromTarget;
+using mining::CheckProofOfWorkHash;
 
 bool CheckBlockHeader(const CBlockHeader& header,
                       BlockValidationState& state,
@@ -340,17 +236,15 @@ bool CheckProofOfWork(const CBlockHeader& header,
         return false;
     }
 
-    // Check that hash meets target
-    uint256 hash = header.GetHash();
-    if (hash > target) {
+    // Check proof of work using RandomX (ASIC-resistant)
+    if (!mining::GetPoW().CheckProof(header)) {
         logging::GetLogger().Debug(logging::Category::VALIDATION, "validation.cpp:CheckProofOfWork",
-            "REJECTED hash=" + hash_short + "... reason=hash-above-target hash=" + hash.ToString().substr(0, 16) +
-            " target=" + target.ToString().substr(0, 16));
+            "REJECTED hash=" + hash_short + "... reason=randomx-pow-failed");
         return false;
     }
 
     logging::GetLogger().Debug(logging::Category::VALIDATION, "validation.cpp:CheckProofOfWork",
-        "PASSED hash=" + hash_short + "... meets target");
+        "PASSED hash=" + hash_short + "... meets target (RandomX)");
     return true;
 }
 

@@ -127,6 +127,8 @@ public:
  * - Memory-hard: Requires 2GB+ RAM for efficient mining
  * - CPU-friendly: Optimized for x86 and ARM
  * - Epoch-based: Dataset changes periodically to prevent optimization
+ *
+ * Note: RandomX is REQUIRED - there is no fallback algorithm.
  */
 class RandomXPoW : public IProofOfWork {
 public:
@@ -168,14 +170,6 @@ public:
     void SetLightMode(bool light) { m_lightMode = light; }
     bool IsLightMode() const { return m_lightMode; }
 
-    /**
-     * Check if using SHA3 fallback instead of true RandomX.
-     *
-     * Returns true if RandomX initialization failed or if librandomx
-     * is not available, and we're using SHA3 as a fallback.
-     */
-    bool IsUsingFallback() const;
-
 private:
     struct Impl;
     std::unique_ptr<Impl> m_impl;
@@ -184,33 +178,9 @@ private:
 };
 
 /**
- * SHA3-256 proof-of-work (for testing/fallback).
- *
- * Simple SHA3-256 hashing. Not ASIC-resistant but useful
- * for regtest and initial testing.
- */
-class SHA3PoW : public IProofOfWork {
-    bool m_initialized{false};
-
-public:
-    std::string Name() const override { return "SHA3-256"; }
-
-    bool Initialize(const std::string& epochKey) override;
-    void Shutdown() override;
-    bool IsInitialized() const override { return m_initialized; }
-
-    uint256 Hash(const CBlockHeader& header) const override;
-    uint256 HashBytes(const uint8_t* data, size_t len) const override;
-    bool CheckProof(const CBlockHeader& header) const override;
-    bool Mine(CBlockHeader& header,
-              uint32_t startNonce = 0,
-              uint32_t maxNonce = 0xFFFFFFFF) const override;
-};
-
-/**
  * Get the global PoW instance.
  *
- * Returns RandomX for production, SHA3 as fallback.
+ * Returns the RandomX PoW implementation.
  */
 IProofOfWork& GetPoW();
 
@@ -218,10 +188,9 @@ IProofOfWork& GetPoW();
  * Initialize the global PoW instance.
  *
  * @param epochKey Epoch key for RandomX
- * @param useRandomX true for RandomX, false for SHA3 fallback
  * @return true if initialization succeeded
  */
-bool InitializePoW(const std::string& epochKey, bool useRandomX = true);
+bool InitializePoW(const std::string& epochKey);
 
 /**
  * Shutdown the global PoW instance.

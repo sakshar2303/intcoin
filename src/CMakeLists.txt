@@ -71,6 +71,9 @@ add_subdirectory(institutional)
 # Benchmarks
 add_subdirectory(bench)
 
+# Tools (genesis miner, etc.)
+add_subdirectory(tools)
+
 # Daemon executable
 add_executable(intcoind intcoind.cpp)
 add_windows_resources(intcoind intcoind-res.rc)

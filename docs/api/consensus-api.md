@@ -287,29 +287,19 @@ class RandomXPoW : public IProofOfWork {
 - CPU-friendly: Optimized for x86/ARM
 - Epoch-based: Dataset updates every 2048 blocks
 
-### `mining::SHA3PoW`
-
-SHA3-256 proof-of-work (testing/fallback).
-
-```cpp
-class SHA3PoW : public IProofOfWork {
-    // Simple SHA3-256 hashing
-};
-```
-
 ### Global PoW Functions
 
 #### `mining::GetPoW`
 ```cpp
 IProofOfWork& GetPoW();
 ```
-Get global PoW instance (auto-initializes to SHA3 if needed).
+Get global RandomX PoW instance (auto-initializes if needed).
 
 #### `mining::InitializePoW`
 ```cpp
-bool InitializePoW(const std::string& epochKey, bool useRandomX = true);
+bool InitializePoW(const std::string& epochKey);
 ```
-Initialize global PoW with specific algorithm.
+Initialize global RandomX PoW with epoch key.
 
 #### `mining::ShutdownPoW`
 ```cpp
@@ -447,7 +437,7 @@ Layer 4 includes 8 test suites with comprehensive coverage:
 | `consensus_params_tests` | 5 | Network parameters and subsidy |
 | `tx_validation_tests` | 12 | Transaction validation rules |
 | `block_validation_tests` | 7 | Block header and PoW validation |
-| `pow_tests` | 8 | SHA3 and RandomX PoW |
+| `pow_tests` | 8 | RandomX PoW |
 | `difficulty_tests` | 7 | Digishield calculations |
 | `validation_state_tests` | 4 | ValidationState behavior |
 | `consensus_integration_tests` | 5 | End-to-end block validation |

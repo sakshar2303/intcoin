@@ -446,8 +446,8 @@ BOOST_AUTO_TEST_CASE(miner_creation)
 
     Consensus::Params params = Consensus::RegtestParams();
 
-    // Initialize PoW (use SHA3 for fast testing)
-    BOOST_REQUIRE(mining::InitializePoW("test", false));
+    // Initialize PoW (RandomX)
+    BOOST_REQUIRE(mining::InitializePoW("test"));
 
     // Create miner config
     mining::MinerConfig config;
@@ -478,7 +478,7 @@ BOOST_AUTO_TEST_CASE(miner_start_stop)
     chainman.Init(tempDir);
 
     Consensus::Params params = Consensus::RegtestParams();
-    BOOST_REQUIRE(mining::InitializePoW("test", false));
+    BOOST_REQUIRE(mining::InitializePoW("test"));
 
     mining::MinerConfig config;
     config.coinbaseScript << OP_TRUE;
@@ -509,7 +509,7 @@ BOOST_AUTO_TEST_CASE(miner_generate_block)
     chainman.Init(tempDir);
 
     Consensus::Params params = Consensus::RegtestParams();
-    BOOST_REQUIRE(mining::InitializePoW("test", false));
+    BOOST_REQUIRE(mining::InitializePoW("test"));
 
     mining::MinerConfig config;
     config.coinbaseScript << OP_TRUE;

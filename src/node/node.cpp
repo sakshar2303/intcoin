@@ -88,9 +88,9 @@ bool Node::Initialize(const NodeConfig& config) {
     m_params = node::GetConsensusParams(config.network);
     m_netParams = node::GetNetworkParams(config.network);
 
-    // Initialize PoW
+    // Initialize PoW (RandomX - ASIC resistant)
     std::string epochKey = mining::GetEpochKey(0);
-    mining::InitializePoW(epochKey, false);  // Use SHA3 fallback
+    mining::InitializePoW(epochKey);
 
     // Initialize components with cleanup on failure
     if (!InitChainState()) {

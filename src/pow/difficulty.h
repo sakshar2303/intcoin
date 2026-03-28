@@ -222,6 +222,31 @@ uint32_t GetMinDifficultyBits(const Consensus::Params& params);
  */
 int64_t GetBlockProof(uint32_t nBits);
 
+/**
+ * Convert compact nBits encoding to full uint256 target.
+ *
+ * @param nBits Compact target representation
+ * @return Target as uint256
+ */
+uint256 GetTargetFromBits(uint32_t nBits);
+
+/**
+ * Convert uint256 target to compact nBits encoding.
+ *
+ * @param target Full target
+ * @return Compact bits representation
+ */
+uint32_t GetBitsFromTarget(const uint256& target);
+
+/**
+ * Check if a hash meets the required proof-of-work target.
+ *
+ * @param hash The PoW hash to check
+ * @param nBits Compact target representation
+ * @return true if hash <= target
+ */
+bool CheckProofOfWorkHash(const uint256& hash, uint32_t nBits);
+
 } // namespace mining
 
 #endif // INTCOIN_POW_DIFFICULTY_H

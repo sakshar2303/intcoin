@@ -3,17 +3,15 @@
 // file LICENSE or http://opensource.org/licenses/MIT.
 
 #include <pow/pow.h>
-#include <consensus/validation.h>
+#include <pow/difficulty.h>
 #include <crypto/crypto.h>
-#include <crypto/impl/sha3/sha3.h>
 #include <util/serialize.h>
 
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 
-#ifdef HAVE_RANDOMX
 #include <randomx.h>
-#endif
 
 namespace mining {
 
@@ -27,22 +25,15 @@ static std::mutex g_pow_mutex;
 IProofOfWork& GetPoW() {
     std::lock_guard<std::mutex> lock(g_pow_mutex);
     if (!g_pow) {
-        // Default to SHA3 for initial operation
-        g_pow = std::make_unique<SHA3PoW>();
+        g_pow = std::make_unique<RandomXPoW>();
         g_pow->Initialize("");
     }
     return *g_pow;
 }
 
-bool InitializePoW(const std::string& epochKey, bool useRandomX) {
+bool InitializePoW(const std::string& epochKey) {
     std::lock_guard<std::mutex> lock(g_pow_mutex);
-
-    if (useRandomX) {
-        g_pow = std::make_unique<RandomXPoW>();
-    } else {
-        g_pow = std::make_unique<SHA3PoW>();
-    }
-
+    g_pow = std::make_unique<RandomXPoW>();
     return g_pow->Initialize(epochKey);
 }
 
@@ -64,69 +55,16 @@ int GetEpoch(int nHeight) {
 }
 
 // ============================================================================
-// SHA3 PoW Implementation
-// ============================================================================
-
-bool SHA3PoW::Initialize(const std::string& /* epochKey */) {
-    m_initialized = true;
-    return true;
-}
-
-void SHA3PoW::Shutdown() {
-    m_initialized = false;
-}
-
-uint256 SHA3PoW::Hash(const CBlockHeader& header) const {
-    return header.GetHash();
-}
-
-uint256 SHA3PoW::HashBytes(const uint8_t* data, size_t len) const {
-    crypto::SHA3_256 hasher;
-    hasher.Init();
-    hasher.Update(crypto::ByteSpan{data, len});
-    return uint256(hasher.Finalize());
-}
-
-bool SHA3PoW::CheckProof(const CBlockHeader& header) const {
-    uint256 hash = Hash(header);
-    return CheckProofOfWorkHash(hash, header.nBits);
-}
-
-bool SHA3PoW::Mine(CBlockHeader& header, uint32_t startNonce, uint32_t maxNonce) const {
-    uint256 target = GetTargetFromBits(header.nBits);
-
-    for (uint32_t nonce = startNonce; nonce <= maxNonce; nonce++) {
-        header.nNonce = nonce;
-        uint256 hash = Hash(header);
-
-        if (hash <= target) {
-            return true;
-        }
-
-        // Prevent infinite loop if maxNonce wraps
-        if (nonce == maxNonce) break;
-    }
-
-    return false;
-}
-
-// ============================================================================
 // RandomX PoW Implementation
 // ============================================================================
 
 struct RandomXPoW::Impl {
-#ifdef HAVE_RANDOMX
-    // RandomX resources
     randomx_cache* cache{nullptr};
     randomx_dataset* dataset{nullptr};
     randomx_vm* vm{nullptr};
     randomx_flags flags{RANDOMX_FLAG_DEFAULT};
     bool light_mode{false};
-#endif
-    // SHA3 fallback for when RandomX is not available
-    SHA3PoW fallback;
     bool initialized{false};
-    bool using_fallback{true};  // Track if using SHA3 fallback
 };
 
 RandomXPoW::RandomXPoW() : m_impl(std::make_unique<Impl>()) {}
@@ -153,7 +91,6 @@ RandomXPoW& RandomXPoW::operator=(RandomXPoW&& other) noexcept {
 bool RandomXPoW::Initialize(const std::string& epochKey) {
     m_epochKey = epochKey;
 
-#ifdef HAVE_RANDOMX
     // Determine RandomX flags based on hardware capabilities
     m_impl->flags = randomx_get_flags();
 
@@ -168,11 +105,7 @@ bool RandomXPoW::Initialize(const std::string& epochKey) {
     // Allocate cache
     m_impl->cache = randomx_alloc_cache(m_impl->flags);
     if (m_impl->cache == nullptr) {
-        // Fall back to SHA3
-        m_impl->fallback.Initialize(epochKey);
-        m_impl->using_fallback = true;
-        m_impl->initialized = true;
-        return true;
+        throw std::runtime_error("RandomX cache allocation failed");
     }
 
     // Initialize cache with epoch key
@@ -184,7 +117,7 @@ bool RandomXPoW::Initialize(const std::string& epochKey) {
     if (!m_impl->light_mode) {
         m_impl->dataset = randomx_alloc_dataset(m_impl->flags);
         if (m_impl->dataset == nullptr) {
-            // Fall back to light mode
+            // Fall back to light mode if dataset allocation fails
             m_impl->light_mode = true;
         } else {
             // Initialize dataset (single-threaded for simplicity)
@@ -202,51 +135,33 @@ bool RandomXPoW::Initialize(const std::string& epochKey) {
     }
 
     if (m_impl->vm == nullptr) {
-        // Cleanup and fall back to SHA3
+        // Cleanup on failure
         if (m_impl->dataset) {
             randomx_release_dataset(m_impl->dataset);
             m_impl->dataset = nullptr;
         }
         randomx_release_cache(m_impl->cache);
         m_impl->cache = nullptr;
-        m_impl->fallback.Initialize(epochKey);
-        m_impl->using_fallback = true;
-        m_impl->initialized = true;
-        return true;
+        throw std::runtime_error("RandomX VM creation failed");
     }
 
-    m_impl->using_fallback = false;
     m_impl->initialized = true;
     return true;
-#else
-    // No RandomX available - use SHA3 fallback
-    m_impl->fallback.Initialize(epochKey);
-    m_impl->using_fallback = true;
-    m_impl->initialized = true;
-    return true;
-#endif
 }
 
 void RandomXPoW::Shutdown() {
     if (m_impl && m_impl->initialized) {
-#ifdef HAVE_RANDOMX
-        if (!m_impl->using_fallback) {
-            if (m_impl->vm) {
-                randomx_destroy_vm(m_impl->vm);
-                m_impl->vm = nullptr;
-            }
-            if (m_impl->dataset) {
-                randomx_release_dataset(m_impl->dataset);
-                m_impl->dataset = nullptr;
-            }
-            if (m_impl->cache) {
-                randomx_release_cache(m_impl->cache);
-                m_impl->cache = nullptr;
-            }
+        if (m_impl->vm) {
+            randomx_destroy_vm(m_impl->vm);
+            m_impl->vm = nullptr;
         }
-#endif
-        if (m_impl->using_fallback) {
-            m_impl->fallback.Shutdown();
+        if (m_impl->dataset) {
+            randomx_release_dataset(m_impl->dataset);
+            m_impl->dataset = nullptr;
+        }
+        if (m_impl->cache) {
+            randomx_release_cache(m_impl->cache);
+            m_impl->cache = nullptr;
         }
         m_impl->initialized = false;
     }
@@ -254,10 +169,6 @@ void RandomXPoW::Shutdown() {
 
 bool RandomXPoW::IsInitialized() const {
     return m_impl && m_impl->initialized;
-}
-
-bool RandomXPoW::IsUsingFallback() const {
-    return !m_impl || m_impl->using_fallback;
 }
 
 uint256 RandomXPoW::Hash(const CBlockHeader& header) const {
@@ -274,21 +185,14 @@ uint256 RandomXPoW::Hash(const CBlockHeader& header) const {
 }
 
 uint256 RandomXPoW::HashBytes(const uint8_t* data, size_t len) const {
-    if (!IsInitialized()) {
+    if (!IsInitialized() || !m_impl->vm) {
         return uint256();
     }
 
-#ifdef HAVE_RANDOMX
-    if (!m_impl->using_fallback && m_impl->vm) {
-        // Use RandomX hash
-        uint8_t hash[RANDOMX_HASH_SIZE];
-        randomx_calculate_hash(m_impl->vm, data, len, hash);
-        return uint256(std::vector<uint8_t>(hash, hash + 32));
-    }
-#endif
-
-    // SHA3 fallback
-    return m_impl->fallback.HashBytes(data, len);
+    // Use RandomX hash
+    uint8_t hash[RANDOMX_HASH_SIZE];
+    randomx_calculate_hash(m_impl->vm, data, len, hash);
+    return uint256(std::vector<uint8_t>(hash, hash + 32));
 }
 
 bool RandomXPoW::CheckProof(const CBlockHeader& header) const {

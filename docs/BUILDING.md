@@ -138,7 +138,6 @@ The built dependencies are installed to `depends/<host>/` with a generated `tool
 | Library | Purpose | Installation |
 |---------|---------|--------------|
 | **Qt6** | Desktop GUI wallet | Install via system package manager |
-| **RandomX** | ASIC-resistant PoW | Built-in, falls back to SHA3 if unavailable |
 
 ---
 

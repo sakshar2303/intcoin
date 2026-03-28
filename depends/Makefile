@@ -28,7 +28,7 @@ BASE_CACHE := $(BASE_DIR)/built
 JOBS ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 
 # Package list (in dependency order)
-PACKAGES := openssl boost snappy leveldb liboqs minisketch
+PACKAGES := openssl boost snappy leveldb liboqs minisketch randomx
 
 # Default target - MUST be before includes so it's the first rule
 all: $(PREFIX)/toolchain.cmake
@@ -94,6 +94,10 @@ $(PREFIX)/toolchain.cmake: $(foreach pkg,$(PACKAGES),$(PREFIX)/.stamp_$(pkg))
 	@echo "set(LEVELDB_ROOT \"$(PREFIX)\")" >> $@
 	@echo "set(LIBOQS_ROOT \"$(PREFIX)\")" >> $@
 	@echo "set(MINISKETCH_ROOT \"$(PREFIX)\")" >> $@
+	@echo "set(RANDOMX_ROOT \"$(PREFIX)\")" >> $@
+	@echo "set(RANDOMX_LIB \"$(PREFIX)/lib/librandomx.a\")" >> $@
+	@echo "set(RANDOMX_INCLUDE \"$(PREFIX)/include\")" >> $@
+	@echo "set(RANDOMX_FOUND TRUE)" >> $@
 	@echo "" >> $@
 	@echo "# Search paths" >> $@
 	@echo "set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)" >> $@

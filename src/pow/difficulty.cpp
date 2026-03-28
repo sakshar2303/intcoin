@@ -3,12 +3,13 @@
 // file LICENSE or http://opensource.org/licenses/MIT.
 
 #include <pow/difficulty.h>
-#include <consensus/validation.h>
 #include <util/logging.h>
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
+#include <span>
 
 namespace mining {
 
@@ -744,6 +745,105 @@ int64_t MedianTimestamp(
     } else {
         return sorted[n / 2];
     }
+}
+
+// ============================================================================
+// Target/Bits Conversion Functions
+// ============================================================================
+
+uint256 GetTargetFromBits(uint32_t nBits) {
+    // Compact bits format (standard "nBits" encoding):
+    //   Bits 24-31: exponent (nSize) - number of bytes in the full target
+    //   Bits 0-22:  mantissa (nWord) - the significant 3 bytes
+    //   Bit 23:     sign bit (must be 0 for valid targets)
+    //
+    // Target = mantissa * 256^(exponent-3)
+
+    int nSize = (nBits >> 24) & 0xFF;
+    uint32_t nWord = nBits & 0x007FFFFF;
+
+    // Handle negative encoding (sign bit set) - return zero target
+    if (nBits & 0x00800000) {
+        return uint256();
+    }
+
+    // Handle overflow - nSize > 34 is clearly invalid
+    if (nSize > 34) {
+        return uint256();
+    }
+
+    // Zero mantissa means zero target
+    if (nWord == 0) {
+        return uint256();
+    }
+
+    // Build target directly
+    std::array<uint8_t, 32> data{};
+
+    if (nSize <= 3) {
+        nWord >>= 8 * (3 - nSize);
+        for (int i = 0; i < nSize; i++) {
+            data[i] = static_cast<uint8_t>(nWord & 0xFF);
+            nWord >>= 8;
+        }
+    } else {
+        int pos = nSize - 3;
+        if (pos + 2 < 32) {
+            data[pos] = static_cast<uint8_t>(nWord & 0xFF);
+            data[pos + 1] = static_cast<uint8_t>((nWord >> 8) & 0xFF);
+            data[pos + 2] = static_cast<uint8_t>((nWord >> 16) & 0xFF);
+        } else if (pos + 1 < 32) {
+            data[pos] = static_cast<uint8_t>(nWord & 0xFF);
+            data[pos + 1] = static_cast<uint8_t>((nWord >> 8) & 0xFF);
+        } else if (pos < 32) {
+            data[pos] = static_cast<uint8_t>(nWord & 0xFF);
+        }
+    }
+
+    return uint256(std::span<const uint8_t>(data));
+}
+
+uint32_t GetBitsFromTarget(const uint256& target) {
+    // Find the most significant byte
+    int nSize = 32;
+    while (nSize > 0 && target[nSize - 1] == 0) {
+        nSize--;
+    }
+
+    if (nSize == 0) {
+        return 0;
+    }
+
+    uint32_t nWord = 0;
+    if (nSize <= 3) {
+        nWord = target[0] | (static_cast<uint32_t>(target[1]) << 8) |
+                (static_cast<uint32_t>(target[2]) << 16);
+        nWord >>= 8 * (3 - nSize);
+    } else {
+        nWord = static_cast<uint32_t>(target[nSize - 3]) |
+                (static_cast<uint32_t>(target[nSize - 2]) << 8) |
+                (static_cast<uint32_t>(target[nSize - 1]) << 16);
+    }
+
+    // Handle sign bit
+    if (nWord & 0x00800000) {
+        nWord >>= 8;
+        nSize++;
+    }
+
+    return (static_cast<uint32_t>(nSize) << 24) | nWord;
+}
+
+bool CheckProofOfWorkHash(const uint256& hash, uint32_t nBits) {
+    uint256 target = GetTargetFromBits(nBits);
+
+    // Check that target is not zero
+    if (target.IsNull()) {
+        return false;
+    }
+
+    // Check hash <= target
+    return hash <= target;
 }
 
 } // namespace mining
