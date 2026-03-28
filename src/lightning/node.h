@@ -42,7 +42,7 @@ struct LightningNodeConfig {
 
     // Network
     std::string listen_address{"0.0.0.0"};
-    uint16_t listen_port{9735};
+    uint16_t listen_port{2216};
     bool enable_tor{false};
     std::string tor_proxy;
 

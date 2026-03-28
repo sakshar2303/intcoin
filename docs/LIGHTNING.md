@@ -432,7 +432,7 @@ lightning.color=00d4ff
 
 # Network
 lightning.listen=1
-lightning.port=9735
+lightning.port=2216
 
 # Channels
 lightning.minchansize=100000      # 10 INT min
@@ -481,10 +481,10 @@ lightning.debug=channel,htlc,routing
 
 | Network | Base Layer | Lightning |
 |---------|------------|-----------|
-| Mainnet | 2210 | 9735 |
-| Testnet | 12210 | 19735 |
-| Signet | 22210 | 29735 |
-| Regtest | 32210 | 39735 |
+| Mainnet | 2210 | 2216 |
+| Testnet | 12210 | 12216 |
+| Signet | 22210 | 22216 |
+| Regtest | 32210 | 32216 |
 
 ## See Also
 

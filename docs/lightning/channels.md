@@ -38,7 +38,7 @@ Creating a channel involves:
 
 ```bash
 # Connect to peer
-intcoin-cli lightning connect 03def456...@192.168.1.100:9735
+intcoin-cli lightning connect 03def456...@192.168.1.100:2216
 
 # Open 100 INT channel
 intcoin-cli lightning openchannel 03def456... 1000000

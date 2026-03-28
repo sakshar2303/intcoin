@@ -72,11 +72,11 @@ intcoin-cli lightning connect <node_id>@<host>:<port>
 Parameters:
 - `node_id` - Peer's public key
 - `host` - IP address or hostname
-- `port` - Lightning port (default: 9735)
+- `port` - Lightning port (default: 2216)
 
 Example:
 ```bash
-intcoin-cli lightning connect 03def456...@192.168.1.100:9735
+intcoin-cli lightning connect 03def456...@192.168.1.100:2216
 ```
 
 ### disconnect
@@ -101,7 +101,7 @@ Response:
   "peers": [
     {
       "node_id": "03def456...",
-      "address": "192.168.1.100:9735",
+      "address": "192.168.1.100:2216",
       "connected": true,
       "inbound": false,
       "features": "0x0809aabb",
@@ -423,7 +423,7 @@ Response:
   "node_id": "03def456...",
   "alias": "BigNode",
   "color": "7c3aed",
-  "addresses": ["203.0.113.50:9735"],
+  "addresses": ["203.0.113.50:2216"],
   "features": "0x0809aabb",
   "last_update": 1711234800,
   "num_channels": 50,

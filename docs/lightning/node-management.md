@@ -17,7 +17,7 @@ intcoind -daemon -lightning=1
 lightning=1
 lightning.alias=MyNode
 lightning.listen=1
-lightning.port=9735
+lightning.port=2216
 ```
 
 Then:
@@ -159,7 +159,7 @@ rpcbind=127.0.0.1
 
 ```bash
 # Allow Lightning P2P
-ufw allow 9735/tcp
+ufw allow 2216/tcp
 
 # Allow local RPC only
 ufw allow from 127.0.0.1 to any port 2211
@@ -362,7 +362,7 @@ For advanced operators:
 
 ```bash
 # Node 1
-intcoind -datadir=/node1 -lightning.port=9735
+intcoind -datadir=/node1 -lightning.port=2216
 
 # Node 2
 intcoind -datadir=/node2 -lightning.port=9736

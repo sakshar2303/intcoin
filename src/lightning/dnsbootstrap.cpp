@@ -215,7 +215,7 @@ DNSBootstrapResult DNSBootstrap::QuerySeed(const LNDNSSeed& seed, size_t max_nod
             LNNodeAddress addr;
             addr.type = LNAddressType::IPV4;
             addr.address = ip;
-            addr.port = 9735;
+            addr.port = 2216;
             node.addresses.push_back(addr);
             result.nodes.push_back(node);
 
@@ -394,10 +394,10 @@ std::optional<LNNodeAddress> DNSBootstrap::ParseAddressFromTXT(
     const std::string& txt_record) {
 
     // TXT record formats:
-    // "addr=1.2.3.4:9735"
-    // "addr=[::1]:9735"
-    // "addr=xyz.onion:9735"
-    // "addr=xyz.b32.i2p:9735"
+    // "addr=1.2.3.4:2216"
+    // "addr=[::1]:2216"
+    // "addr=xyz.onion:2216"
+    // "addr=xyz.b32.i2p:2216"
 
     size_t addr_pos = txt_record.find("addr=");
     if (addr_pos == std::string::npos) {
@@ -421,7 +421,7 @@ std::optional<LNNodeAddress> DNSBootstrap::ParseAddressFromTXT(
             addr.port = static_cast<uint16_t>(std::stoi(addr_str.substr(port_pos + 1)));
             addr_str = addr_str.substr(0, port_pos);
         } catch (...) {
-            addr.port = 9735;
+            addr.port = 2216;
         }
     }
 

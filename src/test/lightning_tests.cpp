@@ -641,7 +641,7 @@ BOOST_AUTO_TEST_CASE(lightning_node_config_defaults)
     lightning::LightningNodeConfig config;
 
     // Check reasonable defaults
-    BOOST_CHECK_EQUAL(config.listen_port, 9735U);
+    BOOST_CHECK_EQUAL(config.listen_port, 2216U);
     BOOST_CHECK(config.min_channel_size > 0);
     BOOST_CHECK(config.max_channel_size > config.min_channel_size);
     BOOST_CHECK(config.to_self_delay > 0);
@@ -809,7 +809,7 @@ BOOST_AUTO_TEST_CASE(node_address_codec_ipv4)
     lightning::LNNodeAddress addr;
     addr.type = lightning::LNAddressType::IPV4;
     addr.address = "192.168.1.1";
-    addr.port = 9735;
+    addr.port = 2216;
 
     auto encoded = lightning::NodeAddressCodec::Encode(addr);
     BOOST_CHECK_EQUAL(encoded[0], 1);  // Type byte for IPv4
@@ -819,7 +819,7 @@ BOOST_AUTO_TEST_CASE(node_address_codec_ipv4)
     auto decoded = lightning::NodeAddressCodec::Decode(encoded, offset);
     BOOST_CHECK(decoded.has_value());
     BOOST_CHECK(decoded->type == lightning::LNAddressType::IPV4);
-    BOOST_CHECK_EQUAL(decoded->port, 9735U);
+    BOOST_CHECK_EQUAL(decoded->port, 2216U);
 }
 
 // ============================================================================

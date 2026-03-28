@@ -22,7 +22,7 @@ intcoin-cli lightning getnodeinfo <node_id>
 ### Connect First
 
 ```bash
-intcoin-cli lightning connect 03def456...@192.168.1.100:9735
+intcoin-cli lightning connect 03def456...@192.168.1.100:2216
 ```
 
 ### Open Channel

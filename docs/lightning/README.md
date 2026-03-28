@@ -99,10 +99,10 @@ intcoin-cli lightning listchannels
 
 | Network | P2P Port | Lightning Port |
 |---------|----------|----------------|
-| Mainnet | 2210 | 9735 |
-| Testnet | 12210 | 19735 |
-| Signet | 22210 | 29735 |
-| Regtest | 32210 | 39735 |
+| Mainnet | 2210 | 2216 |
+| Testnet | 12210 | 12216 |
+| Signet | 22210 | 22216 |
+| Regtest | 32210 | 32216 |
 
 ## Resources
 

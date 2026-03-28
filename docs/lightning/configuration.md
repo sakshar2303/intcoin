@@ -18,7 +18,7 @@ lightning.color=00d4ff
 
 # Network
 lightning.listen=1
-lightning.port=9735
+lightning.port=2216
 lightning.externalip=203.0.113.50
 
 # Channels
@@ -67,21 +67,21 @@ lightning.listen=1  # Enable (default: 1)
 Port for Lightning P2P connections.
 
 ```ini
-lightning.port=9735  # Mainnet default
+lightning.port=2216  # Mainnet default
 ```
 
 Network defaults:
-- Mainnet: 9735
-- Testnet: 19735
-- Signet: 29735
-- Regtest: 39735
+- Mainnet: 2216
+- Testnet: 12216
+- Signet: 22216
+- Regtest: 32216
 
 ### `lightning.externalip`
 
 Public IP address to announce.
 
 ```ini
-lightning.externalip=203.0.113.50:9735
+lightning.externalip=203.0.113.50:2216
 ```
 
 ### `lightning.bind`
@@ -89,7 +89,7 @@ lightning.externalip=203.0.113.50:9735
 Local address to bind to.
 
 ```ini
-lightning.bind=0.0.0.0:9735
+lightning.bind=0.0.0.0:2216
 ```
 
 ### `lightning.maxconnections`
@@ -322,7 +322,7 @@ lightning=1
 lightning.alias=INTRouting
 lightning.color=7c3aed
 lightning.listen=1
-lightning.port=9735
+lightning.port=2216
 lightning.externalip=203.0.113.50
 lightning.basefee=500
 lightning.feerate=1
@@ -358,7 +358,7 @@ All options can be passed on command line:
 ```bash
 intcoind -lightning=1 \
          -lightning.alias=MyNode \
-         -lightning.port=9735 \
+         -lightning.port=2216 \
          -lightning.basefee=1000
 ```
 

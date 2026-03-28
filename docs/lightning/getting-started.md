@@ -22,7 +22,7 @@ lightning.color=00d4ff
 
 # Listen for Lightning connections
 lightning.listen=1
-lightning.port=9735
+lightning.port=2216
 ```
 
 Restart intcoind:
@@ -60,7 +60,7 @@ Your `node_id` is your Lightning identity (Dilithium5 public key).
 Connect to another Lightning node:
 
 ```bash
-intcoin-cli lightning connect 03def456...@192.168.1.100:9735
+intcoin-cli lightning connect 03def456...@192.168.1.100:2216
 ```
 
 Verify connection:

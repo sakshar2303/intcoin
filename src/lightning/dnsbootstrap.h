@@ -60,7 +60,7 @@ enum class LNAddressType {
 struct LNNodeAddress {
     LNAddressType type;
     std::string address;
-    uint16_t port{9735};
+    uint16_t port{2216};
 
     std::string ToString() const {
         return address + ":" + std::to_string(port);
