@@ -15,6 +15,8 @@
 #include <boost/test/unit_test.hpp>
 
 #include <filesystem>
+#include <random>
+#include <sstream>
 #include <thread>
 
 using namespace institutional;
@@ -30,8 +32,13 @@ struct InstitutionalTestFixture {
     InstitutionalTestFixture() {
         crypto::Initialize();
 
-        // Create temporary directory for tests
-        testDir = std::filesystem::temp_directory_path() / "intcoin_institutional_test";
+        // Create unique temporary directory per test to avoid conflicts
+        std::random_device rd;
+        std::mt19937 gen(rd());
+        std::uniform_int_distribution<uint64_t> dist;
+        std::ostringstream oss;
+        oss << "intcoin_inst_test_" << std::hex << dist(gen);
+        testDir = std::filesystem::temp_directory_path() / oss.str();
         std::filesystem::create_directories(testDir);
     }
 
