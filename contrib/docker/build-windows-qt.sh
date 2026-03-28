@@ -31,6 +31,7 @@ set(CMAKE_FIND_ROOT_PATH
     ${DEPS_PREFIX}/zlib
     ${DEPS_PREFIX}/zstd
     ${DEPS_PREFIX}/liboqs
+    ${DEPS_PREFIX}/randomx
     ${DEPS_PREFIX}/boost
     ${QT_PREFIX}
     /usr/x86_64-w64-mingw32
@@ -65,6 +66,11 @@ set(OQS_ROOT ${DEPS_PREFIX}/liboqs)
 set(OQS_INCLUDE_DIR ${DEPS_PREFIX}/liboqs/include)
 set(OQS_LIBRARY ${DEPS_PREFIX}/liboqs/lib/liboqs.a)
 
+# RandomX (ASIC-resistant PoW)
+set(RANDOMX_ROOT ${DEPS_PREFIX}/randomx)
+set(RANDOMX_INCLUDE_DIR ${DEPS_PREFIX}/randomx/include)
+set(RANDOMX_LIBRARY ${DEPS_PREFIX}/randomx/lib/librandomx.a)
+
 # Qt6 - target libraries (Windows) and host tools (Linux for moc/uic/rcc)
 set(Qt6_DIR ${QT_PREFIX}/lib/cmake/Qt6)
 set(CMAKE_PREFIX_PATH ${QT_PREFIX})
@@ -91,11 +97,12 @@ cmake .. \
     -DCMAKE_TOOLCHAIN_FILE=/tmp/mingw-qt-toolchain.cmake \
     -DCMAKE_BUILD_TYPE=Release \
     -DQT_HOST_PATH=/opt/Qt-host/6.8.3/gcc_64 \
+    -DRANDOMX_ROOT=/opt/win-deps/randomx \
     -DBUILD_GUI=ON \
     -DBUILD_WALLET_QT=ON \
     -DBUILD_TESTS=OFF \
     -DBUILD_MINER=OFF \
-    -DUSE_RANDOMX=OFF \
+    -DUSE_RANDOMX=ON \
     -DUSE_LEVELDB=OFF \
     -DUSE_MARCH_NATIVE=OFF \
     -DAUTO_INSTALL_DEPS=OFF \
