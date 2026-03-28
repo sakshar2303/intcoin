@@ -11,10 +11,10 @@
 ### Post-Quantum Security
 - **ML-DSA-87 Signatures** (Dilithium5) - NIST Level 5 security, quantum-resistant
 - **ML-KEM-1024 Key Exchange** (Kyber1024) - Post-quantum encrypted P2P transport
-- **SHA3-256 Hashing** - Modern Keccak-based hashing throughout
+- **SHA3-256 Hashing** - Block identification, merkle roots, address derivation
 
 ### Network & Consensus
-- **RandomX Proof-of-Work** - ASIC-resistant, CPU-optimized mining
+- **RandomX Proof-of-Work** - ASIC-resistant, CPU-optimized mining (mandatory, no fallback)
 - **V2 Encrypted Transport** - All P2P connections use post-quantum encryption with forward secrecy
 - **2-minute Block Time** - Balanced confirmations with 6-block finality
 - **221 Trillion INT Supply** - 4 decimal places (10,000 base units per INT)
@@ -40,14 +40,14 @@
 
 | Property | Value |
 |----------|-------|
-| Algorithm | RandomX (CPU-optimized) |
+| PoW Algorithm | RandomX (ASIC-resistant) |
 | Block Time | 2 minutes (120 seconds) |
 | Block Reward | 105,113,636 INT (halving every ~4 years) |
 | Halving Interval | 1,051,200 blocks |
 | Max Supply | 221 trillion INT |
 | Decimals | 4 (1 INT = 10,000 base units) |
 | Signature | ML-DSA-87 (Dilithium5) |
-| Address Prefix | `int1` (Bech32m) |
+| Address Prefix | `int1q` (P2PKH), `int1s` (P2SH) |
 | BIP44 Coin Type | 2210 |
 
 ## Network
@@ -56,9 +56,9 @@
 
 | Network | P2P Port | RPC Port | Lightning | Explorer |
 |---------|----------|----------|-----------|----------|
-| Mainnet | 2210     | 2211     | 2216      | 2280     |
-| Testnet | 12210    | 12211    | 12216     | 12280    |
-| Signet  | 32210    | 32211    | 32216     | 32280    |
+| Mainnet | 2210     | 2211     | 9735      | 2280     |
+| Testnet | 12210    | 12211    | 19735     | 12280    |
+| Signet  | 32210    | 32211    | 39735     | 32280    |
 
 ### Seed Nodes
 
@@ -71,6 +71,20 @@
 - `x6sdsy7vfr2fllvsv44izjamzdnl6vxqx4l3gopye6rgirny6kb3hrqd.onion:2210`
 - `2hjferbjbcva7xpph5ypu5hbwo4nk34gxk5r3rrl65qbxopl4vvfikid.onion:2210`
 - `xaxvkklqb64opv6ypi264ypb6gphklzkddaezqnrkpjru2vp4gueriid.onion:2210`
+
+## Supported Platforms
+
+INTcoin is built and tested on the following platforms:
+
+| Platform | Version | Architecture |
+|----------|---------|--------------|
+| Ubuntu | 24.04 LTS | x86_64 |
+| Debian | 13 (Trixie) | x86_64 |
+| Fedora | 43 | x86_64 |
+| macOS | Latest | ARM64 |
+| Windows | 10/11 | x86_64 |
+
+Release binaries (including Qt wallet) are provided for all platforms above.
 
 ## Building
 
@@ -147,8 +161,6 @@ ctest --output-on-failure
 | `intcoin-cli` | RPC command-line client for interacting with intcoind |
 | `intcoin-miner` | Standalone CPU miner (RPC or P2P mode) |
 | `intcoin-qt` | GUI wallet with embedded node (requires Qt6) |
-| `intcoin-faucet` | Testnet faucet server |
-| `wallet-tool` | Offline wallet management utility |
 
 ## Quick Start
 
@@ -236,10 +248,10 @@ INTcoin includes an experimental Lightning Network implementation for instant, l
 
 ### Lightning Ports
 
-| Network | Lightning P2P | Lightning RPC |
-|---------|---------------|---------------|
-| Mainnet | 2216          | 2217          |
-| Testnet | 12216         | 12217         |
+| Network | Lightning P2P |
+|---------|---------------|
+| Mainnet | 9735          |
+| Testnet | 19735         |
 
 ### Lightning Commands
 
@@ -270,26 +282,19 @@ src/
 ├── consensus/        # Consensus rules, validation, fork protection
 ├── pow/              # RandomX proof-of-work
 ├── mempool/          # Transaction memory pool with CPFP support
-├── net/              # P2P networking
-│   ├── transport/    # V2 encrypted transport (Kyber + ChaCha20-Poly1305)
-│   ├── tor/          # Tor control protocol integration
-│   ├── i2p/          # I2P SAM protocol integration
-│   └── cjdns/        # CJDNS mesh network support
+├── net/              # P2P networking (transport, Tor, I2P, CJDNS)
 ├── storage/          # LevelDB persistence (blocks, UTXO, chainstate)
 ├── sync/             # Block synchronization (IBD, headers-first, compact blocks)
-├── index/            # Optional indexes (txindex, blockfilter)
+├── blockfilter/      # BIP 157/158 block filters
+├── index/            # Optional indexes (txindex)
 ├── node/             # Full node integration and net processing
 ├── wallet/           # HD wallet, coin selection, fee estimation
 ├── pst/              # Partially Signed Transactions
 ├── mining/           # Block template generation, mining infrastructure
 ├── rpc/              # JSON-RPC server
-├── lightning/        # Lightning Network implementation
-│   ├── channel/      # Payment channel management
-│   ├── onion/        # Onion routing (Sphinx)
-│   ├── invoice/      # BOLT 11 invoice handling
-│   └── watchtower/   # Channel monitoring
+├── lightning/        # Lightning Network (channels, onion routing, invoices)
 ├── explorer/         # Block explorer HTTP/WebSocket server
-├── cli/              # Command-line interface
+├── institutional/    # Institutional custody features
 └── qt/               # Qt6 GUI wallet
 ```
 
