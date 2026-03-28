@@ -16,13 +16,16 @@ env:
   LINUX_ARCH_FLAGS: "-march=x86-64-v2 -mtune=generic"
 
 jobs:
+  # ============================================================================
+  # Native Builds (Ubuntu, macOS, Windows)
+  # ============================================================================
   build:
     name: Build Qt Wallet
     strategy:
       matrix:
         include:
           - os: ubuntu-24.04
-            name: linux-x64
+            name: linux-x64-ubuntu
             artifact: intcoin-ubuntu-24.04
           - os: macos-latest
             name: macos-arm64
@@ -285,11 +288,216 @@ jobs:
         path: release/intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}.*
 
   # ============================================================================
+  # Debian Build (Container)
+  # ============================================================================
+  build-debian:
+    name: Build Qt Wallet (Debian 12)
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:bookworm
+
+    steps:
+    - name: Install dependencies
+      run: |
+        apt-get update
+        apt-get install -y --no-install-recommends \
+          git ca-certificates \
+          build-essential cmake ninja-build \
+          libssl-dev libboost-all-dev libleveldb-dev libsnappy-dev \
+          libcurl4-openssl-dev libsodium-dev libjsoncpp-dev \
+          libzmq3-dev libevent-dev libqrencode-dev \
+          libhidapi-dev libsqlite3-dev libxkbcommon-dev \
+          qt6-base-dev qt6-tools-dev qt6-tools-dev-tools libqt6svg6-dev
+
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Cache liboqs
+      id: cache-liboqs-debian
+      uses: actions/cache@v4
+      with:
+        path: ~/liboqs
+        key: debian-release-liboqs-0.15.0-portable
+
+    - name: Build liboqs
+      if: steps.cache-liboqs-debian.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch 0.15.0 https://github.com/open-quantum-safe/liboqs.git ~/liboqs-src
+        cd ~/liboqs-src
+        mkdir build && cd build
+        cmake -GNinja \
+          -DCMAKE_INSTALL_PREFIX=$HOME/liboqs \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_C_FLAGS="${LINUX_ARCH_FLAGS}" \
+          -DCMAKE_CXX_FLAGS="${LINUX_ARCH_FLAGS}" \
+          -DOQS_DIST_BUILD=ON \
+          ..
+        ninja && ninja install
+
+    - name: Cache RandomX
+      id: cache-randomx-debian
+      uses: actions/cache@v4
+      with:
+        path: ~/randomx
+        key: debian-release-randomx-1.2.1-portable
+
+    - name: Build RandomX
+      if: steps.cache-randomx-debian.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch v1.2.1 https://github.com/tevador/RandomX.git ~/randomx-src
+        cd ~/randomx-src
+        mkdir build && cd build
+        cmake \
+          -DCMAKE_INSTALL_PREFIX=$HOME/randomx \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_C_FLAGS="${LINUX_ARCH_FLAGS}" \
+          -DCMAKE_CXX_FLAGS="${LINUX_ARCH_FLAGS}" \
+          ..
+        make -j$(nproc) && make install
+
+    - name: Configure CMake
+      run: |
+        cmake -B build \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_PREFIX_PATH="$HOME/liboqs;$HOME/randomx" \
+          -DCMAKE_C_FLAGS="${LINUX_ARCH_FLAGS}" \
+          -DCMAKE_CXX_FLAGS="${LINUX_ARCH_FLAGS}" \
+          -DBUILD_TESTS=OFF \
+          -DBUILD_WALLET_QT=ON \
+          -DUSE_MARCH_NATIVE=OFF \
+          -GNinja
+
+    - name: Build
+      run: cmake --build build --config Release -j$(nproc)
+
+    - name: Get version
+      id: version
+      run: echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+
+    - name: Package Qt wallet
+      run: |
+        mkdir -p release/intcoin-qt-${{ steps.version.outputs.version }}-linux-x64-debian
+        cp build/bin/intcoin-qt release/intcoin-qt-${{ steps.version.outputs.version }}-linux-x64-debian/
+        cp README.md LICENSE release/intcoin-qt-${{ steps.version.outputs.version }}-linux-x64-debian/
+        cd release
+        tar -czvf intcoin-qt-${{ steps.version.outputs.version }}-linux-x64-debian.tar.gz intcoin-qt-${{ steps.version.outputs.version }}-linux-x64-debian
+
+    - name: Upload release artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: release-qt-linux-x64-debian
+        path: release/intcoin-qt-${{ steps.version.outputs.version }}-linux-x64-debian.*
+
+  # ============================================================================
+  # Fedora Build (Container)
+  # ============================================================================
+  build-fedora:
+    name: Build Qt Wallet (Fedora 40)
+    runs-on: ubuntu-24.04
+    container:
+      image: fedora:40
+
+    steps:
+    - name: Install dependencies
+      run: |
+        dnf install -y \
+          git \
+          gcc-c++ cmake ninja-build \
+          openssl-devel boost-devel leveldb-devel snappy-devel \
+          libcurl-devel libsodium-devel jsoncpp-devel \
+          zeromq-devel libevent-devel qrencode-devel \
+          hidapi-devel sqlite-devel libxkbcommon-devel \
+          qt6-qtbase-devel qt6-qttools-devel qt6-qtsvg-devel
+
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Cache liboqs
+      id: cache-liboqs-fedora
+      uses: actions/cache@v4
+      with:
+        path: ~/liboqs
+        key: fedora-release-liboqs-0.15.0-portable
+
+    - name: Build liboqs
+      if: steps.cache-liboqs-fedora.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch 0.15.0 https://github.com/open-quantum-safe/liboqs.git ~/liboqs-src
+        cd ~/liboqs-src
+        mkdir build && cd build
+        cmake -GNinja \
+          -DCMAKE_INSTALL_PREFIX=$HOME/liboqs \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_C_FLAGS="${LINUX_ARCH_FLAGS}" \
+          -DCMAKE_CXX_FLAGS="${LINUX_ARCH_FLAGS}" \
+          -DOQS_DIST_BUILD=ON \
+          ..
+        ninja && ninja install
+
+    - name: Cache RandomX
+      id: cache-randomx-fedora
+      uses: actions/cache@v4
+      with:
+        path: ~/randomx
+        key: fedora-release-randomx-1.2.1-portable
+
+    - name: Build RandomX
+      if: steps.cache-randomx-fedora.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch v1.2.1 https://github.com/tevador/RandomX.git ~/randomx-src
+        cd ~/randomx-src
+        mkdir build && cd build
+        cmake \
+          -DCMAKE_INSTALL_PREFIX=$HOME/randomx \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_C_FLAGS="${LINUX_ARCH_FLAGS}" \
+          -DCMAKE_CXX_FLAGS="${LINUX_ARCH_FLAGS}" \
+          ..
+        make -j$(nproc) && make install
+
+    - name: Configure CMake
+      run: |
+        cmake -B build \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_PREFIX_PATH="$HOME/liboqs;$HOME/randomx" \
+          -DCMAKE_C_FLAGS="${LINUX_ARCH_FLAGS}" \
+          -DCMAKE_CXX_FLAGS="${LINUX_ARCH_FLAGS}" \
+          -DBUILD_TESTS=OFF \
+          -DBUILD_WALLET_QT=ON \
+          -DUSE_MARCH_NATIVE=OFF \
+          -GNinja
+
+    - name: Build
+      run: cmake --build build --config Release -j$(nproc)
+
+    - name: Get version
+      id: version
+      run: echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+
+    - name: Package Qt wallet
+      run: |
+        mkdir -p release/intcoin-qt-${{ steps.version.outputs.version }}-linux-x64-fedora
+        cp build/bin/intcoin-qt release/intcoin-qt-${{ steps.version.outputs.version }}-linux-x64-fedora/
+        cp README.md LICENSE release/intcoin-qt-${{ steps.version.outputs.version }}-linux-x64-fedora/
+        cd release
+        tar -czvf intcoin-qt-${{ steps.version.outputs.version }}-linux-x64-fedora.tar.gz intcoin-qt-${{ steps.version.outputs.version }}-linux-x64-fedora
+
+    - name: Upload release artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: release-qt-linux-x64-fedora
+        path: release/intcoin-qt-${{ steps.version.outputs.version }}-linux-x64-fedora.*
+
+  # ============================================================================
   # Publish Release
   # ============================================================================
   publish:
     name: Publish Release
-    needs: build
+    needs: [build, build-debian, build-fedora]
     runs-on: ubuntu-latest
 
     steps:
@@ -309,7 +517,9 @@ jobs:
       uses: softprops/action-gh-release@v2
       with:
         files: |
-          artifacts/release-qt-linux-x64/*.tar.gz
+          artifacts/release-qt-linux-x64-ubuntu/*.tar.gz
+          artifacts/release-qt-linux-x64-debian/*.tar.gz
+          artifacts/release-qt-linux-x64-fedora/*.tar.gz
           artifacts/release-qt-macos-arm64/*.zip
           artifacts/release-qt-windows-x64/*.zip
         fail_on_unmatched_files: false
