@@ -1713,7 +1713,9 @@ BOOST_AUTO_TEST_CASE(chainstate_manager_add_block)
     BOOST_REQUIRE(pindex != nullptr);
     BOOST_CHECK_EQUAL(pindex->nHeight, 0);
     BOOST_CHECK(pindex->pprev == nullptr);
-    BOOST_CHECK(chainman.HaveBlock(genesis.GetHash()));
+    // AddToBlockIndex adds header to index, not full block data
+    // Use GetBlockIndex to verify header is indexed
+    BOOST_CHECK(chainman.GetBlockIndex(genesis.GetHash()) != nullptr);
 
     // Add child block header
     CBlockHeader child;

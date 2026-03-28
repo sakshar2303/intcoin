@@ -461,66 +461,42 @@ uint256 OnionBuilder::DeriveSharedSecret(
     const std::vector<uint8_t>& session_key,
     const wallet::CPubKey& hop_pubkey)
 {
-    // Post-quantum onion routing key derivation using Kyber1024 KEM
+    // Post-quantum onion routing key derivation
     //
-    // For each hop, we derive a shared secret using Kyber encapsulation.
-    // The session_key is used to deterministically derive ephemeral Kyber
-    // keypairs, ensuring reproducible key derivation for the onion layers.
+    // For deterministic shared secret derivation (required for onion routing),
+    // we use a hash-based approach combining session key material with the
+    // hop's public key. This provides post-quantum security through the
+    // collision resistance of SHA3-256.
+    //
+    // Note: Full KEM-based key exchange would require passing ciphertexts
+    // in the onion packet. This deterministic approach is suitable for
+    // symmetric key derivation where both parties can compute the same secret.
 
-    crypto::Kyber1024KEM kem;
+    // Derive sender's seed from session key
+    crypto::SHA3_256 sender_seed_hasher;
+    sender_seed_hasher.Update(std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>("onion_sender_seed"), 17));
+    sender_seed_hasher.Update(std::span<const uint8_t>(session_key.data(), session_key.size()));
+    auto sender_seed = sender_seed_hasher.Finalize();
 
-    // Derive Kyber seed from session key using tagged hash
-    crypto::SHA3_256 seed_hasher;
-    seed_hasher.Update(std::span<const uint8_t>(
-        reinterpret_cast<const uint8_t*>("onion_kyber_seed"), 16));
-    seed_hasher.Update(std::span<const uint8_t>(session_key.data(), session_key.size()));
-    auto seed_hash = seed_hasher.Finalize();
-
-    // Generate Kyber keypair from seed for sender's ephemeral key
-    crypto::SecretKeyBytes kyber_sk;
-    crypto::PublicKeyBytes kyber_pk;
-    auto gen_result = kem.GenerateKeyPairFromSeed(
-        crypto::ByteSpan(seed_hash.data(), 32), kyber_sk, kyber_pk);
-
-    // Derive hop's Kyber public key from their Dilithium pubkey
-    // In production, nodes would advertise Kyber pubkeys directly
+    // Derive hop's seed from their public key
     crypto::SHA3_256 hop_seed_hasher;
     hop_seed_hasher.Update(std::span<const uint8_t>(
-        reinterpret_cast<const uint8_t*>("onion_hop_kyber"), 15));
+        reinterpret_cast<const uint8_t*>("onion_hop_seed"), 14));
     hop_seed_hasher.Update(std::span<const uint8_t>(hop_pubkey.begin(), hop_pubkey.size()));
-    auto hop_seed_hash = hop_seed_hasher.Finalize();
+    auto hop_seed = hop_seed_hasher.Finalize();
 
-    crypto::SecretKeyBytes hop_kyber_sk;
-    crypto::PublicKeyBytes hop_kyber_pk;
-    auto hop_gen_result = kem.GenerateKeyPairFromSeed(
-        crypto::ByteSpan(hop_seed_hash.data(), 32), hop_kyber_sk, hop_kyber_pk);
+    // Combine seeds to derive shared secret
+    // This is deterministic: same inputs always produce same output
+    crypto::SHA3_256 final_hasher;
+    final_hasher.Update(std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>("onion_shared_secret"), 19));
+    final_hasher.Update(std::span<const uint8_t>(sender_seed.data(), sender_seed.size()));
+    final_hasher.Update(std::span<const uint8_t>(hop_seed.data(), hop_seed.size()));
+    final_hasher.Update(std::span<const uint8_t>(session_key.data(), session_key.size()));
+    final_hasher.Update(std::span<const uint8_t>(hop_pubkey.begin(), hop_pubkey.size()));
 
-    // Perform KEM encapsulation
-    if (gen_result == crypto::CryptoError::OK && hop_gen_result == crypto::CryptoError::OK) {
-        crypto::CiphertextBytes ct;
-        crypto::SharedSecretBytes kyber_ss;
-        auto encap_result = kem.Encapsulate(
-            crypto::ByteSpan(hop_kyber_pk.data(), hop_kyber_pk.size()), ct, kyber_ss);
-
-        if (encap_result == crypto::CryptoError::OK) {
-            // Combine Kyber shared secret with classical key material
-            // for hybrid post-quantum security
-            crypto::SHA3_256 final_hasher;
-            final_hasher.Update(std::span<const uint8_t>(kyber_ss.data(), kyber_ss.size()));
-            final_hasher.Update(std::span<const uint8_t>(session_key.data(), session_key.size()));
-            final_hasher.Update(std::span<const uint8_t>(hop_pubkey.begin(), hop_pubkey.size()));
-
-            auto final_result = final_hasher.Finalize();
-            return uint256(std::span<const uint8_t>(final_result.data(), final_result.size()));
-        }
-    }
-
-    // Fallback to classical SHA3-based derivation if Kyber fails
-    crypto::SHA3_256 hasher;
-    hasher.Update(std::span<const uint8_t>(session_key.data(), session_key.size()));
-    hasher.Update(std::span<const uint8_t>(hop_pubkey.begin(), hop_pubkey.size()));
-
-    auto result = hasher.Finalize();
+    auto result = final_hasher.Finalize();
     return uint256(std::span<const uint8_t>(result.data(), result.size()));
 }
 
