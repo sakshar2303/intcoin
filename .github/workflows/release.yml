@@ -438,9 +438,9 @@ jobs:
     runs-on: [self-hosted, windows-cross]
 
     steps:
-    - name: Clean up previous build
+    - name: Clean up previous build (Docker creates root-owned files)
       run: |
-        docker run --rm -v ${{ github.workspace }}:/src alpine rm -rf /src/build-windows-qt /src/output /src/intcoin-*.zip 2>/dev/null || true
+        docker run --rm -v ${{ github.workspace }}:/src alpine sh -c "rm -rf /src/build-windows /src/build-windows-qt /src/output /src/intcoin-*.zip /src/.ninja_deps /src/.ninja_log" 2>/dev/null || true
 
     - name: Checkout code
       uses: actions/checkout@v4
