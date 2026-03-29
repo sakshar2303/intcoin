@@ -3191,6 +3191,145 @@ JSONValue listreceivedbyaddress(const JSONRPCRequest& request)
 // ============================================================================
 
 // ============================================================================
+// sendfaucet
+// ============================================================================
+
+// Faucet amount: 1.0 INT (testnet/signet only)
+static constexpr CAmount FAUCET_AMOUNT = 1 * COIN;
+
+// Minimum seconds between faucet requests per address
+static constexpr int64_t FAUCET_COOLDOWN_SECS = 3600;  // 1 hour
+
+// Track recent faucet claims: address -> last claim timestamp
+static std::mutex g_faucet_mutex;
+static std::map<std::string, int64_t> g_faucet_claims;
+
+JSONValue sendfaucet(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isString()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Missing required address parameter");
+    }
+
+    // Reject on mainnet
+    auto chain = net::GetSelectedChain();
+    if (chain == net::ChainType::MAINNET) {
+        throw JSONRPCError(RPCErrorCode::MISC_ERROR, "sendfaucet is only available on testnet and signet");
+    }
+
+    std::string addrStr = request.getParam(0).getString();
+
+    // Validate address
+    wallet::CTxDestination dest;
+    if (!DecodeAddress(addrStr, dest)) {
+        throw JSONRPCError(RPCErrorCode::INVALID_ADDRESS_OR_KEY, "Invalid address");
+    }
+
+    // Rate limiting per address
+    {
+        std::lock_guard<std::mutex> lock(g_faucet_mutex);
+        auto now = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+
+        auto it = g_faucet_claims.find(addrStr);
+        if (it != g_faucet_claims.end()) {
+            int64_t elapsed = now - it->second;
+            if (elapsed < FAUCET_COOLDOWN_SECS) {
+                int64_t remaining = FAUCET_COOLDOWN_SECS - elapsed;
+                throw JSONRPCError(RPCErrorCode::MISC_ERROR,
+                    "Rate limited. Try again in " + std::to_string(remaining) + " seconds");
+            }
+        }
+        g_faucet_claims[addrStr] = now;
+    }
+
+    // Send via wallet
+    auto& ctx = EnsureWalletContext();
+
+    if (!ctx.utxoset || !ctx.getChainHeight) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "UTXO set not available");
+    }
+
+    int chainHeight = ctx.getChainHeight();
+    auto coins = ctx.utxoset->GetSpendableCoins(chainHeight);
+    if (coins.empty()) {
+        throw JSONRPCError(RPCErrorCode::WALLET_INSUFFICIENT_FUNDS, "Faucet wallet has no spendable coins");
+    }
+
+    // Build signing provider (same pattern as sendtoaddress)
+    class FaucetSigningProvider : public wallet::SigningProvider {
+    public:
+        FaucetSigningProvider(WalletContext& ctx) : m_ctx(ctx) {}
+
+        std::optional<wallet::CKey> GetKey(const wallet::CKeyID& keyId) const override {
+            if (m_ctx.walletdb) {
+                std::vector<uint8_t> keyData;
+                if (m_ctx.walletdb->ReadKey(keyId, keyData) == wallet::WalletError::OK) {
+                    wallet::CPubKey pubkey;
+                    if (m_ctx.walletdb->ReadPubKey(keyId, pubkey) == wallet::WalletError::OK) {
+                        wallet::CKey key;
+                        if (key.Set(keyData.data(), keyData.size(), pubkey.data(), pubkey.size())) {
+                            return key;
+                        }
+                    }
+                }
+            }
+            return std::nullopt;
+        }
+
+        std::optional<wallet::CPubKey> GetPubKey(const wallet::CKeyID& keyId) const override {
+            if (m_ctx.pubkeys && m_ctx.pubkeys->count(keyId)) {
+                return m_ctx.pubkeys->at(keyId);
+            }
+            if (m_ctx.walletdb) {
+                wallet::CPubKey pubkey;
+                if (m_ctx.walletdb->ReadPubKey(keyId, pubkey) == wallet::WalletError::OK) {
+                    return pubkey;
+                }
+            }
+            return std::nullopt;
+        }
+
+    private:
+        WalletContext& m_ctx;
+    };
+
+    FaucetSigningProvider provider(ctx);
+
+    wallet::Recipient recipient{dest, FAUCET_AMOUNT, /*subtractFee=*/false};
+
+    wallet::CTxDestination changeAddr;
+    if (ctx.getChangeAddress) {
+        changeAddr = ctx.getChangeAddress();
+    } else if (ctx.walletdb) {
+        auto keys = ctx.walletdb->GetKeys();
+        if (!keys.empty()) {
+            changeAddr = keys[0];
+        }
+    }
+
+    wallet::TransactionBuildOptions options;
+    options.changeAddress = changeAddr;
+    options.sign = true;
+
+    auto result = wallet::TransactionBuilder::Build({recipient}, coins, provider, options);
+    if (!result.success) {
+        // Undo rate limit on failure
+        std::lock_guard<std::mutex> lock(g_faucet_mutex);
+        g_faucet_claims.erase(addrStr);
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, result.error);
+    }
+
+    for (const auto& coin : result.usedCoins) {
+        ctx.utxoset->SpendCoin(coin.outpoint);
+    }
+
+    LOG_INFO(logging::Category::WALLET, "Faucet sent " + std::to_string(FAUCET_AMOUNT) +
+        " to " + addrStr.substr(0, 20) + "...");
+
+    return JSONValue{result.tx->GetHash().ToString()};
+}
+
+// ============================================================================
 // Registration
 // ============================================================================
 
@@ -3789,6 +3928,18 @@ void RegisterWalletRPCCommands(RPCServer& server)  // lgtm[cpp/poorly-documented
             {RPCResult::Type::ARR, "Array of {address, amount, confirmations, label, txids}"},
             {"listreceivedbyaddress", "listreceivedbyaddress 6 true"},
             listreceivedbyaddress
+        },
+        // Faucet (testnet/signet only)
+        {
+            "sendfaucet",
+            RPCCategory::WALLET,
+            "Send faucet coins to an address (testnet/signet only). Rate limited to once per hour per address.",
+            {
+                {"address", RPCArg::Type::STR, RPCArg::Flags::NONE, "The address to send faucet coins to"},
+            },
+            {RPCResult::Type::STR, "txid"},
+            {"sendfaucet \"int1q...\""},
+            sendfaucet
         },
     };
 

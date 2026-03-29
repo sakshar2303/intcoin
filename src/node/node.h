@@ -113,6 +113,9 @@ struct NodeConfig {
     // Wallet
     bool disableWallet{false};
     std::string walletDir;  // Empty = default (datadir/wallets)
+
+    // Signet
+    std::string signetChallenge;  // Custom signet challenge script (hex), overrides default
 };
 
 /**
@@ -528,6 +531,13 @@ private:
     std::unique_ptr<blocksync::SyncManager> m_syncManager;
     consensus::ForkProtection m_forkProtection;
     std::unique_ptr<explorer::Explorer> m_explorer;
+    std::unique_ptr<rest::RESTServer> m_restServer;
+#ifdef USE_ZMQ
+    std::unique_ptr<zmq_notify::CZMQNotificationInterface> m_zmqNotifier;
+#endif
+
+    // Coin stats index
+    bool m_coinstatsindex_enabled{false};
 
     // Fee estimator
     std::unique_ptr<policy::CBlockPolicyEstimator> m_feeEstimator;

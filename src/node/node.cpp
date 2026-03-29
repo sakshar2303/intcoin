@@ -4,6 +4,7 @@
 
 #include <node/node.h>
 #include <consensus/validation.h>
+#include <index/coinstatsindex.h>
 #include <storage/chainstate.h>
 #include <crypto/crypto.h>
 #include <crypto/interface/random.h>
@@ -34,6 +35,7 @@
 #include <util/config.h>
 #include <util/logging.h>
 #include <util/serialize.h>
+#include <util/strencodings.h>
 
 #include <cstdlib>
 #include <algorithm>
@@ -92,6 +94,19 @@ bool Node::Initialize(const NodeConfig& config) {
     // Get network parameters
     m_params = node::GetConsensusParams(config.network);
     m_netParams = node::GetNetworkParams(config.network);
+
+    // Apply custom signet challenge if provided via -signetchallenge
+    if (config.network == net::ChainType::SIGNET && !config.signetChallenge.empty()) {
+        auto challenge = ParseHex(config.signetChallenge);
+        if (challenge.empty()) {
+            LOG_ERROR(logging::Category::NET, "Invalid -signetchallenge hex string");
+            m_state.store(NodeState::SHUTDOWN);
+            return false;
+        }
+        m_params.signet_challenge = std::move(challenge);
+        LOG_INFO(logging::Category::NET, "Using custom signet challenge (" +
+            std::to_string(m_params.signet_challenge.size()) + " bytes)");
+    }
 
     // Initialize PoW (RandomX - ASIC resistant)
     std::string epochKey = mining::GetEpochKey(0);
@@ -215,6 +230,50 @@ bool Node::Initialize(const NodeConfig& config) {
         return false;
     }
 
+    // Initialize REST server if enabled
+    if (!InitREST()) {
+        ShutdownLightning();
+        ShutdownExplorer();
+        ShutdownInstitutional();
+        ShutdownWallet();
+        ShutdownRPC();
+        m_syncManager.reset();
+        m_connman.reset();
+        m_mempool.reset();
+        m_chainState.reset();
+        crypto::Shutdown();
+        m_state.store(NodeState::SHUTDOWN);
+        return false;
+    }
+
+    // Initialize ZMQ notifications if configured
+    if (!InitZMQ()) {
+        ShutdownREST();
+        ShutdownLightning();
+        ShutdownExplorer();
+        ShutdownInstitutional();
+        ShutdownWallet();
+        ShutdownRPC();
+        m_syncManager.reset();
+        m_connman.reset();
+        m_mempool.reset();
+        m_chainState.reset();
+        crypto::Shutdown();
+        m_state.store(NodeState::SHUTDOWN);
+        return false;
+    }
+
+    // Initialize coin stats index if enabled
+    if (util::GetConfig().GetBool("coinstatsindex", false)) {
+        indexing::InitCoinStatsIndex();
+        auto* coinStatsIndex = indexing::GetCoinStatsIndex();
+        if (coinStatsIndex && m_chainState) {
+            coinStatsIndex->Start(*m_chainState, m_config.datadir);
+            m_coinstatsindex_enabled = true;
+            LOG_INFO(logging::Category::DB, "Coin stats index initialized");
+        }
+    }
+
     return true;
 }
 
@@ -289,6 +348,20 @@ bool Node::InitMempool() {
 
     // Register with RPC layer
     rpc::SetFeeEstimator(m_feeEstimator.get());
+
+    // Register mempool removal callback to update fee estimator.
+    // When transactions leave the mempool without confirming (eviction,
+    // expiry, conflict, RBF replacement), notify the fee estimator so it
+    // can account for unconfirmed exits in its statistics.
+    m_mempool->SetTxRemovedCallback(
+        [this](const CTransactionRef& tx, mempool::MempoolRemovalReason reason) {
+            if (!m_feeEstimator) return;
+            // Only notify for non-block removals; block confirmations are
+            // handled separately in OnBlockConnected via processBlock().
+            if (reason != mempool::MempoolRemovalReason::BLOCK) {
+                m_feeEstimator->removeTx(tx->GetHash(), /*inBlock=*/false);
+            }
+        });
 
     return true;
 }
@@ -880,6 +953,17 @@ bool Node::InitExplorer() {
     config.bind_address = m_config.explorerBindAddress;
     config.enable_websocket = false;  // WebSocket on separate port if needed
 
+    // Set chain type for faucet network detection
+    config.chain_type = m_config.network;
+
+    // Enable faucet on testnet/signet if configured
+    if (m_config.network == net::ChainType::TESTNET || m_config.network == net::ChainType::SIGNET) {
+        auto& cfg = util::GetConfig();
+        config.faucet_enabled = cfg.GetBool("faucet", true);  // Default enabled on testnet/signet
+        config.faucet_amount = static_cast<CAmount>(cfg.GetInt("faucetamount", 100)) * COIN;
+        config.faucet_cooldown_hours = cfg.GetInt("faucetcooldown", 24);
+    }
+
     // Create aliased shared_ptrs that reference Node-owned objects
     // Using no-op deleters since Node owns these objects
     auto chainstatePtr = std::shared_ptr<storage::ChainStateManager>(
@@ -897,6 +981,11 @@ bool Node::InitExplorer() {
         std::cerr << "[EXPLORER] Failed to start block explorer server" << std::endl;
         m_explorer.reset();
         return false;
+    }
+
+    // Wire wallet manager for faucet
+    if (m_walletManager) {
+        m_explorer->SetWalletManager(m_walletManager.get());
     }
 
     std::cout << "[EXPLORER] Block explorer started on " << m_config.explorerBindAddress
@@ -969,6 +1058,73 @@ void Node::ShutdownLightning() {
         rpc::SetLightningNode(nullptr);
         LOG_INFO(logging::Category::NET, "Lightning: Node shutdown");
     }
+}
+
+bool Node::InitREST() {
+    if (!m_config.enableRest) {
+        return true;
+    }
+
+    m_restServer = std::make_unique<rest::RESTServer>();
+
+    rest::RESTConfig restConfig;
+    restConfig.bindAddress = m_config.restBindAddress;
+    restConfig.port = m_config.restPort;
+
+    if (!m_restServer->Start(restConfig, *this)) {
+        LOG_ERROR(logging::Category::NET, "Failed to start REST server");
+        m_restServer.reset();
+        return false;
+    }
+
+    LOG_INFO(logging::Category::NET,
+        logging::FormatLogMessage("REST server started on %s:%u",
+            m_config.restBindAddress.c_str(), m_config.restPort));
+    return true;
+}
+
+void Node::ShutdownREST() {
+    if (m_restServer) {
+        m_restServer->Stop();
+        m_restServer.reset();
+        LOG_INFO(logging::Category::NET, "REST server stopped");
+    }
+}
+
+bool Node::InitZMQ() {
+#ifdef USE_ZMQ
+    m_zmqNotifier = zmq_notify::CZMQNotificationInterface::Create();
+    if (m_zmqNotifier) {
+        if (!m_zmqNotifier->Initialize()) {
+            LOG_ERROR(logging::Category::NET, "Failed to initialize ZMQ notifications");
+            m_zmqNotifier.reset();
+            return false;
+        }
+        LOG_INFO(logging::Category::NET, "ZMQ notification interface initialized");
+
+        // Register block/tx callbacks to forward events to ZMQ
+        RegisterBlockConnected([this](const CBlock& block, int height) {
+            if (m_zmqNotifier) m_zmqNotifier->BlockConnected(block, height);
+        });
+        RegisterBlockDisconnected([this](const CBlock& block, int height) {
+            if (m_zmqNotifier) m_zmqNotifier->BlockDisconnected(block, height);
+        });
+        RegisterTransactionAdded([this](const CTransactionRef& tx) {
+            if (m_zmqNotifier) m_zmqNotifier->TransactionAddedToMempool(tx);
+        });
+    }
+#endif
+    return true;
+}
+
+void Node::ShutdownZMQ() {
+#ifdef USE_ZMQ
+    if (m_zmqNotifier) {
+        m_zmqNotifier->Shutdown();
+        m_zmqNotifier.reset();
+        LOG_INFO(logging::Category::NET, "ZMQ notification interface shutdown");
+    }
+#endif
 }
 
 bool Node::WriteCookieFile() {
@@ -1110,7 +1266,24 @@ void Node::Stop() {
 void Node::Shutdown() {
     Stop();
 
-    // Shutdown Lightning Network first
+    // Shutdown coin stats index before chain state flush
+    if (m_coinstatsindex_enabled) {
+        auto* coinStatsIndex = indexing::GetCoinStatsIndex();
+        if (coinStatsIndex) {
+            coinStatsIndex->Stop();
+        }
+        indexing::DestroyCoinStatsIndex();
+        m_coinstatsindex_enabled = false;
+        LOG_INFO(logging::Category::DB, "Coin stats index shutdown");
+    }
+
+    // Shutdown ZMQ before REST (ZMQ may reference block/tx data)
+    ShutdownZMQ();
+
+    // Shutdown REST server
+    ShutdownREST();
+
+    // Shutdown Lightning Network
     ShutdownLightning();
 
     // Shutdown explorer
@@ -1128,6 +1301,16 @@ void Node::Shutdown() {
     // Shutdown sync manager
     if (m_syncManager) {
         m_syncManager->Shutdown();
+    }
+
+    // Save fee estimation data before mempool save
+    if (m_feeEstimator) {
+        auto feePath = policy::CBlockPolicyEstimator::GetDefaultPath(m_config.datadir);
+        if (m_feeEstimator->Write(feePath)) {
+            LOG_INFO(logging::Category::WALLET, "Fee estimation data saved");
+        } else {
+            LOG_ERROR(logging::Category::WALLET, "Failed to save fee estimation data");
+        }
     }
 
     // Save mempool to disk before clearing
@@ -2110,6 +2293,14 @@ void Node::OnBlockConnected(const CBlock& block, int height) {
         m_mempool->RemoveForBlock(block.vtx);
     }
 
+    // Update coin stats index
+    if (m_coinstatsindex_enabled) {
+        auto* coinStatsIndex = indexing::GetCoinStatsIndex();
+        if (coinStatsIndex) {
+            coinStatsIndex->BlockConnected(block, height);
+        }
+    }
+
     // Notify callbacks
     for (const auto& cb : m_blockConnectedCallbacks) {
         cb(block, height);
@@ -2123,6 +2314,14 @@ void Node::OnBlockDisconnected(const CBlock& block, int height) {
     // Flush unconfirmed fee estimation data on reorg
     if (m_feeEstimator) {
         m_feeEstimator->FlushUnconfirmed();
+    }
+
+    // Rewind coin stats index on reorg
+    if (m_coinstatsindex_enabled) {
+        auto* coinStatsIndex = indexing::GetCoinStatsIndex();
+        if (coinStatsIndex) {
+            coinStatsIndex->BlockDisconnected(block, height);
+        }
     }
 
     // Notify callbacks

@@ -369,7 +369,7 @@ const char* HTML_HEADER = R"(<!DOCTYPE html>
     </style>
 </head>
 <body>
-    <header>
+%NETWORK_BANNER%    <header>
         <div class="header-content">
             <a href="/" class="logo">
                 <div class="logo-icon">INT</div>
@@ -378,6 +378,7 @@ const char* HTML_HEADER = R"(<!DOCTYPE html>
             <nav>
                 <a href="/">Blocks</a>
                 <a href="/api/v1/stats">API</a>
+                <a href="/faucet">Faucet</a>
                 <a href="https://international-coin.org">Website</a>
             </nav>
         </div>
@@ -402,6 +403,22 @@ std::string ReplaceAll(std::string str, const std::string& from, const std::stri
         pos += to.length();
     }
     return str;
+}
+
+std::string Explorer::GetPageHeader(const std::string& title) const {
+    std::string header = ReplaceAll(HTML_HEADER, "%TITLE%", title);
+
+    std::string networkBanner;
+    if (m_config.chain_type == net::ChainType::TESTNET) {
+        networkBanner = R"(    <div style="background:#ff6600;color:white;text-align:center;padding:8px;font-weight:bold;font-size:14px;">TESTNET - Coins have no value</div>
+)";
+    } else if (m_config.chain_type == net::ChainType::SIGNET) {
+        networkBanner = R"(    <div style="background:#6b4ce6;color:white;text-align:center;padding:8px;font-weight:bold;font-size:14px;">SIGNET - Controlled test network</div>
+)";
+    }
+    header = ReplaceAll(header, "%NETWORK_BANNER%", networkBanner);
+
+    return header;
 }
 
 void CloseSocket(int sock) {
@@ -804,9 +821,7 @@ void Explorer::ProcessRequest(int client_socket) {
 
 std::string Explorer::RenderHomePage() const {
     std::ostringstream html;
-    std::string header = HTML_HEADER;
-    header = ReplaceAll(header, "%TITLE%", "Home");
-    html << header;
+    html << GetPageHeader("Home");
 
     // Get current stats
     auto stats = GetNetworkStats();
@@ -2384,7 +2399,7 @@ std::string Explorer::HandleSupplyRequest() const {
 
 std::string Explorer::RenderBlocksPage(int page, int limit) const {
     std::ostringstream html;
-    html << ReplaceAll(HTML_HEADER, "%TITLE%", "Blocks");
+    html << GetPageHeader("Blocks");
 
     // Search bar
     html << R"(<div class="card" style="margin-bottom: 20px;">)";
@@ -2458,7 +2473,7 @@ std::string Explorer::RenderBlockPage(const std::string& blockId) const {
     std::ostringstream html;
 
     if (!m_chainstate) {
-        html << ReplaceAll(HTML_HEADER, "%TITLE%", "Error");
+        html << GetPageHeader("Error");
         html << R"(<div class="card"><h2>Error</h2><p>Chainstate not available</p></div>)";
         html << HTML_FOOTER;
         return html.str();
@@ -2474,7 +2489,7 @@ std::string Explorer::RenderBlockPage(const std::string& blockId) const {
     }
 
     if (!pindex) {
-        html << ReplaceAll(HTML_HEADER, "%TITLE%", "Block Not Found");
+        html << GetPageHeader("Block Not Found");
         html << R"(<div class="card"><h2>Block Not Found</h2></div>)";
         html << HTML_FOOTER;
         return html.str();
@@ -2483,7 +2498,7 @@ std::string Explorer::RenderBlockPage(const std::string& blockId) const {
     CBlock block;
     m_chainstate->GetBlockStore().ReadBlock(pindex->location, block);
 
-    html << ReplaceAll(HTML_HEADER, "%TITLE%", "Block #" + std::to_string(pindex->nHeight));
+    html << GetPageHeader("Block #" + std::to_string(pindex->nHeight));
 
     // Block details card
     html << R"(<div class="card">)";
@@ -2554,7 +2569,7 @@ std::string Explorer::RenderTxPage(const std::string& txid) const {
     std::ostringstream html;
 
     if (txid.length() != 64) {
-        html << ReplaceAll(HTML_HEADER, "%TITLE%", "Invalid Transaction");
+        html << GetPageHeader("Invalid Transaction");
         html << R"(<div class="card"><h2>Invalid Transaction ID</h2></div>)";
         html << HTML_FOOTER;
         return html.str();
@@ -2598,7 +2613,7 @@ std::string Explorer::RenderTxPage(const std::string& txid) const {
     }
 
     if (!tx) {
-        html << ReplaceAll(HTML_HEADER, "%TITLE%", "Transaction Not Found");
+        html << GetPageHeader("Transaction Not Found");
         html << R"(<div class="card"><h2>Transaction Not Found</h2>)";
         html << R"(<p>Transaction not found. It may not be indexed yet.</p></div>)";
         html << HTML_FOOTER;
@@ -2608,7 +2623,7 @@ std::string Explorer::RenderTxPage(const std::string& txid) const {
     CAmount totalOut = 0;
     for (const auto& out : tx->vout) totalOut += out.nValue;
 
-    html << ReplaceAll(HTML_HEADER, "%TITLE%", "Transaction");
+    html << GetPageHeader("Transaction");
 
     html << R"(<div class="card">)";
     html << R"(<h2 style="color: var(--accent-cyan); margin-bottom: 20px;">Transaction</h2>)";
@@ -2671,7 +2686,7 @@ std::string Explorer::RenderAddressPage(const std::string& address) const {
     std::ostringstream html;
 
     if (!IsValidAddress(address)) {
-        html << ReplaceAll(HTML_HEADER, "%TITLE%", "Invalid Address");
+        html << GetPageHeader("Invalid Address");
         html << R"(<div class="card"><h2>Invalid Address</h2></div>)";
         html << HTML_FOOTER;
         return html.str();
@@ -2707,7 +2722,7 @@ std::string Explorer::RenderAddressPage(const std::string& address) const {
         });
     }
 
-    html << ReplaceAll(HTML_HEADER, "%TITLE%", "Address");
+    html << GetPageHeader("Address");
 
     html << R"(<div class="card">)";
     html << R"(<h2 style="color: var(--accent-cyan); margin-bottom: 20px;">Address</h2>)";
@@ -2768,7 +2783,7 @@ std::string Explorer::RenderAddressPage(const std::string& address) const {
 
 std::string Explorer::RenderMempoolPage() const {
     std::ostringstream html;
-    html << ReplaceAll(HTML_HEADER, "%TITLE%", "Mempool");
+    html << GetPageHeader("Mempool");
 
     html << R"(<div class="card">)";
     html << R"(<h2 style="color: var(--accent-cyan); margin-bottom: 20px;">Mempool</h2>)";
@@ -2828,7 +2843,7 @@ std::string Explorer::RenderMempoolPage() const {
 
 std::string Explorer::RenderRichListPage() const {
     std::ostringstream html;
-    html << ReplaceAll(HTML_HEADER, "%TITLE%", "Rich List");
+    html << GetPageHeader("Rich List");
 
     html << R"(<div class="card">)";
     html << R"(<h2 style="color: var(--accent-cyan); margin-bottom: 20px;">Top Addresses by Balance</h2>)";
@@ -2891,7 +2906,7 @@ std::string Explorer::RenderSearchPage(const std::string& query) const {
     }
 
     std::ostringstream html;
-    html << ReplaceAll(HTML_HEADER, "%TITLE%", "Search Results");
+    html << GetPageHeader("Search Results");
 
     html << R"(<div class="card">)";
     html << R"(<h2 style="color: var(--accent-cyan); margin-bottom: 20px;">Search Results</h2>)";
@@ -2927,9 +2942,7 @@ bool Explorer::IsFaucetAvailable() const {
 
 std::string Explorer::RenderFaucetPage() const {
     std::ostringstream html;
-    std::string header = HTML_HEADER;
-    header = ReplaceAll(header, "%TITLE%", "Faucet");
-    html << header;
+    html << GetPageHeader("Faucet");
 
     // Determine network name and address prefix
     std::string networkName = "Testnet";

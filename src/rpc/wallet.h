@@ -273,6 +273,16 @@ JSONValue listpaymentcodenotifications(const JSONRPCRequest& request);
 JSONValue getpaymentcodeaddress(const JSONRPCRequest& request);
 
 /**
+ * sendfaucet - Send faucet coins (testnet/signet only).
+ *
+ * Arguments:
+ *   1. address  (string, required) Destination address
+ *
+ * Returns: (string) Transaction ID
+ */
+JSONValue sendfaucet(const JSONRPCRequest& request);
+
+/**
  * Register wallet RPC commands with the server.
  */
 void RegisterWalletRPCCommands(RPCServer& server);

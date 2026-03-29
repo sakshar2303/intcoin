@@ -160,3 +160,21 @@ target_include_directories(intcoin-miner PRIVATE ${CMAKE_SOURCE_DIR}/src)
 set_target_properties(intcoin-miner PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 )
+
+# Wallet tool executable
+add_executable(intcoin-wallet wallet/wallettool.cpp)
+add_windows_resources(intcoin-wallet intcoin-wallet-res.rc)
+add_windows_application_manifest(intcoin-wallet)
+target_link_libraries(intcoin-wallet
+    PRIVATE
+        intcoin_wallet
+        intcoin_crypto
+        intcoin_util
+        intcoin_primitives
+        intcoin_script
+        intcoin_storage
+)
+target_include_directories(intcoin-wallet PRIVATE ${CMAKE_SOURCE_DIR}/src)
+set_target_properties(intcoin-wallet PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
+)

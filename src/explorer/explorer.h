@@ -277,6 +277,9 @@ private:
     std::string HandleFaucetRequest(const std::string& address, const std::string& clientIP);
     bool IsFaucetAvailable() const;
 
+    // Page header helper (replaces %TITLE% and %NETWORK_BANNER%)
+    std::string GetPageHeader(const std::string& title) const;
+
     // Helper methods
     std::string FormatAmount(CAmount amount) const;
     std::string FormatRelativeTime(int64_t timestamp) const;

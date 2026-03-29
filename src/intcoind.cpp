@@ -52,6 +52,7 @@ void PrintUsage(const char* progname) {
     std::cout << "  -testnet            Use the test network\n";
     std::cout << "  -regtest            Use the regression test network\n";
     std::cout << "  -signet             Use the signet network\n";
+    std::cout << "  -signetchallenge=<hex> Custom signet challenge script (hex)\n";
     std::cout << "  -port=<port>        Listen for connections on <port> (default: 2210)\n";
     std::cout << "  -rpcport=<port>     Listen for RPC connections on <port> (default: 2211)\n";
     std::cout << "  -rpcbind=<addr>     Bind RPC to <addr> (default: 127.0.0.1)\n";
@@ -105,6 +106,7 @@ int main(int argc, char* argv[]) {
         config.network = net::ChainType::REGTEST;
     } else if (cfg.GetBool("signet")) {
         config.network = net::ChainType::SIGNET;
+        config.signetChallenge = cfg.GetOr("signetchallenge", "");
     }
 
     // Data directory
