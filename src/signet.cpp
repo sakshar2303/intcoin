@@ -57,8 +57,8 @@ static std::optional<std::vector<uint8_t>> FetchAndClearCommitmentSection(
     std::vector<uint8_t>& scriptPubKey)
 {
     CScript script(scriptPubKey.begin(), scriptPubKey.end());
-    auto pc = script.begin();
-    auto pend = script.end();
+    CScript::const_iterator pc = script.begin();
+    CScript::const_iterator pend = script.end();
 
     opcodetype opcode;
     std::vector<uint8_t> data;
@@ -82,7 +82,7 @@ static std::optional<std::vector<uint8_t>> FetchAndClearCommitmentSection(
 
             // Rebuild script without the signet pushdata
             CScript cleaned;
-            auto pc2 = script.begin();
+            CScript::const_iterator pc2 = script.begin();
             opcodetype op2;
             std::vector<uint8_t> d2;
 
@@ -225,7 +225,7 @@ bool CheckSignetBlockSolution(const CBlock& block, const Consensus::Params& para
 
     if (!VerifyScript(scriptSig, challenge, SCRIPT_VERIFY_NONE, checker, &serror)) {
         LOG_DEBUG(logging::Category::VALIDATION,
-            FormatLogMessage("Signet: block signature verification failed: %s",
+            logging::FormatLogMessage("Signet: block signature verification failed: %s",
                 ScriptErrorString(serror)));
         return false;
     }
