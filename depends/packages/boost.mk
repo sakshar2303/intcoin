@@ -1,13 +1,13 @@
 # Boost package definition
 # Provides: Unit testing, program options
 
-boost_version := 1.86.0
+boost_version := 1.90.0
 boost_version_underscore := $(subst .,_,$(boost_version))
 # Primary: archives.boost.io (official Boost archive)
 # Backup: https://github.com/boostorg/boost/releases/download/boost-$(boost_version)/boost-$(boost_version)-b2-nodocs.tar.gz
 boost_download_path := https://archives.boost.io/release/$(boost_version)/source
 boost_file_name := boost_$(boost_version_underscore).tar.gz
-boost_sha256_hash := 2575e74ffc3ef1cd0babac2c1ee8bdb5782a0ee672b1912da40e5b4b591ca01f
+boost_sha256_hash := 5e93d582aff26868d581a52ae78c7d8edf3f3064742c6e77901a1f18a437eea9
 
 boost_dependencies :=
 
