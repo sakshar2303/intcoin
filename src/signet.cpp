@@ -9,7 +9,6 @@
 #include <primitives/transaction.h>
 #include <script/interpreter.h>
 #include <script/script.h>
-#include <crypto/impl/sha3/sha3.h>
 #include <util/logging.h>
 
 #include <algorithm>
@@ -17,10 +16,19 @@
 #include <vector>
 
 /**
+ * Convert CMutableTransaction to CTransaction.
+ */
+static CTransaction TxFromMutable(const CMutableTransaction& mtx)
+{
+    return CTransaction(
+        std::vector<CTxIn>(mtx.vin),
+        std::vector<CTxOut>(mtx.vout),
+        mtx.nVersion,
+        mtx.nLockTime);
+}
+
+/**
  * Find the witness commitment output in a coinbase transaction.
- *
- * Scans coinbase outputs for OP_RETURN with the witness commitment
- * magic bytes (0xaa21a9ed). Returns the output index, or -1 if not found.
  */
 static int GetWitnessCommitmentIndex(const CBlock& block)
 {
@@ -44,31 +52,29 @@ static int GetWitnessCommitmentIndex(const CBlock& block)
 
 /**
  * Extract and remove signet commitment data from a witness commitment output.
- *
- * Scans the scriptPubKey for pushdata sections starting with SIGNET_HEADER,
- * extracts the data after the header, and removes the section from the script.
  */
 static std::optional<std::vector<uint8_t>> FetchAndClearCommitmentSection(
     std::vector<uint8_t>& scriptPubKey)
 {
     CScript script(scriptPubKey.begin(), scriptPubKey.end());
-    CScript::const_iterator pc = script.begin();
+    auto pc = script.begin();
+    auto pend = script.end();
 
     opcodetype opcode;
     std::vector<uint8_t> data;
 
     // Skip OP_RETURN
-    if (!script.GetOp(pc, opcode, data) || opcode != OP_RETURN) {
+    if (!GetOp(pc, pend, opcode, &data) || opcode != OP_RETURN) {
         return std::nullopt;
     }
 
     // Skip witness commitment hash
-    if (!script.GetOp(pc, opcode, data)) {
+    if (!GetOp(pc, pend, opcode, &data)) {
         return std::nullopt;
     }
 
     // Look for signet header in remaining pushdata
-    while (script.GetOp(pc, opcode, data)) {
+    while (GetOp(pc, pend, opcode, &data)) {
         if (data.size() >= SIGNET_HEADER_LEN &&
             std::memcmp(data.data(), SIGNET_HEADER, SIGNET_HEADER_LEN) == 0) {
             // Found signet data - extract payload after header
@@ -76,11 +82,11 @@ static std::optional<std::vector<uint8_t>> FetchAndClearCommitmentSection(
 
             // Rebuild script without the signet pushdata
             CScript cleaned;
-            CScript::const_iterator pc2 = script.begin();
+            auto pc2 = script.begin();
             opcodetype op2;
             std::vector<uint8_t> d2;
 
-            while (script.GetOp(pc2, op2, d2)) {
+            while (GetOp(pc2, pend, op2, &d2)) {
                 if (d2.size() >= SIGNET_HEADER_LEN &&
                     std::memcmp(d2.data(), SIGNET_HEADER, SIGNET_HEADER_LEN) == 0) {
                     continue; // Skip signet section
@@ -97,33 +103,6 @@ static std::optional<std::vector<uint8_t>> FetchAndClearCommitmentSection(
     }
 
     return std::nullopt;
-}
-
-/**
- * Compute merkle root from a list of transaction hashes.
- */
-static uint256 ComputeMerkleRoot(std::vector<uint256> leaves)
-{
-    if (leaves.empty()) return uint256();
-
-    while (leaves.size() > 1) {
-        if (leaves.size() % 2 != 0) {
-            leaves.push_back(leaves.back());
-        }
-        std::vector<uint256> next;
-        for (size_t i = 0; i < leaves.size(); i += 2) {
-            crypto::SHA3_256 hasher;
-            hasher.Init();
-            hasher.Update(crypto::ByteSpan{leaves[i].data(), 32});
-            hasher.Update(crypto::ByteSpan{leaves[i + 1].data(), 32});
-            auto hash = hasher.Finalize();
-            uint256 result;
-            std::memcpy(result.data(), hash.data(), 32);
-            next.push_back(result);
-        }
-        leaves = std::move(next);
-    }
-    return leaves[0];
 }
 
 std::optional<SignetTxs> SignetTxs::Create(
@@ -144,14 +123,16 @@ std::optional<SignetTxs> SignetTxs::Create(
             to_spend.vin.emplace_back(COutPoint());
             to_spend.vout.emplace_back(0, challenge);
 
+            CTransaction to_spend_tx = TxFromMutable(to_spend);
+
             CMutableTransaction to_sign;
             to_sign.nVersion = 0;
-            to_sign.vin.emplace_back(COutPoint(CTransaction(to_spend).GetHash(), 0));
+            to_sign.vin.emplace_back(COutPoint(to_spend_tx.GetHash(), 0));
             CScript op_ret;
             op_ret << OP_RETURN;
             to_sign.vout.emplace_back(0, std::vector<uint8_t>(op_ret.begin(), op_ret.end()));
 
-            return SignetTxs{CTransaction(to_spend), CTransaction(to_sign)};
+            return SignetTxs{std::move(to_spend_tx), TxFromMutable(to_sign)};
         }
         return std::nullopt;
     }
@@ -168,7 +149,7 @@ std::optional<SignetTxs> SignetTxs::Create(
 
     // Compute the modified merkle root (without signet solution)
     std::vector<uint256> leaves;
-    leaves.push_back(CTransaction(coinbase).GetHash());
+    leaves.push_back(TxFromMutable(coinbase).GetHash());
     for (size_t i = 1; i < block.vtx.size(); i++) {
         leaves.push_back(block.vtx[i]->GetHash());
     }
@@ -194,6 +175,8 @@ std::optional<SignetTxs> SignetTxs::Create(
         std::vector<uint8_t>(commitScript_cs.begin(), commitScript_cs.end()));
     to_spend.vout.emplace_back(0, challenge);
 
+    CTransaction to_spend_tx = TxFromMutable(to_spend);
+
     // Parse signet solution into scriptSig
     std::vector<uint8_t> solutionSig;
     if (solution && !solution->empty()) {
@@ -206,10 +189,10 @@ std::optional<SignetTxs> SignetTxs::Create(
     CMutableTransaction to_sign;
     to_sign.nVersion = 0;
     to_sign.nLockTime = 0;
-    to_sign.vin.emplace_back(COutPoint(CTransaction(to_spend).GetHash(), 0), solutionSig);
+    to_sign.vin.emplace_back(COutPoint(to_spend_tx.GetHash(), 0), solutionSig);
     to_sign.vout.emplace_back(0, std::vector<uint8_t>(op_ret.begin(), op_ret.end()));
 
-    return SignetTxs{CTransaction(to_spend), CTransaction(to_sign)};
+    return SignetTxs{std::move(to_spend_tx), TxFromMutable(to_sign)};
 }
 
 bool CheckSignetBlockSolution(const CBlock& block, const Consensus::Params& params)
