@@ -28,9 +28,15 @@ set(CMAKE_FIND_ROOT_PATH
     ${DEPS_PREFIX}/openssl
     ${DEPS_PREFIX}/zlib
     ${DEPS_PREFIX}/liboqs
+    ${DEPS_PREFIX}/randomx
     ${DEPS_PREFIX}/boost
     /usr/x86_64-w64-mingw32
 )
+
+# RandomX
+set(RandomX_ROOT ${DEPS_PREFIX}/randomx)
+set(RandomX_INCLUDE_DIR ${DEPS_PREFIX}/randomx/include)
+set(RandomX_LIBRARY ${DEPS_PREFIX}/randomx/lib/librandomx.a)
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
@@ -80,7 +86,6 @@ cmake .. \
     -DBUILD_WALLET_QT=OFF \
     -DBUILD_TESTS=OFF \
     -DBUILD_MINER=ON \
-    -DUSE_RANDOMX=OFF \
     -DUSE_LEVELDB=OFF \
     -DUSE_MARCH_NATIVE=OFF \
     -DAUTO_INSTALL_DEPS=OFF \
