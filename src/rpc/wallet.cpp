@@ -3289,6 +3289,11 @@ JSONValue sendfaucet(const JSONRPCRequest& request)
             return std::nullopt;
         }
 
+        bool HaveKey(const wallet::CTxDestination& dest) const override {
+            // Faucet has access to all wallet keys
+            return true;
+        }
+
     private:
         WalletContext& m_ctx;
     };

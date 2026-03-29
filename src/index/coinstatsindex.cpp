@@ -51,7 +51,7 @@ namespace {
  */
 std::string MakeStatsKey(int32_t height)
 {
-    std::string key(CoinStatsIndex::DB_KEY_STATS);
+    std::string key("S");
     // Big-endian height for lexicographic ordering
     uint32_t be = __builtin_bswap32(static_cast<uint32_t>(height));
     key.append(reinterpret_cast<const char*>(&be), sizeof(be));

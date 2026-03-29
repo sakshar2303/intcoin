@@ -404,29 +404,6 @@ std::string ReplaceAll(std::string str, const std::string& from, const std::stri
     return str;
 }
 
-std::string Explorer::GetPageHeader(const std::string& title) const {
-    std::string header = ReplaceAll(HTML_HEADER, "%TITLE%", title);
-
-    std::string networkBanner;
-    if (m_config.chain_type == net::ChainType::TESTNET) {
-        networkBanner = R"(    <div style="background:#ff6600;color:white;text-align:center;padding:8px;font-weight:bold;font-size:14px;">TESTNET - Coins have no value</div>
-)";
-    } else if (m_config.chain_type == net::ChainType::SIGNET) {
-        networkBanner = R"(    <div style="background:#6b4ce6;color:white;text-align:center;padding:8px;font-weight:bold;font-size:14px;">SIGNET - Controlled test network</div>
-)";
-    }
-    header = ReplaceAll(header, "%NETWORK_BANNER%", networkBanner);
-
-    // Only show faucet link on testnet/signet
-    std::string faucetLink;
-    if (m_config.chain_type == net::ChainType::TESTNET || m_config.chain_type == net::ChainType::SIGNET) {
-        faucetLink = "                <a href=\"/faucet\">Faucet</a>\n";
-    }
-    header = ReplaceAll(header, "%FAUCET_LINK%", faucetLink);
-
-    return header;
-}
-
 void CloseSocket(int sock) {
 #ifdef _WIN32
     closesocket(sock);
@@ -448,6 +425,28 @@ void ShutdownAndCloseSocket(int sock) {
 }
 
 } // anonymous namespace
+
+std::string Explorer::GetPageHeader(const std::string& title) const {
+    std::string header = ReplaceAll(HTML_HEADER, "%TITLE%", title);
+
+    std::string networkBanner;
+    if (m_config.chain_type == net::ChainType::TESTNET) {
+        networkBanner = R"(    <div style="background:#ff6600;color:white;text-align:center;padding:8px;font-weight:bold;font-size:14px;">TESTNET - Coins have no value</div>
+)";
+    } else if (m_config.chain_type == net::ChainType::SIGNET) {
+        networkBanner = R"(    <div style="background:#6b4ce6;color:white;text-align:center;padding:8px;font-weight:bold;font-size:14px;">SIGNET - Controlled test network</div>
+)";
+    }
+    header = ReplaceAll(header, "%NETWORK_BANNER%", networkBanner);
+
+    std::string faucetLink;
+    if (m_config.chain_type == net::ChainType::TESTNET || m_config.chain_type == net::ChainType::SIGNET) {
+        faucetLink = "                <a href=\"/faucet\">Faucet</a>\n";
+    }
+    header = ReplaceAll(header, "%FAUCET_LINK%", faucetLink);
+
+    return header;
+}
 
 // ============================================================================
 // Explorer implementation
@@ -2976,7 +2975,7 @@ std::string Explorer::RenderFaucetPage() const {
             Your )" << networkName << R"( Address
         </label>
         <input type="text" id="faucet-address"
-            placeholder=")" << addrPrefix << R"("
+            placeholder=")" << addrPrefix << R"DELIM("
             style="width: 100%; padding: 12px 16px; background: var(--bg-primary); border: 1px solid var(--border-color);
                    border-radius: 8px; color: var(--text-primary); font-family: 'SF Mono', 'Fira Code', monospace;
                    font-size: 0.9em; outline: none; box-sizing: border-box;"
@@ -2997,7 +2996,7 @@ std::string Explorer::RenderFaucetPage() const {
 
     <div style="display: flex; justify-content: space-around; padding: 15px 0; border-top: 1px solid var(--border-color);">
         <div style="text-align: center;">
-            <div style="color: var(--accent-cyan); font-size: 1.4em; font-weight: bold;">)" << std::fixed << std::setprecision(4) << amountDisplay << R"( INT</div>
+            <div style="color: var(--accent-cyan); font-size: 1.4em; font-weight: bold;">)DELIM" << std::fixed << std::setprecision(4) << amountDisplay << R"( INT</div>
             <div style="color: var(--text-secondary); font-size: 0.85em;">Per request</div>
         </div>
         <div style="text-align: center;">
@@ -3173,7 +3172,7 @@ std::string Explorer::HandleFaucetRequest(const std::string& address, const std:
     // Get current chain height for the send call
     int32_t currentHeight = 0;
     if (m_chainstate) {
-        currentHeight = m_chainstate->GetChainHeight();
+        currentHeight = m_chainstate->ActiveHeight();
     }
 
     // Send coins via wallet

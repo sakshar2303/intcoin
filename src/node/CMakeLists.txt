@@ -29,6 +29,8 @@ target_link_libraries(intcoin_node
         intcoin_net
         intcoin_sync
         intcoin_explorer
+        intcoin_rest
+        intcoin_index
 )
 
 # Include directories

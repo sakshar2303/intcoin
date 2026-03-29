@@ -18,13 +18,9 @@ namespace wallet {
 static constexpr size_t MINI_MINER_MAX_BLOCK_WEIGHT = mining::DEFAULT_BLOCK_MAX_WEIGHT;
 
 double MiniMiner::MiniMinerEntry::GetAncestorFeeRate() const {
-    CAmount ancestor_fee = fee;
-    int64_t ancestor_vsize = vsize;
-
-    // Note: ancestors includes self, so iterate to sum all ancestor fees/vsizes.
-    // However, we store only txids in the ancestor set - the actual fee/vsize
-    // lookup happens in the MiniMiner methods that call this. For the entry
-    // itself, we return its own fee rate as a baseline.
+    // Return this entry's own fee rate as baseline.
+    // Full ancestor fee rate calculation happens in MiniMiner methods
+    // that traverse the dependency graph.
     if (vsize > 0) {
         return static_cast<double>(fee) / static_cast<double>(vsize);
     }
@@ -161,7 +157,7 @@ void MiniMiner::BuildDependencyGraph(const mempool::Mempool& mempool,
     if (!m_entries.empty()) {
         m_ready = true;
         LOG_DEBUG(logging::Category::WALLET,
-            FormatLogMessage("MiniMiner: built dependency graph with %d entries for %d outpoints",
+            logging::FormatLogMessage("MiniMiner: built dependency graph with %d entries for %d outpoints",
                              m_entries.size(), outpoints.size()));
     }
 }

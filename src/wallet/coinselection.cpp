@@ -668,7 +668,6 @@ std::optional<SelectionResult> KnapsackSolver(std::vector<OutputGroup>& utxo_poo
     // Step 3: Random subset selection
     std::optional<std::vector<size_t>> best_random_selection;
     CAmount best_random_amount = MAX_MONEY;
-    int best_random_weight = max_selection_weight + 1;
 
     for (size_t attempt = 0; attempt < KNAPSACK_MAX_TRIES; ++attempt) {
         CAmount curr_amount = 0;
@@ -698,7 +697,6 @@ std::optional<SelectionResult> KnapsackSolver(std::vector<OutputGroup>& utxo_poo
             curr_amount < best_random_amount) {
             best_random_selection = curr_selection;
             best_random_amount = curr_amount;
-            best_random_weight = curr_weight;
 
             // If we found an exact match for total_target, stop early
             if (curr_amount == total_target) {

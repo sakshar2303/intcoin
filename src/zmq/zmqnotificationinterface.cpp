@@ -50,7 +50,7 @@ std::unique_ptr<CZMQNotificationInterface> CZMQNotificationInterface::Create()
             n.topic = tc.topic;
             notifiers.push_back(std::move(n));
             LOG_INFO(logging::Category::NET,
-                FormatLogMessage("ZMQ: Configured %s at %s", tc.topic, address->c_str()));
+                logging::FormatLogMessage("ZMQ: Configured %s at %s", tc.topic, address->c_str()));
         }
     }
 
@@ -77,7 +77,7 @@ bool CZMQNotificationInterface::Initialize()
         notifier.socket = zmq_socket(m_context, ZMQ_PUB);
         if (!notifier.socket) {
             LOG_ERROR(logging::Category::NET,
-                FormatLogMessage("ZMQ: Failed to create socket for %s: %s",
+                logging::FormatLogMessage("ZMQ: Failed to create socket for %s: %s",
                     notifier.topic.c_str(), zmq_strerror(zmq_errno())));
             Shutdown();
             return false;
@@ -88,7 +88,7 @@ bool CZMQNotificationInterface::Initialize()
         int rc = zmq_setsockopt(notifier.socket, ZMQ_SNDHWM, &hwm, sizeof(hwm));
         if (rc != 0) {
             LOG_WARNING(logging::Category::NET,
-                FormatLogMessage("ZMQ: Failed to set HWM for %s: %s",
+                logging::FormatLogMessage("ZMQ: Failed to set HWM for %s: %s",
                     notifier.topic.c_str(), zmq_strerror(zmq_errno())));
         }
 
@@ -96,7 +96,7 @@ bool CZMQNotificationInterface::Initialize()
         rc = zmq_bind(notifier.socket, notifier.address.c_str());
         if (rc != 0) {
             LOG_ERROR(logging::Category::NET,
-                FormatLogMessage("ZMQ: Failed to bind %s to %s: %s",
+                logging::FormatLogMessage("ZMQ: Failed to bind %s to %s: %s",
                     notifier.topic.c_str(), notifier.address.c_str(),
                     zmq_strerror(zmq_errno())));
             Shutdown();
@@ -104,12 +104,12 @@ bool CZMQNotificationInterface::Initialize()
         }
 
         LOG_INFO(logging::Category::NET,
-            FormatLogMessage("ZMQ: Bound %s to %s",
+            logging::FormatLogMessage("ZMQ: Bound %s to %s",
                 notifier.topic.c_str(), notifier.address.c_str()));
     }
 
     LOG_INFO(logging::Category::NET,
-        FormatLogMessage("ZMQ: Initialized with %zu notifier(s)", m_notifiers.size()));
+        logging::FormatLogMessage("ZMQ: Initialized with %zu notifier(s)", m_notifiers.size()));
     return true;
 }
 
@@ -144,7 +144,7 @@ bool CZMQNotificationInterface::SendMessage(Notifier& notifier,
     if (rc == -1) {
         zmq_msg_close(&topicMsg);
         LOG_WARNING(logging::Category::NET,
-            FormatLogMessage("ZMQ: Failed to send topic for %s: %s",
+            logging::FormatLogMessage("ZMQ: Failed to send topic for %s: %s",
                 notifier.topic.c_str(), zmq_strerror(zmq_errno())));
         return false;
     }
@@ -158,7 +158,7 @@ bool CZMQNotificationInterface::SendMessage(Notifier& notifier,
     if (rc == -1) {
         zmq_msg_close(&dataMsg);
         LOG_WARNING(logging::Category::NET,
-            FormatLogMessage("ZMQ: Failed to send data for %s: %s",
+            logging::FormatLogMessage("ZMQ: Failed to send data for %s: %s",
                 notifier.topic.c_str(), zmq_strerror(zmq_errno())));
         return false;
     }
@@ -179,7 +179,7 @@ bool CZMQNotificationInterface::SendMessage(Notifier& notifier,
     if (rc == -1) {
         zmq_msg_close(&seqMsg);
         LOG_WARNING(logging::Category::NET,
-            FormatLogMessage("ZMQ: Failed to send sequence for %s: %s",
+            logging::FormatLogMessage("ZMQ: Failed to send sequence for %s: %s",
                 notifier.topic.c_str(), zmq_strerror(zmq_errno())));
         return false;
     }
@@ -225,7 +225,7 @@ void CZMQNotificationInterface::BlockConnected(const CBlock& block, int height)
     SendSequenceMessage(hash, 'C');
 
     LOG_DEBUG(logging::Category::NET,
-        FormatLogMessage("ZMQ: Block connected notification at height %d", height));
+        logging::FormatLogMessage("ZMQ: Block connected notification at height %d", height));
 }
 
 void CZMQNotificationInterface::BlockDisconnected(const CBlock& block, int height)
@@ -240,7 +240,7 @@ void CZMQNotificationInterface::BlockDisconnected(const CBlock& block, int heigh
     SendSequenceMessage(hash, 'D');
 
     LOG_DEBUG(logging::Category::NET,
-        FormatLogMessage("ZMQ: Block disconnected notification at height %d", height));
+        logging::FormatLogMessage("ZMQ: Block disconnected notification at height %d", height));
 }
 
 void CZMQNotificationInterface::TransactionAddedToMempool(const CTransactionRef& tx)

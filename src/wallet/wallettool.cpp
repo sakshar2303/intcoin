@@ -14,6 +14,7 @@
 
 #include <crypto/crypto.h>
 #include <util/logging.h>
+#include <util/strencodings.h>
 #include <version.h>
 #include <wallet/wallet.h>
 #include <wallet/walletdb.h>
@@ -30,26 +31,6 @@
 #include <vector>
 
 namespace {
-
-// ============================================================================
-// Hex Utilities
-// ============================================================================
-
-constexpr char hexmap[] = "0123456789abcdef";
-
-std::string HexStr(const uint8_t* data, size_t len) {
-    std::string result;
-    result.reserve(len * 2);
-    for (size_t i = 0; i < len; ++i) {
-        result += hexmap[(data[i] >> 4) & 0xF];
-        result += hexmap[data[i] & 0xF];
-    }
-    return result;
-}
-
-std::string HexStr(const std::vector<uint8_t>& data) {
-    return HexStr(data.data(), data.size());
-}
 
 // ============================================================================
 // Argument Parsing

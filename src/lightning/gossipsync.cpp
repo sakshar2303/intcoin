@@ -887,7 +887,7 @@ std::vector<ShortChannelId> DecodeShortChannelIds(const std::vector<uint8_t>& da
     if (data.empty()) return result;
 
     std::vector<uint8_t> raw;
-    EncodingType type = static_cast<EncodingType>(data[0]);
+    [[maybe_unused]] EncodingType type = static_cast<EncodingType>(data[0]);
 
 #ifdef USE_ZLIB
     if (type == EncodingType::ZLIB_COMPRESSED) {
@@ -995,7 +995,19 @@ uint32_t CalculateGossipChecksum(const ChannelPolicy& policy) {
         data.push_back((policy.fee_rate_ppm >> (i * 8)) & 0xFF);
     }
 
+#ifdef USE_ZLIB
     return crc32(0, data.data(), data.size());
+#else
+    // Simple CRC32 fallback when zlib is not available
+    uint32_t crc = 0xFFFFFFFF;
+    for (size_t i = 0; i < data.size(); ++i) {
+        crc ^= data[i];
+        for (int j = 0; j < 8; ++j) {
+            crc = (crc >> 1) ^ (0xEDB88320 & (-(crc & 1)));
+        }
+    }
+    return ~crc;
+#endif
 }
 
 } // namespace lightning

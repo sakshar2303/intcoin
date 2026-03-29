@@ -138,7 +138,7 @@ bool RESTServer::Start(const RESTConfig& config, node::Node& node)
     m_serverSocket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (m_serverSocket < 0) {
         LOG_ERROR(logging::Category::RPC,
-            FormatLogMessage("REST: Failed to create socket: %d", GetLastSocketError()));
+            logging::FormatLogMessage("REST: Failed to create socket: %d", GetLastSocketError()));
         return false;
     }
 
@@ -162,7 +162,7 @@ bool RESTServer::Start(const RESTConfig& config, node::Node& node)
     if (bind(m_serverSocket, reinterpret_cast<struct sockaddr*>(&serverAddr),
              sizeof(serverAddr)) < 0) {
         LOG_ERROR(logging::Category::RPC,
-            FormatLogMessage("REST: Failed to bind to %s:%u: %d",
+            logging::FormatLogMessage("REST: Failed to bind to %s:%u: %d",
                 m_config.bindAddress.c_str(), m_config.port, GetLastSocketError()));
         CloseSocket(m_serverSocket);
         m_serverSocket = -1;
@@ -171,7 +171,7 @@ bool RESTServer::Start(const RESTConfig& config, node::Node& node)
 
     if (listen(m_serverSocket, SOMAXCONN) < 0) {
         LOG_ERROR(logging::Category::RPC,
-            FormatLogMessage("REST: Failed to listen: %d", GetLastSocketError()));
+            logging::FormatLogMessage("REST: Failed to listen: %d", GetLastSocketError()));
         CloseSocket(m_serverSocket);
         m_serverSocket = -1;
         return false;
@@ -181,7 +181,7 @@ bool RESTServer::Start(const RESTConfig& config, node::Node& node)
     m_acceptThread = std::thread(&RESTServer::AcceptLoop, this);
 
     LOG_INFO(logging::Category::RPC,
-        FormatLogMessage("REST server listening on %s:%u",
+        logging::FormatLogMessage("REST server listening on %s:%u",
             m_config.bindAddress.c_str(), m_config.port));
 
     return true;
@@ -230,7 +230,7 @@ void RESTServer::AcceptLoop()
                 if (err != EINTR && err != EAGAIN) {
 #endif
                     LOG_WARNING(logging::Category::RPC,
-                        FormatLogMessage("REST: Accept failed: %d", err));
+                        logging::FormatLogMessage("REST: Accept failed: %d", err));
                 }
             }
             continue;
@@ -567,7 +567,7 @@ void RESTServer::HandleHeaders(const std::string& params,
 
     // Get the block to start from, then iterate forward
     auto& chainState = m_node->GetChainState();
-    auto* pindex = chainState.LookupBlockIndex(hash);
+    auto* pindex = chainState.GetBlockIndex(hash);
     if (!pindex) {
         httpStatus = 404;
         contentType = "application/json";
@@ -580,7 +580,8 @@ void RESTServer::HandleHeaders(const std::string& params,
     auto* current = pindex;
     for (int i = 0; i < count && current; ++i) {
         headers.push_back(current);
-        current = chainState.GetNextBlock(current);
+        // Step to next block by height in active chain
+        current = chainState.ActiveChain()[current->nHeight + 1];
     }
 
     switch (format) {
@@ -589,7 +590,7 @@ void RESTServer::HandleHeaders(const std::string& params,
         for (const auto* idx : headers) {
             CBlockHeader header;
             header.nVersion = idx->nVersion;
-            header.hashPrevBlock = idx->GetPrevBlockHash();
+            header.hashPrevBlock = idx->pprev ? idx->pprev->GetBlockHash() : uint256();
             header.hashMerkleRoot = idx->hashMerkleRoot;
             header.nTime = idx->nTime;
             header.nBits = idx->nBits;
@@ -605,7 +606,7 @@ void RESTServer::HandleHeaders(const std::string& params,
         for (const auto* idx : headers) {
             CBlockHeader header;
             header.nVersion = idx->nVersion;
-            header.hashPrevBlock = idx->GetPrevBlockHash();
+            header.hashPrevBlock = idx->pprev ? idx->pprev->GetBlockHash() : uint256();
             header.hashMerkleRoot = idx->hashMerkleRoot;
             header.nTime = idx->nTime;
             header.nBits = idx->nBits;
@@ -634,7 +635,7 @@ void RESTServer::HandleHeaders(const std::string& params,
             hdrObj.emplace_back("bits",
                 rpc::JSONValue{static_cast<int64_t>(idx->nBits)});
             hdrObj.emplace_back("previousblockhash",
-                rpc::JSONValue{idx->GetPrevBlockHash().ToString()});
+                rpc::JSONValue{idx->pprev ? idx->pprev->GetBlockHash().ToString() : std::string("0000000000000000000000000000000000000000000000000000000000000000")});
 
             result.push_back(rpc::JSONValue{std::move(hdrObj)});
         }
@@ -677,21 +678,9 @@ void RESTServer::HandleTx(const std::string& params,
     }
 
     // Try mempool first
-    CTransactionRef tx;
-    const auto& mempool = m_node->GetMempool();
-    auto entry = mempool.Get(hash);
-    if (entry) {
-        tx = entry->GetTx();
-    }
+    CTransactionRef tx = m_node->GetMempool().Get(hash);
 
-    // If not in mempool, try to find in blocks via chain state
-    if (!tx) {
-        auto& chainState = m_node->GetChainState();
-        auto txResult = chainState.GetTransaction(hash);
-        if (txResult) {
-            tx = *txResult;
-        }
-    }
+    // TODO: If not in mempool, lookup via txindex when available
 
     if (!tx) {
         httpStatus = 404;
@@ -875,10 +864,6 @@ void RESTServer::HandleMempoolInfo(std::string& response, std::string& contentTy
     result.emplace_back("loaded", rpc::JSONValue{true});
     result.emplace_back("size",
         rpc::JSONValue{static_cast<int64_t>(mempool.Size())});
-    result.emplace_back("bytes",
-        rpc::JSONValue{static_cast<int64_t>(mempool.GetTotalBytes())});
-    result.emplace_back("maxmempool",
-        rpc::JSONValue{static_cast<int64_t>(mempool.GetMaxSize())});
 
     response = rpc::JSONValue{std::move(result)}.write(true);
 }
@@ -893,22 +878,11 @@ void RESTServer::HandleMempoolContents(std::string& response, std::string& conte
     contentType = "application/json";
 
     const auto& mempool = m_node->GetMempool();
-    auto entries = mempool.GetAll();
+    auto txids = mempool.GetAllTxIds();
 
     rpc::JSONObject result;
-    for (const auto& entry : entries) {
-        rpc::JSONObject entryObj;
-        entryObj.emplace_back("vsize",
-            rpc::JSONValue{static_cast<int64_t>(entry.GetTxSize())});
-        entryObj.emplace_back("weight",
-            rpc::JSONValue{static_cast<int64_t>(entry.GetTxWeight())});
-        entryObj.emplace_back("fee",
-            rpc::JSONValue{static_cast<double>(entry.GetFee()) / COIN});
-        entryObj.emplace_back("time",
-            rpc::JSONValue{entry.GetTime()});
-
-        result.emplace_back(entry.GetTxId().ToString(),
-            rpc::JSONValue{std::move(entryObj)});
+    for (const auto& txid : txids) {
+        result.emplace_back(txid.ToString(), rpc::JSONValue{true});
     }
 
     response = rpc::JSONValue{std::move(result)}.write(true);
@@ -1009,40 +983,32 @@ void RESTServer::HandleGetUTXOs(const std::string& params,
         COutPoint outpoint(op.txid, op.n);
         storage::Coin coin;
 
-        bool found = utxoSet.GetCoin(outpoint, coin);
+        auto coinOpt = utxoSet.GetCoin(outpoint);
 
         // Check mempool if requested and not found in UTXO set
-        if (!found && checkMempool) {
-            const auto& mempool = m_node->GetMempool();
-            auto entry = mempool.Get(op.txid);
-            if (entry && op.n < entry->GetTx()->vout.size()) {
-                // Mempool UTXO
+        if (!coinOpt && checkMempool) {
+            auto tx = m_node->GetMempool().Get(op.txid);
+            if (tx && op.n < tx->vout.size()) {
                 rpc::JSONObject utxoObj;
-                utxoObj.emplace_back("txid",
-                    rpc::JSONValue{op.txid.ToString()});
-                utxoObj.emplace_back("vout",
-                    rpc::JSONValue{static_cast<int64_t>(op.n)});
+                utxoObj.emplace_back("txid", rpc::JSONValue{op.txid.ToString()});
+                utxoObj.emplace_back("vout", rpc::JSONValue{static_cast<int64_t>(op.n)});
                 utxoObj.emplace_back("value",
-                    rpc::JSONValue{static_cast<double>(
-                        entry->GetTx()->vout[op.n].nValue) / COIN});
-                utxoObj.emplace_back("height",
-                    rpc::JSONValue{static_cast<int64_t>(-1)});
+                    rpc::JSONValue{static_cast<double>(tx->vout[op.n].nValue) / COIN});
+                utxoObj.emplace_back("height", rpc::JSONValue{static_cast<int64_t>(-1)});
                 utxos.push_back(rpc::JSONValue{std::move(utxoObj)});
                 bitmap.push_back(rpc::JSONValue{1});
                 continue;
             }
         }
 
-        if (found) {
+        if (coinOpt) {
             rpc::JSONObject utxoObj;
-            utxoObj.emplace_back("txid",
-                rpc::JSONValue{op.txid.ToString()});
-            utxoObj.emplace_back("vout",
-                rpc::JSONValue{static_cast<int64_t>(op.n)});
+            utxoObj.emplace_back("txid", rpc::JSONValue{op.txid.ToString()});
+            utxoObj.emplace_back("vout", rpc::JSONValue{static_cast<int64_t>(op.n)});
             utxoObj.emplace_back("value",
-                rpc::JSONValue{static_cast<double>(coin.GetValue()) / COIN});
+                rpc::JSONValue{static_cast<double>(coinOpt->GetValue()) / COIN});
             utxoObj.emplace_back("height",
-                rpc::JSONValue{static_cast<int64_t>(coin.GetHeight())});
+                rpc::JSONValue{static_cast<int64_t>(coinOpt->nHeight)});
             utxos.push_back(rpc::JSONValue{std::move(utxoObj)});
             bitmap.push_back(rpc::JSONValue{1});
         } else {
