@@ -1,0 +1,12 @@
+# INTcoin testnet seed nodes
+# Format: ip:port (one per line)
+# Lines starting with # are comments
+
+# US server
+74.208.112.43:12210
+
+# EU server
+87.106.23.239:12210
+
+# UK server
+51.155.97.192:12210

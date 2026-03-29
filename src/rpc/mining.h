@@ -10,7 +10,11 @@
 #include <mempool/mempool.h>
 #include <consensus/params.h>
 
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <functional>
+#include <mutex>
 
 namespace rpc {
 
@@ -29,6 +33,39 @@ struct MiningContext {
     std::function<void(const uint256&)> relayBlockCallback;
 
     bool IsValid() const { return chainman != nullptr; }
+
+    /**
+     * Notify that the chain tip has changed (new block connected).
+     *
+     * Called by the node when a new block is accepted. Wakes up any
+     * getblocktemplate longpoll waiters.
+     */
+    void NotifyTipChanged() {
+        m_tip_sequence.fetch_add(1, std::memory_order_relaxed);
+        m_tip_cv.notify_all();
+    }
+
+    /**
+     * Wait for a tip change or timeout.
+     *
+     * @param current_seq Tip sequence at time of last response
+     * @param timeout Maximum wait time
+     * @return true if tip changed, false on timeout
+     */
+    bool WaitForTipChange(uint64_t current_seq, std::chrono::milliseconds timeout) const {
+        std::unique_lock<std::mutex> lock(m_tip_mutex);
+        return m_tip_cv.wait_for(lock, timeout, [&]() {
+            return m_tip_sequence.load(std::memory_order_relaxed) > current_seq;
+        });
+    }
+
+    /** Get current tip sequence number. */
+    uint64_t GetTipSequence() const { return m_tip_sequence.load(std::memory_order_relaxed); }
+
+private:
+    std::atomic<uint64_t> m_tip_sequence{0};
+    mutable std::mutex m_tip_mutex;
+    mutable std::condition_variable m_tip_cv;
 };
 
 /**

@@ -203,6 +203,34 @@ struct Params {
     /** Map of block heights to their AssumeUTXO data */
     std::vector<AssumeUTXOData> assumeutxo;
 
+    // =========================================================================
+    // Chain Transaction Statistics
+    // =========================================================================
+
+    /**
+     * Data used to estimate the verification progress during initial sync.
+     *
+     * Contains a snapshot of chain transaction count at a known time, plus
+     * an estimated transaction rate, allowing the node to extrapolate total
+     * expected transactions and report a meaningful sync progress percentage.
+     */
+    struct ChainTxData {
+        int64_t nTime;      //!< UNIX timestamp of last known block
+        int64_t nTxCount;   //!< Total number of transactions at that time
+        double dTxRate;     //!< Estimated transactions per second after that timestamp
+    };
+    ChainTxData chainTxData;
+
+    // =========================================================================
+    // Assumed Chain Size
+    // =========================================================================
+
+    /** Estimated blockchain size in GB (for disk space warnings) */
+    uint64_t m_assumed_blockchain_size{0};
+
+    /** Estimated chain state (UTXO set) size in GB */
+    uint64_t m_assumed_chain_state_size{0};
+
     /**
      * Get AssumeUTXO data for a specific height.
      * @return pointer to data if available, nullptr otherwise

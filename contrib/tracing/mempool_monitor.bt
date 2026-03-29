@@ -1,0 +1,44 @@
+#!/usr/bin/env bpftrace
+
+/*
+ * mempool_monitor.bt - Monitor mempool activity.
+ *
+ * Traces transactions entering and leaving the mempool, including
+ * rejected transactions. Prints running totals every 30 seconds.
+ *
+ * Usage:
+ *   bpftrace contrib/tracing/mempool_monitor.bt -p $(pidof intcoind)
+ *
+ * Requires intcoind built with -DENABLE_TRACING=ON.
+ */
+
+BEGIN {
+    printf("Monitoring mempool activity...\n");
+}
+
+usdt:./bin/intcoind:intcoin:mempool_added {
+    printf("Mempool add: txid=%s vsize=%d\n", str(arg0), arg1);
+    @added = count();
+    @total_vsize = sum(arg1);
+}
+
+usdt:./bin/intcoind:intcoin:mempool_removed {
+    printf("Mempool remove: txid=%s reason=%s vsize=%d\n", str(arg0), str(arg1), arg2);
+    @removed = count();
+    @removed_reason[str(arg1)] = count();
+}
+
+usdt:./bin/intcoind:intcoin:mempool_rejected {
+    printf("Mempool reject: txid=%s\n", str(arg0));
+    @rejected = count();
+}
+
+interval:s:30 {
+    printf("\n--- Mempool stats (last 30s) ---\n");
+    print(@added);
+    print(@removed);
+    print(@rejected);
+    print(@removed_reason);
+    print(@total_vsize);
+    printf("---\n\n");
+}

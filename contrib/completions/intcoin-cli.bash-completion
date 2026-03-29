@@ -1,0 +1,126 @@
+# bash completion for intcoin-cli
+
+_intcoin_cli()
+{
+    local cur prev opts commands
+    COMPREPLY=()
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+
+    opts="-testnet -signet -regtest
+          -rpcconnect= -rpcport= -rpcuser= -rpcpassword=
+          -rpccookiefile= -rpcwait -rpcwaittimeout=
+          -named -stdin -stdinrpcpass -stdinwalletpassphrase
+          -datadir= -conf=
+          -help -version"
+
+    commands="
+        getblockchaininfo getbestblockhash getblockcount getblockhash
+        getblock getblockheader getchaintips getdifficulty
+        gettxout gettxoutsetinfo getchaintxstats getblockstats
+        waitfornewblock waitforblock waitforblockheight
+        invalidateblock reconsiderblock verifychain
+        dumptxoutset loadtxoutset
+        getblockfilter getblockfilterheaders getblockfiltercheckpoints
+        gettxoutproof verifytxoutproof
+        pruneblockchain preciousblock
+        scantxoutset scanblocks
+        getdeploymentinfo
+        getforkstats getforkevents getcheckpoints addcheckpoint
+        lockchain unlockchain getreorghistory
+
+        getnetworkinfo getnettotals getpeerinfo getconnectioncount
+        addnode getaddednodeinfo disconnectnode ping
+        setban listbanned clearbanned
+        getaddrmaninfo addpeeraddress getnodeaddresses
+        setnetworkactive
+
+        createwallet loadwallet unloadwallet listwallets listwalletdir
+        getwalletinfo getnewaddress getaddressinfo listaddresses
+        getbalance getbalances getunconfirmedbalance
+        listunspent sendtoaddress sendmany
+        gettransaction listtransactions
+        signmessage verifymessage
+        dumpprivkey importprivkey
+        importaddress listwatchonly removewatchonly
+        getmasterxpub
+        bumpfee psbtbumpfee
+        exportlabels importlabels
+        encryptwallet walletpassphrase walletlock walletpassphrasechange
+        abandontransaction rescanblockchain abortrescan
+        lockunspent listlockunspent
+        backupwallet validateaddress getrawchangeaddress
+        send sendall setlabel getaddressesbylabel listlabels
+        listreceivedbyaddress
+
+        getrawtransaction decoderawtransaction decodescript
+        createrawtransaction signrawtransactionwithkey signrawtransactionwithwallet
+        sendrawtransaction testmempoolaccept
+        combinerawtransaction fundrawtransaction
+
+        createpst decodepst analyzepst combinepst finalizepst
+        utxoupdatepst joinpsts converttopst
+        walletcreatedfundedpst walletprocesspst signpst sendpst
+        descriptorprocesspst
+
+        getdescriptorinfo deriveaddresses derivekey
+        importdescriptors listdescriptors createmultisig
+
+        bsms_coordinator_init bsms_coordinator_addkey
+        bsms_coordinator_generate bsms_coordinator_status
+        bsms_signer_init bsms_signer_export
+        bsms_signer_import bsms_signer_confirm
+
+        recovery_create recovery_info recovery_trigger recovery_cancel
+        recovery_execute recovery_status recovery_list
+
+        createpaymentcode getpaymentcode decodepaymentcode
+        getpaymentcodeaddress listpaymentcodenotifications
+
+        ln_getinfo ln_getbalance ln_connect ln_disconnect ln_listpeers
+        ln_openchannel ln_closechannel ln_listchannels ln_pendingchannels
+        ln_createinvoice ln_decodeinvoice ln_sendpayment
+        ln_keysend ln_listpayments ln_listinvoices
+        ln_createoffer ln_disableoffer ln_listoffers ln_decodeoffer
+        ln_fetchinvoice ln_payoffer
+        ln_exportbackup ln_verifybackup
+
+        getauditlog getauditstats
+        rbac_createuser rbac_listusers rbac_listroles rbac_assignrole
+        policy_list policy_evaluate policy_pendingapprovals policy_approve
+        whitelist_add whitelist_list whitelist_check
+        signer_list signer_enumeratekeys
+
+        getmempoolinfo getrawmempool getmempoolentry
+        getmempoolancestors getmempooldescendants
+        estimatesmartfee getmempoolcluster gettxspendingprevout savemempool
+        prioritisetransaction
+
+        getmininginfo getnetworkhashps getblocktemplate
+        submitblock submitheader
+        generatetoaddress generateblock
+
+        help stop uptime getmemoryinfo logging getrpcinfo
+        getindexinfo echo
+    "
+
+    case "$prev" in
+        -datadir)
+            _filedir -d
+            return 0
+            ;;
+        -conf|-rpccookiefile)
+            _filedir
+            return 0
+            ;;
+    esac
+
+    if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "$opts" -- "$cur") )
+        return 0
+    fi
+
+    COMPREPLY=( $(compgen -W "$commands" -- "$cur") )
+    return 0
+}
+complete -F _intcoin_cli intcoin-cli

@@ -15,8 +15,10 @@
 #include <consensus/amount.h>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -25,6 +27,14 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+
+namespace wallet {
+class WalletManager;
+}
+
+namespace net {
+enum class ChainType;
+}
 
 namespace explorer {
 
@@ -137,6 +147,12 @@ struct ExplorerConfig {
     uint32_t cache_ttl_seconds{10};
     uint32_t max_tx_per_address{1000};
     uint32_t rate_limit_requests{100};  // per minute
+
+    // Faucet settings (testnet/signet only)
+    bool faucet_enabled{false};
+    CAmount faucet_amount{10000 * 100};       // 100 INT per request (COIN=10000)
+    int faucet_cooldown_hours{24};            // 24 hour cooldown per IP/address
+    net::ChainType chain_type{};              // Set by node to determine network
 };
 
 /**
@@ -190,6 +206,14 @@ public:
                     std::shared_ptr<storage::AddressIndex> addrindex = nullptr);
 
     /**
+     * Set wallet manager for faucet functionality.
+     * Must be called after Initialize() and before Start() if faucet is enabled.
+     */
+    void SetWalletManager(wallet::WalletManager* walletManager) {
+        m_walletManager = walletManager;
+    }
+
+    /**
      * Start the explorer server
      */
     bool Start();
@@ -232,6 +256,7 @@ private:
     std::string RenderMempoolPage() const;
     std::string RenderRichListPage() const;
     std::string RenderSearchPage(const std::string& query) const;
+    std::string RenderFaucetPage() const;
 
     // API request handlers
     std::string HandleStatusRequest() const;
@@ -247,6 +272,10 @@ private:
     std::string HandleAddressTxsRequest(const std::string& address, int page, int limit) const;
     std::string HandleAddressUtxosRequest(const std::string& address) const;
     std::string HandleSupplyRequest() const;
+
+    // Faucet
+    std::string HandleFaucetRequest(const std::string& address, const std::string& clientIP);
+    bool IsFaucetAvailable() const;
 
     // Helper methods
     std::string FormatAmount(CAmount amount) const;
@@ -301,6 +330,20 @@ private:
 
     // UTXO iteration limits for pagination
     static constexpr size_t MAX_UTXOS_PER_REQUEST = 1000;
+
+    // Faucet state
+    struct FaucetTransaction {
+        std::string address;
+        std::string txid;
+        CAmount amount{0};
+        int64_t timestamp{0};
+    };
+
+    wallet::WalletManager* m_walletManager{nullptr};
+    std::map<std::string, std::chrono::steady_clock::time_point> m_faucetIPCooldowns;
+    std::map<std::string, std::chrono::steady_clock::time_point> m_faucetAddressCooldowns;
+    std::vector<FaucetTransaction> m_recentFaucetTxs;
+    mutable std::mutex m_faucetMutex;
 };
 
 /**

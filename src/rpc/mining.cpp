@@ -95,6 +95,11 @@ private:
 // Rate limiter: 10 requests/second, burst of 20
 static RPCRateLimiter g_blocktemplate_limiter(10.0, 20);
 
+// Default longpoll timeout in seconds
+static constexpr int64_t GBT_LONGPOLL_TIMEOUT_DEFAULT = 30;
+// Maximum longpoll timeout to prevent resource exhaustion
+static constexpr int64_t GBT_LONGPOLL_TIMEOUT_MAX = 300;
+
 // Sets the global mining context for RPC operations.
 // Note: The context object must outlive all RPC calls (typically program lifetime).
 void SetMiningContext(MiningContext* ctx)
@@ -320,6 +325,98 @@ JSONValue getblocktemplate(const JSONRPCRequest& request)
         throw JSONRPCError(RPCErrorCode::MISC_ERROR, "Chain not initialized");
     }
 
+    // =========================================================================
+    // Longpolling support
+    // =========================================================================
+    //
+    // If the request contains a "longpollid" field, block until the chain tip
+    // changes or the mempool sequence advances past the provided value.
+    // The longpollid format is: <first 16 hex chars of tip hash><mempool sequence>
+    //
+    if (request.paramCount() >= 1 && request.getParam(0).isObject()) {
+        const auto& tmplReq = request.getParam(0);
+
+        if (tmplReq.hasKey("longpollid") && tmplReq["longpollid"].isString()) {
+            std::string longpollid = tmplReq["longpollid"].getString();
+
+            logging::GetLogger().Debug(logging::Category::RPC, "mining.cpp:getblocktemplate",
+                "Longpoll request: id=" + longpollid);
+
+            // Parse longpollid: first 16 hex chars = tip hash prefix, rest = mempool sequence
+            uint64_t lpMempoolSeq = 0;
+            std::string lpTipPrefix;
+
+            if (longpollid.size() > 16) {
+                lpTipPrefix = longpollid.substr(0, 16);
+                try {
+                    lpMempoolSeq = std::stoull(longpollid.substr(16));
+                } catch (...) {
+                    // Invalid sequence - treat as immediate return
+                    lpMempoolSeq = 0;
+                }
+            }
+
+            // Check if tip already changed since the longpollid was issued
+            std::string currentTipPrefix = tip->GetBlockHash().ToString().substr(0, 16);
+            if (currentTipPrefix == lpTipPrefix) {
+                // Tip hasn't changed - wait for tip change or mempool activity
+                int64_t timeoutSecs = GBT_LONGPOLL_TIMEOUT_DEFAULT;
+
+                // Allow custom timeout from template_request
+                if (tmplReq.hasKey("longpolltimeout") && tmplReq["longpolltimeout"].isInt()) {
+                    timeoutSecs = tmplReq["longpolltimeout"].getInt();
+                    if (timeoutSecs <= 0) timeoutSecs = GBT_LONGPOLL_TIMEOUT_DEFAULT;
+                    if (timeoutSecs > GBT_LONGPOLL_TIMEOUT_MAX) timeoutSecs = GBT_LONGPOLL_TIMEOUT_MAX;
+                }
+
+                auto deadline = std::chrono::steady_clock::now() +
+                    std::chrono::seconds(timeoutSecs);
+
+                uint64_t tipSeqAtStart = ctx.GetTipSequence();
+
+                logging::GetLogger().Debug(logging::Category::RPC, "mining.cpp:getblocktemplate",
+                    "Longpoll waiting: timeout=" + std::to_string(timeoutSecs) +
+                    "s mempool_seq=" + std::to_string(lpMempoolSeq));
+
+                // Poll in 1-second intervals checking both tip and mempool
+                while (std::chrono::steady_clock::now() < deadline) {
+                    // Check tip change
+                    if (ctx.GetTipSequence() > tipSeqAtStart) {
+                        logging::GetLogger().Debug(logging::Category::RPC, "mining.cpp:getblocktemplate",
+                            "Longpoll woke: tip changed");
+                        break;
+                    }
+
+                    // Check mempool change
+                    if (ctx.mempool && ctx.mempool->GetSequence() > lpMempoolSeq) {
+                        logging::GetLogger().Debug(logging::Category::RPC, "mining.cpp:getblocktemplate",
+                            "Longpoll woke: mempool changed (seq=" +
+                            std::to_string(ctx.mempool->GetSequence()) + ")");
+                        break;
+                    }
+
+                    // Wait on either tip or mempool change with short timeout
+                    if (ctx.mempool) {
+                        ctx.mempool->WaitForSequenceChange(lpMempoolSeq,
+                            std::chrono::milliseconds(1000));
+                    } else {
+                        ctx.WaitForTipChange(tipSeqAtStart,
+                            std::chrono::milliseconds(1000));
+                    }
+                }
+
+                logging::GetLogger().Debug(logging::Category::RPC, "mining.cpp:getblocktemplate",
+                    "Longpoll finished, generating template");
+            }
+
+            // Refresh tip after waiting
+            tip = ctx.chainman->ActiveTip();
+            if (!tip) {
+                throw JSONRPCError(RPCErrorCode::MISC_ERROR, "Chain not initialized");
+            }
+        }
+    }
+
     // Rate limiting to prevent DoS via expensive template generation
     if (!g_blocktemplate_limiter.TryAcquire()) {
         int64_t waitMs = g_blocktemplate_limiter.GetWaitTimeMs();
@@ -415,9 +512,18 @@ JSONValue getblocktemplate(const JSONRPCRequest& request)
     result.emplace_back("sizelimit", JSONValue{4000000});
     result.emplace_back("weightlimit", JSONValue{4000000});
 
+    // Longpoll ID: first 16 hex chars of tip hash + mempool sequence
+    {
+        uint64_t mempoolSeq = ctx.mempool ? ctx.mempool->GetSequence() : 0;
+        std::string longpollid = tip->GetBlockHash().ToString().substr(0, 16) +
+            std::to_string(mempoolSeq);
+        result.emplace_back("longpollid", JSONValue{longpollid});
+    }
+
     // Capabilities
     JSONArray capabilities;
     capabilities.push_back(JSONValue{"proposal"});
+    capabilities.push_back(JSONValue{"longpoll"});
     result.emplace_back("capabilities", JSONValue{std::move(capabilities)});
 
     return JSONValue{std::move(result)};

@@ -1,0 +1,247 @@
+#compdef intcoind intcoin-cli intcoin-miner
+
+# zsh completions for INTcoin tools
+
+_intcoind() {
+    local -a args
+    args=(
+        '-testnet[Use the test chain]'
+        '-signet[Use the signet chain]'
+        '-regtest[Use the regression test chain]'
+        '-datadir=[Specify data directory]:directory:_files -/'
+        '-conf=[Specify configuration file]:file:_files'
+        '-port=[Listen for connections on port]:port'
+        '-rpcport=[Listen for JSON-RPC connections on port]:port'
+        '-rpcuser=[Username for JSON-RPC connections]:user'
+        '-rpcpassword=[Password for JSON-RPC connections]:password'
+        '-rpcbind=[Bind to address for JSON-RPC]:address'
+        '-rpcallowip=[Allow JSON-RPC connections from IP]:ip'
+        '-daemon[Run in the background as a daemon]'
+        '-printtoconsole[Send trace/debug info to console]'
+        '-server[Accept command line and JSON-RPC commands]'
+        '-debug=[Output debugging information]:category:(net tor mempool http bench walletdb rpc estimatefee addrman selectcoins reindex cmpctblock rand prune proxy mempoolrej libevent coindb qt leveldb validation i2p ipc lock util blockstorage txreconciliation scan txpackages 0 1 all)'
+        '-debugexclude=[Exclude debugging category]:category'
+        '-loglevel=[Set log level]:level'
+        '-maxconnections=[Maximum number of connections]:count'
+        '-maxuploadtarget=[Maximum upload target in MiB per day]:MiB'
+        '-addnode=[Add a node to connect to]:node'
+        '-connect=[Connect only to the specified node]:node'
+        '-seednode=[Connect to a seed node then disconnect]:node'
+        '-whitelist=[Whitelist peers from a subnet]:subnet'
+        '-whitebind=[Bind to address and whitelist peers]:address'
+        '-externalip=[Specify your own public address]:ip'
+        '-bind=[Bind to given address]:address'
+        '-listen[Accept connections from outside]'
+        '-onlynet=[Connect only to network]:network:(ipv4 ipv6 onion i2p cjdns)'
+        '-proxy=[Connect through SOCKS5 proxy]:proxy'
+        '-onion=[Use SOCKS5 proxy for Tor]:proxy'
+        '-i2psam=[I2P SAM proxy]:proxy'
+        '-prune=[Reduce storage to target MiB]:MiB'
+        '-txindex[Maintain a full transaction index]'
+        '-blockfilterindex[Maintain a block filter index]'
+        '-maxmempool=[Maximum mempool size in MB]:MB'
+        '-mempoolexpiry=[Expire unconfirmed after hours]:hours'
+        '-blockmaxweight=[Maximum block weight]:weight'
+        '-blockmintxfee=[Minimum tx fee for block inclusion]:fee'
+        '-persistmempool[Save mempool on shutdown]'
+        '-maxorphantx=[Maximum orphan transactions]:count'
+        '-par=[Number of script verification threads]:threads'
+        '-dbcache=[Database cache size in MB]:MB'
+        '-checkblocks=[Number of blocks to check at startup]:count'
+        '-checklevel=[Block verification level]:level:(0 1 2 3 4)'
+        '-assumevalid=[Hash of block to assume valid]:hash'
+        '-minimumchainwork=[Minimum chain work]:hex'
+        '-asmap=[AS number mapping file]:file:_files'
+        '-peerbloomfilters[Allow BIP37 bloom filters]'
+        '-peerblockfilters[Serve BIP157 block filters]'
+        '-maxreceivebuffer=[Maximum per-connection receive buffer]:KB'
+        '-maxsendbuffer=[Maximum per-connection send buffer]:KB'
+        '-bantime=[Default ban time in seconds]:seconds'
+        '-maxtipage=[Maximum tip age in seconds]:seconds'
+        '-help[Display help message]'
+        '-version[Display version information]'
+        '-alertnotify=[Execute command on alerts]:command'
+        '-blocknotify=[Execute command on new blocks]:command'
+        '-walletdir=[Wallet directory]:directory:_files -/'
+        '-disablewallet[Do not load the wallet]'
+        '-fallbackfee=[Fee rate for fallback]:rate'
+        '-mintxfee=[Minimum total tx fee]:fee'
+        '-maxtxfee=[Maximum total tx fee]:fee'
+        '-paytxfee=[Fee per kB to add to transactions]:fee'
+        '-txconfirmtarget=[Target confirmation blocks]:blocks'
+        '-spendzeroconfchange[Spend unconfirmed change]'
+        '-walletrbf[Send transactions with opt-in RBF]'
+        '-upgradewallet[Upgrade wallet format]'
+        '-keypool=[Set key pool size]:size'
+        '-changetype=[Change address type]:type'
+        '-addresstype=[Default address type]:type'
+    )
+
+    _arguments -s $args
+}
+
+_intcoin_cli() {
+    local -a args commands
+    args=(
+        '-testnet[Use the test chain]'
+        '-signet[Use the signet chain]'
+        '-regtest[Use the regression test chain]'
+        '-rpcconnect=[Send commands to node at host]:host'
+        '-rpcport=[Connect to JSON-RPC on port]:port'
+        '-rpcuser=[Username for JSON-RPC]:user'
+        '-rpcpassword=[Password for JSON-RPC]:password'
+        '-rpccookiefile=[Location of the auth cookie]:file:_files'
+        '-rpcwait[Wait for RPC server to start]'
+        '-rpcwaittimeout=[Timeout for rpcwait]:seconds'
+        '-named[Pass named instead of positional arguments]'
+        '-stdin[Read extra arguments from stdin]'
+        '-stdinrpcpass[Read RPC password from stdin]'
+        '-stdinwalletpassphrase[Read wallet passphrase from stdin]'
+        '-datadir=[Specify data directory]:directory:_files -/'
+        '-conf=[Specify configuration file]:file:_files'
+        '-help[Display help message]'
+        '-version[Display version information]'
+        '1:command:->commands'
+    )
+
+    commands=(
+        # Blockchain
+        getblockchaininfo getbestblockhash getblockcount getblockhash
+        getblock getblockheader getchaintips getdifficulty
+        gettxout gettxoutsetinfo getchaintxstats getblockstats
+        waitfornewblock waitforblock waitforblockheight
+        invalidateblock reconsiderblock verifychain
+        dumptxoutset loadtxoutset
+        getblockfilter getblockfilterheaders getblockfiltercheckpoints
+        gettxoutproof verifytxoutproof
+        pruneblockchain preciousblock
+        scantxoutset scanblocks
+        getdeploymentinfo
+        getforkstats getforkevents getcheckpoints addcheckpoint
+        lockchain unlockchain getreorghistory
+
+        # Network
+        getnetworkinfo getnettotals getpeerinfo getconnectioncount
+        addnode getaddednodeinfo disconnectnode ping
+        setban listbanned clearbanned
+        getaddrmaninfo addpeeraddress getnodeaddresses
+        setnetworkactive
+
+        # Wallet
+        createwallet loadwallet unloadwallet listwallets listwalletdir
+        getwalletinfo getnewaddress getaddressinfo listaddresses
+        getbalance getbalances getunconfirmedbalance
+        listunspent sendtoaddress sendmany
+        gettransaction listtransactions
+        signmessage verifymessage
+        dumpprivkey importprivkey
+        importaddress listwatchonly removewatchonly
+        getmasterxpub
+        bumpfee psbtbumpfee
+        exportlabels importlabels
+        encryptwallet walletpassphrase walletlock walletpassphrasechange
+        abandontransaction rescanblockchain abortrescan
+        lockunspent listlockunspent
+        backupwallet validateaddress getrawchangeaddress
+        send sendall setlabel getaddressesbylabel listlabels
+        listreceivedbyaddress
+
+        # Raw Transactions
+        getrawtransaction decoderawtransaction decodescript
+        createrawtransaction signrawtransactionwithkey signrawtransactionwithwallet
+        sendrawtransaction testmempoolaccept
+        combinerawtransaction fundrawtransaction
+
+        # PST
+        createpst decodepst analyzepst combinepst finalizepst
+        utxoupdatepst joinpsts converttopst
+        walletcreatedfundedpst walletprocesspst signpst sendpst
+        descriptorprocesspst
+
+        # Descriptors
+        getdescriptorinfo deriveaddresses derivekey
+        importdescriptors listdescriptors createmultisig
+
+        # BSMS
+        bsms_coordinator_init bsms_coordinator_addkey
+        bsms_coordinator_generate bsms_coordinator_status
+        bsms_signer_init bsms_signer_export
+        bsms_signer_import bsms_signer_confirm
+
+        # Recovery
+        recovery_create recovery_info recovery_trigger recovery_cancel
+        recovery_execute recovery_status recovery_list
+
+        # Payment Codes
+        createpaymentcode getpaymentcode decodepaymentcode
+        getpaymentcodeaddress listpaymentcodenotifications
+
+        # Lightning
+        ln_getinfo ln_getbalance ln_connect ln_disconnect ln_listpeers
+        ln_openchannel ln_closechannel ln_listchannels ln_pendingchannels
+        ln_createinvoice ln_decodeinvoice ln_sendpayment
+        ln_keysend ln_listpayments ln_listinvoices
+        ln_createoffer ln_disableoffer ln_listoffers ln_decodeoffer
+        ln_fetchinvoice ln_payoffer
+        ln_exportbackup ln_verifybackup
+
+        # Institutional
+        getauditlog getauditstats
+        rbac_createuser rbac_listusers rbac_listroles rbac_assignrole
+        policy_list policy_evaluate policy_pendingapprovals policy_approve
+        whitelist_add whitelist_list whitelist_check
+        signer_list signer_enumeratekeys
+
+        # Mempool
+        getmempoolinfo getrawmempool getmempoolentry
+        getmempoolancestors getmempooldescendants
+        estimatesmartfee getmempoolcluster gettxspendingprevout savemempool
+        prioritisetransaction
+
+        # Mining
+        getmininginfo getnetworkhashps getblocktemplate
+        submitblock submitheader
+        generatetoaddress generateblock
+
+        # Control
+        help stop uptime getmemoryinfo logging getrpcinfo
+        getindexinfo echo
+    )
+
+    _arguments -s $args
+
+    case "$state" in
+        commands)
+            _describe -t commands 'intcoin-cli command' commands
+            ;;
+    esac
+}
+
+_intcoin_miner() {
+    local -a args
+    args=(
+        '-address=[Mining reward address]:address'
+        '-threads=[Number of mining threads]:threads'
+        '-rpcconnect=[RPC server host]:host'
+        '-rpcport=[RPC server port]:port'
+        '-rpcuser=[RPC username]:user'
+        '-rpcpassword=[RPC password]:password'
+        '-p2p[Use P2P mode instead of RPC]'
+        '-connect=[P2P node to connect to]:host\:port'
+        '-benchmark[Run hashrate benchmark]'
+        '-help[Display help message]'
+        '-version[Display version information]'
+    )
+
+    _arguments -s $args
+}
+
+_intcoin_dispatch() {
+    case "$service" in
+        intcoind)    _intcoind ;;
+        intcoin-cli) _intcoin_cli ;;
+        intcoin-miner) _intcoin_miner ;;
+    esac
+}
+
+_intcoin_dispatch "$@"

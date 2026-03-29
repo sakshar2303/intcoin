@@ -278,6 +278,18 @@ bool Node::InitMempool() {
         }
     }
 
+    // Initialize multi-horizon fee estimator
+    m_feeEstimator = std::make_unique<policy::CBlockPolicyEstimator>();
+
+    // Load persisted fee estimation data
+    auto feePath = policy::CBlockPolicyEstimator::GetDefaultPath(m_config.datadir);
+    if (std::filesystem::exists(feePath)) {
+        m_feeEstimator->Read(feePath);
+    }
+
+    // Register with RPC layer
+    rpc::SetFeeEstimator(m_feeEstimator.get());
+
     return true;
 }
 
@@ -1273,6 +1285,19 @@ bool Node::AcceptTransaction(const CTransactionRef& tx, std::string& error) {
         return false;
     }
 
+    // Track in fee estimator
+    if (m_feeEstimator) {
+        size_t txSize = ::GetSerializeSize(*tx);
+        double feeRate = (txSize > 0)
+            ? static_cast<double>(fee) / static_cast<double>(txSize) : 0.0;
+
+        policy::TxFeeInfo feeInfo;
+        feeInfo.hash = tx->GetHash();
+        feeInfo.feeRate = feeRate;
+        feeInfo.entryHeight = static_cast<int64_t>(height);
+        m_feeEstimator->processTransaction(feeInfo, fee > 0);
+    }
+
     // Notify callbacks
     OnTransactionAdded(tx);
 
@@ -1759,6 +1784,9 @@ bool Node::ActivateBestChain(storage::CBlockIndex* pindexNewTip) {
             forkHeight);
     }
 
+    // Notify GBT longpoll waiters that the tip changed
+    m_miningCtx.NotifyTipChanged();
+
     return true;
 }
 
@@ -2060,6 +2088,23 @@ void Node::ProcessMessages() {
 }
 
 void Node::OnBlockConnected(const CBlock& block, int height) {
+    // Feed the fee estimator before removing txs from mempool
+    if (m_feeEstimator && m_mempool) {
+        std::vector<policy::TxFeeInfo> feeEntries;
+        for (const auto& tx : block.vtx) {
+            if (tx->IsCoinBase()) continue;
+            const auto* entry = m_mempool->GetEntry(tx->GetHash());
+            if (entry) {
+                policy::TxFeeInfo info;
+                info.hash = tx->GetHash();
+                info.feeRate = entry->GetFeeRate();
+                info.entryHeight = static_cast<int64_t>(entry->GetHeight());
+                feeEntries.push_back(info);
+            }
+        }
+        m_feeEstimator->processBlock(static_cast<unsigned int>(height), feeEntries);
+    }
+
     // Remove transactions from mempool
     if (m_mempool) {
         m_mempool->RemoveForBlock(block.vtx);
@@ -2074,7 +2119,11 @@ void Node::OnBlockConnected(const CBlock& block, int height) {
 void Node::OnBlockDisconnected(const CBlock& block, int height) {
     // NOTE: Transactions are already re-added to mempool by DisconnectBlock()
     // via ReturnTransactionsToMempool(), which properly calculates fees.
-    // This function only handles callbacks.
+
+    // Flush unconfirmed fee estimation data on reorg
+    if (m_feeEstimator) {
+        m_feeEstimator->FlushUnconfirmed();
+    }
 
     // Notify callbacks
     for (const auto& cb : m_blockDisconnectedCallbacks) {

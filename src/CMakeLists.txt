@@ -62,6 +62,21 @@ add_subdirectory(blockfilter)
 # Block Explorer
 add_subdirectory(explorer)
 
+# ZMQ Notifications (optional)
+add_subdirectory(zmq)
+
+# REST Interface
+add_library(intcoin_rest STATIC rest.cpp rest.h)
+target_include_directories(intcoin_rest PUBLIC ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(intcoin_rest
+    PUBLIC
+        intcoin_primitives
+        intcoin_rpc
+        intcoin_storage
+        intcoin_mempool
+        intcoin_util
+)
+
 # Blockchain Indexes
 add_subdirectory(index)
 
@@ -90,6 +105,8 @@ target_link_libraries(intcoind
         intcoin_institutional
         intcoin_mining
         intcoin_rpc
+        intcoin_rest
+        intcoin_zmq
         intcoin_storage
         intcoin_mempool
         intcoin_net

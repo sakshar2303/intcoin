@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -e -o pipefail
+
+# Create build attestation (SHA256 hashes of all outputs)
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+COMMIT=$(cd "${REPO_ROOT}" && git rev-parse --short HEAD)
+OUTDIR="${REPO_ROOT}/guix-build-${COMMIT}"
+
+if [ ! -d "${OUTDIR}/output" ]; then
+    echo "ERROR: No build output found. Run guix-build first."
+    exit 1
+fi
+
+ATTEST_FILE="${OUTDIR}/attestation-${COMMIT}.txt"
+
+echo "INTcoin Build Attestation" > "${ATTEST_FILE}"
+echo "Commit: ${COMMIT}" >> "${ATTEST_FILE}"
+echo "Date: $(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "${ATTEST_FILE}"
+echo "Builder: $(whoami)@$(hostname)" >> "${ATTEST_FILE}"
+echo "" >> "${ATTEST_FILE}"
+
+find "${OUTDIR}/output" -type f | sort | while read -r file; do
+    relpath="${file#${OUTDIR}/output/}"
+    sha256=$(sha256sum "$file" | cut -d' ' -f1)
+    echo "${sha256}  ${relpath}" >> "${ATTEST_FILE}"
+done
+
+echo "Attestation written to: ${ATTEST_FILE}"
+cat "${ATTEST_FILE}"

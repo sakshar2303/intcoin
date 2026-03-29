@@ -1,0 +1,21 @@
+# bash completion for intcoin-miner
+
+_intcoin_miner()
+{
+    local cur prev opts
+    COMPREPLY=()
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+
+    opts="-address= -threads=
+          -rpcconnect= -rpcport= -rpcuser= -rpcpassword=
+          -p2p -connect=
+          -benchmark
+          -help -version"
+
+    if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "$opts" -- "$cur") )
+        return 0
+    fi
+}
+complete -F _intcoin_miner intcoin-miner

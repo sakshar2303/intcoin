@@ -1,0 +1,50 @@
+#!/usr/bin/env bpftrace
+
+/*
+ * p2p_monitor.bt - Monitor P2P network messages and peer connections.
+ *
+ * Traces all P2P messages sent and received, and peer connect/disconnect
+ * events. Useful for debugging network issues and measuring bandwidth
+ * per message type.
+ *
+ * Usage:
+ *   bpftrace contrib/tracing/p2p_monitor.bt -p $(pidof intcoind)
+ *
+ * Requires intcoind built with -DENABLE_TRACING=ON.
+ */
+
+BEGIN {
+    printf("Monitoring P2P network activity...\n");
+}
+
+usdt:./bin/intcoind:intcoin:net_peer_connected {
+    printf("Peer connected: id=%d addr=%s\n", arg0, str(arg1));
+    @peers = count();
+}
+
+usdt:./bin/intcoind:intcoin:net_peer_disconnected {
+    printf("Peer disconnected: id=%d addr=%s\n", arg0, str(arg1));
+}
+
+usdt:./bin/intcoind:intcoin:net_message_received {
+    @recv_count[str(arg1)] = count();
+    @recv_bytes[str(arg1)] = sum(arg2);
+}
+
+usdt:./bin/intcoind:intcoin:net_message_sent {
+    @sent_count[str(arg1)] = count();
+    @sent_bytes[str(arg1)] = sum(arg2);
+}
+
+interval:s:30 {
+    printf("\n--- P2P stats (cumulative) ---\n");
+    printf("Messages received by type:\n");
+    print(@recv_count);
+    printf("Bytes received by type:\n");
+    print(@recv_bytes);
+    printf("Messages sent by type:\n");
+    print(@sent_count);
+    printf("Bytes sent by type:\n");
+    print(@sent_bytes);
+    printf("---\n\n");
+}

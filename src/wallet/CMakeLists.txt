@@ -15,7 +15,9 @@ set(WALLET_SOURCES
     coinselection.cpp
     dnspayments.cpp
     fees.cpp
+    knapsack.cpp
     labels.cpp
+    mini_miner.cpp
     paymentcode.cpp
     signmessage.cpp
     timelock_recovery.cpp
@@ -36,7 +38,9 @@ set(WALLET_HEADERS
     coinselection.h
     dnspayments.h
     fees.h
+    knapsack.h
     labels.h
+    mini_miner.h
     paymentcode.h
     signmessage.h
     timelock_recovery.h
@@ -49,6 +53,8 @@ add_library(intcoin_wallet STATIC ${WALLET_SOURCES})
 target_link_libraries(intcoin_wallet
     PUBLIC
         intcoin_crypto
+        intcoin_mempool
+        intcoin_mining
         intcoin_primitives
         intcoin_script
         intcoin_storage

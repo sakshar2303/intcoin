@@ -3,9 +3,11 @@
 // file LICENSE or http://www.opensource.org/licenses/mit-license.php.
 
 #include <explorer/explorer.h>
+#include <net/params.h>
 #include <primitives/address.h>
 #include <pow/difficulty.h>
 #include <script/script.h>
+#include <wallet/walletmanager.h>
 
 #include <algorithm>
 #include <cctype>
@@ -176,8 +178,8 @@ HttpRequest ParseHttpRequest(const char* data, size_t len) {
     std::istringstream lineStream(requestLine);
     lineStream >> req.method >> req.path >> req.httpVersion;
 
-    // Validate method (only allow safe methods for explorer)
-    if (req.method != "GET" && req.method != "HEAD") {
+    // Validate method (GET, HEAD for explorer; POST for faucet API)
+    if (req.method != "GET" && req.method != "HEAD" && req.method != "POST") {
         return req;  // Method not allowed
     }
 
@@ -201,8 +203,48 @@ HttpRequest ParseHttpRequest(const char* data, size_t len) {
         return req;
     }
 
-    // Parse headers (basic parsing, skip for now)
-    // For a full implementation, parse Content-Length, Host, etc.
+    // Parse headers
+    std::string headerSection = rawData.substr(firstLineEnd + 2, headerEnd - firstLineEnd - 2);
+    std::istringstream headerStream(headerSection);
+    std::string headerLine;
+    while (std::getline(headerStream, headerLine)) {
+        if (!headerLine.empty() && headerLine.back() == '\r') {
+            headerLine.pop_back();
+        }
+        size_t colonPos = headerLine.find(':');
+        if (colonPos != std::string::npos) {
+            std::string key = headerLine.substr(0, colonPos);
+            std::string val = headerLine.substr(colonPos + 1);
+            // Trim leading whitespace from value
+            size_t start = val.find_first_not_of(' ');
+            if (start != std::string::npos) {
+                val = val.substr(start);
+            }
+            // Lowercase the key for case-insensitive lookup
+            std::string lowerKey;
+            lowerKey.reserve(key.size());
+            for (char c : key) {
+                lowerKey.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+            }
+            req.headers[lowerKey] = val;
+        }
+    }
+
+    // Extract body for POST requests
+    if (req.method == "POST") {
+        size_t bodyStart = headerEnd + 4;  // After \r\n\r\n
+        if (bodyStart < rawData.size()) {
+            auto clIt = req.headers.find("content-length");
+            size_t contentLength = rawData.size() - bodyStart;
+            if (clIt != req.headers.end()) {
+                contentLength = std::min(contentLength,
+                    static_cast<size_t>(std::max(0, std::atoi(clIt->second.c_str()))));
+            }
+            // Limit body size to 4KB
+            contentLength = std::min(contentLength, static_cast<size_t>(4096));
+            req.body = rawData.substr(bodyStart, contentLength);
+        }
+    }
 
     req.valid = true;
     return req;
@@ -598,6 +640,17 @@ void Explorer::ProcessRequest(int client_socket) {
         return;
     }
 
+    // Get client IP address
+    struct sockaddr_in peerAddr{};
+    socklen_t peerLen = sizeof(peerAddr);
+    std::string clientIP = "unknown";
+    if (getpeername(client_socket, reinterpret_cast<struct sockaddr*>(&peerAddr), &peerLen) == 0) {
+        char ipBuf[INET_ADDRSTRLEN];
+        if (inet_ntop(AF_INET, &peerAddr.sin_addr, ipBuf, sizeof(ipBuf))) {
+            clientIP = ipBuf;
+        }
+    }
+
     char buffer[8192];
     int bytes = recv(client_socket, buffer, sizeof(buffer) - 1, 0);
 
@@ -675,6 +728,45 @@ void Explorer::ProcessRequest(int client_socket) {
                 }
             }
             response = RenderSearchPage(query);
+        } else if (req.path == "/faucet" || req.path == "/faucet/") {
+            // Faucet page (GET only)
+            if (IsFaucetAvailable()) {
+                response = RenderFaucetPage();
+            } else {
+                statusCode = 404;
+                statusText = "Not Found";
+                response = R"(<!DOCTYPE html><html><body><h1>404 Not Found</h1></body></html>)";
+            }
+        } else if (req.path == "/api/faucet" || req.path == "/api/faucet/") {
+            // Faucet API endpoint (POST only)
+            contentType = "application/json";
+            if (req.method != "POST") {
+                statusCode = 405;
+                statusText = "Method Not Allowed";
+                response = R"({"success": false, "error": "Method not allowed. Use POST."})";
+            } else if (!IsFaucetAvailable()) {
+                statusCode = 503;
+                statusText = "Service Unavailable";
+                response = R"({"success": false, "error": "Faucet is not available on this network."})";
+            } else {
+                // Extract address from JSON body
+                std::string address;
+                // Simple JSON parsing for {"address": "..."}
+                size_t addrKeyPos = req.body.find("\"address\"");
+                if (addrKeyPos != std::string::npos) {
+                    size_t colonPos = req.body.find(':', addrKeyPos);
+                    if (colonPos != std::string::npos) {
+                        size_t firstQuote = req.body.find('"', colonPos + 1);
+                        if (firstQuote != std::string::npos) {
+                            size_t secondQuote = req.body.find('"', firstQuote + 1);
+                            if (secondQuote != std::string::npos) {
+                                address = req.body.substr(firstQuote + 1, secondQuote - firstQuote - 1);
+                            }
+                        }
+                    }
+                }
+                response = HandleFaucetRequest(address, clientIP);
+            }
         } else if (req.path.substr(0, 5) == "/api/") {
             // API request
             contentType = "application/json";
@@ -700,7 +792,7 @@ void Explorer::ProcessRequest(int client_socket) {
     http << "Connection: close\r\n";
     http << "X-Content-Type-Options: nosniff\r\n";
     http << "X-Frame-Options: DENY\r\n";
-    http << "Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'\r\n";
+    http << "Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'\r\n";
     http << "\r\n";
     http << response;
 
@@ -2814,6 +2906,322 @@ std::string Explorer::RenderSearchPage(const std::string& query) const {
 
     html << HTML_FOOTER;
     return html.str();
+}
+
+// ============================================================================
+// Faucet implementation
+// ============================================================================
+
+bool Explorer::IsFaucetAvailable() const {
+    if (!m_config.faucet_enabled) return false;
+    if (!m_walletManager) return false;
+
+    // Only available on testnet and signet
+    if (m_config.chain_type != net::ChainType::TESTNET &&
+        m_config.chain_type != net::ChainType::SIGNET) {
+        return false;
+    }
+
+    return true;
+}
+
+std::string Explorer::RenderFaucetPage() const {
+    std::ostringstream html;
+    std::string header = HTML_HEADER;
+    header = ReplaceAll(header, "%TITLE%", "Faucet");
+    html << header;
+
+    // Determine network name and address prefix
+    std::string networkName = "Testnet";
+    std::string addrPrefix = "tint1q...";
+    if (m_config.chain_type == net::ChainType::SIGNET) {
+        networkName = "Signet";
+        addrPrefix = "sint1q...";
+    }
+
+    double amountDisplay = static_cast<double>(m_config.faucet_amount) / 10000.0;
+
+    html << R"(
+<div class="card card-centered" style="background: linear-gradient(135deg, var(--bg-secondary) 0%, var(--accent-purple-dark) 100%); margin-bottom: 30px;">
+    <h1 style="font-size: 2.2em; margin-bottom: 10px;">
+        <span style="background: linear-gradient(135deg, var(--accent-cyan), var(--accent-purple)); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">INTcoin )" << networkName << R"( Faucet</span>
+    </h1>
+    <p style="color: var(--text-secondary); font-size: 1.1em;">Get free )" << networkName << R"( INT for testing</p>
+</div>
+
+<div class="card" style="max-width: 700px; margin: 0 auto 30px;">
+    <h2 style="color: var(--accent-cyan); margin-bottom: 20px; text-align: center;">Request )" << networkName << R"( Coins</h2>
+
+    <div id="faucet-form" style="margin-bottom: 20px;">
+        <label style="display: block; color: var(--text-secondary); margin-bottom: 8px; font-size: 0.9em;">
+            Your )" << networkName << R"( Address
+        </label>
+        <input type="text" id="faucet-address"
+            placeholder=")" << addrPrefix << R"("
+            style="width: 100%; padding: 12px 16px; background: var(--bg-primary); border: 1px solid var(--border-color);
+                   border-radius: 8px; color: var(--text-primary); font-family: 'SF Mono', 'Fira Code', monospace;
+                   font-size: 0.9em; outline: none; box-sizing: border-box;"
+            onfocus="this.style.borderColor='var(--accent-cyan)'"
+            onblur="this.style.borderColor='var(--border-color)'"
+        >
+        <button id="faucet-submit" onclick="requestCoins()"
+            style="width: 100%; margin-top: 15px; padding: 14px; background: linear-gradient(135deg, var(--accent-cyan), var(--accent-purple));
+                   border: none; border-radius: 8px; color: white; font-size: 1.1em; font-weight: bold;
+                   cursor: pointer; transition: opacity 0.2s;"
+            onmouseover="this.style.opacity='0.9'" onmouseout="this.style.opacity='1'"
+        >
+            Request Coins
+        </button>
+    </div>
+
+    <div id="faucet-result" style="display: none; padding: 15px; border-radius: 8px; margin-bottom: 15px;"></div>
+
+    <div style="display: flex; justify-content: space-around; padding: 15px 0; border-top: 1px solid var(--border-color);">
+        <div style="text-align: center;">
+            <div style="color: var(--accent-cyan); font-size: 1.4em; font-weight: bold;">)" << std::fixed << std::setprecision(4) << amountDisplay << R"( INT</div>
+            <div style="color: var(--text-secondary); font-size: 0.85em;">Per request</div>
+        </div>
+        <div style="text-align: center;">
+            <div style="color: var(--accent-cyan); font-size: 1.4em; font-weight: bold;">)" << m_config.faucet_cooldown_hours << R"(h</div>
+            <div style="color: var(--text-secondary); font-size: 0.85em;">Cooldown</div>
+        </div>
+    </div>
+</div>
+
+<div class="card" style="max-width: 700px; margin: 0 auto;">
+    <h3 style="color: var(--accent-cyan); margin-bottom: 15px;">Recent Transactions</h3>
+    <div id="recent-txs">)";
+
+    // Render recent faucet transactions
+    {
+        std::lock_guard<std::mutex> lock(m_faucetMutex);
+        if (m_recentFaucetTxs.empty()) {
+            html << R"(<p style="color: var(--text-secondary);">No faucet transactions yet.</p>)";
+        } else {
+            html << R"(<table style="width: 100%; border-collapse: collapse;">)";
+            html << R"(<thead><tr style="border-bottom: 1px solid var(--border-color);">)";
+            html << R"(<th style="text-align: left; padding: 8px; color: var(--text-secondary); font-size: 0.85em;">Transaction ID</th>)";
+            html << R"(<th style="text-align: left; padding: 8px; color: var(--text-secondary); font-size: 0.85em;">Address</th>)";
+            html << R"(<th style="text-align: right; padding: 8px; color: var(--text-secondary); font-size: 0.85em;">Amount</th>)";
+            html << R"(</tr></thead><tbody>)";
+
+            for (auto it = m_recentFaucetTxs.rbegin(); it != m_recentFaucetTxs.rend(); ++it) {
+                html << R"(<tr style="border-bottom: 1px solid var(--border-color);">)";
+                html << R"(<td style="padding: 8px;"><a href="/tx/)" << it->txid << R"(" class="mono" style="font-size: 0.8em;">)";
+                html << it->txid.substr(0, 16) << R"(...</a></td>)";
+                html << R"(<td style="padding: 8px;"><a href="/address/)" << it->address << R"(" class="mono" style="font-size: 0.8em;">)";
+                html << it->address.substr(0, 16) << R"(...</a></td>)";
+                html << R"(<td style="padding: 8px; text-align: right; color: var(--accent-cyan);">)" << FormatAmount(it->amount) << R"(</td>)";
+                html << R"(</tr>)";
+            }
+
+            html << R"(</tbody></table>)";
+        }
+    }
+
+    html << R"(
+    </div>
+</div>
+
+<script>
+async function requestCoins() {
+    const address = document.getElementById('faucet-address').value.trim();
+    const resultDiv = document.getElementById('faucet-result');
+    const submitBtn = document.getElementById('faucet-submit');
+
+    if (!address) {
+        resultDiv.style.display = 'block';
+        resultDiv.style.background = 'rgba(239, 68, 68, 0.15)';
+        resultDiv.style.border = '1px solid var(--error)';
+        resultDiv.innerHTML = '<span style="color: var(--error);">Please enter an address.</span>';
+        return;
+    }
+
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Requesting...';
+    submitBtn.style.opacity = '0.6';
+
+    try {
+        const resp = await fetch('/api/faucet', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({address: address})
+        });
+        const data = await resp.json();
+
+        resultDiv.style.display = 'block';
+        if (data.success) {
+            resultDiv.style.background = 'rgba(16, 185, 129, 0.15)';
+            resultDiv.style.border = '1px solid var(--success)';
+            resultDiv.innerHTML = '<span style="color: var(--success); font-weight: bold;">Coins sent!</span>' +
+                '<br><span style="color: var(--text-secondary); font-size: 0.9em;">Amount: ' + data.amount.toFixed(4) + ' INT</span>' +
+                '<br><span style="color: var(--text-secondary); font-size: 0.85em;">TX: <a href="/tx/' + data.txid + '" class="mono">' +
+                data.txid.substring(0, 24) + '...</a></span>';
+        } else {
+            resultDiv.style.background = 'rgba(239, 68, 68, 0.15)';
+            resultDiv.style.border = '1px solid var(--error)';
+            resultDiv.innerHTML = '<span style="color: var(--error);">' + data.error + '</span>';
+        }
+    } catch (e) {
+        resultDiv.style.display = 'block';
+        resultDiv.style.background = 'rgba(239, 68, 68, 0.15)';
+        resultDiv.style.border = '1px solid var(--error)';
+        resultDiv.innerHTML = '<span style="color: var(--error);">Network error. Please try again.</span>';
+    }
+
+    submitBtn.disabled = false;
+    submitBtn.textContent = 'Request Coins';
+    submitBtn.style.opacity = '1';
+}
+
+document.getElementById('faucet-address').addEventListener('keypress', function(e) {
+    if (e.key === 'Enter') requestCoins();
+});
+</script>
+)";
+
+    html << HTML_FOOTER;
+    return html.str();
+}
+
+std::string Explorer::HandleFaucetRequest(const std::string& address, const std::string& clientIP) {
+    if (!IsFaucetAvailable()) {
+        return R"({"success": false, "error": "Faucet is not available."})";
+    }
+
+    // Validate address is not empty
+    if (address.empty()) {
+        return R"({"success": false, "error": "Please provide an address."})";
+    }
+
+    // Validate address prefix matches network
+    bool validPrefix = false;
+    if (m_config.chain_type == net::ChainType::TESTNET) {
+        validPrefix = (address.substr(0, 5) == "tint1");
+    } else if (m_config.chain_type == net::ChainType::SIGNET) {
+        validPrefix = (address.substr(0, 5) == "sint1");
+    }
+
+    if (!validPrefix) {
+        std::string expected = (m_config.chain_type == net::ChainType::TESTNET) ? "tint1" : "sint1";
+        return R"({"success": false, "error": "Invalid address. Must start with ')" + expected + R"('."})";
+    }
+
+    // Validate address format
+    if (!IsValidAddress(address)) {
+        return R"({"success": false, "error": "Invalid address format."})";
+    }
+
+    // Check cooldowns
+    {
+        std::lock_guard<std::mutex> lock(m_faucetMutex);
+        auto now = std::chrono::steady_clock::now();
+        auto cooldownDuration = std::chrono::hours(m_config.faucet_cooldown_hours);
+
+        // Check IP cooldown
+        auto ipIt = m_faucetIPCooldowns.find(clientIP);
+        if (ipIt != m_faucetIPCooldowns.end()) {
+            auto elapsed = now - ipIt->second;
+            if (elapsed < cooldownDuration) {
+                auto remaining = std::chrono::duration_cast<std::chrono::minutes>(cooldownDuration - elapsed);
+                int hours = static_cast<int>(remaining.count() / 60);
+                int mins = static_cast<int>(remaining.count() % 60);
+                std::ostringstream err;
+                err << R"({"success": false, "error": "Rate limited. Try again in )";
+                if (hours > 0) err << hours << "h ";
+                err << mins << R"(m."})";
+                return err.str();
+            }
+        }
+
+        // Check address cooldown
+        auto addrIt = m_faucetAddressCooldowns.find(address);
+        if (addrIt != m_faucetAddressCooldowns.end()) {
+            auto elapsed = now - addrIt->second;
+            if (elapsed < cooldownDuration) {
+                auto remaining = std::chrono::duration_cast<std::chrono::minutes>(cooldownDuration - elapsed);
+                int hours = static_cast<int>(remaining.count() / 60);
+                int mins = static_cast<int>(remaining.count() % 60);
+                std::ostringstream err;
+                err << R"({"success": false, "error": "This address was funded recently. Try again in )";
+                if (hours > 0) err << hours << "h ";
+                err << mins << R"(m."})";
+                return err.str();
+            }
+        }
+    }
+
+    // Get current chain height for the send call
+    int32_t currentHeight = 0;
+    if (m_chainstate) {
+        currentHeight = m_chainstate->GetChainHeight();
+    }
+
+    // Send coins via wallet
+    wallet::SendResult result = m_walletManager->SendToAddress(
+        address, m_config.faucet_amount, "faucet", false, currentHeight);
+
+    if (!result.success) {
+        std::string errorMsg = result.error;
+        // Sanitize error message for JSON
+        std::string sanitized;
+        for (char c : errorMsg) {
+            if (c == '"') sanitized += "\\\"";
+            else if (c == '\\') sanitized += "\\\\";
+            else if (c == '\n') sanitized += " ";
+            else sanitized += c;
+        }
+        return R"({"success": false, "error": ")" + sanitized + R"("})";
+    }
+
+    // Record successful dispensation
+    std::string txidStr = result.txid.ToString();
+    {
+        std::lock_guard<std::mutex> lock(m_faucetMutex);
+        auto now = std::chrono::steady_clock::now();
+
+        m_faucetIPCooldowns[clientIP] = now;
+        m_faucetAddressCooldowns[address] = now;
+
+        // Clean up expired cooldowns periodically (when we have more than 1000 entries)
+        if (m_faucetIPCooldowns.size() > 1000) {
+            auto cooldownDuration = std::chrono::hours(m_config.faucet_cooldown_hours);
+            for (auto it = m_faucetIPCooldowns.begin(); it != m_faucetIPCooldowns.end(); ) {
+                if (now - it->second > cooldownDuration) {
+                    it = m_faucetIPCooldowns.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        if (m_faucetAddressCooldowns.size() > 1000) {
+            auto cooldownDuration = std::chrono::hours(m_config.faucet_cooldown_hours);
+            for (auto it = m_faucetAddressCooldowns.begin(); it != m_faucetAddressCooldowns.end(); ) {
+                if (now - it->second > cooldownDuration) {
+                    it = m_faucetAddressCooldowns.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+
+        // Add to recent transactions (keep last 10)
+        FaucetTransaction ftx;
+        ftx.address = address;
+        ftx.txid = txidStr;
+        ftx.amount = m_config.faucet_amount;
+        ftx.timestamp = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+        m_recentFaucetTxs.push_back(ftx);
+        if (m_recentFaucetTxs.size() > 10) {
+            m_recentFaucetTxs.erase(m_recentFaucetTxs.begin());
+        }
+    }
+
+    double amountDisplay = static_cast<double>(m_config.faucet_amount) / 10000.0;
+    std::ostringstream json;
+    json << R"({"success": true, "txid": ")" << txidStr << R"(", "amount": )"
+         << std::fixed << std::setprecision(4) << amountDisplay << "}";
+    return json.str();
 }
 
 } // namespace explorer

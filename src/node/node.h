@@ -10,12 +10,14 @@
 #include <explorer/explorer.h>
 #include <lightning/node.h>
 #include <mempool/mempool.h>
+#include <policy/fees.h>
 #include <net/addrdb.h>
 #include <net/addrman.h>
 #include <net/banman.h>
 #include <net/connman.h>
 #include <net/params.h>
 #include <node/netprocessing.h>
+#include <rest.h>
 #include <rpc/httpserver.h>
 #include <rpc/mining.h>
 #include <rpc/server.h>
@@ -23,6 +25,10 @@
 #include <storage/chainstate.h>
 #include <sync/syncman.h>
 #include <wallet/walletmanager.h>
+
+#ifdef USE_ZMQ
+#include <zmq/zmqnotificationinterface.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -92,6 +98,11 @@ struct NodeConfig {
     bool enableExplorer{false};
     std::string explorerBindAddress{"127.0.0.1"};
     uint16_t explorerPort{2280};
+
+    // REST Interface
+    bool enableRest{false};
+    std::string restBindAddress{"0.0.0.0"};
+    uint16_t restPort{2212};  // Default: RPC port + 1
 
     // Lightning Network
     bool enableLightning{false};
@@ -473,6 +484,10 @@ private:
     void ShutdownInstitutional();
     bool InitLightning();
     void ShutdownRPC();
+    bool InitREST();
+    void ShutdownREST();
+    bool InitZMQ();
+    void ShutdownZMQ();
     bool InitExplorer();
     void ShutdownExplorer();
     void ShutdownLightning();
@@ -513,6 +528,9 @@ private:
     std::unique_ptr<blocksync::SyncManager> m_syncManager;
     consensus::ForkProtection m_forkProtection;
     std::unique_ptr<explorer::Explorer> m_explorer;
+
+    // Fee estimator
+    std::unique_ptr<policy::CBlockPolicyEstimator> m_feeEstimator;
 
     // Mining RPC context
     rpc::MiningContext m_miningCtx;

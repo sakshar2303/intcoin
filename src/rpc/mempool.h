@@ -8,6 +8,9 @@
 #include <rpc/server.h>
 #include <mempool/mempool.h>
 
+// Forward declaration
+namespace policy { class CBlockPolicyEstimator; }
+
 namespace rpc {
 
 // Forward declarations
@@ -22,6 +25,16 @@ void SetMempool(mempool::Mempool* mp);
  * Get the mempool.
  */
 mempool::Mempool* GetMempool();
+
+/**
+ * Set the block policy fee estimator for RPC commands.
+ */
+void SetFeeEstimator(policy::CBlockPolicyEstimator* estimator);
+
+/**
+ * Get the block policy fee estimator.
+ */
+policy::CBlockPolicyEstimator* GetFeeEstimator();
 
 /**
  * getmempoolinfo - Get mempool information.

@@ -1,9 +1,12 @@
 # Policy library (fee rates, transaction policies, package validation)
 
 add_library(intcoin_policy STATIC
+    ephemeral_policy.cpp
     feerate.cpp
+    fees.cpp
     packages.cpp
     rbf.cpp
+    truc_policy.cpp
 )
 
 target_include_directories(intcoin_policy PUBLIC

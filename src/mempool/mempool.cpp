@@ -382,6 +382,10 @@ void Mempool::AddToMaps(std::unique_ptr<MempoolEntry> entry)
 
     // Update parent/child relationships
     UpdateParentsOf(ptr);
+
+    // Increment sequence for change detection (longpolling)
+    m_sequence.fetch_add(1, std::memory_order_relaxed);
+    m_sequence_cv.notify_all();
 }
 
 void Mempool::UpdateParentsOf(MempoolEntry* entry)
@@ -529,6 +533,10 @@ void Mempool::RemoveFromMaps(const uint256& txid, MempoolRemovalReason reason)
 
     // Remove entry
     m_entries.erase(it);
+
+    // Increment sequence for change detection (longpolling)
+    m_sequence.fetch_add(1, std::memory_order_relaxed);
+    m_sequence_cv.notify_all();
 
     // Trigger callback
     if (m_on_tx_removed) {
@@ -911,6 +919,9 @@ void Mempool::Clear()
     m_pending_confirmations.clear();
     m_total_bytes = 0;
     m_total_fee = 0;
+
+    m_sequence.fetch_add(1, std::memory_order_relaxed);
+    m_sequence_cv.notify_all();
 }
 
 bool Mempool::IsRBFOptIn(const CTransaction& tx) const
@@ -1692,6 +1703,14 @@ size_t Mempool::LoadFromDisk(const std::filesystem::path& path, uint32_t current
 std::filesystem::path Mempool::GetDefaultPath(const std::filesystem::path& datadir)
 {
     return datadir / "mempool.dat";
+}
+
+bool Mempool::WaitForSequenceChange(uint64_t current_sequence, std::chrono::milliseconds timeout) const
+{
+    std::unique_lock<std::mutex> lock(m_sequence_mutex);
+    return m_sequence_cv.wait_for(lock, timeout, [&]() {
+        return m_sequence.load(std::memory_order_relaxed) > current_sequence;
+    });
 }
 
 } // namespace mempool

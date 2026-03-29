@@ -1,0 +1,20 @@
+[Unit]
+Description=INTcoin Standalone Miner (Testnet)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=intcoin
+Group=intcoin
+Environment=MINING_ADDRESS=
+Environment=MINING_THREADS=4
+Environment=RPC_PORT=12211
+Environment=RPC_USER=intcoinrpc
+Environment=RPC_PASSWORD=
+ExecStart=/usr/local/bin/intcoin-miner -address=${MINING_ADDRESS} -threads=${MINING_THREADS} -rpcconnect=127.0.0.1 -rpcport=${RPC_PORT} -rpcuser=${RPC_USER} -rpcpassword=${RPC_PASSWORD}
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

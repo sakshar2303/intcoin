@@ -1,0 +1,67 @@
+# bash completion for intcoind
+
+_intcoind()
+{
+    local cur prev opts
+    COMPREPLY=()
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+
+    opts="-testnet -signet -regtest -datadir= -conf= -port= -rpcport=
+          -rpcuser= -rpcpassword= -rpcbind= -rpcallowip=
+          -daemon -printtoconsole -server
+          -debug= -debugexclude= -loglevel=
+          -maxconnections= -maxuploadtarget=
+          -addnode= -connect= -seednode=
+          -whitelist= -whitebind=
+          -externalip= -bind= -listen
+          -onlynet= -proxy= -onion= -i2psam=
+          -prune= -txindex -blockfilterindex
+          -maxmempool= -mempoolexpiry=
+          -blockmaxweight= -blockmintxfee=
+          -persistmempool -maxorphantx=
+          -par= -dbcache=
+          -checkblocks= -checklevel=
+          -assumevalid= -minimumchainwork=
+          -asmap=
+          -peerbloomfilters -peerblockfilters
+          -maxreceivebuffer= -maxsendbuffer=
+          -bantime= -maxtipage=
+          -help -version -alertnotify= -blocknotify=
+          -walletdir= -disablewallet
+          -fallbackfee= -mintxfee= -maxtxfee=
+          -paytxfee= -txconfirmtarget=
+          -spendzeroconfchange -walletrbf
+          -upgradewallet -keypool=
+          -changetype= -addresstype="
+
+    case "$prev" in
+        -datadir|-walletdir|-asmap)
+            _filedir -d
+            return 0
+            ;;
+        -conf)
+            _filedir
+            return 0
+            ;;
+        -debug|-debugexclude)
+            local categories="net tor mempool http bench zmq walletdb rpc
+                              estimatefee addrman selectcoins reindex cmpctblock
+                              rand prune proxy mempoolrej libevent coindb qt
+                              leveldb validation i2p ipc lock util blockstorage
+                              txreconciliation scan txpackages 0 1 all"
+            COMPREPLY=( $(compgen -W "$categories" -- "$cur") )
+            return 0
+            ;;
+        -onlynet)
+            COMPREPLY=( $(compgen -W "ipv4 ipv6 onion i2p cjdns" -- "$cur") )
+            return 0
+            ;;
+    esac
+
+    if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "$opts" -- "$cur") )
+        return 0
+    fi
+}
+complete -F _intcoind intcoind

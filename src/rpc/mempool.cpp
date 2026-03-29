@@ -5,16 +5,39 @@
 #include <rpc/mempool.h>
 
 #include <consensus/amount.h>
+#include <policy/fees.h>
+#include <policy/packages.h>
+#include <storage/chainstate.h>
 #include <sync/ibd.h>
 #include <util/config.h>
+#include <util/logging.h>
+#include <util/serialize.h>
 
 #include <algorithm>
 #include <cmath>
+#include <iomanip>
+#include <sstream>
 
 namespace rpc {
 
+// Global chain state manager (defined in blockchain.cpp)
+extern storage::ChainStateManager* g_chainman;
+
 // Get the mempool from rawtransaction.cpp
 mempool::Mempool* GetMempool();
+
+// Global fee estimator (owned by node, set via SetFeeEstimator)
+static policy::CBlockPolicyEstimator* g_fee_estimator = nullptr;
+
+void SetFeeEstimator(policy::CBlockPolicyEstimator* estimator)
+{
+    g_fee_estimator = estimator;
+}
+
+policy::CBlockPolicyEstimator* GetFeeEstimator()
+{
+    return g_fee_estimator;
+}
 
 static mempool::Mempool& EnsureMempool()
 {
@@ -303,44 +326,56 @@ JSONValue estimatesmartfee(const JSONRPCRequest& request)
         throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Invalid conf_target (1-1008)");
     }
 
-    std::string estimateMode = "CONSERVATIVE";
+    // Parse estimation mode
+    policy::FeeEstimateMode mode = policy::FeeEstimateMode::CONSERVATIVE;
     if (request.paramCount() >= 2 && request.getParam(1).isString()) {
-        estimateMode = request.getParam(1).getString();
+        if (!policy::FeeModeFromString(request.getParam(1).getString(), mode)) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+                "Invalid estimate_mode parameter, must be one of: \"unset\", \"economical\", \"conservative\"");
+        }
     }
-
-    // Simple fee estimation based on mempool state
-    // In production, this would use historical data
-    auto& mempool = EnsureMempool();
-    auto stats = mempool.GetStats();
-
-    // Base fee rate estimation
-    // Higher conf target = lower fee acceptable
-    double baseFeeRate = 0.00001;  // 1 sat/byte baseline
-
-    // Adjust based on mempool fullness
-    double mempoolFactor = 1.0;
-    if (stats.bytes > 0) {
-        double usage = static_cast<double>(stats.bytes) / (300 * 1024 * 1024);  // vs 300MB limit
-        mempoolFactor = 1.0 + usage * 2.0;  // Up to 3x when mempool is full
-    }
-
-    // Adjust based on confirmation target
-    double targetFactor = std::max(1.0, 6.0 / confTarget);
-
-    // Conservative mode adds 25% buffer
-    double modeFactor = (estimateMode == "CONSERVATIVE") ? 1.25 : 1.0;
-
-    double feeRate = baseFeeRate * mempoolFactor * targetFactor * modeFactor;
 
     JSONObject result;
-    result.emplace_back("feerate", JSONValue{feeRate});
-    result.emplace_back("blocks", JSONValue{confTarget});
+    JSONArray errors;
 
-    // Fee estimation is unreliable during IBD because we don't have accurate
-    // mempool data or recent fee history
-    if (blocksync::IsInitialBlockDownload()) {
-        result.emplace_back("warnings", JSONValue{"Fee estimation unreliable during initial block download"});
+    // Use the block policy estimator if available
+    if (g_fee_estimator) {
+        auto estimate = g_fee_estimator->estimateSmartFee(confTarget, mode);
+
+        // Fee rate as INT per kvB (COIN = 10000)
+        double feeRateINT = static_cast<double>(estimate.feeRate.GetFeePerK()) / COIN;
+        result.emplace_back("feerate", JSONValue{feeRateINT});
+        result.emplace_back("blocks", JSONValue{estimate.confirmedBlocks});
+
+        for (const auto& err : estimate.errors) {
+            errors.push_back(JSONValue{err});
+        }
+    } else {
+        // Fallback: simple mempool-based estimation (no historical data)
+        auto& mempool = EnsureMempool();
+        auto stats = mempool.GetStats();
+
+        double baseFeeRate = static_cast<double>(MIN_RELAY_FEE_PER_KB) / COIN;
+        double mempoolFactor = 1.0;
+        if (stats.bytes > 0) {
+            double usage = static_cast<double>(stats.bytes) / (300 * 1024 * 1024);
+            mempoolFactor = 1.0 + usage * 2.0;
+        }
+        double targetFactor = std::max(1.0, 6.0 / confTarget);
+        double modeFactor = (mode == policy::FeeEstimateMode::CONSERVATIVE) ? 1.25 : 1.0;
+        double feeRate = baseFeeRate * mempoolFactor * targetFactor * modeFactor;
+
+        result.emplace_back("feerate", JSONValue{feeRate});
+        result.emplace_back("blocks", JSONValue{confTarget});
+        errors.push_back(JSONValue{"Fee estimation not available, using mempool fallback"});
     }
+
+    // IBD warning
+    if (blocksync::IsInitialBlockDownload()) {
+        errors.push_back(JSONValue{"Fee estimation unreliable during initial block download"});
+    }
+
+    result.emplace_back("errors", JSONValue{std::move(errors)});
 
     return JSONValue{std::move(result)};
 }
@@ -515,6 +550,252 @@ JSONValue getmempoolcluster(const JSONRPCRequest& request)
 }
 
 // ============================================================================
+// submitpackage
+// ============================================================================
+
+/**
+ * Hex-decode a string to bytes.
+ */
+static std::optional<std::vector<uint8_t>> HexDecodeMempool(const std::string& hex)
+{
+    if (hex.length() % 2 != 0) {
+        return std::nullopt;
+    }
+
+    std::vector<uint8_t> result;
+    result.reserve(hex.length() / 2);
+
+    for (size_t i = 0; i + 1 < hex.length(); i += 2) {
+        uint8_t byte = 0;
+        for (int j = 0; j < 2; ++j) {
+            char c = hex[i + j];
+            byte <<= 4;
+            if (c >= '0' && c <= '9') {
+                byte |= (c - '0');
+            } else if (c >= 'a' && c <= 'f') {
+                byte |= (c - 'a' + 10);
+            } else if (c >= 'A' && c <= 'F') {
+                byte |= (c - 'A' + 10);
+            } else {
+                return std::nullopt;
+            }
+        }
+        result.push_back(byte);
+    }
+    return result;
+}
+
+JSONValue submitpackage(const JSONRPCRequest& request)
+{
+    if (request.paramCount() < 1 || !request.getParam(0).isArray()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+            "Missing package array (array of raw transaction hex strings)");
+    }
+
+    auto& mempool = EnsureMempool();
+
+    const auto& rawtxs = request.getParam(0).getArray();
+
+    if (rawtxs.size() < 2) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+            "Package must contain at least 2 transactions (1 parent + 1 child)");
+    }
+
+    // Parse optional maxfeerate (INT/vB, default 0.10)
+    double maxFeeRate = 0.10;
+    if (request.paramCount() >= 2 && !request.getParam(1).isNull()) {
+        const auto& feeParam = request.getParam(1);
+        if (feeParam.isDouble()) {
+            maxFeeRate = feeParam.getDouble();
+        } else if (feeParam.isInt()) {
+            maxFeeRate = static_cast<double>(feeParam.getInt());
+        } else {
+            throw JSONRPCError(RPCErrorCode::TYPE_ERROR, "maxfeerate must be a number");
+        }
+        if (maxFeeRate < 0) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMETER, "maxfeerate cannot be negative");
+        }
+    }
+
+    // Step 1: Decode all transactions
+    policy::Package package;
+    package.reserve(rawtxs.size());
+
+    for (size_t i = 0; i < rawtxs.size(); ++i) {
+        if (!rawtxs[i].isString()) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS,
+                "Package element " + std::to_string(i) + " must be a hex string");
+        }
+
+        auto txDataOpt = HexDecodeMempool(rawtxs[i].getString());
+        if (!txDataOpt) {
+            throw JSONRPCError(RPCErrorCode::DESERIALIZATION_ERROR,
+                "Invalid hex encoding for transaction " + std::to_string(i));
+        }
+
+        CMutableTransaction mtx;
+        try {
+            DataStream ss(*txDataOpt);
+            ss >> mtx;
+        } catch (const std::exception& e) {
+            throw JSONRPCError(RPCErrorCode::DESERIALIZATION_ERROR,
+                "Failed to decode transaction " + std::to_string(i) + ": " + e.what());
+        }
+
+        package.push_back(MakeTransactionRef(mtx));
+    }
+
+    // Step 2: Validate package structure (topology, consistency, limits)
+    policy::PackageValidationState pkgState;
+    if (!policy::CheckPackage(package, pkgState)) {
+        JSONObject result;
+        result.emplace_back("package_msg", JSONValue{pkgState.GetRejectReason()});
+
+        JSONObject txResults;
+        for (const auto& tx : package) {
+            JSONObject txResult;
+            txResult.emplace_back("txid", JSONValue{tx->GetHash().ToString()});
+            txResult.emplace_back("error", JSONValue{"package-" + pkgState.GetRejectReason()});
+            txResults.emplace_back(tx->GetHash().ToString(), JSONValue{std::move(txResult)});
+        }
+        result.emplace_back("tx-results", JSONValue{std::move(txResults)});
+
+        return JSONValue{std::move(result)};
+    }
+
+    // Step 3: Verify child-with-parents topology for CPFP
+    if (!policy::IsChildWithParents(package)) {
+        JSONObject result;
+        result.emplace_back("package_msg", JSONValue{"package-not-child-with-parents"});
+
+        JSONObject txResults;
+        for (const auto& tx : package) {
+            JSONObject txResult;
+            txResult.emplace_back("txid", JSONValue{tx->GetHash().ToString()});
+            txResult.emplace_back("error", JSONValue{"package must be child-with-parents topology"});
+            txResults.emplace_back(tx->GetHash().ToString(), JSONValue{std::move(txResult)});
+        }
+        result.emplace_back("tx-results", JSONValue{std::move(txResults)});
+
+        return JSONValue{std::move(result)};
+    }
+
+    // Step 4: Submit transactions to mempool with package evaluation (CPFP)
+    uint32_t currentHeight = 0;
+    if (g_chainman) {
+        currentHeight = static_cast<uint32_t>(g_chainman->ActiveHeight());
+    }
+
+    JSONObject txResults;
+    std::string packageMsg = "success";
+
+    // Build a map of package transactions for input lookups
+    std::map<uint256, CTransactionRef> packageTxMap;
+    for (const auto& tx : package) {
+        packageTxMap[tx->GetHash()] = tx;
+    }
+
+    for (const auto& tx : package) {
+        JSONObject txResult;
+        txResult.emplace_back("txid", JSONValue{tx->GetHash().ToString()});
+
+        // Skip if already in mempool
+        if (mempool.Exists(tx->GetHash())) {
+            size_t txSize = GetSerializeSize(*tx);
+            txResult.emplace_back("vsize", JSONValue{static_cast<int64_t>(txSize)});
+
+            const auto* entry = mempool.GetEntry(tx->GetHash());
+            if (entry) {
+                JSONObject fees;
+                fees.emplace_back("base", JSONValue{static_cast<double>(entry->GetFee()) / COIN});
+                txResult.emplace_back("fees", JSONValue{std::move(fees)});
+            }
+
+            txResults.emplace_back(tx->GetHash().ToString(), JSONValue{std::move(txResult)});
+            continue;
+        }
+
+        // Calculate fee for this transaction
+        CAmount inputValue = 0;
+        CAmount outputValue = 0;
+        bool allInputsFound = true;
+
+        for (const auto& out : tx->vout) {
+            outputValue += out.nValue;
+        }
+
+        for (const auto& in : tx->vin) {
+            // Check package transactions first (child spending parent output)
+            auto it = packageTxMap.find(in.prevout.hash);
+            if (it != packageTxMap.end() && in.prevout.n < it->second->vout.size()) {
+                inputValue += it->second->vout[in.prevout.n].nValue;
+                continue;
+            }
+
+            // Check UTXO set
+            if (g_chainman) {
+                auto coin = g_chainman->GetUTXOSet().GetCoin(in.prevout);
+                if (coin) {
+                    inputValue += coin->GetValue();
+                    continue;
+                }
+            }
+
+            // Check mempool
+            auto prevTx = mempool.Get(in.prevout.hash);
+            if (prevTx && in.prevout.n < prevTx->vout.size()) {
+                inputValue += prevTx->vout[in.prevout.n].nValue;
+                continue;
+            }
+
+            allInputsFound = false;
+        }
+
+        CAmount fee = 0;
+        if (allInputsFound && inputValue >= outputValue) {
+            fee = inputValue - outputValue;
+        }
+
+        // Check maxfeerate
+        size_t txSize = GetSerializeSize(*tx);
+        if (txSize > 0 && fee > 0 && maxFeeRate > 0) {
+            double feeRatePerVB = static_cast<double>(fee) / static_cast<double>(txSize) / COIN;
+            if (feeRatePerVB > maxFeeRate) {
+                txResult.emplace_back("error", JSONValue{
+                    "Fee rate exceeds maxfeerate " + std::to_string(maxFeeRate) + " INT/vB"});
+                txResults.emplace_back(tx->GetHash().ToString(), JSONValue{std::move(txResult)});
+                packageMsg = "package-feerate-exceeded";
+                continue;
+            }
+        }
+
+        // Submit to mempool
+        if (!mempool.AddTx(tx, fee, currentHeight)) {
+            txResult.emplace_back("error", JSONValue{"mempool-rejection"});
+            packageMsg = "package-mempool-error";
+        } else {
+            txResult.emplace_back("vsize", JSONValue{static_cast<int64_t>(txSize)});
+
+            JSONObject fees;
+            fees.emplace_back("base", JSONValue{static_cast<double>(fee) / COIN});
+            txResult.emplace_back("fees", JSONValue{std::move(fees)});
+
+            LOG_INFO(logging::Category::MEMPOOL,
+                "Package tx accepted: " + tx->GetHash().ToString().substr(0, 16) +
+                "... fee=" + std::to_string(fee) + " size=" + std::to_string(txSize));
+        }
+
+        txResults.emplace_back(tx->GetHash().ToString(), JSONValue{std::move(txResult)});
+    }
+
+    JSONObject result;
+    result.emplace_back("package_msg", JSONValue{packageMsg});
+    result.emplace_back("tx-results", JSONValue{std::move(txResults)});
+
+    return JSONValue{std::move(result)};
+}
+
+// ============================================================================
 // Registration
 // ============================================================================
 
@@ -522,7 +803,8 @@ JSONValue getmempoolcluster(const JSONRPCRequest& request)
  * Register mempool RPC commands with the server.
  * Commands include: getmempoolinfo, getrawmempool, getmempoolentry,
  * getmempoolancestors, getmempooldescendants, estimatesmartfee,
- * savemempool, testmempoolaccept, getmempoolcluster, gettxspendingprevout.
+ * savemempool, testmempoolaccept, getmempoolcluster, gettxspendingprevout,
+ * submitpackage.
  */
 void RegisterMempoolRPCCommands(RPCServer& server)  // lgtm[cpp/poorly-documented-function]
 {
@@ -622,6 +904,23 @@ void RegisterMempoolRPCCommands(RPCServer& server)  // lgtm[cpp/poorly-documente
             {RPCResult::Type::OBJ, "cluster info with linearized txids"},
             {"getmempoolcluster \"txid\""},
             getmempoolcluster
+        },
+        {
+            "submitpackage",
+            RPCCategory::RAWTRANSACTIONS,
+            "Submit a package of raw transactions to the mempool. "
+            "The package must form a child-with-parents topology for CPFP evaluation. "
+            "Transactions must be topologically sorted (parents before child).",
+            {
+                {"rawtxs", RPCArg::Type::ARR, RPCArg::Flags::NONE,
+                    "Ordered list of raw transaction hex strings (parents first, child last)"},
+                {"maxfeerate", RPCArg::Type::NUM, RPCArg::Flags::OPT,
+                    "Maximum fee rate in INT/vB. Set to 0 to disable.", "0.10"},
+            },
+            {RPCResult::Type::OBJ, "package submission result with per-tx details"},
+            {"submitpackage [\"rawtx_parent\", \"rawtx_child\"]",
+             "submitpackage [\"rawtx_parent\", \"rawtx_child\"] 0.10"},
+            submitpackage
         },
     };
 

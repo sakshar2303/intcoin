@@ -89,6 +89,7 @@ std::string GetAlgorithmName(SelectionAlgorithm algo) {
         case SelectionAlgorithm::BNB: return "bnb";
         case SelectionAlgorithm::SRD: return "srd";
         case SelectionAlgorithm::CG: return "cg";
+        case SelectionAlgorithm::KNAPSACK: return "knapsack";
         case SelectionAlgorithm::MANUAL: return "manual";
     }
     return "unknown";
@@ -597,6 +598,141 @@ std::optional<SelectionResult> SelectCoinsSRD(const std::vector<OutputGroup>& ut
     }
 
     return std::nullopt;
+}
+
+/*
+ * Knapsack Coin Selection
+ *
+ * A randomized approach to find a subset of coins that closely matches
+ * the target amount. Falls back from other algorithms when they cannot
+ * find a suitable selection.
+ *
+ * Strategy:
+ * 1. Look for an exact match (target + change_target)
+ * 2. Find the smallest single coin >= target + change_target
+ * 3. Random subset selection over KNAPSACK_MAX_TRIES iterations
+ * 4. Pick the best between the single-coin and random solutions
+ */
+std::optional<SelectionResult> KnapsackSolver(std::vector<OutputGroup>& utxo_pool,
+                                               const CAmount& selection_target,
+                                               CAmount change_target,
+                                               int max_selection_weight) {
+    if (utxo_pool.empty()) {
+        return std::nullopt;
+    }
+
+    const CAmount total_target = selection_target + change_target;
+
+    // Calculate total available value
+    CAmount total_available = 0;
+    for (const auto& utxo : utxo_pool) {
+        assert(utxo.GetSelectionAmount() > 0);
+        total_available += utxo.GetSelectionAmount();
+    }
+
+    if (total_available < total_target) {
+        return std::nullopt;
+    }
+
+    // Sort by descending effective value for the exact-match and single-coin passes
+    std::sort(utxo_pool.begin(), utxo_pool.end(), DescendingEffectiveValue());
+
+    // Step 1: Try to find an exact match (no change needed)
+    // This is a quick pass - check if any single coin or pair equals the target exactly
+    for (size_t i = 0; i < utxo_pool.size(); ++i) {
+        if (utxo_pool[i].GetSelectionAmount() == selection_target &&
+            utxo_pool[i].m_weight <= max_selection_weight) {
+            SelectionResult result(selection_target, SelectionAlgorithm::KNAPSACK);
+            result.AddInput(utxo_pool[i]);
+            return result;
+        }
+    }
+
+    // Step 2: Find the smallest single coin >= total_target
+    std::optional<size_t> best_single_idx;
+    CAmount best_single_amount = MAX_MONEY;
+    int best_single_weight = max_selection_weight + 1;
+
+    for (size_t i = 0; i < utxo_pool.size(); ++i) {
+        CAmount amount = utxo_pool[i].GetSelectionAmount();
+        if (amount >= total_target && utxo_pool[i].m_weight <= max_selection_weight) {
+            if (amount < best_single_amount ||
+                (amount == best_single_amount && utxo_pool[i].m_weight < best_single_weight)) {
+                best_single_idx = i;
+                best_single_amount = amount;
+                best_single_weight = utxo_pool[i].m_weight;
+            }
+        }
+    }
+
+    // Step 3: Random subset selection
+    std::optional<std::vector<size_t>> best_random_selection;
+    CAmount best_random_amount = MAX_MONEY;
+    int best_random_weight = max_selection_weight + 1;
+
+    for (size_t attempt = 0; attempt < KNAPSACK_MAX_TRIES; ++attempt) {
+        CAmount curr_amount = 0;
+        int curr_weight = 0;
+        std::vector<size_t> curr_selection;
+
+        // Randomly include/exclude each coin
+        for (size_t i = 0; i < utxo_pool.size(); ++i) {
+            // 50% chance to include each coin
+            if (crypto::GetRandomRange(2) == 0) {
+                continue;
+            }
+
+            curr_amount += utxo_pool[i].GetSelectionAmount();
+            curr_weight += utxo_pool[i].m_weight;
+            curr_selection.push_back(i);
+
+            // Early exit if we've exceeded the target sufficiently
+            if (curr_amount >= total_target) {
+                break;
+            }
+        }
+
+        // Check if this selection is valid and better than current best
+        if (curr_amount >= total_target &&
+            curr_weight <= max_selection_weight &&
+            curr_amount < best_random_amount) {
+            best_random_selection = curr_selection;
+            best_random_amount = curr_amount;
+            best_random_weight = curr_weight;
+
+            // If we found an exact match for total_target, stop early
+            if (curr_amount == total_target) {
+                break;
+            }
+        }
+    }
+
+    // Step 4: Choose the best result between single-coin and random selection
+    bool use_single = false;
+
+    if (best_single_idx.has_value() && best_random_selection.has_value()) {
+        // Both found - pick the one with less excess (waste)
+        CAmount single_excess = best_single_amount - total_target;
+        CAmount random_excess = best_random_amount - total_target;
+        use_single = (single_excess <= random_excess);
+    } else if (best_single_idx.has_value()) {
+        use_single = true;
+    } else if (!best_random_selection.has_value()) {
+        // Neither found a solution
+        return std::nullopt;
+    }
+
+    SelectionResult result(selection_target, SelectionAlgorithm::KNAPSACK);
+
+    if (use_single) {
+        result.AddInput(utxo_pool[*best_single_idx]);
+    } else {
+        for (size_t idx : *best_random_selection) {
+            result.AddInput(utxo_pool[idx]);
+        }
+    }
+
+    return result;
 }
 
 } // namespace wallet

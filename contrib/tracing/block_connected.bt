@@ -1,0 +1,18 @@
+#!/usr/bin/env bpftrace
+
+/*
+ * block_connected.bt - Trace block connections and disconnections.
+ *
+ * Usage:
+ *   bpftrace contrib/tracing/block_connected.bt -p $(pidof intcoind)
+ *
+ * Requires intcoind built with -DENABLE_TRACING=ON.
+ */
+
+usdt:./bin/intcoind:intcoin:validation_block_connected {
+    printf("Block connected: height=%d hash=%s\n", arg0, str(arg1));
+}
+
+usdt:./bin/intcoind:intcoin:validation_block_disconnected {
+    printf("Block disconnected: height=%d hash=%s\n", arg0, str(arg1));
+}

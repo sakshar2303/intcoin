@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -e -o pipefail
+
+# Verify build reproducibility by comparing attestations
+
+if [ $# -lt 2 ]; then
+    echo "Usage: $0 <attestation1> <attestation2> [attestation3 ...]"
+    echo ""
+    echo "Compare attestation files from different builders."
+    echo "All hash values should match for a reproducible build."
+    exit 1
+fi
+
+# Extract just the hash lines (skip header)
+reference="$1"
+shift
+
+echo "Reference: ${reference}"
+ref_hashes=$(grep -E '^[a-f0-9]{64}  ' "$reference" | sort)
+
+all_match=true
+for attest in "$@"; do
+    echo "Comparing: ${attest}"
+    other_hashes=$(grep -E '^[a-f0-9]{64}  ' "$attest" | sort)
+
+    if [ "$ref_hashes" = "$other_hashes" ]; then
+        echo "  MATCH"
+    else
+        echo "  MISMATCH"
+        diff <(echo "$ref_hashes") <(echo "$other_hashes") || true
+        all_match=false
+    fi
+done
+
+if $all_match; then
+    echo ""
+    echo "All attestations MATCH - build is reproducible."
+else
+    echo ""
+    echo "WARNING: Some attestations do NOT match."
+    exit 1
+fi

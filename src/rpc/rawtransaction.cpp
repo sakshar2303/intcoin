@@ -7,6 +7,7 @@
 
 #include <consensus/amount.h>
 #include <mempool/mempool.h>
+#include <policy/packages.h>
 #include <primitives/address.h>
 #include <primitives/transaction.h>
 #include <script/interpreter.h>
@@ -781,6 +782,102 @@ JSONValue sendrawtransaction(const JSONRPCRequest& request)
 // testmempoolaccept
 // ============================================================================
 
+/**
+ * Decode a hex-encoded raw transaction into a CTransactionRef.
+ *
+ * @param[in]  hexStr   Hex-encoded raw transaction
+ * @param[out] txRef    Decoded transaction reference
+ * @param[out] error    Error string on failure
+ * @return true if decoded successfully
+ */
+static bool DecodeRawTx(const std::string& hexStr, CTransactionRef& txRef, std::string& error)
+{
+    auto txDataOpt = HexDecode(hexStr);
+    if (!txDataOpt) {
+        error = "invalid-hex";
+        return false;
+    }
+
+    CMutableTransaction mtx;
+    try {
+        DataStream ss(*txDataOpt);
+        ss >> mtx;
+    } catch (...) {
+        error = "decode-failed";
+        return false;
+    }
+
+    txRef = MakeTransactionRef(mtx);
+    return true;
+}
+
+/**
+ * Validate a single transaction for mempool acceptance (dry run).
+ *
+ * @param[in] tx  Transaction to validate
+ * @return JSON object with txid, allowed, reject-reason, vsize, fees
+ */
+static JSONObject TestSingleTxAccept(const CTransactionRef& tx)
+{
+    JSONObject result;
+    result.emplace_back("txid", JSONValue{tx->GetHash().ToString()});
+
+    // Check if already in mempool
+    if (g_mempool && g_mempool->Exists(tx->GetHash())) {
+        result.emplace_back("allowed", JSONValue{false});
+        result.emplace_back("reject-reason", JSONValue{"txn-already-in-mempool"});
+        return result;
+    }
+
+    // Basic validation
+    bool valid = !tx->vin.empty() && !tx->vout.empty();
+
+    result.emplace_back("allowed", JSONValue{valid});
+    if (!valid) {
+        result.emplace_back("reject-reason", JSONValue{"invalid-tx"});
+    } else {
+        // Include vsize and fees info for accepted transactions
+        size_t txSize = GetSerializeSize(*tx);
+        result.emplace_back("vsize", JSONValue{static_cast<int64_t>(txSize)});
+
+        // Calculate fee if possible
+        if (g_chainman) {
+            CAmount inputValue = 0;
+            CAmount outputValue = 0;
+            bool allInputsFound = true;
+
+            for (const auto& out : tx->vout) {
+                outputValue += out.nValue;
+            }
+
+            for (const auto& in : tx->vin) {
+                auto coin = g_chainman->GetUTXOSet().GetCoin(in.prevout);
+                if (coin) {
+                    inputValue += coin->GetValue();
+                } else if (g_mempool) {
+                    auto prevTx = g_mempool->Get(in.prevout.hash);
+                    if (prevTx && in.prevout.n < prevTx->vout.size()) {
+                        inputValue += prevTx->vout[in.prevout.n].nValue;
+                    } else {
+                        allInputsFound = false;
+                    }
+                } else {
+                    allInputsFound = false;
+                }
+            }
+
+            if (allInputsFound && inputValue >= outputValue) {
+                JSONObject fees;
+                CAmount fee = inputValue - outputValue;
+                fees.emplace_back("base", JSONValue{static_cast<double>(fee) / COIN});
+                result.emplace_back("fees", JSONValue{std::move(fees)});
+            }
+        }
+    }
+
+    return result;
+}
+
 JSONValue testmempoolaccept(const JSONRPCRequest& request)
 {
     if (request.paramCount() < 1 || !request.getParam(0).isArray()) {
@@ -788,56 +885,63 @@ JSONValue testmempoolaccept(const JSONRPCRequest& request)
     }
 
     const auto& rawtxs = request.getParam(0).getArray();
-    JSONArray results;
+
+    if (rawtxs.empty()) {
+        throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Array must contain at least one raw transaction");
+    }
+
+    // Decode all transactions
+    std::vector<CTransactionRef> txs;
+    txs.reserve(rawtxs.size());
 
     for (const auto& rawtx : rawtxs) {
-        if (!rawtx.isString()) continue;
+        if (!rawtx.isString()) {
+            throw JSONRPCError(RPCErrorCode::INVALID_PARAMS, "Array element must be a hex string");
+        }
 
-        JSONObject result;
-
-        auto txDataOpt = HexDecode(rawtx.getString());
-        if (!txDataOpt) {
+        CTransactionRef txRef;
+        std::string error;
+        if (!DecodeRawTx(rawtx.getString(), txRef, error)) {
+            // Return early with decode error
+            JSONArray results;
+            JSONObject result;
             result.emplace_back("txid", JSONValue{""});
             result.emplace_back("allowed", JSONValue{false});
-            result.emplace_back("reject-reason", JSONValue{"invalid-hex"});
+            result.emplace_back("reject-reason", JSONValue{error});
             results.push_back(JSONValue{std::move(result)});
-            continue;
-        }
-        const std::vector<uint8_t>& txData = *txDataOpt;
-
-        CMutableTransaction mtx;
-        bool decoded = true;
-        try {
-            DataStream ss(txData);
-            ss >> mtx;
-        } catch (...) {
-            decoded = false;
+            return JSONValue{std::move(results)};
         }
 
-        if (!decoded) {
-            result.emplace_back("txid", JSONValue{""});
-            result.emplace_back("allowed", JSONValue{false});
-            result.emplace_back("reject-reason", JSONValue{"decode-failed"});
-        } else {
-            CTransaction tx(std::move(mtx.vin), std::move(mtx.vout), mtx.nVersion, mtx.nLockTime);
-            result.emplace_back("txid", JSONValue{tx.GetHash().ToString()});
+        txs.push_back(std::move(txRef));
+    }
 
-            // Check if already in mempool
-            if (g_mempool && g_mempool->Exists(tx.GetHash())) {
-                result.emplace_back("allowed", JSONValue{false});
-                result.emplace_back("reject-reason", JSONValue{"txn-already-in-mempool"});
-            } else {
-                // Basic validation
-                bool valid = !tx.vin.empty() && !tx.vout.empty();
+    // For multiple transactions, validate as a package
+    if (txs.size() > 1) {
+        policy::PackageValidationState pkgState;
+        policy::Package package(txs.begin(), txs.end());
 
-                result.emplace_back("allowed", JSONValue{valid});
-                if (!valid) {
-                    result.emplace_back("reject-reason", JSONValue{"invalid-tx"});
-                }
+        if (!policy::CheckPackage(package, pkgState)) {
+            // Package-level validation failed
+            JSONArray results;
+            JSONObject result;
+            result.emplace_back("package_msg", JSONValue{pkgState.GetRejectReason()});
+
+            // Still return per-tx results
+            for (const auto& tx : txs) {
+                JSONObject txResult;
+                txResult.emplace_back("txid", JSONValue{tx->GetHash().ToString()});
+                txResult.emplace_back("allowed", JSONValue{false});
+                txResult.emplace_back("reject-reason", JSONValue{"package-" + pkgState.GetRejectReason()});
+                results.push_back(JSONValue{std::move(txResult)});
             }
+            return JSONValue{std::move(results)};
         }
+    }
 
-        results.push_back(JSONValue{std::move(result)});
+    // Validate each transaction individually
+    JSONArray results;
+    for (const auto& tx : txs) {
+        results.push_back(JSONValue{TestSingleTxAccept(tx)});
     }
 
     return JSONValue{std::move(results)};

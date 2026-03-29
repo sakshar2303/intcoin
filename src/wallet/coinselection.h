@@ -273,7 +273,8 @@ enum class SelectionAlgorithm : uint8_t {
     BNB = 0,       // Branch and Bound (changeless)
     SRD = 1,       // Single Random Draw (privacy-focused)
     CG = 2,        // CoinGrinder (weight-optimized)
-    MANUAL = 3,    // Manually selected inputs
+    KNAPSACK = 3,  // Knapsack (randomized subset matching)
+    MANUAL = 4,    // Manually selected inputs
 };
 
 std::string GetAlgorithmName(SelectionAlgorithm algo);
@@ -472,6 +473,34 @@ std::optional<SelectionResult> CoinGrinder(std::vector<OutputGroup>& utxo_pool,
 std::optional<SelectionResult> SelectCoinsSRD(const std::vector<OutputGroup>& utxo_pool,
                                                CAmount target_value,
                                                CAmount change_fee,
+                                               int max_selection_weight);
+
+//! Maximum number of random selection tries for Knapsack
+static constexpr size_t KNAPSACK_MAX_TRIES{1000};
+
+/**
+ * Knapsack coin selection.
+ *
+ * Tries to find a subset of coins that closely matches the target amount
+ * using a randomized approach. The algorithm:
+ * 1. Try to find an exact match (no change needed)
+ * 2. If no exact match, find the smallest single coin larger than target
+ * 3. Use random subset selection (1000 iterations) to find a combination
+ *    that exceeds target with minimum excess
+ * 4. Choose the best result between steps 2 and 3
+ *
+ * This provides a good fallback when BnB, SRD, and CoinGrinder fail to
+ * find a suitable selection.
+ *
+ * @param utxo_pool The positive effective value OutputGroups eligible for selection
+ * @param selection_target The target value to select for
+ * @param change_target The minimum budget for creating a change output
+ * @param max_selection_weight The maximum allowed weight for a selection result
+ * @return If successful, a valid SelectionResult, otherwise std::nullopt
+ */
+std::optional<SelectionResult> KnapsackSolver(std::vector<OutputGroup>& utxo_pool,
+                                               const CAmount& selection_target,
+                                               CAmount change_target,
                                                int max_selection_weight);
 
 } // namespace wallet

@@ -1,0 +1,19 @@
+[Unit]
+Description=INTcoin Core Daemon
+Documentation=https://github.com/INT-devs/intcoin
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=intcoin
+Group=intcoin
+ExecStart=/usr/local/bin/intcoind -printtoconsole -conf=/etc/intcoin/intcoin.conf
+ExecStop=/usr/local/bin/intcoin-cli stop
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=300
+LimitNOFILE=32768
+
+[Install]
+WantedBy=multi-user.target

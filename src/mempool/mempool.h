@@ -10,7 +10,9 @@
 #include <primitives/uint256.h>
 
 #include <array>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <deque>
 #include <filesystem>
 #include <functional>
@@ -333,6 +335,26 @@ public:
     // Clear all transactions
     void Clear();
 
+    /**
+     * Get the mempool sequence number.
+     *
+     * Incremented each time a transaction is added or removed. Used by
+     * getblocktemplate longpolling to detect mempool changes.
+     */
+    uint64_t GetSequence() const { return m_sequence.load(std::memory_order_relaxed); }
+
+    /**
+     * Wait for the mempool sequence to change.
+     *
+     * Blocks until the sequence number exceeds the given value or the
+     * timeout expires.
+     *
+     * @param current_sequence Sequence to wait past
+     * @param timeout Maximum time to wait
+     * @return true if sequence changed, false on timeout
+     */
+    bool WaitForSequenceChange(uint64_t current_sequence, std::chrono::milliseconds timeout) const;
+
     // RBF support
     bool IsRBFOptIn(const CTransaction& tx) const;
     std::vector<uint256> GetConflictingTxs(const CTransaction& tx) const;
@@ -531,6 +553,11 @@ private:
     // Stores priority adjustments for transactions (even if not yet in mempool)
     // Applied when tx enters pool, persisted across restarts
     std::unordered_map<uint256, CAmount, Uint256Hasher> m_fee_deltas;
+
+    // Sequence number: incremented on every add/remove for change detection
+    std::atomic<uint64_t> m_sequence{0};
+    mutable std::mutex m_sequence_mutex;
+    mutable std::condition_variable m_sequence_cv;
 
     // Fee estimation helpers
     void UpdatePendingConfirmation(const MempoolEntry* entry);

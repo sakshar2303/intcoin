@@ -168,6 +168,17 @@ Params MainnetParams() {
     params.nVersionBitsPeriod = 2016;        // ~2.8 days at 2-minute blocks
     params.nVersionBitsThreshold = 1815;     // 90% of period
 
+    // Chain transaction data for sync progress estimation
+    params.chainTxData = Params::ChainTxData{
+        1773014400,  // Genesis time (Mar 9, 2026)
+        1,           // 1 transaction (coinbase)
+        0.0          // No history yet
+    };
+
+    // Assumed chain sizes in GB (small since chain is new)
+    params.m_assumed_blockchain_size = 1;
+    params.m_assumed_chain_state_size = 1;
+
     // Configure deployments
     //
     // DEPLOYMENT_TESTDUMMY: Test deployment for version bits mechanism
@@ -235,6 +246,16 @@ Params TestnetParams() {
     params.nVersionBitsPeriod = 2016;
     params.nVersionBitsThreshold = 1512;     // 75% for testnet (faster activation)
 
+    // Chain transaction data for sync progress estimation
+    params.chainTxData = Params::ChainTxData{
+        1773572906,  // Genesis time (Mar 15, 2026)
+        1,
+        0.0
+    };
+
+    params.m_assumed_blockchain_size = 1;
+    params.m_assumed_chain_state_size = 1;
+
     // Configure deployments - same as mainnet but lower threshold
     //
     // DEPLOYMENT_TESTDUMMY: On testnet, can be activated for testing
@@ -293,6 +314,12 @@ Params RegtestParams() {
 
     params.nPostQuantumMandatoryHeight = 0;
     params.nCoinbaseMaturity = 100;
+
+    // Chain transaction data for sync progress estimation
+    params.chainTxData = Params::ChainTxData{0, 0, 0.0};
+
+    params.m_assumed_blockchain_size = 0;
+    params.m_assumed_chain_state_size = 0;
 
     // Version bits (soft fork activation) - regtest uses small values for fast testing
     params.nVersionBitsPeriod = 144;         // Very short period for testing
@@ -429,6 +456,16 @@ Params SignetParams() {
         "2cce93c90ede9edaeb2fef840a7ab837f5b55a67d3f32c4226b61e9ac8406f5e"
         "c0"
     );
+
+    // Chain transaction data for sync progress estimation
+    params.chainTxData = Params::ChainTxData{
+        1773572906,
+        1,
+        0.0
+    };
+
+    params.m_assumed_blockchain_size = 1;
+    params.m_assumed_chain_state_size = 1;
 
     // Same as testnet difficulty
     params.powLimit = uint256("00000377ae000000000000000000000000000000000000000000000000000000");

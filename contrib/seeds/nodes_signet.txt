@@ -1,0 +1,12 @@
+# INTcoin signet seed nodes
+# Format: ip:port (one per line)
+# Lines starting with # are comments
+
+# US server
+74.208.112.43:22210
+
+# EU server
+87.106.23.239:22210
+
+# UK server
+51.155.97.192:22210

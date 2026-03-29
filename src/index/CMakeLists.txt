@@ -6,10 +6,12 @@
 
 set(INDEX_HEADERS
     base.h
+    coinstatsindex.h
 )
 
 set(INDEX_SOURCES
     base.cpp
+    coinstatsindex.cpp
 )
 
 add_library(intcoin_index STATIC

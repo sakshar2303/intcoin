@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -e -o pipefail
+
+# INTcoin Reproducible Build Script
+# Uses GNU Guix for deterministic builds
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+COMMIT=$(cd "${REPO_ROOT}" && git rev-parse --short HEAD)
+OUTDIR="${REPO_ROOT}/guix-build-${COMMIT}"
+
+echo "============================================"
+echo "INTcoin Reproducible Build"
+echo "Commit: ${COMMIT}"
+echo "Output: ${OUTDIR}"
+echo "============================================"
+
+export SOURCE_DATE_EPOCH=$(cd "${REPO_ROOT}" && git log -1 --format=%ct)
+
+mkdir -p "${OUTDIR}/output"
+
+# Build for each platform
+for host in x86_64-linux-gnu aarch64-linux-gnu x86_64-w64-mingw32; do
+    echo ""
+    echo "Building for ${host}..."
+
+    guix shell --container --network \
+        --manifest="${SCRIPT_DIR}/manifest.scm" \
+        -- bash -c "
+            cd '${REPO_ROOT}'
+            cmake -B build-${host} \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DBUILD_TESTS=OFF \
+                -DUSE_MARCH_NATIVE=OFF
+            cmake --build build-${host} -j\$(nproc)
+        "
+
+    # Copy outputs
+    mkdir -p "${OUTDIR}/output/${host}"
+    find "build-${host}/bin" -type f -executable \
+        -exec cp {} "${OUTDIR}/output/${host}/" \; 2>/dev/null || true
+
+    echo "Done: ${host}"
+done
+
+echo ""
+echo "Build complete. Outputs in: ${OUTDIR}/output/"
+ls -la "${OUTDIR}/output/"
