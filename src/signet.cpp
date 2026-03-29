@@ -9,7 +9,7 @@
 #include <primitives/transaction.h>
 #include <script/interpreter.h>
 #include <script/script.h>
-#include <crypto/sha3.h>
+#include <crypto/impl/sha3/sha3.h>
 #include <util/logging.h>
 
 #include <algorithm>

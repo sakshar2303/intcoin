@@ -17,7 +17,7 @@
  */
 
 #include <crypto/crypto.h>
-#include <crypto/sha3.h>
+#include <crypto/impl/sha3/sha3.h>
 #include <script/script.h>
 #include <util/strencodings.h>
 
