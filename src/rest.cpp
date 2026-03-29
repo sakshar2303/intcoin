@@ -11,6 +11,7 @@
 #include <primitives/transaction.h>
 #include <rpc/request.h>
 #include <storage/chainstate.h>
+#include <storage/txindex.h>
 #include <storage/utxo.h>
 #include <util/logging.h>
 #include <util/serialize.h>
@@ -680,7 +681,24 @@ void RESTServer::HandleTx(const std::string& params,
     // Try mempool first
     CTransactionRef tx = m_node->GetMempool().Get(hash);
 
-    // TODO: If not in mempool, lookup via txindex when available
+    // If not in mempool, lookup via txindex
+    if (!tx) {
+        auto& txindex = storage::GetTxIndex();
+        if (txindex.IsInitialized()) {
+            auto info = txindex.GetTxInfo(hash);
+            if (info) {
+                CBlock block;
+                if (m_node->GetBlock(info->block_hash, block)) {
+                    for (const auto& btx : block.vtx) {
+                        if (btx->GetHash() == hash) {
+                            tx = btx;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     if (!tx) {
         httpStatus = 404;
