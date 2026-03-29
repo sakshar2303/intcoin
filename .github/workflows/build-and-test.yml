@@ -489,16 +489,16 @@ jobs:
           || echo "::warning::Some sanitizer tests failed - check output above"
 
   # ============================================================================
-  # Windows Qt Wallet (Cross-compile via Docker)
+  # Windows x64 (Cross-compile via Docker)
   # ============================================================================
   build-windows:
-    name: Windows x64 Qt Wallet (Cross-compile)
+    name: Windows x64 (Cross-compile)
     runs-on: [self-hosted, windows-cross]
 
     steps:
     - name: Clean up previous build (Docker creates root-owned files)
       run: |
-        docker run --rm -v ${{ github.workspace }}:/src alpine rm -rf /src/build-windows /src/build-windows-qt /src/output /src/intcoin-*.zip 2>/dev/null || true
+        docker run --rm -v ${{ github.workspace }}:/src alpine rm -rf /src/build-windows /src/output /src/intcoin-*.zip 2>/dev/null || true
 
     - name: Checkout code
       uses: actions/checkout@v4
@@ -511,19 +511,19 @@ jobs:
 
     - name: Build Docker image
       run: |
-        docker build --no-cache -f contrib/docker/Dockerfile.windows-qt -t intcoin-windows:qt .
+        docker build --no-cache -f contrib/docker/Dockerfile.windows -t intcoin-windows:x64 .
 
-    - name: Build Windows Qt wallet via Docker
+    - name: Build Windows x64 binaries via Docker
       run: |
         docker run --rm \
           -v ${{ github.workspace }}:/src \
-          intcoin-windows:qt
+          intcoin-windows:x64
 
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
-        name: intcoin-qt-windows-x64
-        path: output/intcoin-*-qt.zip
+        name: intcoin-windows-x64
+        path: output/intcoin-*-windows-x64.zip
         if-no-files-found: error
 
   # ============================================================================

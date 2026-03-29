@@ -30,9 +30,6 @@ jobs:
           - os: macos-latest
             name: macos-arm64
             artifact: intcoin-macos-latest
-          - os: [self-hosted, Windows, X64]
-            name: windows-x64
-            artifact: intcoin-windows-x64
 
     runs-on: ${{ matrix.os }}
 
@@ -68,13 +65,8 @@ jobs:
           libsodium jsoncpp zeromq libevent qrencode hidapi sqlite
 
     # ============================================================================
-    # Windows Dependencies (self-hosted runner - dependencies pre-installed)
+    # (Windows Qt wallet is built separately via Docker cross-compilation)
     # ============================================================================
-    # Note: Self-hosted Windows runner should have:
-    # - Visual Studio 2022 with C++ workload
-    # - CMake, Ninja
-    # - Qt6, Boost, OpenSSL, LevelDB, liboqs pre-installed
-    # - Environment variables: BOOST_ROOT, OPENSSL_ROOT_DIR, Qt6_DIR, LIBOQS_ROOT
 
     # ============================================================================
     # Build liboqs (with portable flags for Linux)
@@ -117,20 +109,6 @@ jobs:
         ninja
         ninja install
 
-    - name: Build liboqs (Windows)
-      if: steps.cache-liboqs.outputs.cache-hit != 'true' && matrix.name == 'windows-x64'
-      shell: cmd
-      run: |
-        REM Self-hosted runner should have liboqs pre-installed
-        REM If not, build from source:
-        if not exist "%LIBOQS_ROOT%" (
-          git clone --branch 0.15.0 https://github.com/open-quantum-safe/liboqs.git C:\liboqs-src
-          cd C:\liboqs-src
-          mkdir build && cd build
-          cmake -G "Visual Studio 17 2022" -A x64 -DCMAKE_INSTALL_PREFIX=C:\liboqs -DCMAKE_BUILD_TYPE=Release ..
-          cmake --build . --config Release
-          cmake --install . --config Release
-        )
 
     # ============================================================================
     # Build RandomX (with portable flags for Linux)
@@ -171,20 +149,6 @@ jobs:
         make -j$(sysctl -n hw.ncpu)
         make install
 
-    - name: Build RandomX (Windows)
-      if: steps.cache-randomx.outputs.cache-hit != 'true' && matrix.name == 'windows-x64'
-      shell: cmd
-      run: |
-        REM Self-hosted runner should have RandomX pre-installed
-        REM If not, build from source:
-        if not exist "%RANDOMX_ROOT%" (
-          git clone --branch v2.0 https://github.com/tevador/RandomX.git C:\randomx-src
-          cd C:\randomx-src
-          mkdir build && cd build
-          cmake -G "Visual Studio 17 2022" -A x64 -DCMAKE_INSTALL_PREFIX=C:\randomx -DCMAKE_BUILD_TYPE=Release ..
-          cmake --build . --config Release
-          cmake --install . --config Release
-        )
 
     # ============================================================================
     # Configure and Build INTcoin
@@ -213,23 +177,8 @@ jobs:
           -DBUILD_WALLET_QT=ON \
           -GNinja
 
-    - name: Configure CMake (Windows)
-      if: matrix.name == 'windows-x64'
-      shell: cmd
-      run: |
-        cmake -B build -G "Visual Studio 17 2022" -A x64 ^
-          -DCMAKE_BUILD_TYPE=Release ^
-          -DBUILD_TESTS=OFF ^
-          -DBUILD_WALLET_QT=ON
-
-    - name: Build (Unix)
-      if: matrix.name != 'windows-x64'
+    - name: Build
       run: cmake --build build --config Release -j$(nproc 2>/dev/null || sysctl -n hw.ncpu)
-
-    - name: Build (Windows)
-      if: matrix.name == 'windows-x64'
-      shell: cmd
-      run: cmake --build build --config Release --parallel
 
     # ============================================================================
     # Verify binary compatibility (Linux only)
@@ -269,17 +218,6 @@ jobs:
         cp README.md LICENSE release/intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}/
         cd release
         zip -r intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}.zip intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}
-
-    - name: Package Qt wallet (Windows)
-      if: matrix.name == 'windows-x64'
-      shell: cmd
-      run: |
-        mkdir release\intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}
-        copy build\bin\Release\intcoin-qt.exe release\intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}\ 2>nul || copy build\bin\intcoin-qt.exe release\intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}\
-        copy README.md release\intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}\
-        copy LICENSE release\intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}\
-        cd release
-        7z a intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}.zip intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}
 
     - name: Upload release artifact
       uses: actions/upload-artifact@v4
@@ -493,11 +431,53 @@ jobs:
         path: release/intcoin-qt-${{ steps.version.outputs.version }}-linux-x64-fedora.*
 
   # ============================================================================
+  # Windows Qt Wallet (Cross-compile via Docker)
+  # ============================================================================
+  build-windows:
+    name: Build Qt Wallet (Windows x64)
+    runs-on: [self-hosted, windows-cross]
+
+    steps:
+    - name: Clean up previous build
+      run: |
+        docker run --rm -v ${{ github.workspace }}:/src alpine rm -rf /src/build-windows-qt /src/output /src/intcoin-*.zip 2>/dev/null || true
+
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Prune Docker build cache
+      run: |
+        docker builder prune -f 2>/dev/null || true
+
+    - name: Build Docker image
+      run: |
+        docker build --no-cache -f contrib/docker/Dockerfile.windows-qt -t intcoin-windows:qt .
+
+    - name: Build Windows Qt wallet via Docker
+      run: |
+        docker run --rm \
+          -v ${{ github.workspace }}:/src \
+          intcoin-windows:qt
+
+    - name: Get version
+      id: version
+      run: echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+
+    - name: Upload release artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: release-qt-windows-x64
+        path: output/intcoin-*-qt.zip
+        if-no-files-found: error
+
+  # ============================================================================
   # Publish Release
   # ============================================================================
   publish:
     name: Publish Release
-    needs: [build, build-debian, build-fedora]
+    needs: [build, build-debian, build-fedora, build-windows]
     runs-on: ubuntu-latest
 
     steps:
