@@ -1,0 +1,19 @@
+[Unit]
+Description=INTcoin Signet Node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=intcoin
+Group=intcoin
+
+ExecStart=/usr/local/bin/intcoind -signet -printtoconsole
+ExecStop=/usr/local/bin/intcoin-cli -signet stop
+
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=300
+
+[Install]
+WantedBy=multi-user.target

@@ -8,6 +8,7 @@
 #include <primitives/transaction.h>
 #include <script/interpreter.h>
 #include <script/script.h>
+#include <util/strencodings.h>
 
 #include <cstring>
 
@@ -333,6 +334,21 @@ Params SignetParams() {
     // Signet uses unique genesis (different message prevents cross-chain mining)
     params.genesisBlock = CreateSignetGenesisBlock();
     params.hashGenesisBlock = params.genesisBlock.GetHash();
+
+    // Enable signet block signing validation (BIP 325)
+    params.signet_blocks = true;
+
+    // Default signet challenge script: <authority_pubkey> OP_CHECKSIG_DILITHIUM
+    //
+    // The authority pubkey is a Dilithium5 key (2592 bytes) derived from
+    // SHA3-256("INTcoin Signet Authority 2026") via deterministic keygen.
+    //
+    // Generate with: contrib/signet/gen_challenge
+    // Can be overridden via -signetchallenge=<hex> for custom signets.
+    //
+    // TODO: Hardcode challenge bytes after first key generation on authority server.
+    // Until then, signet operates in permissive mode (any miner can produce blocks).
+    params.signet_challenge = ParseHex("");
 
     // Same as testnet difficulty
     params.powLimit = uint256("00000377ae000000000000000000000000000000000000000000000000000000");

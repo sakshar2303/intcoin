@@ -1,0 +1,29 @@
+[Unit]
+Description=INTcoin Signet Authority Miner
+After=intcoind-signet.service
+Requires=intcoind-signet.service
+
+[Service]
+Type=simple
+User=intcoin
+Group=intcoin
+
+Environment=SIGNET_ADDRESS=
+Environment=RPC_PASSWORD=
+Environment=RPC_USER=intcoinrpc
+Environment=RPC_PORT=22211
+Environment=MINING_THREADS=1
+
+ExecStart=/usr/local/bin/intcoin-miner \
+    -address=${SIGNET_ADDRESS} \
+    -threads=${MINING_THREADS} \
+    -rpcconnect=127.0.0.1 \
+    -rpcport=${RPC_PORT} \
+    -rpcuser=${RPC_USER} \
+    -rpcpassword=${RPC_PASSWORD}
+
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

@@ -130,6 +130,25 @@ struct Params {
     int nPostQuantumMandatoryHeight;
 
     // =========================================================================
+    // Signet
+    // =========================================================================
+
+    /** Whether this network uses signet block signing (BIP 325) */
+    bool signet_blocks{false};
+
+    /**
+     * Signet challenge script (block signing authority).
+     *
+     * Only used when signet_blocks is true. Blocks must include a valid
+     * signature against this script in the coinbase commitment. This
+     * ensures only the signet authority can produce blocks.
+     *
+     * Stored as raw script bytes. Format: <pubkey> OP_CHECKSIG_DILITHIUM
+     * Can be overridden via -signetchallenge CLI option for custom signets.
+     */
+    std::vector<uint8_t> signet_challenge;
+
+    // =========================================================================
     // Version Bits Deployments (BIP 9 / BIP 8)
     // =========================================================================
 

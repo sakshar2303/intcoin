@@ -55,7 +55,9 @@ std::vector<LNDNSSeed> GetDefaultLNDNSSeeds(LightningNetwork network) {
             break;
 
         case LightningNetwork::SIGNET:
-            seeds.emplace_back("ln-signet.international-coin.org", network);
+            seeds.emplace_back("ln-signet1.international-coin.org", network);
+            seeds.emplace_back("ln-signet2.international-coin.org", network);
+            seeds.emplace_back("ln-signet3.international-coin.org", network);
             break;
 
         case LightningNetwork::REGTEST:

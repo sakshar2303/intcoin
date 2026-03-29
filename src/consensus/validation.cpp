@@ -7,6 +7,7 @@
 #include <consensus/versionbits.h>
 #include <pow/difficulty.h>
 #include <pow/pow.h>
+#include <signet.h>
 #include <util/logging.h>
 #include <util/serialize.h>
 
@@ -262,6 +263,15 @@ bool CheckBlock(const CBlock& block,
         logging::GetLogger().Debug(logging::Category::VALIDATION, "validation.cpp:CheckBlock",
             "REJECTED hash=" + hash_short + "... reason=header-check-failed");
         return false;
+    }
+
+    // Signet block signature validation (BIP 325)
+    if (params.signet_blocks && !CheckSignetBlockSolution(block, params)) {
+        logging::GetLogger().Debug(logging::Category::VALIDATION, "validation.cpp:CheckBlock",
+            "REJECTED hash=" + hash_short + "... reason=bad-signet-blksig");
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                             "bad-signet-blksig",
+                             "signet block signature validation failure");
     }
 
     // Check that block has at least one transaction

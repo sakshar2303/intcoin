@@ -105,9 +105,16 @@ ChainParams SignetNetParams() {
     // DNS seeds
     params.vSeeds = {
         "signet-seed1.international-coin.org",
+        "signet-seed2.international-coin.org",
+        "signet-seed3.international-coin.org",
     };
 
-    params.vFixedSeeds = {};
+    // Fixed seed nodes (US, EU, UK)
+    params.vFixedSeeds = {
+        {{74, 208, 112, 43}, 22210},
+        {{87, 106, 23, 239}, 22210},
+        {{51, 155, 97, 192}, 22210},
+    };
 
     // Bech32 prefix
     params.bech32_hrp = "sint";

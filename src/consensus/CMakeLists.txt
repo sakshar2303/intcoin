@@ -8,6 +8,7 @@ set(CONSENSUS_SOURCES
     fork.cpp
     sequence.cpp
     dos_protection.cpp
+    ${CMAKE_SOURCE_DIR}/src/signet.cpp
 )
 
 # Header files
@@ -20,6 +21,7 @@ set(CONSENSUS_HEADERS
     fork.h
     sequence.h
     dos_protection.h
+    ${CMAKE_SOURCE_DIR}/src/signet.h
 )
 
 # Create static library
