@@ -163,8 +163,6 @@ set_target_properties(intcoin-miner PROPERTIES
 
 # Wallet tool executable
 add_executable(intcoin-wallet wallet/wallettool.cpp)
-add_windows_resources(intcoin-wallet intcoin-wallet-res.rc)
-add_windows_application_manifest(intcoin-wallet)
 target_link_libraries(intcoin-wallet
     PRIVATE
         intcoin_wallet
