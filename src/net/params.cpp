@@ -111,9 +111,9 @@ ChainParams SignetNetParams() {
 
     // Fixed seed nodes (US, EU, UK)
     params.vFixedSeeds = {
-        {{74, 208, 112, 43}, 22210},
-        {{87, 106, 23, 239}, 22210},
-        {{51, 155, 97, 192}, 22210},
+        CService("74.208.112.43", 22210),
+        CService("87.106.23.239", 22210),
+        CService("51.155.97.192", 22210),
     };
 
     // Bech32 prefix
