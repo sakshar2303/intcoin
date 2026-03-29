@@ -6,7 +6,7 @@ echo "INTcoin Windows Cross-Compilation Build"
 echo "=========================================="
 
 # Get version from CMakeLists.txt or use 'dev'
-VERSION=$(grep 'project(INTcoin VERSION' /src/CMakeLists.txt 2>/dev/null | sed -n 's/.*VERSION \([0-9.]*\).*/\1/p' || echo "dev")
+VERSION=$(grep -A1 'project(INTcoin' /src/CMakeLists.txt 2>/dev/null | grep VERSION | sed -n 's/.*VERSION \([0-9.]*\).*/\1/p' || echo "dev")
 echo "Building version: ${VERSION}"
 echo
 
@@ -102,11 +102,14 @@ echo "Packaging..."
 echo
 
 mkdir -p /src/output
-find . -name "*.exe" -exec cp {} /src/output/ \;
+# Copy only named executables (exclude CMake test artifacts like a.exe)
+for exe in intcoind.exe intcoin-cli.exe intcoin-miner.exe intcoin-wallet.exe; do
+    find . -name "$exe" -exec cp {} /src/output/ \;
+done
 cd /src/output
 
 if [ -f intcoind.exe ] || [ -f intcoin-cli.exe ] || [ -f intcoin-miner.exe ]; then
-    zip -r intcoin-${VERSION}-windows-x64.zip *.exe
+    zip -r intcoin-${VERSION}-windows-x64.zip intcoind.exe intcoin-cli.exe intcoin-miner.exe intcoin-wallet.exe
     echo
     echo "Build complete! Output:"
     ls -la

@@ -6,7 +6,7 @@ echo "INTcoin Windows Qt Desktop Wallet Build"
 echo "=========================================="
 
 # Get version from CMakeLists.txt or use 'dev'
-VERSION=$(grep 'project(INTcoin VERSION' /src/CMakeLists.txt 2>/dev/null | sed -n 's/.*VERSION \([0-9.]*\).*/\1/p' || echo "dev")
+VERSION=$(grep -A1 'project(INTcoin' /src/CMakeLists.txt 2>/dev/null | grep VERSION | sed -n 's/.*VERSION \([0-9.]*\).*/\1/p' || echo "dev")
 echo "Building version: ${VERSION}"
 echo
 
