@@ -384,7 +384,7 @@ static JSONValue signer_list(const JSONRPCRequest& request) {
             case institutional::SignerStatus::CONNECTING: statusStr = "connecting"; break;
             case institutional::SignerStatus::CONNECTED: statusStr = "connected"; break;
             case institutional::SignerStatus::BUSY: statusStr = "busy"; break;
-            case institutional::SignerStatus::ERROR: statusStr = "error"; break;
+            case institutional::SignerStatus::ERR: statusStr = "error"; break;
             case institutional::SignerStatus::LOCKED: statusStr = "locked"; break;
         }
         entry.emplace_back("status", JSONValue(statusStr));

@@ -28,7 +28,7 @@ enum class RpcConnectionState {
     CONNECTING,
     CONNECTED,
     AUTH_FAILED,
-    ERROR
+    ERR
 };
 
 /**

@@ -76,7 +76,7 @@ BOOST_AUTO_TEST_CASE(audit_category_string_conversion) {
 BOOST_AUTO_TEST_CASE(audit_severity_string_conversion) {
     BOOST_CHECK_EQUAL(AuditSeverityToString(AuditSeverity::INFO), "info");
     BOOST_CHECK_EQUAL(AuditSeverityToString(AuditSeverity::WARNING), "warning");
-    BOOST_CHECK_EQUAL(AuditSeverityToString(AuditSeverity::ERROR), "error");
+    BOOST_CHECK_EQUAL(AuditSeverityToString(AuditSeverity::ERR), "error");
     BOOST_CHECK_EQUAL(AuditSeverityToString(AuditSeverity::CRITICAL), "critical");
     BOOST_CHECK_EQUAL(AuditSeverityToString(AuditSeverity::ALERT), "alert");
 }

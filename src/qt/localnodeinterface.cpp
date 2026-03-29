@@ -43,7 +43,7 @@ LocalNodeInterface::~LocalNodeInterface()
 
 ConnectionState LocalNodeInterface::GetConnectionState() const
 {
-    if (!m_node) return ConnectionState::ERROR;
+    if (!m_node) return ConnectionState::ERR;
     return m_node->IsRunning() ? ConnectionState::CONNECTED : ConnectionState::DISCONNECTED;
 }
 

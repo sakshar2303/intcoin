@@ -38,7 +38,7 @@ enum class SignerStatus {
     CONNECTING,
     CONNECTED,
     BUSY,
-    ERROR,
+    ERR,
     LOCKED,  // PIN/passphrase required
 };
 

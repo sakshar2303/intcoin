@@ -94,8 +94,8 @@ void RemoteNodeInterface::onRpcConnectionStateChanged(RpcConnectionState rpcStat
             m_state = ConnectionState::CONNECTING;
             break;
         case RpcConnectionState::AUTH_FAILED:
-        case RpcConnectionState::ERROR:
-            m_state = ConnectionState::ERROR;
+        case RpcConnectionState::ERR:
+            m_state = ConnectionState::ERR;
             stopPolling();
             break;
         case RpcConnectionState::DISCONNECTED:

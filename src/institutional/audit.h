@@ -84,7 +84,7 @@ enum class AuditCategory {
 enum class AuditSeverity {
     INFO,       // Normal operations
     WARNING,    // Potential issues
-    ERROR,      // Operation failures
+    ERR,        // Operation failures
     CRITICAL,   // Security-related failures
     ALERT       // Immediate attention required
 };

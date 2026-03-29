@@ -301,7 +301,7 @@ void SyslogAuditSink::Write(const AuditEvent& event) {
     switch (event.severity) {
         case AuditSeverity::ALERT:    syslogSeverity = 1; break;
         case AuditSeverity::CRITICAL: syslogSeverity = 2; break;
-        case AuditSeverity::ERROR:    syslogSeverity = 3; break;
+        case AuditSeverity::ERR:    syslogSeverity = 3; break;
         case AuditSeverity::WARNING:  syslogSeverity = 4; break;
         case AuditSeverity::INFO:     syslogSeverity = 6; break;
     }
@@ -469,7 +469,7 @@ void AuditLog::Log(AuditCategory category,
     m_stats.lastEvent = event.timestamp;
     m_stats.eventsByCategory[category]++;
 
-    if (severity == AuditSeverity::ERROR || severity == AuditSeverity::CRITICAL ||
+    if (severity == AuditSeverity::ERR || severity == AuditSeverity::CRITICAL ||
         severity == AuditSeverity::ALERT) {
         m_stats.errorCount++;
     } else if (severity == AuditSeverity::WARNING) {
@@ -498,7 +498,7 @@ void AuditLog::LogFailure(AuditCategory category, const std::string& action,
                           const std::string& error,
                           const std::string& actor,
                           const std::map<std::string, std::string>& details) {
-    Log(category, action, actor, "", "", "", details, AuditSeverity::ERROR, "failure", error);
+    Log(category, action, actor, "", "", "", details, AuditSeverity::ERR, "failure", error);
 }
 
 void AuditLog::LogWarning(AuditCategory category, const std::string& action,
@@ -637,7 +637,7 @@ std::string AuditSeverityToString(AuditSeverity severity) {
     switch (severity) {
         case AuditSeverity::INFO:     return "info";
         case AuditSeverity::WARNING:  return "warning";
-        case AuditSeverity::ERROR:    return "error";
+        case AuditSeverity::ERR:    return "error";
         case AuditSeverity::CRITICAL: return "critical";
         case AuditSeverity::ALERT:    return "alert";
         default:                      return "unknown";
@@ -660,7 +660,7 @@ AuditScope::~AuditScope() {
     AuditLog::GetInstance().Log(
         m_category, m_action, m_actor, "", "", "",
         m_details,
-        m_result == "success" ? AuditSeverity::INFO : AuditSeverity::ERROR,
+        m_result == "success" ? AuditSeverity::INFO : AuditSeverity::ERR,
         m_result, m_error);
 }
 

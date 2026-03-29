@@ -91,7 +91,7 @@ void RpcClient::TestConnection()
                 setState(RpcConnectionState::AUTH_FAILED);
                 m_lastError = "Authentication failed";
             } else {
-                setState(RpcConnectionState::ERROR);
+                setState(RpcConnectionState::ERR);
                 m_lastError = response.error;
             }
             Q_EMIT connectionError(m_lastError);
@@ -258,7 +258,7 @@ void RpcClient::onReconnectTimer()
                 m_reconnectAttempts + 1, MAX_RECONNECT_ATTEMPTS));
         TestConnection();
     } else {
-        setState(RpcConnectionState::ERROR);
+        setState(RpcConnectionState::ERR);
         m_lastError = "Maximum reconnection attempts reached";
         Q_EMIT connectionError(m_lastError);
     }
