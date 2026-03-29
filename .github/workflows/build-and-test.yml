@@ -506,19 +506,27 @@ jobs:
         submodules: recursive
         clean: false
 
-    - name: Prune Docker build cache
-      run: |
-        docker builder prune -f 2>/dev/null || true
-
     - name: Build Docker image
       run: |
-        docker build --no-cache -f contrib/docker/Dockerfile.windows -t intcoin-windows:x64 .
+        docker build -f contrib/docker/Dockerfile.windows -t intcoin-windows:x64 .
 
     - name: Build Windows x64 binaries via Docker
       run: |
         docker run --rm \
           -v ${{ github.workspace }}:/src \
           intcoin-windows:x64
+
+    - name: Verify built binaries
+      run: |
+        echo "Checking built binaries..."
+        for exe in intcoind.exe intcoin-cli.exe intcoin-miner.exe intcoin-wallet.exe; do
+          if [ ! -f "output/$exe" ]; then
+            echo "ERROR: $exe not found in output/"
+            exit 1
+          fi
+          echo "  $exe: $(du -h output/$exe | cut -f1)"
+        done
+        echo "All binaries verified"
 
     - name: Upload artifacts
       uses: actions/upload-artifact@v4

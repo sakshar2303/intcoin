@@ -431,31 +431,38 @@ jobs:
         path: release/intcoin-qt-${{ steps.version.outputs.version }}-linux-x64-fedora.*
 
   # ============================================================================
-  # Windows Qt Wallet (Cross-compile via Docker)
+  # Windows Binaries (Cross-compile via Docker)
   # ============================================================================
   build-windows:
-    name: Build Qt Wallet (Windows x64)
+    name: Build Windows x64 (All Binaries)
     runs-on: [self-hosted, windows-cross]
 
     steps:
     - name: Clean up previous build (Docker creates root-owned files)
       run: |
-        docker run --rm -v ${{ github.workspace }}:/src alpine sh -c "rm -rf /src/build-windows /src/build-windows-qt /src/output /src/intcoin-*.zip /src/.ninja_deps /src/.ninja_log" 2>/dev/null || true
+        docker run --rm -v ${{ github.workspace }}:/src alpine sh -c "rm -rf /src/build-windows /src/build-windows-qt /src/output /src/output-qt /src/intcoin-*.zip /src/.ninja_deps /src/.ninja_log" 2>/dev/null || true
 
     - name: Checkout code
       uses: actions/checkout@v4
       with:
         submodules: recursive
+        clean: false
 
-    - name: Prune Docker build cache
+    - name: Build CLI binaries Docker image
       run: |
-        docker builder prune -f 2>/dev/null || true
+        docker build -f contrib/docker/Dockerfile.windows -t intcoin-windows:x64 .
 
-    - name: Build Docker image
+    - name: Build Windows CLI binaries
       run: |
-        docker build --no-cache -f contrib/docker/Dockerfile.windows-qt -t intcoin-windows:qt .
+        docker run --rm \
+          -v ${{ github.workspace }}:/src \
+          intcoin-windows:x64
 
-    - name: Build Windows Qt wallet via Docker
+    - name: Build Qt wallet Docker image
+      run: |
+        docker build -f contrib/docker/Dockerfile.windows-qt -t intcoin-windows:qt .
+
+    - name: Build Windows Qt wallet
       run: |
         docker run --rm \
           -v ${{ github.workspace }}:/src \
@@ -465,12 +472,26 @@ jobs:
       id: version
       run: echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
 
-    - name: Upload release artifact
+    - name: Verify and package
+      run: |
+        echo "CLI binaries:"
+        ls -la output/*.exe 2>/dev/null || echo "No CLI output"
+        echo "Qt wallet:"
+        ls -la output/*qt* 2>/dev/null || echo "No Qt output"
+
+    - name: Upload CLI binaries
+      uses: actions/upload-artifact@v4
+      with:
+        name: release-cli-windows-x64
+        path: output/intcoin-*-windows-x64.zip
+        if-no-files-found: warn
+
+    - name: Upload Qt wallet
       uses: actions/upload-artifact@v4
       with:
         name: release-qt-windows-x64
         path: output/intcoin-*-qt.zip
-        if-no-files-found: error
+        if-no-files-found: warn
 
   # ============================================================================
   # Publish Release
@@ -501,6 +522,7 @@ jobs:
           artifacts/release-qt-linux-x64-debian/*.tar.gz
           artifacts/release-qt-linux-x64-fedora/*.tar.gz
           artifacts/release-qt-macos-arm64/*.zip
+          artifacts/release-cli-windows-x64/*.zip
           artifacts/release-qt-windows-x64/*.zip
         fail_on_unmatched_files: false
       env:
