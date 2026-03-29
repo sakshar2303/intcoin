@@ -378,8 +378,7 @@ const char* HTML_HEADER = R"(<!DOCTYPE html>
             <nav>
                 <a href="/">Blocks</a>
                 <a href="/api/v1/stats">API</a>
-                <a href="/faucet">Faucet</a>
-                <a href="https://international-coin.org">Website</a>
+%FAUCET_LINK%                <a href="https://international-coin.org">Website</a>
             </nav>
         </div>
     </header>
@@ -417,6 +416,13 @@ std::string Explorer::GetPageHeader(const std::string& title) const {
 )";
     }
     header = ReplaceAll(header, "%NETWORK_BANNER%", networkBanner);
+
+    // Only show faucet link on testnet/signet
+    std::string faucetLink;
+    if (m_config.chain_type == net::ChainType::TESTNET || m_config.chain_type == net::ChainType::SIGNET) {
+        faucetLink = "                <a href=\"/faucet\">Faucet</a>\n";
+    }
+    header = ReplaceAll(header, "%FAUCET_LINK%", faucetLink);
 
     return header;
 }
