@@ -207,11 +207,12 @@ target_link_libraries(intcoin-qt PRIVATE
 # Static Qt builds need zstd for resource decompression
 if(ZSTD_LIBRARY)
     target_link_libraries(intcoin-qt PRIVATE ${ZSTD_LIBRARY})
-elseif(WIN32)
-    find_library(ZSTD_LIB zstd PATHS ${ZSTD_LIBRARY_DIR})
-    if(ZSTD_LIB)
-        target_link_libraries(intcoin-qt PRIVATE ${ZSTD_LIB})
-    endif()
+endif()
+
+# For static Qt linking, Qt6Core must appear after rcc-generated objects
+# to resolve qResourceFeatureZstd() and other internal symbols
+if(WIN32 AND NOT BUILD_SHARED_LIBS)
+    target_link_libraries(intcoin-qt PRIVATE Qt6::Core)
 endif()
 
 # Include directories
