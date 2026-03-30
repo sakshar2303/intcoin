@@ -11,7 +11,7 @@
 namespace gui {
 
 LightningPeerModel::LightningPeerModel(INodeInterface* nodeInterface, QWidget* parent)
-    : QAbstractTableModel(qobject_cast<QObject*>(parent))
+    : QAbstractTableModel(static_cast<QObject*>(parent))
     , m_nodeInterface(nodeInterface)
     , m_refreshTimer(new QTimer(this))
 {
