@@ -204,6 +204,16 @@ target_link_libraries(intcoin-qt PRIVATE
     intcoin_util
 )
 
+# Static Qt builds need zstd for resource decompression
+if(ZSTD_LIBRARY)
+    target_link_libraries(intcoin-qt PRIVATE ${ZSTD_LIBRARY})
+elseif(WIN32)
+    find_library(ZSTD_LIB zstd PATHS ${ZSTD_LIBRARY_DIR})
+    if(ZSTD_LIB)
+        target_link_libraries(intcoin-qt PRIVATE ${ZSTD_LIB})
+    endif()
+endif()
+
 # Include directories
 target_include_directories(intcoin-qt PRIVATE
     ${CMAKE_SOURCE_DIR}/src

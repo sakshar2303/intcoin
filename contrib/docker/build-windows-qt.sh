@@ -71,6 +71,10 @@ set(RANDOMX_ROOT ${DEPS_PREFIX}/randomx)
 set(RANDOMX_INCLUDE_DIR ${DEPS_PREFIX}/randomx/include)
 set(RANDOMX_LIBRARY ${DEPS_PREFIX}/randomx/lib/librandomx.a)
 
+# zstd (needed by Qt resource compression)
+set(ZSTD_LIBRARY ${DEPS_PREFIX}/zstd/lib/libzstd.a)
+set(ZSTD_INCLUDE_DIR ${DEPS_PREFIX}/zstd/include)
+
 # Qt6 - target libraries (Windows) and host tools (Linux for moc/uic/rcc)
 set(Qt6_DIR ${QT_PREFIX}/lib/cmake/Qt6)
 set(CMAKE_PREFIX_PATH ${QT_PREFIX})
