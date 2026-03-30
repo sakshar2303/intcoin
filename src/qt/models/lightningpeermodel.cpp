@@ -7,6 +7,7 @@
 
 #include <QBrush>
 #include <QColor>
+#include <QWidget>
 
 namespace gui {
 
