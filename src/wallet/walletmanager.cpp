@@ -1094,7 +1094,7 @@ void WalletManager::LockCoin(const COutPoint& outpoint)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_lockedCoins.insert(outpoint);
-    LOG_DEBUG(logging::Category::WALLET,
+    LOG_INFO(logging::Category::WALLET,
         "Locked coin: " + outpoint.hash.ToString().substr(0, 16) + ":" + std::to_string(outpoint.n));
 }
 
@@ -1102,7 +1102,7 @@ void WalletManager::UnlockCoin(const COutPoint& outpoint)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_lockedCoins.erase(outpoint);
-    LOG_DEBUG(logging::Category::WALLET,
+    LOG_INFO(logging::Category::WALLET,
         "Unlocked coin: " + outpoint.hash.ToString().substr(0, 16) + ":" + std::to_string(outpoint.n));
 }
 
@@ -1111,7 +1111,7 @@ void WalletManager::UnlockAllCoins()
     std::lock_guard<std::mutex> lock(m_mutex);
     size_t count = m_lockedCoins.size();
     m_lockedCoins.clear();
-    LOG_DEBUG(logging::Category::WALLET, "Unlocked all coins: " + std::to_string(count) + " coins");
+    LOG_INFO(logging::Category::WALLET, "Unlocked all coins: " + std::to_string(count) + " coins");
 }
 
 bool WalletManager::IsCoinLocked(const COutPoint& outpoint) const
@@ -1747,14 +1747,25 @@ void WalletManager::BlockConnected(const CBlock& block, int height)
     m_bestBlockHeight = height;
     m_bestBlockHash = blockHash;
 
+    LOG_INFO(logging::Category::WALLET,
+        logging::FormatLogMessage("BlockConnected height=%d txs=%zu pubkeys=%zu open=%d",
+            height, block.vtx.size(), m_pubkeys.size(), m_open));
+
     // Scan all transactions in the block for wallet activity
     int txIndex = 0;
     for (const auto& tx : block.vtx) {
         bool isRelevant = false;
 
         // Check if any output belongs to us
-        for (const auto& out : tx->vout) {
-            if (IsMineOutput(out)) {
+        for (size_t oi = 0; oi < tx->vout.size(); ++oi) {
+            bool mine = IsMineOutput(tx->vout[oi]);
+            if (oi == 0) {
+                LOG_INFO(logging::Category::WALLET,
+                    logging::FormatLogMessage("  tx %s out[0] scriptLen=%zu isMine=%d",
+                        tx->GetHash().ToString().substr(0, 16).c_str(),
+                        tx->vout[oi].scriptPubKey.size(), mine));
+            }
+            if (mine) {
                 isRelevant = true;
                 break;
             }
@@ -2000,11 +2011,17 @@ std::string WalletManager::DeriveAddress(uint32_t account, uint32_t change, uint
 
     CKey key;
     if (!m_hdMaster->DeriveKey(path, key)) {
+        LOG_INFO(logging::Category::WALLET,
+            logging::FormatLogMessage("DeriveAddress: DeriveKey FAILED for index %u", index));
         return "";
     }
 
     CPubKey pubkey = key.GetPubKey();
     CKeyID keyId(pubkey.GetID());
+
+    LOG_INFO(logging::Category::WALLET,
+        logging::FormatLogMessage("DeriveAddress: index=%u keyId=%s pubkeys_before=%zu",
+            index, keyId.ToString().substr(0, 16).c_str(), m_pubkeys.size()));
 
     // Store key
     m_keys[keyId] = std::move(key);
@@ -2119,11 +2136,24 @@ bool WalletManager::IsMineOutput(const CTxOut& txout) const
     CScript script(txout.scriptPubKey.begin(), txout.scriptPubKey.end());
     CTxDestination dest;
     if (!ExtractDestination(script, dest)) {
+        LOG_INFO(logging::Category::WALLET,
+            logging::FormatLogMessage("IsMineOutput: ExtractDestination failed scriptLen=%zu", txout.scriptPubKey.size()));
         return false;
     }
 
     if (auto* keyId = std::get_if<CKeyID>(&dest)) {
-        return m_pubkeys.find(*keyId) != m_pubkeys.end();
+        bool found = m_pubkeys.find(*keyId) != m_pubkeys.end();
+        if (!found) {
+            LOG_INFO(logging::Category::WALLET,
+                logging::FormatLogMessage("IsMineOutput: keyId %s NOT in m_pubkeys (size=%zu)",
+                    keyId->ToString().substr(0, 16).c_str(), m_pubkeys.size()));
+            // Log what keys we DO have
+            for (const auto& [kid, _] : m_pubkeys) {
+                LOG_INFO(logging::Category::WALLET,
+                    logging::FormatLogMessage("  have key: %s", kid.ToString().substr(0, 16).c_str()));
+            }
+        }
+        return found;
     }
 
     return false;

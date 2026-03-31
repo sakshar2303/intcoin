@@ -310,44 +310,16 @@ JSONValue getnewaddress(const JSONRPCRequest& request)
         }
     }
 
-    // Generate new key
-    logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:getnewaddress",
-        "Generating new key pair");
-    wallet::CKey key;
-    if (!key.MakeNewKey()) {
-        logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:getnewaddress",
-            "Key generation failed");
-        throw JSONRPCError(RPCErrorCode::WALLET_KEYPOOL_RAN_OUT, "Failed to generate key");
+    // Generate new HD-derived address via wallet manager
+    if (!ctx.manager) {
+        throw JSONRPCError(RPCErrorCode::WALLET_ERROR, "Wallet not available");
     }
 
-    wallet::CPubKey pubkey = key.GetPubKey();
-    wallet::CKeyID keyId(pubkey);
-
-    // Store key in wallet context
-    if (ctx.keys) {
-        (*ctx.keys)[keyId] = std::move(key);
-    }
-    if (ctx.pubkeys) {
-        (*ctx.pubkeys)[keyId] = pubkey;
+    std::string address = ctx.manager->GetNewAddress(label);
+    if (address.empty()) {
+        throw JSONRPCError(RPCErrorCode::WALLET_KEYPOOL_RAN_OUT, "Failed to generate address");
     }
 
-    // Store in database
-    if (ctx.walletdb) {
-        std::vector<uint8_t> keyData(key.begin(), key.end());
-        auto writeResult = ctx.walletdb->WriteKey(keyId, keyData, pubkey);
-        if (writeResult != wallet::WalletError::OK) {
-            logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:getnewaddress",
-                "Failed to write key to database: error=" + std::string(wallet::WalletErrorString(writeResult)));
-        }
-
-        wallet::CTxDestination dest = keyId;
-        if (!label.empty()) {
-            ctx.walletdb->WriteAddressLabel(dest, label);
-        }
-        ctx.walletdb->WriteAddressPurpose(dest, "receive");
-    }
-
-    std::string address = EncodeAddress(keyId);
     logging::GetLogger().Debug(logging::Category::RPC, "wallet.cpp:getnewaddress",
         "Generated new address: " + address.substr(0, 20) + "...");
     return JSONValue{address};

@@ -768,7 +768,13 @@ JSONValue generatetoaddress(const JSONRPCRequest& request)
 
         // Notify node of block connection (wallet, fee estimator, etc.)
         if (ctx.blockConnectedCallback && pindex) {
+            LOG_INFO(logging::Category::MINING,
+                logging::FormatLogMessage("generatetoaddress: calling blockConnectedCallback height=%d", pindex->nHeight));
             ctx.blockConnectedCallback(block, pindex->nHeight);
+        } else {
+            LOG_INFO(logging::Category::MINING,
+                logging::FormatLogMessage("generatetoaddress: NO callback! cb=%d pindex=%d",
+                    (bool)ctx.blockConnectedCallback, pindex != nullptr));
         }
 
         // Remove mined transactions from mempool
