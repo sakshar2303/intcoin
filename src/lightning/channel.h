@@ -5,6 +5,11 @@
 #ifndef INTCOIN_LIGHTNING_CHANNEL_H
 #define INTCOIN_LIGHTNING_CHANNEL_H
 
+// Windows headers define InitiateShutdown as a macro
+#ifdef InitiateShutdown
+#undef InitiateShutdown
+#endif
+
 #include <lightning/channel_id.h>
 #include <lightning/commitment.h>
 #include <lightning/htlc.h>
