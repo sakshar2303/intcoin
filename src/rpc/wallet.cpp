@@ -717,9 +717,28 @@ JSONValue sendtoaddress(const JSONRPCRequest& request)
         " used_coins=" + std::to_string(result.usedCoins.size()) +
         " fee=" + std::to_string(result.fee));
 
-    // Mark used coins as spent
+    // Mark used coins as spent in wallet UTXO set
     for (const auto& coin : result.usedCoins) {
         ctx.utxoset->SpendCoin(coin.outpoint);
+    }
+
+    // Submit to mempool via node (non-blocking)
+    // Note: The transaction will be picked up by BlockConnected when mined
+    node::Node* node = GetWalletNode();
+    if (node) {
+        auto& mempool = node->GetMempool();
+        int chainHeight = ctx.getChainHeight ? ctx.getChainHeight() : 0;
+        // Calculate fee
+        CAmount totalIn = 0;
+        for (const auto& coin : result.usedCoins) {
+            totalIn += coin.txout.nValue;
+        }
+        CAmount totalOut = 0;
+        for (const auto& out : result.tx->vout) {
+            totalOut += out.nValue;
+        }
+        CAmount fee = totalIn - totalOut;
+        mempool.AddTx(result.tx, fee, static_cast<uint32_t>(chainHeight));
     }
 
     return JSONValue{result.tx->GetHash().ToString()};
