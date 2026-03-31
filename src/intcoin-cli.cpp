@@ -242,12 +242,24 @@ std::string buildRequest(const std::string& method, const std::vector<std::strin
         if (parsed.has_value()) {
             paramsArray.push_back(std::move(*parsed));
         } else {
-            // Try as number
+            // Try as number only if entire string is numeric
             try {
                 if (param.find('.') != std::string::npos) {
-                    paramsArray.push_back(rpc::JSONValue(std::stod(param)));
+                    size_t pos = 0;
+                    double d = std::stod(param, &pos);
+                    if (pos == param.size()) {
+                        paramsArray.push_back(rpc::JSONValue(d));
+                    } else {
+                        paramsArray.push_back(rpc::JSONValue(param));
+                    }
                 } else {
-                    paramsArray.push_back(rpc::JSONValue(static_cast<int64_t>(std::stoll(param))));
+                    size_t pos = 0;
+                    int64_t n = std::stoll(param, &pos);
+                    if (pos == param.size()) {
+                        paramsArray.push_back(rpc::JSONValue(n));
+                    } else {
+                        paramsArray.push_back(rpc::JSONValue(param));
+                    }
                 }
             } catch (...) {
                 // Use as string
