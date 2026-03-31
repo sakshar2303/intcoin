@@ -87,7 +87,6 @@ add_subdirectory(institutional)
 add_subdirectory(bench)
 
 # Tools (genesis miner, etc.)
-add_subdirectory(tools)
 
 # Daemon executable
 add_executable(intcoind intcoind.cpp)
