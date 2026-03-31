@@ -95,7 +95,7 @@ make JOBS=16
 | GMP | 6.3.0 | GCC dependency |
 | MPFR | 4.2.1 | GCC dependency |
 | MPC | 1.3.1 | GCC dependency |
-| OpenSSL | 3.3.2 | SHA3, random bytes |
+| OpenSSL | 3.6.1 | SHA3, random bytes |
 | Boost | 1.90.0 | Testing, program options |
 | LevelDB | 1.23 | Blockchain storage |
 | Snappy | 1.2.1 | LevelDB compression |
