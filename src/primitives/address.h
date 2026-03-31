@@ -269,8 +269,8 @@ inline bool DecodeHash160(const std::string& str, uint160& hash, bool& isPubkeyH
             return false;  // Unknown version
         }
         data5bit.erase(data5bit.begin());
-    } else if (hrp == "tint") {
-        // Testnet
+    } else if (hrp == "tint" || hrp == "sint" || hrp == "rint") {
+        // Testnet / Signet / Regtest
         if (data5bit.empty()) return false;
         uint8_t version = data5bit[0];
         if (version == 0x00) {  // 'q'

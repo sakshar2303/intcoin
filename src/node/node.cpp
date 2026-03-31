@@ -70,6 +70,9 @@ bool Node::Initialize(const NodeConfig& config) {
     m_state.store(NodeState::INITIALIZING);
     m_config = config;
 
+    // Set the global chain selection so all components use the correct network
+    net::SelectChain(m_config.network);
+
     // Validate and canonicalize datadir to prevent path injection attacks
     // CodeQL cpp/path-injection: Environment-derived paths are validated here
     if (!m_config.datadir.is_absolute()) {
@@ -616,6 +619,9 @@ bool Node::InitRPC() {
             m_netProcessing->RelayBlock(hash);
         }
     };
+    m_miningCtx.blockConnectedCallback = [this](const CBlock& block, int height) {
+        OnBlockConnected(block, height);
+    };
     rpc::SetMiningContext(&m_miningCtx);
 
     // Set up shutdown callback so RPC 'stop' command works
@@ -884,6 +890,7 @@ bool Node::CreateWallet(std::string& mnemonic, std::string& error) {
     // Create wallet manager if needed
     if (!m_walletManager) {
         m_walletManager = std::make_unique<wallet::WalletManager>();
+        m_walletManager->SetNetwork(m_config.network);
     }
 
     // Create the wallet

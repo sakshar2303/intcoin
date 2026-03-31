@@ -766,6 +766,11 @@ JSONValue generatetoaddress(const JSONRPCRequest& request)
 
         ctx.chainman->ActivateBestChain();
 
+        // Notify node of block connection (wallet, fee estimator, etc.)
+        if (ctx.blockConnectedCallback && pindex) {
+            ctx.blockConnectedCallback(block, pindex->nHeight);
+        }
+
         // Remove mined transactions from mempool
         if (ctx.mempool) {
             ctx.mempool->RemoveForBlock(block.vtx);

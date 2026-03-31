@@ -32,6 +32,9 @@ struct MiningContext {
     // Callback to relay a newly accepted block to peers
     std::function<void(const uint256&)> relayBlockCallback;
 
+    // Callback to notify node of block connection (for wallet, fee estimator, etc.)
+    std::function<void(const CBlock&, int)> blockConnectedCallback;
+
     bool IsValid() const { return chainman != nullptr; }
 
     /**
