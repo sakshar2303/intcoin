@@ -221,7 +221,7 @@ JSONValue getmininginfo(const JSONRPCRequest& request)
     result.emplace_back("pooledtx", JSONValue{
         ctx.mempool ? static_cast<int64_t>(ctx.mempool->Size()) : 0});
 
-    result.emplace_back("chain", JSONValue{"main"});
+    result.emplace_back("chain", JSONValue{net::GetChainParams(net::GetSelectedChain()).networkName});
     result.emplace_back("warnings", JSONValue{""});
 
     return JSONValue{std::move(result)};

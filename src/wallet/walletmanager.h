@@ -677,6 +677,9 @@ public:
     void SetNetwork(net::ChainType network) { m_network = network; }
     net::ChainType GetNetwork() const { return m_network; }
 
+    /** Get the wallet's UTXO set. */
+    WalletUTXOSet& GetUTXOSet() { return m_utxos; }
+
     static std::string EncodeAddress(const CTxDestination& dest, net::ChainType network = net::ChainType::MAINNET);
 
     /**

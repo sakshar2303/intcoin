@@ -9,6 +9,7 @@
 #include <consensus/fork.h>
 #include <consensus/params.h>
 #include <consensus/validation.h>
+#include <net/params.h>
 #include <node/node.h>
 #include <pow/difficulty.h>
 #include <script/script.h>
@@ -76,7 +77,7 @@ JSONValue getblockchaininfo(const JSONRPCRequest& request)
     const auto* tip = chainman.ActiveTip();
 
     JSONObject result;
-    result.emplace_back("chain", JSONValue{"main"});
+    result.emplace_back("chain", JSONValue{net::GetChainParams(net::GetSelectedChain()).networkName});
     result.emplace_back("blocks", JSONValue{chainman.ActiveHeight()});
     result.emplace_back("headers", JSONValue{chainman.ActiveHeight()});
 

@@ -764,6 +764,7 @@ bool Node::InitWallet() {
     // Set up wallet RPC context
     m_walletCtx.manager = m_walletManager.get();
     m_walletCtx.walletdb = m_walletManager->GetDatabase();
+    m_walletCtx.utxoset = &m_walletManager->GetUTXOSet();
     m_walletCtx.getChainHeight = [this]() -> int {
         if (m_chainState && m_chainState->ActiveTip()) {
             return m_chainState->ActiveTip()->nHeight;
@@ -900,6 +901,7 @@ bool Node::CreateWallet(std::string& mnemonic, std::string& error) {
     // Set up wallet RPC context
     m_walletCtx.manager = m_walletManager.get();
     m_walletCtx.walletdb = m_walletManager->GetDatabase();
+    m_walletCtx.utxoset = &m_walletManager->GetUTXOSet();
     m_walletCtx.getChainHeight = [this]() -> int {
         if (m_chainState && m_chainState->ActiveTip()) {
             return m_chainState->ActiveTip()->nHeight;
