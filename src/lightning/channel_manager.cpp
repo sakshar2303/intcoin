@@ -7,6 +7,10 @@
 #include <lightning/onion.h>
 #include <util/logging.h>
 
+#ifdef InitiateShutdown
+#undef InitiateShutdown
+#endif
+
 namespace lightning {
 
 // ============================================================================

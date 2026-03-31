@@ -6,6 +6,10 @@
 #include <crypto/interface/random.h>
 #include <crypto/impl/sha3/sha3.h>
 
+#ifdef InitiateShutdown
+#undef InitiateShutdown
+#endif
+
 namespace lightning {
 
 // ============================================================================

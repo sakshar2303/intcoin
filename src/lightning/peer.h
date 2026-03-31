@@ -433,6 +433,9 @@ public:
      */
     void SetConnected() { m_state = PeerState::CONNECTED; }
 
+#ifdef InitiateShutdown
+#undef InitiateShutdown
+#endif
     /**
      * Start shutdown.
      */

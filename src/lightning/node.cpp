@@ -21,6 +21,11 @@
 #include <iomanip>
 #include <sstream>
 
+// Windows defines InitiateShutdown as a macro (via reason.h/winreg.h)
+#ifdef InitiateShutdown
+#undef InitiateShutdown
+#endif
+
 namespace lightning {
 
 // ============================================================================

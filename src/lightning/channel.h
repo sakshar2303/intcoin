@@ -401,6 +401,9 @@ public:
     // Channel Closing
     // ========================================================================
 
+#ifdef InitiateShutdown
+#undef InitiateShutdown
+#endif
     /**
      * Initiate cooperative close.
      *

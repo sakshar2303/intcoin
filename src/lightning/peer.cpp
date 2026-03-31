@@ -15,6 +15,10 @@
 #include <zlib.h>
 #endif
 
+#ifdef InitiateShutdown
+#undef InitiateShutdown
+#endif
+
 namespace lightning {
 
 // ============================================================================
