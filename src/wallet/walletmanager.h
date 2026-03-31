@@ -11,6 +11,7 @@
 #include <wallet/txbuilder.h>
 #include <wallet/fees.h>
 #include <consensus/amount.h>
+#include <net/params.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <primitives/uint256.h>
@@ -669,7 +670,14 @@ public:
     /**
      * Encode a destination to address string.
      */
-    static std::string EncodeAddress(const CTxDestination& dest, bool mainnet = true);
+    /**
+     * Set the network type for address encoding.
+     * Must be called after construction and before generating addresses.
+     */
+    void SetNetwork(net::ChainType network) { m_network = network; }
+    net::ChainType GetNetwork() const { return m_network; }
+
+    static std::string EncodeAddress(const CTxDestination& dest, net::ChainType network = net::ChainType::MAINNET);
 
     /**
      * Get the wallet database (for advanced operations).
@@ -708,6 +716,7 @@ private:
     bool m_open{false};
     WalletState m_state{WalletState::UNINITIALIZED};
     std::string m_path;
+    net::ChainType m_network{net::ChainType::MAINNET};
 
     // Components
     std::unique_ptr<WalletDB> m_db;

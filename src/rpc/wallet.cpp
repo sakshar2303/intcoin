@@ -162,13 +162,16 @@ static WalletContext& EnsureWalletContext()
 
 static std::string EncodeAddress(const wallet::CTxDestination& dest)
 {
+    const auto& params = net::GetChainParams(net::GetSelectedChain());
+    const std::string& hrp = params.bech32_hrp;
+
     if (std::holds_alternative<wallet::CKeyID>(dest)) {
         const auto& keyId = std::get<wallet::CKeyID>(dest);
-        return EncodeHash160(keyId, "int1q");
+        return EncodeHash160(keyId, hrp + "1q");
     }
     if (std::holds_alternative<wallet::CScriptID>(dest)) {
         const auto& scriptId = std::get<wallet::CScriptID>(dest);
-        return EncodeHash160(scriptId, "int1s");
+        return EncodeHash160(scriptId, hrp + "1s");
     }
     return "";
 }

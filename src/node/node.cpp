@@ -738,6 +738,7 @@ bool Node::InitWallet() {
 
     // Create wallet manager
     m_walletManager = std::make_unique<wallet::WalletManager>();
+    m_walletManager->SetNetwork(m_config.network);
 
     // Try to open existing wallet (don't auto-create - let user create via RPC/GUI)
     std::filesystem::path walletPath = walletDir / "default";

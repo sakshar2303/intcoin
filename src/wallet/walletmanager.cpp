@@ -720,7 +720,7 @@ std::vector<AddressInfo> WalletManager::ListAddressesLocked(const std::string& p
         }
 
         AddressInfo info;
-        info.address = EncodeAddress(entry.dest);
+        info.address = EncodeAddress(entry.dest, m_network);
         info.label = entry.label;
         info.purpose = entry.purpose;
         info.ismine = IsMineLocked(entry.dest);
@@ -809,7 +809,7 @@ std::map<std::string, WalletManager::ReceivedByAddressInfo> WalletManager::GetRe
                 CTxDestination dest;
                 CScript scriptPubKey(wtx.tx->vout[i].scriptPubKey);
                 if (ExtractDestination(scriptPubKey, dest)) {
-                    std::string outAddr = EncodeAddress(dest);
+                    std::string outAddr = EncodeAddress(dest, m_network);
                     auto it = result.find(outAddr);
                     if (it != result.end()) {
                         it->second.amount += wtx.tx->vout[i].nValue;
@@ -939,7 +939,7 @@ bool WalletManager::IsMine(const CTxDestination& dest) const
 bool WalletManager::IsMineLocked(const CTxDestination& dest) const
 {
     // Assumes mutex is already held
-    std::string address = EncodeAddress(dest);
+    std::string address = EncodeAddress(dest, m_network);
     return IsMineLocked(address);
 }
 
@@ -1028,7 +1028,7 @@ std::vector<UTXOInfo> WalletManager::ListUnspent(int currentHeight,
         CTxDestination dest;
         CScript script(coin.txout.scriptPubKey.begin(), coin.txout.scriptPubKey.end());
         if (ExtractDestination(script, dest)) {
-            info.address = EncodeAddress(dest);
+            info.address = EncodeAddress(dest, m_network);
 
             // Get label
             auto entries = m_db->GetAddressBook();
@@ -1965,15 +1965,19 @@ std::optional<CTxDestination> WalletManager::ParseAddress(const std::string& add
     }
 }
 
-std::string WalletManager::EncodeAddress(const CTxDestination& dest, bool mainnet)
+std::string WalletManager::EncodeAddress(const CTxDestination& dest, net::ChainType network)
 {
+    const auto& params = net::GetChainParams(network);
+    const std::string keyHrp = params.bech32_hrp + "1q";
+    const std::string scriptHrp = params.bech32_hrp + "1s";
+
     if (std::holds_alternative<CKeyID>(dest)) {
         const auto& keyId = std::get<CKeyID>(dest);
-        return EncodeHash160(keyId, mainnet ? "int1q" : "tint1q");
+        return EncodeHash160(keyId, keyHrp);
     }
     if (std::holds_alternative<CScriptID>(dest)) {
         const auto& scriptId = std::get<CScriptID>(dest);
-        return EncodeHash160(scriptId, mainnet ? "int1s" : "tint1s");
+        return EncodeHash160(scriptId, scriptHrp);
     }
     return "";
 }
@@ -2019,7 +2023,7 @@ std::string WalletManager::DeriveAddress(uint32_t account, uint32_t change, uint
 
     // Generate address
     CTxDestination dest = keyId;
-    std::string address = EncodeAddress(dest);
+    std::string address = EncodeAddress(dest, m_network);
 
     m_addressToKeyId[address] = keyId;
     m_keyIdToAddress[keyId] = address;
@@ -2060,7 +2064,7 @@ void WalletManager::LoadKeysFromDB()
         m_pubkeys[keyId] = pubkey;
 
         CTxDestination dest = keyId;
-        std::string address = EncodeAddress(dest);
+        std::string address = EncodeAddress(dest, m_network);
         m_addressToKeyId[address] = keyId;
         m_keyIdToAddress[keyId] = address;
     }
