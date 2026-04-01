@@ -1,10 +1,10 @@
 # OpenSSL package definition
 # Provides: SHA3, random bytes, TLS
 
-openssl_version := 3.6.1
+openssl_version := 3.4.4
 openssl_download_path := https://www.openssl.org/source
 openssl_file_name := openssl-$(openssl_version).tar.gz
-openssl_sha256_hash := b1bfedcd5b289ff22aee87c9d600f515767ebf45f77168cb6d64f231f518a82e
+openssl_sha256_hash := 7bdf55ac20f2779e99e5eca306f824fad2b37dee5a06cc35ed5a8b85a6060010
 
 openssl_dependencies :=
 
