@@ -1361,6 +1361,7 @@ struct WalletRPCFixture {
     wallet::WalletUTXOSet utxoset;
     std::map<wallet::CKeyID, wallet::CKey> keys;
     std::map<wallet::CKeyID, wallet::CPubKey> pubkeys;
+    wallet::WalletManager walletManager;
     rpc::WalletContext ctx;
     std::filesystem::path testdir;
 
@@ -1369,12 +1370,14 @@ struct WalletRPCFixture {
         testdir = std::filesystem::temp_directory_path() / "intcoin_wallet_test";
         std::filesystem::create_directories(testdir);
 
-        // Open wallet database
-        walletdb.Open((testdir / "wallet").string());
+        // Create wallet via wallet manager
+        std::string mnemonic;
+        walletManager.Create((testdir / "wallet").string(), mnemonic);
 
         // Set up context
-        ctx.walletdb = &walletdb;
-        ctx.utxoset = &utxoset;
+        ctx.walletdb = walletManager.GetDatabase();
+        ctx.utxoset = &walletManager.GetUTXOSet();
+        ctx.manager = &walletManager;
         ctx.keys = &keys;
         ctx.pubkeys = &pubkeys;
         ctx.getChainHeight = []() { return 100; };
@@ -1384,7 +1387,7 @@ struct WalletRPCFixture {
 
     ~WalletRPCFixture() {
         rpc::SetWalletContext(nullptr);
-        walletdb.Close();
+        walletManager.Close();
         std::filesystem::remove_all(testdir);
     }
 
