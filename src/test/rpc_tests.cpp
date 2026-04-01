@@ -1440,23 +1440,22 @@ BOOST_AUTO_TEST_CASE(getbalance_empty_wallet)
 
 BOOST_AUTO_TEST_CASE(getbalance_with_coins)
 {
-    // Generate an address
-    wallet::CKey key;
-    key.MakeNewKey();
-    wallet::CPubKey pubkey = key.GetPubKey();
-    wallet::CKeyID keyId(pubkey);
+    // Use wallet manager's address (already has keys in m_pubkeys)
+    std::string addr = walletManager.GetNewAddress("test-balance");
+    auto dest = wallet::WalletManager::ParseAddress(addr);
+    BOOST_REQUIRE(dest.has_value());
 
-    // Add some coins
+    // Add some coins to the wallet manager's UTXO set
     COutPoint outpoint;
     outpoint.hash.SetHex("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
     outpoint.n = 0;
 
     CTxOut txout;
     txout.nValue = 100 * COIN;  // 100 INT
-    txout.scriptPubKey = wallet::GetScriptForDestination(keyId);
+    txout.scriptPubKey = wallet::GetScriptForDestination(*dest);
 
     wallet::Coin coin(outpoint, txout, 50, false);
-    utxoset.AddCoin(coin);
+    walletManager.GetUTXOSet().AddCoin(coin);
 
     auto req = makeRequest("getbalance");
     auto result = rpc::getbalance(req);
@@ -1477,16 +1476,22 @@ BOOST_AUTO_TEST_CASE(listunspent_empty)
 
 BOOST_AUTO_TEST_CASE(listunspent_with_utxos)
 {
-    // Add a coin
+    // Use wallet manager's address
+    std::string addr = walletManager.GetNewAddress("test-utxo");
+    auto dest = wallet::WalletManager::ParseAddress(addr);
+    BOOST_REQUIRE(dest.has_value());
+
+    // Add a coin to wallet manager's UTXO set
     COutPoint outpoint;
     outpoint.hash.SetHex("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789");
     outpoint.n = 1;
 
     CTxOut txout;
     txout.nValue = 50 * COIN;
+    txout.scriptPubKey = wallet::GetScriptForDestination(*dest);
 
     wallet::Coin coin(outpoint, txout, 90, false);
-    utxoset.AddCoin(coin);
+    walletManager.GetUTXOSet().AddCoin(coin);
 
     auto req = makeRequest("listunspent");
     auto result = rpc::listunspent(req);
