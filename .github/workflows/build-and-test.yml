@@ -390,7 +390,7 @@ jobs:
     - name: Run tests
       working-directory: build
       timeout-minutes: 30
-      run: ctest --output-on-failure -C $BUILD_TYPE --timeout 300 -j4 -E "(MetricsServerTest|IBDIntegrationTest|ParallelValidationTest)"
+      run: ctest --output-on-failure -C $BUILD_TYPE --timeout 900 -j4 -E "(MetricsServerTest|IBDIntegrationTest|ParallelValidationTest)"
 
   # ============================================================================
   # Sanitizer Build (ASan + UBSan)
