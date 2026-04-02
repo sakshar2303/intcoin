@@ -389,7 +389,7 @@ jobs:
 
     - name: Run tests
       working-directory: build
-      timeout-minutes: 30
+      timeout-minutes: 45
       run: ctest --output-on-failure -C $BUILD_TYPE --timeout 900 -j4 -E "(MetricsServerTest|IBDIntegrationTest|ParallelValidationTest)"
 
   # ============================================================================

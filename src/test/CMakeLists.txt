@@ -167,7 +167,7 @@ set_tests_properties(consensus_tests PROPERTIES LABELS "consensus")
 
 # PoW tests (separate due to long runtime - RandomX init is slow)
 add_test(NAME pow_tests COMMAND test_intcoin --run_test=pow_tests)
-set_tests_properties(pow_tests PROPERTIES LABELS "pow" TIMEOUT 600)
+set_tests_properties(pow_tests PROPERTIES LABELS "pow" TIMEOUT 900)
 
 # Network module
 add_test(NAME net_tests COMMAND test_intcoin --run_test=protocol_tests --run_test=netaddress_tests --run_test=netmessage_tests --run_test=netparams_tests --run_test=banman_tests --run_test=transport_tests --run_test=peer_tests --run_test=connman_tests --run_test=handshake_tests --run_test=p2p_tests --run_test=selfconn_tests --run_test=pcp_tests --run_test=asmap_tests --run_test=netbase_tests --run_test=net_permissions_tests --run_test=addrdb_tests --run_test=privacy_net_tests --run_test=net_security_tests)
@@ -191,7 +191,7 @@ set_tests_properties(rpc_tests PROPERTIES LABELS "rpc")
 
 # Mining module
 add_test(NAME mining_tests COMMAND test_intcoin --run_test=mining_tests)
-set_tests_properties(mining_tests PROPERTIES LABELS "mining" TIMEOUT 600)
+set_tests_properties(mining_tests PROPERTIES LABELS "mining" TIMEOUT 900)
 
 # Wallet module
 add_test(NAME wallet_tests COMMAND test_intcoin --run_test=wallet_tests --run_test=coincontrol_tests --run_test=coinselection_tests --run_test=wallet_fees_tests --run_test=hdchain_tests --run_test=descriptor_tests --run_test=bsms_tests)
@@ -231,7 +231,7 @@ set_tests_properties(versionbits_cache_tests PROPERTIES LABELS "consensus;versio
 
 # Util module (includes threading tests that may be slow on resource-constrained CI)
 add_test(NAME util_tests COMMAND test_intcoin --run_test=logging_tests --run_test=config_tests --run_test=mempool_persistence_tests --run_test=result_tests --run_test=feefrac_tests --run_test=overflow_tests --run_test=fastrange_tests --run_test=checkqueue_tests --run_test=cuckoocache_tests)
-set_tests_properties(util_tests PROPERTIES LABELS "util" TIMEOUT 600)
+set_tests_properties(util_tests PROPERTIES LABELS "util" TIMEOUT 900)
 
 # Security tests
 add_test(NAME security_tests COMMAND test_intcoin --run_test=security_tests)
