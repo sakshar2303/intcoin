@@ -645,7 +645,11 @@ bool Node::InitRPC() {
 
     // Set up shutdown callback so RPC 'stop' command works
     rpc::SetShutdownCallback([this]() {
-        this->Shutdown();
+        // Signal shutdown asynchronously to avoid deadlock
+        // (stop RPC runs on the HTTP server thread which Shutdown() closes)
+        std::thread([this]() {
+            this->Shutdown();
+        }).detach();
     });
 
     // Initialize RPC server options
