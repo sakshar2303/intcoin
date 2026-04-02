@@ -1916,7 +1916,7 @@ CNetAddr ConnectionManager::GetExternalIPFromConsensus() const
     }
 
     // bestCount > 0 implies bestCount >= MIN_PEERS_FOR_IP_CONSENSUS due to loop condition
-    // NOLINTNEXTLINE(readability-simplify-boolean-expr): bestCount can be 0 if map is empty
+    // NOLINTNEXTLINE(readability-simplify-boolean-expr) lgtm[cpp/constant-comparison]: bestCount can be 0 if map is empty
     if (bestCount > 0) {
         return static_cast<CNetAddr>(bestAddr);
     }

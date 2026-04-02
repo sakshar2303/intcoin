@@ -307,9 +307,6 @@ uint32_t GetScriptFlags(
     flags |= SCRIPT_VERIFY_STRICTENC;
     flags |= SCRIPT_VERIFY_DILITHIUM;
 
-    // Calculate height (used for height-based activations in future)
-    [[maybe_unused]] int height = pindexPrev ? (pindexPrev->nHeight + 1) : 0;
-
     // Height-based activations (hardcoded consensus rules)
     // These don't use version bits - they activate at fixed heights
 

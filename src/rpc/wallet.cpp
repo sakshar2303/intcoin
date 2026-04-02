@@ -727,7 +727,7 @@ JSONValue sendtoaddress(const JSONRPCRequest& request)
     node::Node* node = GetWalletNode();
     if (node) {
         auto& mempool = node->GetMempool();
-        int chainHeight = ctx.getChainHeight ? ctx.getChainHeight() : 0;
+        int currentHeight = ctx.getChainHeight ? ctx.getChainHeight() : 0;
         // Calculate fee
         CAmount totalIn = 0;
         for (const auto& coin : result.usedCoins) {
@@ -738,7 +738,7 @@ JSONValue sendtoaddress(const JSONRPCRequest& request)
             totalOut += out.nValue;
         }
         CAmount fee = totalIn - totalOut;
-        mempool.AddTx(result.tx, fee, static_cast<uint32_t>(chainHeight));
+        mempool.AddTx(result.tx, fee, static_cast<uint32_t>(currentHeight));
     }
 
     return JSONValue{result.tx->GetHash().ToString()};
@@ -1174,7 +1174,7 @@ JSONValue importprivkey(const JSONRPCRequest& request)
     }
 
     // Ensure wallet is loaded (validates context even though we can't import)
-    [[maybe_unused]] auto& ctx = EnsureWalletContext();
+    EnsureWalletContext();
     std::string keyHex = request.getParam(0).getString();
 
     std::string label;
@@ -1570,9 +1570,10 @@ static JSONValue bumpfee(const JSONRPCRequest& request) {
 
     // Calculate target fee based on options
     CAmount new_fee = min_new_fee;
+    // NOLINTNEXTLINE(readability-simplify-boolean-expr) lgtm[cpp/constant-comparison]: total_fee and target_fee_rate are set from user JSON input
     if (total_fee > 0) {
         new_fee = total_fee;
-    } else if (target_fee_rate > 0) {
+    } else if (target_fee_rate > 0) {  // NOLINT(readability-simplify-boolean-expr) lgtm[cpp/constant-comparison]
         // target_fee_rate is in base units per byte, tx_size is in bytes
         new_fee = target_fee_rate * static_cast<CAmount>(tx_size);
     }
@@ -3340,7 +3341,7 @@ JSONValue sendfaucet(const JSONRPCRequest& request)
  * importprivkey, getwalletinfo, listwallets, keypoolrefill, walletpassphrase,
  * walletlock, encryptwallet, walletpassphrasechange.
  */
-void RegisterWalletRPCCommands(RPCServer& server)  // lgtm[cpp/poorly-documented-function]
+void RegisterWalletRPCCommands(RPCServer& server)
 {
     std::vector<RPCCommand> commands = {
         {

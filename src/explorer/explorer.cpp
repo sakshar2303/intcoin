@@ -72,7 +72,7 @@ std::string UrlDecode(const std::string& str) {
     std::string result;
     result.reserve(str.size());
 
-    // lgtm[cpp/loop-variable-changed] - Intentional: advance i to skip hex digits after %XX decoding
+    // Intentional: advance i inside loop body to skip hex digits after %XX decoding
     for (size_t i = 0; i < str.size(); ++i) {
         if (str[i] == '%' && i + 2 < str.size()) {
             char hex[3] = {str[i + 1], str[i + 2], 0};
@@ -232,10 +232,15 @@ HttpRequest ParseHttpRequest(const char* data, size_t len) {
 
     // Extract body for POST requests
     if (req.method == "POST") {
+        if (rawData.size() < 4 || headerEnd > rawData.size() - 4) {
+            // Not enough room for \r\n\r\n separator plus body
+            req.valid = true;
+            return req;
+        }
         size_t bodyStart = headerEnd + 4;  // After \r\n\r\n
         if (bodyStart < rawData.size()) {
             auto clIt = req.headers.find("content-length");
-            size_t contentLength = rawData.size() - bodyStart;
+            size_t contentLength = rawData.size() - bodyStart;  // Safe: bodyStart < rawData.size() verified above
             if (clIt != req.headers.end()) {
                 contentLength = std::min(contentLength,
                     static_cast<size_t>(std::max(0, std::atoi(clIt->second.c_str()))));
@@ -931,6 +936,9 @@ std::string Explorer::HandleApiRequest(const std::string& method,
         if (lit != params.end()) limit = std::min(100, std::max(1, std::atoi(lit->second.c_str())));
         return HandleBlocksRequest(page, limit);
     } else if (endpoint.find("block/") == 0) {
+        if (endpoint.size() <= 6) {
+            return HandleBlockRequest("");
+        }
         std::string blockPath = endpoint.substr(6);
         // Check for /block/{id}/txs
         size_t txsPos = blockPath.find("/txs");
@@ -2055,7 +2063,7 @@ std::vector<RichListEntry> Explorer::ComputeRichList(size_t limit) const {
         RichListEntry entry;
         entry.address = sorted[i].first;
         entry.balance = sorted[i].second;
-        // NOLINTNEXTLINE(readability-simplify-boolean-expr): guard against division by zero
+        // NOLINTNEXTLINE(readability-simplify-boolean-expr) lgtm[cpp/constant-comparison]: guard against division by zero
         entry.percentage = totalSupply > 0 ? (static_cast<double>(sorted[i].second) / totalSupply) * 100.0 : 0.0;
         result.push_back(entry);
     }
@@ -2945,6 +2953,7 @@ bool Explorer::IsFaucetAvailable() const {
     return true;
 }
 
+/** Render the testnet/signet faucet page with a form to request coins. */
 std::string Explorer::RenderFaucetPage() const {
     std::ostringstream html;
     html << GetPageHeader("Faucet");

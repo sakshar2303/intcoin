@@ -498,7 +498,7 @@ MPPResult PaymentRouter::FindMultiPathRoute(
     CAmount remaining = total_amount_mint;
     CAmount min_part_size = 10000;  // Minimum 1 INT per part
 
-    // lgtm[cpp/loop-variable-changed] - Intentional retry pattern: decrement i to retry with smaller amount
+    // Intentional retry pattern: i is decremented inside loop body to retry with a smaller amount
     for (size_t i = 0; i < max_parts && remaining > 0; i++) {
         CAmount part_amount = remaining;
 

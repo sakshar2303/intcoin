@@ -428,7 +428,7 @@ bool EvalScript(std::vector<std::vector<uint8_t>>& stack,
                 }
                 stack.push_back(std::move(vchPushValue));
             } else if (fExec || (OP_IF <= opcode && opcode <= OP_ENDIF)) {
-                // lgtm[cpp/long-switch] - Script opcode interpreter requires case for each supported opcode
+                // Script opcode interpreter requires a case for each supported opcode
                 switch (opcode) {
                     // Push value
                     case OP_1NEGATE:

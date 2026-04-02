@@ -83,6 +83,8 @@ bool BaseIndex::Start(storage::ChainStateManager& chainstate,
     }
 
     // Start sync thread
+    // lgtm [cpp/unsafe-use-of-this] - Safe: Stop() joins the thread in destructor,
+    // guaranteeing `this` outlives the thread. See ~BaseIndex() and Stop().
     m_stop_requested = false;
     m_sync_thread = std::thread(&BaseIndex::SyncLoop, this);
 

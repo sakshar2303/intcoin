@@ -649,11 +649,10 @@ int32_t BlockFilterIndex::Height() const {
 // ============================================================================
 
 const char* GetFilterTypeName(FilterType type) {
-    // lgtm[cpp/trivial-switch] - Switch designed for future filter type expansion (BIP 158)
-    switch (type) {
-        case FilterType::BASIC: return "basic";
-        default: return "unknown";
+    if (type == FilterType::BASIC) {
+        return "basic";
     }
+    return "unknown";
 }
 
 std::optional<FilterType> ParseFilterType(const std::string& name) {
@@ -664,13 +663,11 @@ std::optional<FilterType> ParseFilterType(const std::string& name) {
 }
 
 GCSFilter::Params GetFilterParams(FilterType type) {
-    // lgtm[cpp/trivial-switch] - Switch designed for future filter type expansion (BIP 158)
-    switch (type) {
-        case FilterType::BASIC:
-            return GCSFilter::Params::Basic();
-        default:
-            return GCSFilter::Params::Basic();
+    if (type == FilterType::BASIC) {
+        return GCSFilter::Params::Basic();
     }
+    // Default to basic filter params for unknown types
+    return GCSFilter::Params::Basic();
 }
 
 std::vector<uint8_t> GetFilterElement(const CScript& script) {

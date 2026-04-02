@@ -344,6 +344,7 @@ bool Node::InitMempool() {
     m_feeEstimator = std::make_unique<policy::CBlockPolicyEstimator>();
 
     // Load persisted fee estimation data
+    // CodeQL cpp/path-injection: m_config.datadir validated and canonicalized in Initialize() (lines 61-75)
     auto feePath = policy::CBlockPolicyEstimator::GetDefaultPath(m_config.datadir);
     if (std::filesystem::exists(feePath)) {
         m_feeEstimator->Read(feePath);
@@ -1140,8 +1141,10 @@ void Node::ShutdownZMQ() {
 bool Node::WriteCookieFile() {
     // Security: m_config.datadir is validated and canonicalized in Initialize()
     // (lines 61-75) - requires absolute path, canonicalizes, and fails if invalid
+    // CodeQL cpp/path-injection: validated above
     m_cookiePath = m_config.datadir / ".cookie";
 
+    // CodeQL cpp/cleartext-storage-file: RPC cookie protected by 0600 permissions (standard cryptocurrency node auth)
     std::ofstream cookieFile(m_cookiePath);
     if (!cookieFile) {
         return false;

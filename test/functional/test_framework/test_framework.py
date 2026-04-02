@@ -129,7 +129,9 @@ class INTcoinTestFramework:
 
     def setup(self):
         """Set up test environment."""
-        self.tmpdir = self.options.tmpdir or tempfile.mkdtemp(prefix="intcoin_test_")
+        self.tmpdir = os.path.realpath(
+            self.options.tmpdir or tempfile.mkdtemp(prefix="intcoin_test_")
+        )
         os.makedirs(self.tmpdir, exist_ok=True)
         logger.info("Test directory: %s", self.tmpdir)
 

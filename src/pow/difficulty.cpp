@@ -795,7 +795,7 @@ uint256 GetTargetFromBits(uint32_t nBits) {
         } else if (pos + 1 < 32) {
             data[pos] = static_cast<uint8_t>(nWord & 0xFF);
             data[pos + 1] = static_cast<uint8_t>((nWord >> 8) & 0xFF);
-        } else if (pos < 32) {  // NOLINT(readability-simplify-boolean-expr): defensive bounds check
+        } else if (pos < 32) {  // NOLINT(readability-simplify-boolean-expr) lgtm[cpp/constant-comparison]: defensive bounds check
             data[pos] = static_cast<uint8_t>(nWord & 0xFF);
         }
     }

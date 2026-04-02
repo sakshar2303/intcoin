@@ -498,7 +498,7 @@ WhitelistCheckResult WhitelistManager::Check(const std::string& address,
             continue;
         }
 
-        // lgtm[cpp/long-switch] - Whitelist status handler requires comprehensive case coverage
+        // Whitelist status handler requires comprehensive case coverage for each status type
         switch (entry.status) {
             case WhitelistStatus::PENDING:
                 result.pendingApproval = true;
@@ -574,6 +574,9 @@ WhitelistCheckResult WhitelistManager::Check(const std::string& address,
 
             case WhitelistStatus::REMOVED:
                 continue;  // Skip removed entries
+
+            default:
+                break;
         }
     }
 

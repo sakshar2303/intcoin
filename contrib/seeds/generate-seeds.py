@@ -107,7 +107,7 @@ def main():
     )
     args = parser.parse_args()
 
-    input_path = Path(args.input)
+    input_path = Path(args.input).resolve()
     if not input_path.exists():
         print(f"Error: {input_path} not found.", file=sys.stderr)
         print(

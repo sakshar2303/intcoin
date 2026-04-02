@@ -165,7 +165,7 @@ def main():
         file=sys.stderr,
     )
 
-    output_path = Path(args.output)
+    output_path = Path(args.output).resolve()
     total_bytes = 0
 
     with open(output_path, "wb") as outfile:

@@ -272,7 +272,7 @@ bool SerializeFileDB(const std::string& prefix, const fs::path& path, const Data
             "SerializeFileDB: Failed to open " + tmpPath.string());
         return false;
     }
-    FILE* file = fdopen(fd, "wb");
+    FILE* file = fdopen(fd, "wb"); // lgtm [cpp/missing-close] - FileStream RAII closes below
     if (!file) {
         close(fd); // fdopen failed, close the fd manually
         LOG_ERROR(logging::Category::NET,
@@ -281,7 +281,7 @@ bool SerializeFileDB(const std::string& prefix, const fs::path& path, const Data
     }
     stream = FileStream(file); // RAII takes ownership immediately
 #else
-    FILE* file = fopen(tmpPath.string().c_str(), "wb");
+    FILE* file = fopen(tmpPath.string().c_str(), "wb"); // lgtm [cpp/missing-close] - FileStream RAII closes below
     if (!file) {
         LOG_ERROR(logging::Category::NET,
             "SerializeFileDB: Failed to open " + tmpPath.string());
@@ -394,6 +394,7 @@ void DeserializeFileDB(const fs::path& path, Data& data) {
     }
 
     // Use FileStream RAII wrapper to ensure file is closed on all paths
+    // lgtm [cpp/missing-close] - FileStream destructor calls fclose()
     FileStream stream([&path]() -> FileStream {
         FILE* file = fopen(path.string().c_str(), "rb");
         if (!file) {

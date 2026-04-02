@@ -62,9 +62,10 @@ bool Config::ParseFileInternal(const std::filesystem::path& path,
         return false;
     }
 
-    // codeql[cpp/path-injection] - Path is validated by caller:
+    // CodeQL cpp/PT: path validated by caller
     // - Initial call from InitConfig() validates path is canonicalized and within datadir
     // - Recursive calls from includeconf handling validate path (lines 146-178 above)
+    // codeql[cpp/path-injection]
     std::ifstream file(path);
     if (!file.is_open()) {
         if (depth == 0) {
@@ -227,7 +228,7 @@ bool Config::ParseFileInternal(const std::filesystem::path& path,
 
 bool Config::ParseCommandLine(int argc, char** argv,
                               std::vector<std::string>& errors) {
-    // lgtm[cpp/loop-variable-changed] - Intentional: i advanced to consume argument value
+    // Intentional: i is advanced inside loop body to consume the next argument as a value
     for (int i = 1; i < argc; i++) {
         std::string arg = argv[i];
 

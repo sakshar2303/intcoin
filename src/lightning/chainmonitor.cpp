@@ -773,10 +773,8 @@ void ChainMonitor::DeadlineLoop() {
         if (m_stop_deadline_thread) break;
 
         // Process urgent deadlines
-        auto critical = GetDeadlinesByUrgency(DeadlineUrgency::CRITICAL, m_current_height);
-        for ([[maybe_unused]] const auto& deadline : critical) {
-            // Would trigger automatic sweep broadcasting here
-        }
+        // TODO: trigger automatic sweep broadcasting for critical deadlines
+        (void)GetDeadlinesByUrgency(DeadlineUrgency::CRITICAL, m_current_height);
     }
 }
 
@@ -1221,7 +1219,7 @@ std::optional<CTransaction> SweepManager::BuildSweep(
     txin.nSequence = 0xFFFFFFFD;  // Enable RBF
 
     // Build appropriate transaction based on type
-    // lgtm[cpp/long-switch] - Sweep transaction builder requires distinct handling for each deadline type
+    // Sweep transaction builder requires distinct handling for each deadline type
     switch (sweep.type) {
         case DeadlineType::HTLC_TIMEOUT: {
             // Set locktime to CLTV expiry (would be stored in sweep metadata)
@@ -1409,8 +1407,6 @@ void SweepManager::ProcessBlock(uint32_t height) {
                 sweep.confirmed = true;
                 sweep.confirmed_height = *confirmation_height;
 
-                // Calculate confirmations (used for logging/metrics)
-                [[maybe_unused]] uint32_t confirmations = height - *confirmation_height + 1;
                 // Note: Cleanup of confirmed sweeps happens below (> 100 blocks old)
             }
         }

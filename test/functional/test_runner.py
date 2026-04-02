@@ -187,10 +187,10 @@ def main():
 
     # Create tmpdir root
     if args.tmpdir:
-        tmpdir_root = args.tmpdir
+        tmpdir_root = os.path.realpath(args.tmpdir)
     else:
         import tempfile
-        tmpdir_root = tempfile.mkdtemp(prefix="intcoin_test_runner_")
+        tmpdir_root = os.path.realpath(tempfile.mkdtemp(prefix="intcoin_test_runner_"))
 
     os.makedirs(tmpdir_root, exist_ok=True)
 

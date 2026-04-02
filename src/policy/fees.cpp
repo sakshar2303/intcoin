@@ -613,7 +613,7 @@ FeeEstimateResult CBlockPolicyEstimator::estimateSmartFee(int confTarget,
     if (feeRate < 0.0) {
         int extendedTarget = confTarget;
 
-        while (feeRate < 0.0 && extendedTarget <= 1008) {
+        while (feeRate < 0.0 && extendedTarget <= 1008) {  // NOLINT(readability-simplify-boolean-expr) lgtm[cpp/constant-comparison]: feeRate is updated by estimation functions inside loop
             extendedTarget = std::min(extendedTarget * 2, 1008);
 
             if (conservative) {

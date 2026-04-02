@@ -135,11 +135,11 @@ static std::optional<std::string> ExtractJSONString(const std::string& json, con
         return std::nullopt;
     }
 
-    // Safe: endQuote > startQuote + 1 guaranteed, so (endQuote - 1) > startQuote
-    // and endQuote - startQuote - 1 >= 1
     size_t contentStart = startQuote + 1;
-    // lgtm[cpp/integer-overflow]: endQuote > startQuote + 1 = contentStart verified above
-    size_t contentLen = endQuote - contentStart;
+    if (endQuote < contentStart) {
+        return std::nullopt;
+    }
+    size_t contentLen = endQuote - contentStart;  // Safe: endQuote >= contentStart verified above
     return UnescapeJSON(json.substr(contentStart, contentLen));
 }
 

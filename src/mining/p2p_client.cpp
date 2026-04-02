@@ -430,9 +430,9 @@ bool P2PClient::RecvRaw(std::vector<uint8_t>& data)
 
     size_t received = 0;
     while (received < data.size()) {
-        // lgtm[cpp/integer-overflow]: received < data.size() verified by loop condition
+        size_t remaining = data.size() - received;  // Safe: received < data.size() verified by loop condition
         ssize_t n = recv(m_socket, reinterpret_cast<char*>(data.data() + received),
-                         data.size() - received, 0);
+                         remaining, 0);
         if (n <= 0) {
             return false;
         }

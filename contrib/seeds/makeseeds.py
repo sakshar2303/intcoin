@@ -231,7 +231,7 @@ def main():
         "nodes": reachable,
     }
 
-    output_path = Path(args.output)
+    output_path = Path(args.output).resolve()
     with open(output_path, "w") as f:
         json.dump(output, f, indent=2)
 

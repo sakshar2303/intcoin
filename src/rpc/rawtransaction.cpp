@@ -1352,7 +1352,7 @@ JSONValue signrawtransactionwithwallet(const JSONRPCRequest& request)
  * createrawtransaction, signrawtransactionwithkey, sendrawtransaction,
  * combinerawtransaction, fundrawtransaction, signrawtransactionwithwallet.
  */
-void RegisterRawTransactionRPCCommands(RPCServer& server)  // lgtm[cpp/poorly-documented-function]
+void RegisterRawTransactionRPCCommands(RPCServer& server)
 {
     std::vector<RPCCommand> commands = {
         {

@@ -102,6 +102,15 @@ def main():
     )
     args = parser.parse_args()
 
+    # Validate RPC host/port (this is an admin tool that intentionally connects
+    # to a user-specified RPC server for blockchain data export)
+    if not args.rpcconnect or not args.rpcconnect.replace(".", "").replace(":", "").replace("-", "").replace("_", "").isalnum():
+        print("Error: Invalid RPC host", file=sys.stderr)
+        sys.exit(1)
+    if not (1 <= args.rpcport <= 65535):
+        print("Error: Invalid RPC port (must be 1-65535)", file=sys.stderr)
+        sys.exit(1)
+
     rpc = RPCClient(
         args.rpcconnect,
         args.rpcport,

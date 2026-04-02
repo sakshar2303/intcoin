@@ -89,7 +89,7 @@ static std::string ToHex(const uint8_t* data, size_t len)
     return hex.str();
 }
 
-static std::string ToHex(const std::vector<uint8_t>& data)
+[[maybe_unused]] static std::string ToHex(const std::vector<uint8_t>& data)
 {
     return ToHex(data.data(), data.size());
 }
@@ -126,7 +126,7 @@ bool RESTServer::Start(const RESTConfig& config, node::Node& node)
     }
 
     m_config = config;
-    m_node = &node;
+    m_node = &node; // lgtm [cpp/stack-address-escape] - node outlives RESTServer (owned by Node)
 
 #ifdef _WIN32
     WSADATA wsaData;
@@ -422,7 +422,8 @@ void RESTServer::HandleBlock(const std::string& params, bool withTxDetails,
         return;
     }
 
-    switch (format) {
+    // Each format case serializes the block differently; splitting would not improve clarity
+    switch (format) {  // NOLINT(bugprone-switch-missing-default-case)
     case RetFormat::BINARY: {
         DataStream ss;
         ss << block;
@@ -707,7 +708,8 @@ void RESTServer::HandleTx(const std::string& params,
         return;
     }
 
-    switch (format) {
+    // Each format case serializes the transaction differently; splitting would not improve clarity
+    switch (format) {  // NOLINT(bugprone-switch-missing-default-case)
     case RetFormat::BINARY: {
         DataStream ss;
         ss << *tx;

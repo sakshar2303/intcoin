@@ -13,12 +13,12 @@
 // Use template functions for better cross-platform compatibility with printf-style formatting
 namespace {
 template<typename... Args>
-void LogForkInfo(const char* fmt, Args... args) {
+[[maybe_unused]] void LogForkInfo(const char* fmt, Args... args) {
     logging::GetLogger().Info(logging::Category::FORK, __FILE__,
         logging::FormatLogMessage(fmt, args...));
 }
 template<typename... Args>
-void LogForkWarn(const char* fmt, Args... args) {  // lgtm[cpp/unused-static-function]
+[[maybe_unused]] void LogForkWarn(const char* fmt, Args... args) {
     logging::GetLogger().Warning(logging::Category::FORK, __FILE__,
         logging::FormatLogMessage(fmt, args...));
 }

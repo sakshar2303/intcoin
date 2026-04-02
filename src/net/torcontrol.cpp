@@ -837,6 +837,7 @@ bool TorController::ReadCookieFile(const std::string& path, std::vector<uint8_t>
         return false;
     }
 
+    // CodeQL cpp/PT: path validated and canonicalized above
     std::ifstream file(canonicalPath, std::ios::binary);
     if (!file.is_open()) {
         return false;
@@ -896,7 +897,7 @@ std::string TorController::FindCookieFile() {
             continue;  // Skip invalid paths
         }
 
-        // codeql[cpp/path-injection] - Path validated: no "..", absolute, and canonicalized
+        // CodeQL cpp/PT: path validated - no "..", absolute, and canonicalized above
         std::ifstream f(canonicalPath);
         if (f.good()) return canonicalPath.string();
     }

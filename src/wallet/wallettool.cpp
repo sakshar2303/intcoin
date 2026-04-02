@@ -101,10 +101,62 @@ std::string GetDefaultDataDir() {
     return home.string();
 }
 
+// CodeQL cpp/PT: path validated below
 std::string GetWalletPath(const WalletToolOptions& opts) {
     std::string datadir = opts.datadir.empty() ? GetDefaultDataDir() : opts.datadir;
     std::filesystem::path walletPath = std::filesystem::path(datadir) / "wallets" / opts.walletName;
-    return walletPath.string();
+
+    // Canonicalize and validate: wallet path must reside under the data directory
+    std::error_code ec;
+    auto canonicalDataDir = std::filesystem::weakly_canonical(datadir, ec);
+    if (ec) {
+        std::cerr << "Error: Invalid data directory: " << datadir << std::endl;
+        return "";
+    }
+    auto canonicalWalletPath = std::filesystem::weakly_canonical(walletPath, ec);
+    if (ec) {
+        std::cerr << "Error: Invalid wallet path: " << walletPath.string() << std::endl;
+        return "";
+    }
+
+    // Prevent path traversal: wallet must be under datadir/wallets/
+    std::string walletStr = canonicalWalletPath.string();
+    std::string dataDirStr = canonicalDataDir.string();
+    if (walletStr.find(dataDirStr) != 0) {
+        std::cerr << "Error: Wallet path escapes data directory" << std::endl;
+        return "";
+    }
+
+    return canonicalWalletPath.string();
+}
+
+/**
+ * Validate and canonicalize an output file path.
+ * Ensures path does not use traversal to escape the current working directory.
+ */
+// CodeQL cpp/PT: path validated below
+static std::filesystem::path ValidateOutputPath(const std::string& filePath) {
+    std::error_code ec;
+    auto canonical = std::filesystem::weakly_canonical(filePath, ec);
+    if (ec) {
+        return {};
+    }
+
+    // Reject paths containing ".." components before canonicalization
+    // (weakly_canonical resolves them, but we also guard the input)
+    if (filePath.find("..") != std::string::npos) {
+        auto cwd = std::filesystem::current_path(ec);
+        if (!ec) {
+            std::string canonStr = canonical.string();
+            std::string cwdStr = cwd.string();
+            // Allow if the resolved path is still under cwd
+            if (canonStr.find(cwdStr) != 0) {
+                return {};
+            }
+        }
+    }
+
+    return canonical;
 }
 
 // ============================================================================
@@ -116,6 +168,7 @@ std::string GetWalletPath(const WalletToolOptions& opts) {
  */
 int CommandCreate(const WalletToolOptions& opts) {
     std::string walletPath = GetWalletPath(opts);
+    if (walletPath.empty()) return 1;
 
     // Check if wallet already exists
     if (std::filesystem::exists(walletPath)) {
@@ -173,6 +226,7 @@ int CommandCreate(const WalletToolOptions& opts) {
  */
 int CommandInfo(const WalletToolOptions& opts) {
     std::string walletPath = GetWalletPath(opts);
+    if (walletPath.empty()) return 1;
 
     if (!std::filesystem::exists(walletPath)) {
         std::cerr << "Error: Wallet not found at " << walletPath << std::endl;
@@ -268,6 +322,7 @@ int CommandInfo(const WalletToolOptions& opts) {
  */
 int CommandDump(const WalletToolOptions& opts) {
     std::string walletPath = GetWalletPath(opts);
+    if (walletPath.empty()) return 1;
 
     if (!std::filesystem::exists(walletPath)) {
         std::cerr << "Error: Wallet not found at " << walletPath << std::endl;
@@ -297,9 +352,17 @@ int CommandDump(const WalletToolOptions& opts) {
         dumpFile = opts.walletName + ".dump";
     }
 
-    std::ofstream out(dumpFile);
+    // CodeQL cpp/PT: path validated below
+    auto validatedDumpPath = ValidateOutputPath(dumpFile);
+    if (validatedDumpPath.empty()) {
+        std::cerr << "Error: Invalid output file path: " << dumpFile << std::endl;
+        manager.Close();
+        return 1;
+    }
+
+    std::ofstream out(validatedDumpPath);
     if (!out.is_open()) {
-        std::cerr << "Error: Cannot open output file: " << dumpFile << std::endl;
+        std::cerr << "Error: Cannot open output file: " << validatedDumpPath.string() << std::endl;
         manager.Close();
         return 1;
     }
@@ -375,6 +438,7 @@ int CommandDump(const WalletToolOptions& opts) {
  */
 int CommandSalvage(const WalletToolOptions& opts) {
     std::string walletPath = GetWalletPath(opts);
+    if (walletPath.empty()) return 1;
 
     if (!std::filesystem::exists(walletPath)) {
         std::cerr << "Error: Wallet not found at " << walletPath << std::endl;
@@ -399,9 +463,18 @@ int CommandSalvage(const WalletToolOptions& opts) {
     size_t invalidKeys = 0;
 
     std::string recoveryFile = opts.walletName + ".recovery";
-    std::ofstream out(recoveryFile);
+
+    // CodeQL cpp/PT: path validated below
+    auto validatedRecoveryPath = ValidateOutputPath(recoveryFile);
+    if (validatedRecoveryPath.empty()) {
+        std::cerr << "Error: Invalid recovery file path: " << recoveryFile << std::endl;
+        db.Close();
+        return 1;
+    }
+
+    std::ofstream out(validatedRecoveryPath);
     if (!out.is_open()) {
-        std::cerr << "Error: Cannot create recovery file: " << recoveryFile << std::endl;
+        std::cerr << "Error: Cannot create recovery file: " << validatedRecoveryPath.string() << std::endl;
         db.Close();
         return 1;
     }

@@ -806,7 +806,7 @@ JSONValue submitpackage(const JSONRPCRequest& request)
  * savemempool, testmempoolaccept, getmempoolcluster, gettxspendingprevout,
  * submitpackage.
  */
-void RegisterMempoolRPCCommands(RPCServer& server)  // lgtm[cpp/poorly-documented-function]
+void RegisterMempoolRPCCommands(RPCServer& server)
 {
     std::vector<RPCCommand> commands = {
         {

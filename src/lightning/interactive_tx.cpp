@@ -652,7 +652,7 @@ FeeValidationResult ValidateTxFees(
             // Allow some tolerance (up to max_fee_proportion of total fee)
             CAmount max_local_fee = static_cast<CAmount>(fee * config.max_fee_proportion);
 
-            // NOLINTNEXTLINE(readability-simplify-boolean-expr): remote_inputs can be 0
+            // NOLINTNEXTLINE(readability-simplify-boolean-expr) lgtm[cpp/constant-comparison]: remote_inputs can be 0
             if (local_fee_payment > max_local_fee && remote_inputs > 0) {
                 error = "Local party paying " + std::to_string(local_fee_payment) +
                         " in fees, which exceeds fair maximum of " + std::to_string(max_local_fee) +
