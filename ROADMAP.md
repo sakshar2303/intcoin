@@ -28,9 +28,13 @@ INTcoin is a post-quantum cryptocurrency implementing ML-DSA-87 (Dilithium5) sig
 - [x] Transaction mempool submission from sendtoaddress
 - [x] Fee estimator persistence and removeTx callbacks
 - [x] REST/ZMQ/coinstatsindex lifecycle wiring
-- [ ] AcceptAndRelayTransaction deadlock resolution
-- [ ] Full transaction relay in regtest mode
-- [ ] Mempool persistence validation
+- [x] AcceptAndRelayTransaction deadlock resolution
+- [x] Full transaction relay in regtest mode
+- [x] Mempool persistence validation
+- [x] Graceful shutdown (async stop RPC)
+- [x] Prometheus metrics endpoint (port 9090)
+- [x] Faucet live at faucet.international-coin.org
+- [x] 96 CodeQL security alerts resolved
 
 ### Testing
 - [x] 31 unit test suites passing
@@ -138,35 +142,76 @@ INTcoin is a post-quantum cryptocurrency implementing ML-DSA-87 (Dilithium5) sig
 ## Completed Milestones
 
 ### v1.0.0 (March 2026)
-- Post-quantum ML-DSA-87 signatures
+
+**Core**
+- Post-quantum ML-DSA-87 signatures with ML-KEM-1024 key exchange
 - RandomX v2.0 ASIC-resistant PoW
 - V2 encrypted transport (Kyber1024 + ChaCha20-Poly1305)
+- 4 networks: mainnet, testnet, signet (BIP 325), regtest
+- Network-aware address prefixes (int1q, tint1q, sint1q, rint1q)
+- Signet block signing authority with deterministic key derivation
+- Full transaction relay via AcceptAndRelayTransaction
+- Mempool persistence across restarts
+- Graceful async shutdown
+
+**Wallet & Transactions**
 - Qt6 desktop wallet with embedded full node
-- Lightning Network (BOLT-compliant)
-- Block explorer with embedded faucet
-- Institutional features (RBAC, audit, policies)
-- PST (Partially Signed Transactions)
-- HD wallet with SHA3-based derivation
-- 4 networks: mainnet, testnet, signet, regtest
-- 110+ RPC commands
+- HD wallet with SHA3-based derivation (BIP44, coin type 2210)
+- PST (Partially Signed Transactions) for offline signing
+- TRUC (v3) transaction policy for Lightning channels
+- Ephemeral dust policy for anchor outputs
+- Package relay and submitpackage RPC
+- Multi-horizon fee estimation with persistence
+- Coin selection: BnB, SRD, CoinGrinder, Knapsack
+- MiniMiner for cluster-aware fee bumping
+- Descriptor wallet foundation
+- intcoin-wallet standalone CLI tool
+
+**Lightning Network**
+- BOLT-compliant channel state machine
+- Invoice protocol with int/tint prefixes
+- Onion routing, gossip sync, pathfinding
+- Chain monitor with breach detection
+- Watchtower client integration
+- Qt GUI for channels, invoices, payments
+
+**Infrastructure**
+- Block explorer with embedded testnet/signet faucet
+- Faucet live at faucet.international-coin.org
+- Prometheus metrics endpoint (13 metrics, port 9090)
+- REST interface (/rest/block, /rest/tx, /rest/chaininfo)
+- ZMQ notifications (hashblock, hashtx, rawblock, rawtx)
+- Coin statistics index
+- Block filter index (BIP 157/158)
 - Tor and I2P privacy network support
 - BIP330 Erlay transaction reconciliation
-- Block filter index (BIP 157/158)
-- TRUC (v3) transaction policy
-- Ephemeral dust policy
-- Package relay and submission
-- Multi-horizon fee estimation
-- ZMQ notifications
-- REST interface
-- Coin statistics index
+- 110+ RPC commands
+
+**Institutional**
+- Role-Based Access Control (RBAC)
+- Spending policies with approval workflows
+- Address whitelist
+- Comprehensive audit logging
+- External signer framework (HSM)
+
+**Testing & Security**
 - 31 unit test suites, 13 fuzz targets, 6 functional tests
+- 96 CodeQL security alerts resolved
+- USDT/eBPF tracepoints for production debugging
+
+**Build & Deploy**
 - Windows cross-compilation (CLI + Qt)
-- systemd service files
+- systemd service files (mainnet, testnet, signet)
 - Shell completions (bash/zsh/fish)
 - Seed generation pipeline
-- USDT/eBPF tracepoints
+- Blockchain linearization tools
+- Guix reproducible build framework
+- 3 production servers deployed (US, EU, UK)
+
+**Documentation**
 - 66 IIPs (INTcoin Improvement Proposals)
-- Comprehensive documentation and wiki
+- Comprehensive docs and wiki (55 pages)
+- Prometheus monitoring guide
 
 ---
 
