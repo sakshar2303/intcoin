@@ -40,7 +40,7 @@ Coin selection is the process of choosing which unspent transaction outputs (UTX
 
 - Available UTXOs with their values
 - Target amount to send
-- Current fee rate (sat/vB)
+- Current fee rate (base units/vB)
 - Change output requirements
 
 ### Output
@@ -59,18 +59,18 @@ Coin selection is the process of choosing which unspent transaction outputs (UTX
 
 ```
 Available UTXOs:
-  - 0.5 INT (500000 base units)
-  - 0.3 INT (300000 base units)
-  - 0.2 INT (200000 base units)
-  - 0.1 INT (100000 base units)
+  - 0.5 INT (5000 base units)
+  - 0.3 INT (3000 base units)
+  - 0.2 INT (2000 base units)
+  - 0.1 INT (1000 base units)
 
-Target: 0.4 INT (400000 base units)
-Fee Rate: 10 sat/vB
+Target: 0.4 INT (4000 base units)
+Fee Rate: 10 base units/vB
 
 Possible selections:
-  A: [0.5] = 500000 → fee ~3200, change ~96800
-  B: [0.3, 0.2] = 500000 → fee ~4800, change ~95200
-  C: [0.5, 0.1] = 600000 → fee ~4800, change ~195200
+  A: [0.5] = 5000 → fee ~320, change ~680
+  B: [0.3, 0.2] = 5000 → fee ~480, change ~520
+  C: [0.5, 0.1] = 6000 → fee ~480, change ~1520
 
 Best: Selection A (lowest fee)
 ```
@@ -79,16 +79,24 @@ Best: Selection A (lowest fee)
 
 ## Available Algorithms
 
-INTcoin supports multiple coin selection algorithms:
+INTcoin supports multiple coin selection algorithms at two levels:
+
+**Transaction builder level** (`CoinSelectionAlgorithm` in `txbuilder.h`):
 
 | Algorithm | Best For | Time Complexity |
 |-----------|----------|-----------------|
 | Branch and Bound | Optimal solution, avoiding change | O(2^n) worst case |
 | Knapsack | General purpose, fast | O(n log n) |
-| Single Random Draw | Privacy, fee estimation | O(n) |
-| CoinGrinder | Minimizing input weight | O(n log n) |
 | FIFO | Using oldest coins first | O(n log n) |
 | Largest First | Quick consolidation | O(n log n) |
+
+**Lower-level coin selection** (`SelectionAlgorithm` in `coinselection.h`), used internally:
+
+| Algorithm | Best For | Time Complexity |
+|-----------|----------|-----------------|
+| Single Random Draw (SRD) | Privacy, fee estimation | O(n) |
+| CoinGrinder (CG) | Minimizing input weight | O(n log n) |
+| Knapsack | General purpose with randomization | O(n log n) |
 
 ---
 
@@ -390,10 +398,10 @@ CoinSelectionResult SelectWithMinimalWaste(
 
 | Fee Level | Recommended Algorithm |
 |-----------|----------------------|
-| Very Low (<1 sat/vB) | Knapsack (consolidate UTXOs) |
-| Low (1-10 sat/vB) | CoinGrinder or Knapsack |
-| Medium (10-50 sat/vB) | Branch and Bound first, then Knapsack |
-| High (>50 sat/vB) | Branch and Bound (avoid change) |
+| Very Low (<1 base units/vB) | Knapsack (consolidate UTXOs) |
+| Low (1-10 base units/vB) | CoinGrinder or Knapsack |
+| Medium (10-50 base units/vB) | Branch and Bound first, then Knapsack |
+| High (>50 base units/vB) | Branch and Bound (avoid change) |
 
 ### By Use Case
 
@@ -428,7 +436,7 @@ std::vector<wallet::Coin> coins = wallet.GetSpendableCoins(currentHeight);
 
 // Configure selection
 wallet::CoinSelectionOptions options;
-options.targetValue = 100000;  // 10 INT in base units
+options.targetValue = 100000;  // 10 INT in base units (COIN = 10000)
 options.feeRatePerKb = DEFAULT_FEE_PER_KB;
 options.minChange = DUST_THRESHOLD;
 options.algorithm = wallet::CoinSelectionAlgorithm::KNAPSACK;
@@ -481,16 +489,12 @@ wallet::CoinSelectionAlgorithm ChooseAlgorithm(
     size_t utxoCount,
     bool privacyPriority)
 {
-    if (privacyPriority) {
-        return wallet::CoinSelectionAlgorithm::SINGLE_RANDOM_DRAW;
-    }
-
     if (feeRate > 50 * COIN / 1000) {  // High fees
         return wallet::CoinSelectionAlgorithm::BRANCH_AND_BOUND;
     }
 
     if (utxoCount > 1000) {  // Large UTXO set
-        return wallet::CoinSelectionAlgorithm::COINGRINDER;
+        return wallet::CoinSelectionAlgorithm::LARGEST_FIRST;
     }
 
     return wallet::CoinSelectionAlgorithm::KNAPSACK;

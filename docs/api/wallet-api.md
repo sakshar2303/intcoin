@@ -210,7 +210,7 @@ public:
     // Set change address
     void SetChangeAddress(const CScript& changeScript);
 
-    // Set fee rate (sat/vB)
+    // Set fee rate (base units/vB)
     void SetFeeRate(double feeRate);
 
     // Build transaction (selects coins, adds change)
@@ -234,7 +234,7 @@ public:
 ```cpp
 wallet::TransactionBuilder builder;
 builder.AddOutput(destScript, 10 * COIN);
-builder.SetFeeRate(1.0);  // 1 sat/vB
+builder.SetFeeRate(1.0);  // 1 base unit/vB
 builder.SetChangeAddress(changeScript);
 
 auto result = builder.Build(wallet);

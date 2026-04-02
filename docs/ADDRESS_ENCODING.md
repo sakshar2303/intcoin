@@ -48,12 +48,12 @@ int1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq6sqhdx
 int1qrzw0r5k56aghxrht9n7ewk9nekzhemg39pm96v84tp8pm7t0vycz5qm7xte8
 
 # Testnet P2PKH (version 0)
-intc1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq9c9vae
+tint1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq9c9vae
 └────┘└──────────────────── data + checksum ───────────────────────┘
   HRP
 
 # Testnet - Different address
-intc1qrzw0r5k56aghxrht9n7ewk9nekzhemg39pm96v84tp8pm7t0vyczsr5hxv2
+tint1qrzw0r5k56aghxrht9n7ewk9nekzhemg39pm96v84tp8pm7t0vyczsr5hxv2
 
 # Lightning Invoice (for Lightning payments)
 lint1qrzw0r5k56aghxrht9n7ewk9nekzhemg39pm96v84tp8pm7t0vyczswk9eaj
@@ -75,7 +75,7 @@ lint1qrzw0r5k56aghxrht9n7ewk9nekzhemg39pm96v84tp8pm7t0vyczswk9eaj
 
 | Component | Description | Mainnet | Testnet | Lightning | Lightning Testnet |
 |-----------|-------------|---------|---------|-----------|-------------------|
-| **HRP** | Human-Readable Part | `int` | `intc` | `lint` | `linti` |
+| **HRP** | Human-Readable Part | `int` | `tint` | `lint` | `linti` |
 | **Separator** | Always "1" | `1` | `1` | `1` | `1` |
 | **Version** | Address type (0 = P2PKH) | `q` (= 0) | `q` (= 0) | `q` (= 0) | `q` (= 0) |
 | **Pubkey Hash** | SHA3-256(PublicKey), 32 bytes | 52 chars | 52 chars | 52 chars | 52 chars |
@@ -83,7 +83,7 @@ lint1qrzw0r5k56aghxrht9n7ewk9nekzhemg39pm96v84tp8pm7t0vyczswk9eaj
 
 **Network Prefixes**:
 - **Mainnet**: `int1` - for production transactions with real value
-- **Testnet**: `intc1` - for testing purposes only (coins have no value)
+- **Testnet**: `tint1` - for testing purposes only (coins have no value)
 - **Lightning Mainnet**: `lint1` - for Lightning Network invoices and payments
 - **Lightning Testnet**: `linti1` - for Lightning Network testing
 
@@ -119,7 +119,7 @@ qpzry9x8gf2tvdw0s3jn54khce6mua7l
    - Results in ~53 base32 digits
 
 3. Create checksum:
-   - Expand HRP ("int" for mainnet, "intc" for testnet, "lint"/"linti" for Lightning)
+   - Expand HRP ("int" for mainnet, "tint" for testnet, "lint"/"linti" for Lightning)
    - Combine with data
    - Calculate BCH polymod
    - Generate 6-character checksum
@@ -127,7 +127,7 @@ qpzry9x8gf2tvdw0s3jn54khce6mua7l
 4. Encode:
    - HRP + "1" + base32(data) + base32(checksum)
    - Mainnet: "int" + "1" + data + checksum
-   - Testnet: "intc" + "1" + data + checksum
+   - Testnet: "tint" + "1" + data + checksum
    - Lightning: "lint" + "1" + data + checksum (mainnet) / "linti" + "1" + data + checksum (testnet)
 ```
 
@@ -151,7 +151,7 @@ checksum_mainnet = CreateChecksum("int", data_5bit)
 // Result: [6, 24, 2, 13, 27] (example)
 
 // Step 3b: Calculate checksum (Testnet)
-checksum_testnet = CreateChecksum("intc", data_5bit)
+checksum_testnet = CreateChecksum("tint", data_5bit)
 // Result: [9, 3, 9, 31, 28, 14] (example - different from mainnet!)
 
 // Step 3c: Calculate checksum (Lightning)
@@ -165,10 +165,10 @@ for digit in (data_5bit + checksum_mainnet):
 // Final: int1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq6sqhdx
 
 // Step 4b: Encode to Bech32 (Testnet)
-result_testnet = "intc" + "1"
+result_testnet = "tint" + "1"
 for digit in (data_5bit + checksum_testnet):
     result_testnet += CHARSET[digit]
-// Final: intc1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq9c9vae
+// Final: tint1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq9c9vae
 
 // Step 4c: Encode to Bech32 (Lightning)
 result_lightning = "lint" + "1"
@@ -311,7 +311,7 @@ std::string valid_mainnet = "int1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq
 assert(AddressEncoder::ValidateAddress(valid_mainnet) == true);
 
 // Valid testnet address
-std::string valid_testnet = "intc1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq9c9vae";
+std::string valid_testnet = "tint1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq9c9vae";
 assert(AddressEncoder::ValidateAddress(valid_testnet) == true);
 
 // Valid Lightning address
@@ -386,13 +386,13 @@ if (AddressEncoder::ValidateAddress(user_input)) {
 
 ```cpp
 std::string mainnet_addr = "int1qrzw...";  // Mainnet address
-std::string testnet_addr = "intc1qrzw..."; // Testnet address
+std::string testnet_addr = "tint1qrzw..."; // Testnet address
 std::string lightning_addr = "lint1qrzw..."; // Lightning address
 
 // Detect network from address
 if (mainnet_addr.substr(0, 4) == "int1") {
     std::cout << "Mainnet address" << std::endl;
-} else if (mainnet_addr.substr(0, 5) == "intc1") {
+} else if (mainnet_addr.substr(0, 5) == "tint1") {
     std::cout << "Testnet address" << std::endl;
 } else if (mainnet_addr.substr(0, 5) == "lint1") {
     std::cout << "Lightning address" << std::endl;
@@ -498,7 +498,7 @@ cd build
 | **QR Efficiency** | Better (alphanumeric) | Worse (mixed case) |
 | **Length** | 57-61 chars | 26-35 chars |
 | **Readability** | High (no confusing chars) | Medium (0/O, l/1 confusion) |
-| **Networks** | int1/intc1/lint1 | Different version bytes |
+| **Networks** | int1/tint1/lint1 | Different version bytes |
 
 ### Migration from Legacy Formats
 

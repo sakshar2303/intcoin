@@ -224,7 +224,7 @@ The primary interface for pool operators. Returns a block template for mining.
     }
   ],
   "coinbaseaux": {},
-  "coinbasevalue": 10511363600000000,
+  "coinbasevalue": 1051136360000,
   "target": "00000000ffff0000000000000000000000000000000000000000000000000000",
   "mintime": 1708300000,
   "mutable": ["time", "transactions", "prevblock"],
@@ -242,7 +242,7 @@ The primary interface for pool operators. Returns a block template for mining.
 |-------|-------------|
 | `previousblockhash` | Hash of previous block (hex) |
 | `transactions` | Array of transactions to include |
-| `coinbasevalue` | Block reward + fees in ints (1 INT = 100,000,000 ints) |
+| `coinbasevalue` | Block reward + fees in base units (1 INT = 10,000 base units) |
 | `target` | Mining target (256-bit, hex) |
 | `bits` | Compact difficulty target |
 | `height` | Block height being mined |
@@ -341,7 +341,7 @@ INTcoin is compatible with standard pool software via GetBlockTemplate RPC:
         "scriptHash": "05"
     },
     "testnet": {
-        "bech32": "intc",
+        "bech32": "tint",
         "pubKeyHash": "6f",
         "scriptHash": "c4"
     }

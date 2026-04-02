@@ -1952,7 +1952,7 @@ Layer 5/6 includes 54 test suites (~340 test cases):
 | `netmessage_tests` | 8 | Message construction, serialization |
 | `netparams_tests` | 6 | Network parameters for all chains |
 | `banman_tests` | 8 | Ban/unban, misbehavior tracking |
-| `transport_tests` | 14 | V1/V2 transport, Kyber handshake, encryption |
+| `transport_tests` | 14 | V2 transport, Kyber handshake, encryption |
 | `peer_tests` | 10 | Peer state, queues, version negotiation |
 | `connman_tests` | 8 | Connection manager, whitelisting |
 | `natpmp_tests` | 12 | NAT-PMP port mapping |

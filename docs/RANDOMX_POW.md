@@ -8,6 +8,7 @@ RandomX is a proof-of-work algorithm designed for CPU mining fairness. It uses r
 
 ## Key Features
 
+- **RandomX v2.0**: Uses `RANDOMX_FLAG_V2` for enhanced ASIC resistance
 - **Memory-hard**: Requires 2GB+ RAM for efficient mining
 - **CPU-friendly**: Optimized for x86 and ARM architectures
 - **Epoch-based**: Dataset changes every 2048 blocks to prevent optimization

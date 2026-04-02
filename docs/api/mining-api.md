@@ -43,7 +43,7 @@ struct BlockTemplateOptions {
     CScript coinbaseOutputScript;     // Coinbase output script
     size_t nBlockMaxWeight = 4000000; // Max block weight (4M)
     size_t nBlockMinWeight = 0;       // Min block weight
-    double blockMinFeeRate = 1.0;     // Min fee rate (sat/vB)
+    double blockMinFeeRate = 1.0;     // Min fee rate (int/vB)
     bool fIncludeWitness = true;      // Include witness data
 };
 ```
@@ -100,7 +100,7 @@ struct FeePerWeight {
         return fee * other.weight < other.fee * weight;
     }
 
-    // Convert to sat/vB for display
+    // Convert to int/vB for display
     double ToSatPerVB() const {
         return static_cast<double>(fee * 4) / weight;
     }

@@ -194,9 +194,10 @@ intcoin-cli backupwallet ~/intcoin-wallet-backup-$(date +%Y%m%d).dat
 **Address Formats**:
 | Network | Prefix | Example |
 |---------|--------|---------|
-| Mainnet | `int1` | `int1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh` |
-| Testnet | `tint1` | `tint1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh` |
-| Regtest | `rint1` | `rint1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh` |
+| Mainnet | `int1q` | `int1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh` |
+| Testnet | `tint1q` | `tint1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh` |
+| Signet | `sint1q` | `sint1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh` |
+| Regtest | `rint1q` | `rint1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh` |
 
 See: [BUILD_GUIDE.md](BUILD_GUIDE.md) | [WALLET.md](WALLET.md)
 
@@ -207,7 +208,7 @@ See: [BUILD_GUIDE.md](BUILD_GUIDE.md) | [WALLET.md](WALLET.md)
 ### Testnet Faucet (Free)
 ```
 1. Visit: https://testnet-faucet.international-coin.org
-2. Enter your testnet address (starts with TINT1)
+2. Enter your testnet address (starts with tint1q)
 3. Complete CAPTCHA
 4. Receive 10 test INT
 ```
@@ -245,7 +246,7 @@ intcoin-cli getblockchaininfo
 **Step 2: Start Mining**
 ```bash
 # Mine to your address
-intcoin-cli generatetoaddress 1 "INT1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh"
+intcoin-cli generatetoaddress 1 "int1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh"
 ```
 
 **Step 3: Check Mining Progress**
@@ -276,7 +277,7 @@ intcoin-cli getbalance
 
 ### Send INT
 ```bash
-intcoin-cli sendtoaddress "INT1receiver..." 10.5
+intcoin-cli sendtoaddress "int1qreceiver..." 10.5
 ```
 
 ### List Transactions
@@ -297,7 +298,7 @@ intcoin-cli getblockchaininfo | grep -E "blocks|headers"
 ### Export Private Key (Backup)
 ```bash
 # Get address private key
-intcoin-cli dumpprivkey "INT1qxy..."
+intcoin-cli dumpprivkey "int1qxy..."
 
 # ⚠️ Keep this secret!
 ```
@@ -314,7 +315,7 @@ tail -f ~/.intcoin/debug.log
 ```
 
 **Common issues**:
-- Port 9333 already in use → Change port in config
+- Port 2210 already in use → Change port in config
 - Corrupt database → Delete and resync: `rm -rf ~/.intcoin/blocks ~/.intcoin/chainstate`
 
 ### Wallet shows 0 balance

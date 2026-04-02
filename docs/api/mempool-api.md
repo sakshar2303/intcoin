@@ -151,9 +151,9 @@ public:
 ```
 
 **Confirmation Targets:**
-- 1 block: High priority (typically 2-5 sat/vB)
-- 6 blocks: Normal (1-2 sat/vB)
-- 25 blocks: Low priority (1 sat/vB)
+- 1 block: High priority (typically 2-5 base units/vB)
+- 6 blocks: Normal (1-2 base units/vB)
+- 25 blocks: Low priority (1 base unit/vB)
 - 144 blocks: Economy (minimum relay fee)
 
 **Example:**
@@ -324,7 +324,7 @@ LogPrintf("Loaded %d transactions from mempool.dat\n", loaded);
 # Maximum mempool size in MB
 maxmempool=300
 
-# Minimum fee rate for relay (sat/vB)
+# Minimum fee rate for relay (base units/vB)
 minrelaytxfee=1
 
 # Mempool expiry time (hours)

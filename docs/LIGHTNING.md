@@ -415,9 +415,7 @@ void Peer::HandleUpdateAddHtlc(const UpdateAddHtlc& msg);
 # Specific test
 ./bin/test_intcoin --run_test=lightning_tests/channel_open_test
 
-# Integration tests
-./tests/functional/lightning_channel.py
-./tests/functional/lightning_payment.py
+# Note: Lightning functional tests are planned but not yet implemented
 ```
 
 ## Configuration

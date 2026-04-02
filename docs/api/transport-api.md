@@ -82,18 +82,9 @@ public:
 };
 ```
 
-### V1Transport
-
-Unencrypted legacy transport (for testing/regtest).
-
-```cpp
-class V1Transport : public ITransport {
-public:
-    explicit V1Transport(const std::array<uint8_t, 4>& magic);
-};
-```
-
 ### V2Transport
+
+Note: INTcoin only supports V2 transport. V1 (unencrypted) transport is not implemented.
 
 Post-quantum encrypted transport using Kyber1024 + ChaCha20-Poly1305.
 
@@ -515,7 +506,7 @@ Layer 6 includes 3 test suites:
 
 | Suite | Tests | Description |
 |-------|-------|-------------|
-| `transport_tests` | 10 | V1/V2 transport, handshake, encryption |
+| `transport_tests` | 10 | V2 transport, handshake, encryption |
 | `peer_tests` | 9 | Peer state, messaging, ping/pong |
 | `connman_tests` | 8 | Connection manager, stats, callbacks |
 

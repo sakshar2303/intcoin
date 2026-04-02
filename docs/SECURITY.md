@@ -36,7 +36,7 @@ Dilithium5 (ML-DSA-87) is a post-quantum signature scheme new to production cryp
                               ↓
 ┌─────────────────────────────────────────────────────────────┐
 │                   liboqs Verification                        │
-│               OQS_SIG_dilithium_5_verify()                  │
+│               OQS_SIG_verify() via ML-DSA-87 handle         │
 └─────────────────────────────────────────────────────────────┘
 ```
 

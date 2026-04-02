@@ -28,7 +28,7 @@ INTcoin's P2P layer provides secure, efficient communication between nodes. Key 
                               ↓
 ┌─────────────────────────────────────────────────────────────┐
 │                   Transport Layer                            │
-│    - V1 (unencrypted) or V2 (post-quantum encrypted)        │
+│    - V2 (post-quantum encrypted, Kyber1024 + ChaCha20)      │
 │    - Message framing and checksums                           │
 └─────────────────────────────────────────────────────────────┘
                               ↓
@@ -70,12 +70,11 @@ connman.BroadcastMessage(msg, [](const Peer& p) {
 
 ### Transport Layer (`transport.h/cpp`)
 
-Two transport versions:
+INTcoin uses only V2 encrypted transport (V1 unencrypted is not supported):
 
 | Version | Encryption | Use Case |
 |---------|------------|----------|
-| V1 | None (SHA3 checksum) | Testing, regtest |
-| V2 | Kyber1024 + ChaCha20-Poly1305 | Production |
+| V2 | Kyber1024 + ChaCha20-Poly1305 | All connections |
 
 V2 handshake:
 1. Initiator sends ephemeral Kyber public key (1568 bytes)
@@ -240,7 +239,7 @@ P2P networking uses multiple threads:
 
 The I/O thread handles:
 - Socket event polling (poll/epoll)
-- Transport handshake (V1/V2)
+- Transport handshake (V2)
 - Message receive buffer management
 - Disconnect detection
 
@@ -277,7 +276,7 @@ Peer A (Initiator)                    Peer B (Responder)
 
 | Field | Size | Description |
 |-------|------|-------------|
-| nVersion | 4 bytes | Protocol version (currently 70016) |
+| nVersion | 4 bytes | Protocol version (currently 70003) |
 | nServices | 8 bytes | Service flags (NODE_NETWORK, NODE_PQ) |
 | nTime | 8 bytes | Unix timestamp |
 | addrTo | 26 bytes | Recipient's address |
@@ -321,7 +320,7 @@ bool IsComplete() const {
 
 During VERSION processing:
 
-1. **Protocol version check**: Reject if `nVersion < MIN_PEER_PROTO_VERSION` (70015)
+1. **Protocol version check**: Reject if `nVersion < MIN_PEER_PROTO_VERSION` (70001)
 2. **Self-connection detection**: Reject if `nNonce == ourNonce`
 3. **Service validation**: Require `NODE_NETWORK` flag
 4. **Duplicate detection**: Reject duplicate VERSION messages
@@ -357,11 +356,11 @@ if (!peer->IsHandshakeComplete()) {
 
 | Flag | Value | Description |
 |------|-------|-------------|
-| NODE_NETWORK | 1 | Full node (required) |
-| NODE_BLOOM | 4 | Bloom filter support |
-| NODE_WITNESS | 8 | Witness data support |
-| NODE_CF | 64 | Compact filters support |
-| NODE_PQ | 256 | Post-quantum transport support |
+| NODE_NETWORK | 1 << 0 | Full node (required) |
+| NODE_BLOOM | 1 << 2 | Bloom filter support |
+| NODE_COMPACT_FILTERS | 1 << 6 | Compact filters support |
+| NODE_NETWORK_LIMITED | 1 << 10 | Pruned node |
+| NODE_PQ | 1 << 24 | Post-quantum transport support |
 
 #### Handshake Summary
 
@@ -479,7 +478,7 @@ void SendFeeFilter(uint64_t peerId, int64_t minFeeRate);
 bool PassesFeeFilter(uint64_t peerId, const CTransaction& tx);
 ```
 
-The fee rate is in satoshis per 1000 bytes. Transactions below this rate are not relayed to the peer.
+The fee rate is in base units per 1000 bytes. Transactions below this rate are not relayed to the peer.
 
 ## Reject Messages (BIP61)
 
@@ -650,12 +649,11 @@ intcoind -maxconnections=50          # Limit total connections
 intcoind -listen=0                   # Disable listening
 intcoind -proxy=127.0.0.1:9050       # Use SOCKS5 proxy (Tor)
 intcoind -onlynet=onion              # Only connect to Tor
-intcoind -nov2transport              # Disable V2 transport
 ```
 
 ## Security Considerations
 
-1. **Always use V2 transport in production** - V1 is unencrypted
+1. **V2 transport is always used** - All connections use post-quantum encryption
 2. **Monitor peer scores** - Low scores indicate misbehavior
 3. **Check network diversity** - Single group > 50% is a warning
 4. **Enable ban persistence** - Bans are saved to disk

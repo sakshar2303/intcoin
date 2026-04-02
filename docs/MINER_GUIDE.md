@@ -312,7 +312,7 @@ Log format:
 ### Error Messages
 
 **"Invalid mining address"**
-- Verify address format starts with `int1` (mainnet) or `intc1` (testnet)
+- Verify address format starts with `int1q` (mainnet) or `tint1q` (testnet)
 - Check address checksum
 
 **"Unauthorized"**
@@ -578,7 +578,7 @@ log_file=/var/log/intcoin/miner.log
 ```bash
 ./intcoin-miner \
   --testnet \
-  --address=intc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh \
+  --address=tint1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh \
   --daemon-port=12211 \
   --rpc-user=test \
   --rpc-password=test \

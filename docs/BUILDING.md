@@ -106,11 +106,12 @@ INTcoin uses a `depends` build system that builds all dependencies from source. 
 
 | Package | Version | Purpose |
 |---------|---------|---------|
-| **OpenSSL** | 3.3.2 | SHA3, random bytes |
-| **Boost** | 1.86.0 | Testing, program options |
+| **OpenSSL** | 3.4.4 | SHA3, random bytes |
+| **Boost** | 1.90.0 | Testing, program options |
 | **Snappy** | 1.2.1 | Compression (for LevelDB) |
 | **LevelDB** | 1.23 | Blockchain storage |
 | **liboqs** | 0.15.0 | Post-quantum crypto (ML-DSA-87, ML-KEM-1024) |
+| **RandomX** | 2.0 | ASIC-resistant proof-of-work |
 
 ### Building Dependencies
 

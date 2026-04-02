@@ -315,6 +315,21 @@ Crashes are saved with descriptive names:
 
 **No new coverage**: Target may be fully explored, or inputs aren't reaching interesting code.
 
+### Additional Fuzz Targets
+
+| File | Description |
+|------|-------------|
+| `addrman.cpp` | Address manager fuzzing |
+| `block_deserialize.cpp` | Block deserialization |
+| `coins.cpp` | UTXO/coin handling |
+| `fee_estimation.cpp` | Fee estimation logic |
+| `mempool_accept.cpp` | Mempool acceptance rules |
+| `net_address.cpp` | Network address parsing |
+| `p2p_messages.cpp` | P2P protocol messages |
+| `rpc.cpp` | RPC request handling |
+| `script.cpp` | Script evaluation |
+| `transaction.cpp` | Transaction handling |
+
 ## Security Targets Priority
 
 | Priority | Target | Risk |

@@ -2271,13 +2271,14 @@ Tracks transport layer version at connection level:
 | Type | Description |
 |------|-------------|
 | `DETECTING` | Protocol version not yet determined |
-| `V1` | Unencrypted plaintext transport |
 | `V2` | Encrypted (Kyber1024 + ChaCha20-Poly1305) |
+
+Note: INTcoin only supports V2 (post-quantum encrypted) transport. V1 (unencrypted) is not supported.
 
 ```cpp
 // Get transport type string for logging
 const char* type_str = TransportTypeAsString(peer.transport_type);
-// Returns: "detecting", "v1", or "v2"
+// Returns: "detecting" or "v2"
 ```
 
 ### Per-Peer Orphan Weight Limits

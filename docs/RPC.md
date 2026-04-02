@@ -588,6 +588,8 @@ INTcoin implements a JSON-RPC 2.0 server for integration with existing tools and
 ### Default Ports
 - **Mainnet RPC**: 2211
 - **Testnet RPC**: 12211
+- **Signet RPC**: 22211
+- **Regtest RPC**: 32211
 
 ### Connection URL
 ```
@@ -1418,7 +1420,7 @@ Returns information about connected peers.
       "conntime": 1701640000,
       "timeoffset": 0,
       "pingtime": 0.012,
-      "version": 70015,
+      "version": 70003,
       "subver": "/INTcoin:1.0.0/",
       "inbound": false,
       "banscore": 0,

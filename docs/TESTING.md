@@ -7,17 +7,18 @@ This document describes the testing framework, test suites, and how to run and w
 
 ## Overview
 
-INTcoin uses a comprehensive testing strategy with Boost.Test for unit testing:
+INTcoin uses a comprehensive testing strategy:
 
 - **Unit Tests**: Test individual components in isolation using Boost.Test
 - **Integration Tests**: Test component interactions within test suites
+- **Functional Tests**: Python-based end-to-end tests via RPC (`test/functional/`)
 - **Fuzz Tests**: Random input testing for security hardening
 
 **Test Infrastructure**:
 - Single consolidated test executable: `test_intcoin`
-- 27 test source files covering all components
+- 28 test source files covering all components
 - Boost.Test framework with test suites and fixtures
-- 3 fuzz targets for security testing
+- 13 fuzz target files for security testing
 
 ---
 
@@ -123,6 +124,7 @@ All test files are located in `src/test/` and compiled into a single `test_intco
 | `util_tests.cpp` | Logging, checkqueue, cuckoo cache |
 | `security_tests.cpp` | Security hardening tests |
 | `policy_tests.cpp` | Fee rates and RBF policy |
+| `institutional_tests.cpp` | Institutional features (RBAC, audit, policy) |
 | `lightning_tests.cpp` | Lightning Network protocol |
 | `qt_tests.cpp` | Qt GUI tests (when Qt enabled) |
 
@@ -343,6 +345,33 @@ All test files are located in `src/test/` and compiled into a single `test_intco
 
 ---
 
+## Functional Tests
+
+Functional tests are Python-based integration tests in `test/functional/` that exercise the node through its RPC interface:
+
+| Test | Description |
+|------|-------------|
+| `rpc_blockchain.py` | Blockchain RPC commands |
+| `rpc_wallet.py` | Wallet RPC commands |
+| `rpc_misc.py` | Miscellaneous RPC commands |
+| `p2p_connection.py` | P2P connection handling |
+| `mempool_basic.py` | Mempool operations |
+| `mining_basic.py` | Mining operations |
+
+### Running Functional Tests
+
+```bash
+# Run all functional tests
+python3 test/functional/test_runner.py
+
+# Run a specific test
+python3 test/functional/rpc_blockchain.py
+```
+
+The test framework is in `test/functional/test_framework/` and provides base classes and utilities for writing functional tests.
+
+---
+
 ## Fuzz Testing
 
 Fuzz targets are in `src/test/fuzz/`:
@@ -352,6 +381,16 @@ Fuzz targets are in `src/test/fuzz/`:
 | `fuzz.cpp` | Core fuzz test infrastructure |
 | `fuzz_deserialize.cpp` | Deserialization fuzzing |
 | `fuzz_signature.cpp` | Signature verification fuzzing |
+| `addrman.cpp` | Address manager fuzzing |
+| `block_deserialize.cpp` | Block deserialization fuzzing |
+| `coins.cpp` | Coins/UTXO fuzzing |
+| `fee_estimation.cpp` | Fee estimation fuzzing |
+| `mempool_accept.cpp` | Mempool acceptance fuzzing |
+| `net_address.cpp` | Network address fuzzing |
+| `p2p_messages.cpp` | P2P message fuzzing |
+| `rpc.cpp` | RPC request fuzzing |
+| `script.cpp` | Script evaluation fuzzing |
+| `transaction.cpp` | Transaction fuzzing |
 
 ### Building Fuzz Targets
 

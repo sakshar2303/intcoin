@@ -115,8 +115,9 @@ ls -lh bin/
 # Should see:
 # - intcoind (daemon)
 # - intcoin-cli (command-line interface)
+# - intcoin-miner (standalone miner)
 # - intcoin-qt (GUI wallet)
-# - intcoin-tx (transaction utility)
+# - intcoin-wallet (wallet utility)
 ```
 
 ---
@@ -286,11 +287,8 @@ intcoin-cli getbalance
 #### Mining
 
 ```bash
-# Start mining (solo)
-intcoin-cli setgenerate true 1
-
-# Stop mining
-intcoin-cli setgenerate false
+# Start mining (use standalone miner)
+intcoin-miner --address=int1qyouraddress... --threads=4
 
 # Get mining info
 intcoin-cli getmininginfo
@@ -407,7 +405,7 @@ intcoin-cli getpeerinfo           # Connected peers
 intcoin-cli addnode <node> add    # Connect to peer
 
 # Mining
-intcoin-cli setgenerate true 1    # Start mining
+intcoin-miner -a int1q... -t 4   # Start mining
 intcoin-cli getmininginfo         # Mining status
 intcoin-cli getblocktemplate      # Get block template
 ```
@@ -447,14 +445,14 @@ intcoind -testnet -daemon
 intcoin-qt -testnet
 ```
 
-Testnet uses different ports (12210 for P2P, 12211 for RPC) and addresses start with `intc1` instead of `int1`.
+Testnet uses different ports (12210 for P2P, 12211 for RPC) and addresses start with `tint1q` instead of `int1q`.
 
 ### Getting Testnet Coins
 
 Use the faucet RPC method to get free testnet coins:
 
 ```bash
-intcoin-cli -testnet faucet_drip "intc1youraddress..."
+intcoin-cli -testnet sendfaucet "tint1qyouraddress..."
 ```
 
 ### Testnet Policy

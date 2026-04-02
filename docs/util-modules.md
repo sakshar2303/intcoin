@@ -24,8 +24,8 @@ This document describes the utility modules in `src/util/` that provide common f
 #include <util/feefrac.h>
 
 // Create a feefrac
-util::FeeFrac ff1(1000, 250);  // 1000 satoshis, 250 vbytes = 4 sat/vB
-util::FeeFrac ff2(2000, 400);  // 2000 satoshis, 400 vbytes = 5 sat/vB
+util::FeeFrac ff1(1000, 250);  // 1000 base units, 250 vbytes = 4 base/vB
+util::FeeFrac ff2(2000, 400);  // 2000 base units, 400 vbytes = 5 base/vB
 
 // Compare feerates (no division needed)
 if (ff1 << ff2) {

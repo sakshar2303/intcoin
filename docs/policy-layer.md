@@ -9,11 +9,13 @@ This document describes the policy modules in `src/policy/` that implement trans
 
 ### Overview
 
-`CFeeRate` represents a fee rate in satoshis per kilobyte (sat/kB) or satoshis per kvB (virtual kilobytes). It provides a simple interface for fee calculations and comparisons.
+`CFeeRate` represents a fee rate in base units per kilobyte (base/kB) or base units per kvB (virtual kilobytes). It provides a simple interface for fee calculations and comparisons.
+
+Note: INTcoin's base unit is 1/10000 INT (COIN = 10000), not "satoshi". Code comments may use "sat" as shorthand for "base unit".
 
 ### Key Features
 
-- **Constructor from fee and size**: Computes sat/kB automatically
+- **Constructor from fee and size**: Computes base/kB automatically
 - **Safe fee calculation**: `GetFee(size_t)` with rounding modes
 - **Comparison operators**: Full ordering support
 - **String representation**: Human-readable format
@@ -23,11 +25,11 @@ This document describes the policy modules in `src/policy/` that implement trans
 ```cpp
 #include <policy/feerate.h>
 
-// Create from satoshi per kB
-policy::CFeeRate rate(1000);  // 1000 sat/kB
+// Create from base units per kB
+policy::CFeeRate rate(1000);  // 1000 base units/kB
 
 // Create from fee and size (auto-computes rate)
-policy::CFeeRate rate2(500, 250);  // 500 sats for 250 bytes = 2000 sat/kB
+policy::CFeeRate rate2(500, 250);  // 500 base units for 250 bytes = 2000 base units/kB
 
 // Calculate fee for a transaction size
 CAmount fee = rate.GetFee(1000);  // Fee for 1000 byte tx
@@ -38,13 +40,13 @@ if (rate < rate2) {
 }
 
 // Display
-std::string str = rate.ToString();  // "1000.00 sat/kB"
+std::string str = rate.ToString();  // "1000.00 base/kB"
 ```
 
 ### Constants
 
 ```cpp
-// Minimum relay fee rate (1 sat/vB = 1000 sat/kB)
+// Minimum relay fee rate (1 base unit/vB = 1000 base units/kB)
 static const policy::CFeeRate MIN_RELAY_TX_FEE(1000);
 
 // Dust relay fee rate

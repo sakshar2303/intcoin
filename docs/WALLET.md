@@ -71,7 +71,7 @@ INTcoin v1.0.0 offers two wallet implementations:
 - **BIP39 Mnemonic**: 12/24-word recovery phrases
 - **BIP44 Derivation**: Standard derivation paths (m/44'/2210'/0'/...)
 - **Post-Quantum Keys**: Dilithium5 signatures (NIST Level 5)
-- **RocksDB Storage**: Persistent, fast key-value storage
+- **LevelDB Storage**: Persistent, fast key-value storage
 - **Encryption**: Optional wallet encryption with passphrase
 - **Backup/Restore**: Full wallet backup and recovery
 - **Cross-Chain**: Atomic swaps and bridge operations
@@ -176,9 +176,10 @@ curl -X POST -H "Content-Type: application/json" \
 
 | Network | Prefix | Example |
 |---------|--------|---------|
-| Mainnet | `int1` | `int1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh` |
-| Testnet | `tint1` | `tint1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh` |
-| Regtest | `rint1` | `rint1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh` |
+| Mainnet | `int1q` | `int1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh` |
+| Testnet | `tint1q` | `tint1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh` |
+| Signet | `sint1q` | `sint1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh` |
+| Regtest | `rint1q` | `rint1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh` |
 
 ---
 
@@ -201,8 +202,8 @@ INTcoin uses HD wallets to generate a tree of key pairs from a single seed, prov
 - Never leaves the wallet
 
 #### 2. Extended Keys
-- **Private Extended Key (xprv)**: Contains private key + chain code
-- **Public Extended Key (xpub)**: Contains public key + chain code (watch-only)
+- **Private Extended Key (ixprv)**: Contains private key + chain code
+- **Public Extended Key (ixpub)**: Contains public key + chain code (watch-only)
 
 #### 3. Derivation Path (BIP44)
 ```
@@ -587,7 +588,7 @@ Result<std::vector<uint8_t>> Base58CheckDecode(const std::string& str) {
 
 Base58Check is used in INTcoin for:
 
-1. **Database Keys**: Serializing address data in RocksDB
+1. **Database Keys**: Serializing address data in LevelDB
 2. **Address Interchange**: Importing/exporting addresses
 3. **Legacy Compatibility**: Supporting Base58Check address formats
 
@@ -1529,9 +1530,9 @@ Manual updates are useful after:
 
 ## Database Storage
 
-### RocksDB Backend
+### LevelDB Backend
 
-INTcoin wallet uses RocksDB for persistent storage:
+INTcoin wallet uses LevelDB for persistent storage:
 
 ```
 wallet.db/
@@ -1951,7 +1952,7 @@ public:
     static Result<ExtendedKey> DerivePath(const ExtendedKey& master,
                                          const DerivationPath& path);
 
-    // Remove private key (create xpub)
+    // Remove private key (create ixpub)
     static Result<ExtendedKey> Neuter(const ExtendedKey& private_key);
 };
 ```
@@ -2001,7 +2002,7 @@ INTcoin wallet provides quantum-resistant security through:
 
 - BIP39 mnemonic generation and validation
 - BIP32/BIP44 key derivation adapted for Dilithium5
-- Wallet database (RocksDB) with address/transaction storage
+- Wallet database (LevelDB) with address/transaction storage
 - Address generation (receive and change)
 - Basic balance tracking
 - Wallet encryption/unlock/lock infrastructure
@@ -2017,7 +2018,7 @@ INTcoin wallet provides quantum-resistant security through:
 
 - PST (Partially Signed Transactions) for multisig workflows
 - Output Descriptors (`dil5()`, `multi()`, `sortedmulti()`)
-- Watch-only wallet support (xpub only)
+- Watch-only wallet support (ixpub only)
 - Coin control (manual UTXO selection)
 - Replace-by-fee (RBF)
 
