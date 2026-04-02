@@ -808,6 +808,11 @@ bool Node::InitWallet() {
     // Set RPC wallet context
     rpc::SetWalletContext(&m_walletCtx);
 
+    // Wire wallet manager to explorer (for faucet functionality)
+    if (m_explorer && m_walletManager) {
+        m_explorer->SetWalletManager(m_walletManager.get());
+    }
+
     // Register wallet for block notifications
     RegisterBlockConnected([this](const CBlock& block, int height) {
         if (m_walletManager) {
@@ -945,6 +950,11 @@ bool Node::CreateWallet(std::string& mnemonic, std::string& error) {
 
     // Set RPC wallet context
     rpc::SetWalletContext(&m_walletCtx);
+
+    // Wire wallet manager to explorer (for faucet functionality)
+    if (m_explorer && m_walletManager) {
+        m_explorer->SetWalletManager(m_walletManager.get());
+    }
 
     // Register wallet for block notifications
     RegisterBlockConnected([this](const CBlock& block, int height) {
