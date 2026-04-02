@@ -1540,6 +1540,7 @@ bool Node::AcceptTransaction(const CTransactionRef& tx, std::string& error) {
     }
 
     // Add to mempool
+    LOG_INFO(logging::Category::WALLET, "AcceptTransaction: AddTx");
     if (!m_mempool->AddTx(tx, fee, height)) {
         error = "Failed to add to mempool";
         return false;

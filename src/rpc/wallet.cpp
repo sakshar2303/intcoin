@@ -722,23 +722,14 @@ JSONValue sendtoaddress(const JSONRPCRequest& request)
         ctx.utxoset->SpendCoin(coin.outpoint);
     }
 
-    // Submit to mempool via node (non-blocking)
-    // Note: The transaction will be picked up by BlockConnected when mined
+    // Submit to mempool and relay to peers
     node::Node* node = GetWalletNode();
     if (node) {
-        auto& mempool = node->GetMempool();
-        int currentHeight = ctx.getChainHeight ? ctx.getChainHeight() : 0;
-        // Calculate fee
-        CAmount totalIn = 0;
-        for (const auto& coin : result.usedCoins) {
-            totalIn += coin.txout.nValue;
+        std::string rejectReason;
+        if (!node->AcceptAndRelayTransaction(result.tx, rejectReason)) {
+            LOG_INFO(logging::Category::WALLET,
+                logging::FormatLogMessage("sendtoaddress: mempool reject: %s", rejectReason.c_str()));
         }
-        CAmount totalOut = 0;
-        for (const auto& out : result.tx->vout) {
-            totalOut += out.nValue;
-        }
-        CAmount fee = totalIn - totalOut;
-        mempool.AddTx(result.tx, fee, static_cast<uint32_t>(currentHeight));
     }
 
     return JSONValue{result.tx->GetHash().ToString()};

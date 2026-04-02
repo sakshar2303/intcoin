@@ -772,6 +772,12 @@ private:
     void NotifyBalanceChanged();
     bool IsMineOutput(const CTxOut& txout) const;
     std::vector<AddressInfo> ListAddressesLocked(const std::string& purpose = "") const;
+
+    /** Internal: add transaction assuming m_mutex is already held. */
+    WalletError AddTransactionLocked(const CTransactionRef& tx,
+                                      const uint256& blockHash,
+                                      int blockHeight,
+                                      int blockIndex);
 };
 
 } // namespace wallet

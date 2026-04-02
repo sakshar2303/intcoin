@@ -1364,7 +1364,15 @@ WalletError WalletManager::AddTransaction(const CTransactionRef& tx,
                                            int blockIndex)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+    return AddTransactionLocked(tx, blockHash, blockHeight, blockIndex);
+}
 
+WalletError WalletManager::AddTransactionLocked(const CTransactionRef& tx,
+                                                 const uint256& blockHash,
+                                                 int blockHeight,
+                                                 int blockIndex)
+{
+    // Assumes m_mutex is already held by caller
     uint256 txid = tx->GetHash();
 
     WalletTx wtx;
@@ -1929,7 +1937,7 @@ void WalletManager::TransactionAddedToMempool(const CTransactionRef& tx)
     }
 
     if (relevant) {
-        AddTransaction(tx, uint256(), -1, -1);
+        AddTransactionLocked(tx, uint256(), -1, -1);
     }
 }
 
