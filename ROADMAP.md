@@ -17,8 +17,8 @@ INTcoin is a post-quantum cryptocurrency implementing ML-DSA-87 (Dilithium5) sig
 - [x] I2P bridges running
 - [x] Signet authority key generated and hardcoded
 - [ ] Mainnet block production begins
-- [ ] Testnet faucet operational at faucet.international-coin.org
-- [ ] Network stability monitoring (Prometheus/Grafana)
+- [x] Testnet faucet operational at faucet.international-coin.org
+- [x] Network stability monitoring (Prometheus metrics endpoint)
 
 ### Core Fixes
 - [x] Wallet balance tracking (BlockConnected callback)
