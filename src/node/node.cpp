@@ -218,8 +218,24 @@ bool Node::Initialize(const NodeConfig& config) {
         return false;
     }
 
+    // Initialize Prometheus metrics if enabled
+    if (m_config.enableMetrics && !InitMetrics()) {
+        ShutdownExplorer();
+        ShutdownInstitutional();
+        ShutdownWallet();
+        ShutdownRPC();
+        m_syncManager.reset();
+        m_connman.reset();
+        m_mempool.reset();
+        m_chainState.reset();
+        crypto::Shutdown();
+        m_state.store(NodeState::SHUTDOWN);
+        return false;
+    }
+
     // Initialize Lightning Network if enabled
     if (m_config.enableLightning && !InitLightning()) {
+        ShutdownMetrics();
         ShutdownExplorer();
         ShutdownInstitutional();
         ShutdownWallet();
@@ -236,6 +252,7 @@ bool Node::Initialize(const NodeConfig& config) {
     // Initialize REST server if enabled
     if (!InitREST()) {
         ShutdownLightning();
+        ShutdownMetrics();
         ShutdownExplorer();
         ShutdownInstitutional();
         ShutdownWallet();
@@ -253,6 +270,7 @@ bool Node::Initialize(const NodeConfig& config) {
     if (!InitZMQ()) {
         ShutdownREST();
         ShutdownLightning();
+        ShutdownMetrics();
         ShutdownExplorer();
         ShutdownInstitutional();
         ShutdownWallet();
@@ -1012,6 +1030,39 @@ void Node::ShutdownExplorer() {
     }
 }
 
+bool Node::InitMetrics() {
+    if (!m_config.enableMetrics) {
+        return true;  // Metrics disabled, nothing to do
+    }
+
+    m_metricsServer = std::make_unique<metrics::MetricsServer>();
+
+    metrics::MetricsConfig config;
+    config.enabled = true;
+    config.port = m_config.metricsPort;
+    config.bind_address = m_config.metricsBindAddress;
+
+    if (!m_metricsServer->Start(config, *this)) {
+        LOG_ERROR(logging::Category::NET, "Failed to start metrics server");
+        m_metricsServer.reset();
+        return false;
+    }
+
+    LOG_INFO(logging::Category::NET, "Prometheus metrics server started on " +
+             m_config.metricsBindAddress + ":" + std::to_string(m_config.metricsPort));
+    std::cout << "[METRICS] Prometheus metrics server started on "
+              << m_config.metricsBindAddress << ":" << m_config.metricsPort << std::endl;
+    return true;
+}
+
+void Node::ShutdownMetrics() {
+    if (m_metricsServer) {
+        m_metricsServer->Stop();
+        m_metricsServer.reset();
+        LOG_INFO(logging::Category::NET, "Prometheus metrics server stopped");
+    }
+}
+
 bool Node::InitLightning() {
     // Check if wallet is available
     auto* walletCtx = rpc::GetWalletContext();
@@ -1298,6 +1349,9 @@ void Node::Shutdown() {
 
     // Shutdown Lightning Network
     ShutdownLightning();
+
+    // Shutdown metrics server
+    ShutdownMetrics();
 
     // Shutdown explorer
     ShutdownExplorer();

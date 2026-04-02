@@ -62,6 +62,9 @@ add_subdirectory(blockfilter)
 # Block Explorer
 add_subdirectory(explorer)
 
+# Prometheus Metrics
+add_subdirectory(metrics)
+
 # ZMQ Notifications (optional)
 add_subdirectory(zmq)
 
@@ -97,6 +100,7 @@ target_link_libraries(intcoind
         intcoin_node
         intcoin_index
         intcoin_explorer
+        intcoin_metrics
         intcoin_blockfilter
         intcoin_sync
         intcoin_pst

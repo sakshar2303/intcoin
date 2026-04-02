@@ -9,6 +9,7 @@
 #include <consensus/params.h>
 #include <explorer/explorer.h>
 #include <lightning/node.h>
+#include <metrics/metrics.h>
 #include <mempool/mempool.h>
 #include <policy/fees.h>
 #include <net/addrdb.h>
@@ -113,6 +114,11 @@ struct NodeConfig {
     // Wallet
     bool disableWallet{false};
     std::string walletDir;  // Empty = default (datadir/wallets)
+
+    // Prometheus Metrics
+    bool enableMetrics{false};
+    std::string metricsBindAddress{"127.0.0.1"};
+    uint16_t metricsPort{9090};
 
     // Signet
     std::string signetChallenge;  // Custom signet challenge script (hex), overrides default
@@ -491,6 +497,8 @@ private:
     void ShutdownREST();
     bool InitZMQ();
     void ShutdownZMQ();
+    bool InitMetrics();
+    void ShutdownMetrics();
     bool InitExplorer();
     void ShutdownExplorer();
     void ShutdownLightning();
@@ -531,6 +539,7 @@ private:
     std::unique_ptr<blocksync::SyncManager> m_syncManager;
     consensus::ForkProtection m_forkProtection;
     std::unique_ptr<explorer::Explorer> m_explorer;
+    std::unique_ptr<metrics::MetricsServer> m_metricsServer;
     std::unique_ptr<rest::RESTServer> m_restServer;
 #ifdef USE_ZMQ
     std::unique_ptr<zmq_notify::CZMQNotificationInterface> m_zmqNotifier;
