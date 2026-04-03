@@ -705,11 +705,14 @@ jobs:
     - name: Build RandomX for RISC-V
       run: |
         git clone --branch v2.0 --depth 1 https://github.com/tevador/RandomX.git ~/randomx-src
-        cd ~/randomx-src && mkdir build && cd build
+        cd ~/randomx-src
+        rm -f src/aes_hash_rv64_zvkned.cpp
+        sed -i '/aes_hash_rv64_zvkned/d' CMakeLists.txt
+        mkdir build && cd build
         cmake -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=riscv64 \
           -DCMAKE_C_COMPILER=riscv64-linux-gnu-gcc -DCMAKE_CXX_COMPILER=riscv64-linux-gnu-g++ \
           -DCMAKE_INSTALL_PREFIX=$HOME/randomx-riscv -DCMAKE_BUILD_TYPE=Release \
-          -DBUILD_SHARED_LIBS=OFF -DARCH=default ..
+          -DBUILD_SHARED_LIBS=OFF ..
         make -j$(nproc) && make install
 
     - name: Configure and Build

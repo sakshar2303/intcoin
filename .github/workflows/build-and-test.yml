@@ -363,13 +363,17 @@ jobs:
       uses: actions/cache@v4
       with:
         path: ~/randomx-riscv
-        key: riscv64-randomx-2.0-noaes
+        key: riscv64-randomx-2.0-nozvkned
 
     - name: Build RandomX for RISC-V
       if: steps.cache-randomx-riscv.outputs.cache-hit != 'true'
       run: |
         git clone --branch v2.0 https://github.com/tevador/RandomX.git ~/randomx-src
         cd ~/randomx-src
+        # Remove zvkned AES file (requires vector crypto extension not in cross-compiler)
+        # The runtime will use the scalar fallback instead
+        rm -f src/aes_hash_rv64_zvkned.cpp
+        sed -i '/aes_hash_rv64_zvkned/d' CMakeLists.txt
         mkdir build && cd build
         cmake \
           -DCMAKE_SYSTEM_NAME=Linux \
@@ -379,7 +383,6 @@ jobs:
           -DCMAKE_INSTALL_PREFIX=$HOME/randomx-riscv \
           -DCMAKE_BUILD_TYPE=Release \
           -DBUILD_SHARED_LIBS=OFF \
-          -DARCH=default \
           ..
         make -j$(nproc)
         make install
