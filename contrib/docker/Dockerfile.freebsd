@@ -22,7 +22,7 @@ RUN apt-get update && apt-get install -y \
 WORKDIR /opt/freebsd
 
 # Download FreeBSD 14 base for sysroot (headers + libraries)
-RUN wget -q https://download.freebsd.org/releases/amd64/14.2-RELEASE/base.txz && \
+RUN wget -q https://download.freebsd.org/releases/amd64/14.4-RELEASE/base.txz && \
     mkdir -p /opt/freebsd/sysroot && \
     tar xf base.txz -C /opt/freebsd/sysroot ./lib ./usr/lib ./usr/include && \
     rm base.txz
@@ -34,9 +34,9 @@ RUN git clone --depth 1 --branch 0.15.0 https://github.com/open-quantum-safe/lib
         -DCMAKE_SYSTEM_NAME=FreeBSD \
         -DCMAKE_C_COMPILER=clang \
         -DCMAKE_CXX_COMPILER=clang++ \
-        -DCMAKE_C_FLAGS="--target=x86_64-unknown-freebsd14 --sysroot=/opt/freebsd/sysroot" \
-        -DCMAKE_CXX_FLAGS="--target=x86_64-unknown-freebsd14 --sysroot=/opt/freebsd/sysroot" \
-        -DCMAKE_EXE_LINKER_FLAGS="--target=x86_64-unknown-freebsd14 --sysroot=/opt/freebsd/sysroot -fuse-ld=lld" \
+        -DCMAKE_C_FLAGS="--target=x86_64-unknown-freebsd14.4 --sysroot=/opt/freebsd/sysroot" \
+        -DCMAKE_CXX_FLAGS="--target=x86_64-unknown-freebsd14.4 --sysroot=/opt/freebsd/sysroot" \
+        -DCMAKE_EXE_LINKER_FLAGS="--target=x86_64-unknown-freebsd14.4 --sysroot=/opt/freebsd/sysroot -fuse-ld=lld" \
         -DCMAKE_INSTALL_PREFIX=/opt/freebsd/deps \
         -DBUILD_SHARED_LIBS=OFF \
         -DOQS_BUILD_ONLY_LIB=ON \
@@ -54,9 +54,9 @@ RUN git clone --depth 1 --branch v2.0 https://github.com/tevador/RandomX.git ran
         -DCMAKE_SYSTEM_NAME=FreeBSD \
         -DCMAKE_C_COMPILER=clang \
         -DCMAKE_CXX_COMPILER=clang++ \
-        -DCMAKE_C_FLAGS="--target=x86_64-unknown-freebsd14 --sysroot=/opt/freebsd/sysroot" \
-        -DCMAKE_CXX_FLAGS="--target=x86_64-unknown-freebsd14 --sysroot=/opt/freebsd/sysroot" \
-        -DCMAKE_EXE_LINKER_FLAGS="--target=x86_64-unknown-freebsd14 --sysroot=/opt/freebsd/sysroot -fuse-ld=lld" \
+        -DCMAKE_C_FLAGS="--target=x86_64-unknown-freebsd14.4 --sysroot=/opt/freebsd/sysroot" \
+        -DCMAKE_CXX_FLAGS="--target=x86_64-unknown-freebsd14.4 --sysroot=/opt/freebsd/sysroot" \
+        -DCMAKE_EXE_LINKER_FLAGS="--target=x86_64-unknown-freebsd14.4 --sysroot=/opt/freebsd/sysroot -fuse-ld=lld" \
         -DCMAKE_INSTALL_PREFIX=/opt/freebsd/deps \
         -DBUILD_SHARED_LIBS=OFF \
         -G Ninja && \
@@ -73,7 +73,7 @@ RUN curl -sL -o boost.tar.gz https://github.com/boostorg/boost/releases/download
 # Build OpenSSL for FreeBSD
 RUN wget -q https://www.openssl.org/source/openssl-3.4.4.tar.gz && \
     tar xzf openssl-3.4.4.tar.gz && cd openssl-3.4.4 && \
-    CC="clang --target=x86_64-unknown-freebsd14 --sysroot=/opt/freebsd/sysroot" \
+    CC="clang --target=x86_64-unknown-freebsd14.4 --sysroot=/opt/freebsd/sysroot" \
     ./Configure BSD-x86_64 \
         --prefix=/opt/freebsd/deps \
         no-shared no-asm no-tests && \

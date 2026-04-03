@@ -19,7 +19,7 @@ cmake .. \
     -DCMAKE_CXX_COMPILER=clang++ \
     -DCMAKE_C_FLAGS="--target=x86_64-unknown-netbsd10 --sysroot=/opt/netbsd/sysroot" \
     -DCMAKE_CXX_FLAGS="--target=x86_64-unknown-netbsd10 --sysroot=/opt/netbsd/sysroot" \
-    -DCMAKE_EXE_LINKER_FLAGS="--target=x86_64-unknown-netbsd10 --sysroot=/opt/netbsd/sysroot -fuse-ld=lld -static" \
+    -DCMAKE_EXE_LINKER_FLAGS="--target=x86_64-unknown-netbsd10 --sysroot=/opt/netbsd/sysroot -fuse-ld=lld -static -lstdc++" \
     -DCMAKE_PREFIX_PATH="/opt/netbsd/deps" \
     -DBoost_INCLUDE_DIR=/opt/netbsd/deps/include \
     -DCMAKE_BUILD_TYPE=Release \

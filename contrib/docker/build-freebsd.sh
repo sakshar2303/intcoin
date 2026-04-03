@@ -17,9 +17,9 @@ cmake .. \
     -DCMAKE_SYSTEM_NAME=FreeBSD \
     -DCMAKE_C_COMPILER=clang \
     -DCMAKE_CXX_COMPILER=clang++ \
-    -DCMAKE_C_FLAGS="--target=x86_64-unknown-freebsd14 --sysroot=/opt/freebsd/sysroot" \
-    -DCMAKE_CXX_FLAGS="--target=x86_64-unknown-freebsd14 --sysroot=/opt/freebsd/sysroot" \
-    -DCMAKE_EXE_LINKER_FLAGS="--target=x86_64-unknown-freebsd14 --sysroot=/opt/freebsd/sysroot -fuse-ld=lld -static" \
+    -DCMAKE_C_FLAGS="--target=x86_64-unknown-freebsd14.4 --sysroot=/opt/freebsd/sysroot" \
+    -DCMAKE_CXX_FLAGS="--target=x86_64-unknown-freebsd14.4 --sysroot=/opt/freebsd/sysroot" \
+    -DCMAKE_EXE_LINKER_FLAGS="--target=x86_64-unknown-freebsd14.4 --sysroot=/opt/freebsd/sysroot -fuse-ld=lld -static" \
     -DCMAKE_PREFIX_PATH="/opt/freebsd/deps" \
     -DBoost_INCLUDE_DIR=/opt/freebsd/deps/include \
     -DCMAKE_BUILD_TYPE=Release \

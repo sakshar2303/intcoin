@@ -38,7 +38,7 @@ RUN git clone --depth 1 --branch 0.15.0 https://github.com/open-quantum-safe/lib
         -DCMAKE_CXX_COMPILER=clang++ \
         -DCMAKE_C_FLAGS="--target=x86_64-unknown-netbsd10 --sysroot=/opt/netbsd/sysroot" \
         -DCMAKE_CXX_FLAGS="--target=x86_64-unknown-netbsd10 --sysroot=/opt/netbsd/sysroot" \
-        -DCMAKE_EXE_LINKER_FLAGS="--target=x86_64-unknown-netbsd10 --sysroot=/opt/netbsd/sysroot -fuse-ld=lld" \
+        -DCMAKE_EXE_LINKER_FLAGS="--target=x86_64-unknown-netbsd10 --sysroot=/opt/netbsd/sysroot -fuse-ld=lld -lstdc++" \
         -DCMAKE_INSTALL_PREFIX=/opt/netbsd/deps \
         -DBUILD_SHARED_LIBS=OFF \
         -DOQS_BUILD_ONLY_LIB=ON \
@@ -58,7 +58,7 @@ RUN git clone --depth 1 --branch v2.0 https://github.com/tevador/RandomX.git ran
         -DCMAKE_CXX_COMPILER=clang++ \
         -DCMAKE_C_FLAGS="--target=x86_64-unknown-netbsd10 --sysroot=/opt/netbsd/sysroot" \
         -DCMAKE_CXX_FLAGS="--target=x86_64-unknown-netbsd10 --sysroot=/opt/netbsd/sysroot" \
-        -DCMAKE_EXE_LINKER_FLAGS="--target=x86_64-unknown-netbsd10 --sysroot=/opt/netbsd/sysroot -fuse-ld=lld" \
+        -DCMAKE_EXE_LINKER_FLAGS="--target=x86_64-unknown-netbsd10 --sysroot=/opt/netbsd/sysroot -fuse-ld=lld -lstdc++" \
         -DCMAKE_INSTALL_PREFIX=/opt/netbsd/deps \
         -DBUILD_SHARED_LIBS=OFF \
         -G Ninja && \

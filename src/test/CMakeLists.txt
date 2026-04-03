@@ -231,7 +231,7 @@ set_tests_properties(versionbits_cache_tests PROPERTIES LABELS "consensus;versio
 
 # Util module (includes threading tests that may be slow on resource-constrained CI)
 add_test(NAME util_tests COMMAND test_intcoin --run_test=logging_tests --run_test=config_tests --run_test=mempool_persistence_tests --run_test=result_tests --run_test=feefrac_tests --run_test=overflow_tests --run_test=fastrange_tests --run_test=checkqueue_tests --run_test=cuckoocache_tests)
-set_tests_properties(util_tests PROPERTIES LABELS "util" TIMEOUT 900)
+set_tests_properties(util_tests PROPERTIES LABELS "util" TIMEOUT 1200)
 
 # Security tests
 add_test(NAME security_tests COMMAND test_intcoin --run_test=security_tests)

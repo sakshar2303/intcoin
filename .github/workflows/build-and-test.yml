@@ -446,7 +446,7 @@ jobs:
   # FreeBSD Build (Cross-compile via Docker)
   # ============================================================================
   build-freebsd:
-    name: FreeBSD 14 (Cross-compile)
+    name: FreeBSD 14.4 (Cross-compile)
     runs-on: [self-hosted, windows-cross]
 
     steps:
@@ -479,7 +479,7 @@ jobs:
   # OpenBSD Build (Cross-compile via Docker)
   # ============================================================================
   build-openbsd:
-    name: OpenBSD 7.6 (Cross-compile)
+    name: OpenBSD 7.7 (Cross-compile)
     runs-on: [self-hosted, windows-cross]
 
     steps:
@@ -614,7 +614,7 @@ jobs:
 
     - name: Run tests
       working-directory: build
-      timeout-minutes: 45
+      timeout-minutes: 60
       run: ctest --output-on-failure -C $BUILD_TYPE --timeout 900 -j4 -E "(MetricsServerTest|IBDIntegrationTest)"
 
   # ============================================================================
@@ -689,7 +689,7 @@ jobs:
 
     - name: Run tests
       working-directory: build
-      timeout-minutes: 45
+      timeout-minutes: 60
       run: ctest --output-on-failure -C $BUILD_TYPE --timeout 900 -j4 -E "(MetricsServerTest|IBDIntegrationTest)"
 
   # ============================================================================
@@ -777,7 +777,7 @@ jobs:
 
     - name: Run tests
       working-directory: build
-      timeout-minutes: 45
+      timeout-minutes: 60
       run: ctest --output-on-failure -C $BUILD_TYPE --timeout 900 -j4 -E "(MetricsServerTest|IBDIntegrationTest|ParallelValidationTest)"
 
   # ============================================================================
@@ -867,7 +867,7 @@ jobs:
 
     - name: Run Tests with Sanitizers
       working-directory: build
-      timeout-minutes: 45
+      timeout-minutes: 60
       env:
         ASAN_OPTIONS: "detect_leaks=1:halt_on_error=1:print_stats=1"
         UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"

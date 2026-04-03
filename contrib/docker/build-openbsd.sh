@@ -17,9 +17,9 @@ cmake .. \
     -DCMAKE_SYSTEM_NAME=OpenBSD \
     -DCMAKE_C_COMPILER=clang \
     -DCMAKE_CXX_COMPILER=clang++ \
-    -DCMAKE_C_FLAGS="--target=x86_64-unknown-openbsd7.6 --sysroot=/opt/openbsd/sysroot" \
-    -DCMAKE_CXX_FLAGS="--target=x86_64-unknown-openbsd7.6 --sysroot=/opt/openbsd/sysroot" \
-    -DCMAKE_EXE_LINKER_FLAGS="--target=x86_64-unknown-openbsd7.6 --sysroot=/opt/openbsd/sysroot -fuse-ld=lld -static" \
+    -DCMAKE_C_FLAGS="--target=x86_64-unknown-openbsd7.7 --sysroot=/opt/openbsd/sysroot" \
+    -DCMAKE_CXX_FLAGS="--target=x86_64-unknown-openbsd7.7 --sysroot=/opt/openbsd/sysroot" \
+    -DCMAKE_EXE_LINKER_FLAGS="--target=x86_64-unknown-openbsd7.7 --sysroot=/opt/openbsd/sysroot -fuse-ld=lld -static" \
     -DCMAKE_PREFIX_PATH="/opt/openbsd/deps" \
     -DBoost_INCLUDE_DIR=/opt/openbsd/deps/include \
     -DCMAKE_BUILD_TYPE=Release \

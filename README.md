@@ -98,8 +98,8 @@ INTcoin is built and tested on the following platforms:
 | Arch Linux | x86_64 | No |
 | macOS | ARM64 | Yes |
 | Windows 10/11 | x86_64 | Yes |
-| FreeBSD 14 | x86_64 | No |
-| OpenBSD 7.6 | x86_64 | No |
+| FreeBSD 14.4 | x86_64 | No |
+| OpenBSD 7.7 | x86_64 | No |
 | NetBSD 10 | x86_64 | No |
 | Linux (RISC-V) | riscv64 | No |
 
