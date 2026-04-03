@@ -16,14 +16,16 @@
 ### Network & Consensus
 - **RandomX Proof-of-Work** - ASIC-resistant, CPU-optimized mining (mandatory, no fallback)
 - **V2 Encrypted Transport** - All P2P connections use post-quantum encryption with forward secrecy
+- **Signet Support** - Controlled test network with block signing authority (BIP 325)
 - **2-minute Block Time** - Balanced confirmations with 6-block finality
 - **221 Trillion INT Supply** - 4 decimal places (10,000 base units per INT)
 
 ### Wallet & Transactions
-- **HD Wallets** - BIP44-style hierarchical deterministic key derivation
+- **HD Wallets** - BIP44-style hierarchical deterministic key derivation (SHA3-based)
 - **Partially Signed Transactions (PST)** - Multi-party signing, hardware wallet support
-- **Smart Coin Selection** - Branch-and-Bound, Single Random Draw, CoinGrinder algorithms
+- **Smart Coin Selection** - Branch-and-Bound, Single Random Draw, CoinGrinder, Knapsack
 - **Replace-By-Fee (RBF)** - Bump stuck transactions with higher fees
+- **Descriptor Wallets** - Output descriptor-based key management
 
 ### Layer 2 & Privacy
 - **Lightning Network** - Instant, low-fee payments via payment channels
@@ -32,9 +34,10 @@
 - **CJDNS Support** - Mesh networking via fc00::/8 addresses
 
 ### Infrastructure
-- **Block Explorer** - Built-in web-based explorer on port 2280
-- **Cross-Chain Atomic Swaps** - Trustless exchange with other cryptocurrencies
-- **Metrics & Monitoring** - Prometheus-compatible metrics endpoint
+- **Block Explorer** - Built-in web-based explorer with testnet/signet faucet
+- **REST Interface** - Lightweight read-only HTTP API
+- **ZMQ Notifications** - Real-time block and transaction event streaming
+- **Prometheus Metrics** - Embedded monitoring endpoint (port 9090)
 
 ## Coin Specifications
 
@@ -58,7 +61,17 @@
 |---------|----------|----------|-----------|----------|
 | Mainnet | 2210     | 2211     | 2216      | 2280     |
 | Testnet | 12210    | 12211    | 12216     | 12280    |
-| Signet  | 32210    | 32211    | 32216     | 32280    |
+| Signet  | 22210    | 22211    | 22216     | 22280    |
+| Regtest | 32210    | 32211    | —         | 32280    |
+
+### Address Prefixes
+
+| Network | P2PKH | P2SH | HRP |
+|---------|-------|------|-----|
+| Mainnet | `int1q` | `int1s` | int |
+| Testnet | `tint1q` | `tint1s` | tint |
+| Signet  | `sint1q` | `sint1s` | sint |
+| Regtest | `rint1q` | `rint1s` | rint |
 
 ### Seed Nodes
 
@@ -76,73 +89,49 @@
 
 INTcoin is built and tested on the following platforms:
 
-| Platform | Version | Architecture |
-|----------|---------|--------------|
-| Ubuntu | 24.04 LTS | x86_64 |
-| Debian | 13 (Trixie) | x86_64 |
-| Fedora | 43 | x86_64 |
-| macOS | Latest | ARM64 |
-| Windows | 10/11 | x86_64 |
-
-Release binaries (including Qt wallet) are provided for all platforms above.
+| Platform | Architecture | Qt Wallet |
+|----------|--------------|-----------|
+| Ubuntu 24.04 LTS | x86_64 | Yes |
+| Debian 13 (Trixie) | x86_64 | Yes |
+| Fedora 43 | x86_64 | Yes |
+| Alpine Linux | x86_64 (musl) | No |
+| Arch Linux | x86_64 | No |
+| macOS | ARM64 | Yes |
+| Windows 10/11 | x86_64 | Yes |
+| FreeBSD 14 | x86_64 | No |
+| OpenBSD 7.6 | x86_64 | No |
+| NetBSD 10 | x86_64 | No |
+| DragonFlyBSD 6.4 | x86_64 | No |
+| Linux (RISC-V) | riscv64 | No |
 
 ## Building
 
 ### Prerequisites
 
 - CMake 3.20+
-- C++23/C23 compiler:
-  - GCC 13+ (GCC 15+ recommended for full C++23)
-  - Clang 16+ (Clang 18+ recommended)
-  - Apple Clang 15+ (Xcode 15+, 16+ recommended)
-  - MSVC 2022 17.5+ (17.10+ recommended)
+- C++23/C23 compiler (GCC 13+, Clang 16+, Apple Clang 15+, MSVC 2022)
 - Git
-
-For full C++23 compliance, the install script can build GCC 15 from source:
-
-```bash
-./scripts/install-deps.sh
-```
 
 ### Build Dependencies
 
 ```bash
-# Build all dependencies (~15 min first time)
 cd depends
 make -j$(nproc)
-cd ..
-```
-
-Or build GCC 15 via the depends system:
-
-```bash
-cd depends
-make gcc
-source $(./config.guess)/activate.sh
 cd ..
 ```
 
 ### Build INTcoin
 
 ```bash
-# Configure with dependency toolchain
 cmake -B build --toolchain depends/$(depends/config.guess)/toolchain.cmake
-
-# Build all targets
 cmake --build build -j$(nproc)
-
-# Or build specific targets
-cmake --build build --target intcoind intcoin-cli intcoin-miner
 ```
 
 ### Build with Qt GUI
 
 ```bash
 # Install Qt6 via system package manager first
-# Ubuntu/Debian: apt install qt6-base-dev qt6-tools-dev
-# macOS: brew install qt@6
-# Then build with Qt enabled
-cmake -B build --toolchain depends/$(depends/config.guess)/toolchain.cmake -DBUILD_QT=ON
+cmake -B build --toolchain depends/$(depends/config.guess)/toolchain.cmake -DBUILD_WALLET_QT=ON
 cmake --build build -j$(nproc)
 ```
 
@@ -157,9 +146,10 @@ ctest --output-on-failure
 
 | Binary | Description |
 |--------|-------------|
-| `intcoind` | Full node daemon - validates blocks, relays transactions |
+| `intcoind` | Full node daemon — validates blocks, relays transactions |
 | `intcoin-cli` | RPC command-line client for interacting with intcoind |
 | `intcoin-miner` | Standalone CPU miner (RPC or P2P mode) |
+| `intcoin-wallet` | Offline wallet tool (create, info, dump, salvage) |
 | `intcoin-qt` | GUI wallet with embedded node (requires Qt6) |
 
 ## Quick Start
@@ -167,17 +157,10 @@ ctest --output-on-failure
 ### Running a Full Node
 
 ```bash
-# Mainnet
-./bin/intcoind
-
-# Testnet
-./bin/intcoind -testnet
-
-# With custom data directory
-./bin/intcoind -datadir=/path/to/data
-
-# Enable debug logging
-./bin/intcoind -debug
+./intcoind                    # Mainnet
+./intcoind -testnet           # Testnet
+./intcoind -signet            # Signet
+./intcoind -regtest           # Regtest
 ```
 
 ### Configuration File
@@ -185,91 +168,60 @@ ctest --output-on-failure
 Create `intcoin.conf` in your data directory:
 
 ```ini
-# Network
-port=2210
-rpcport=2211
+server=1
 rpcuser=yourusername
 rpcpassword=yourpassword
-
-# Connections
-maxconnections=125
-addnode=seed1.international-coin.org
+txindex=1
+explorer=1
 
 # Privacy (optional)
-proxy=127.0.0.1:9050      # Tor SOCKS5 proxy
-onlynet=onion             # Tor-only mode
-i2psam=127.0.0.1:7656     # I2P SAM proxy
+proxy=127.0.0.1:9050
+i2psam=127.0.0.1:7656
 
-# Mining (optional)
-miningaddress=int1q...
+# Monitoring (optional)
+metrics=1
 
-# Testnet section
 [test]
-port=12210
-rpcport=12211
+faucet=1
+
+[signet]
+faucet=1
 ```
 
 ### Mining
 
 ```bash
 # RPC mode (requires running intcoind)
-./bin/intcoin-miner -address=<your_address> -threads=4
+./intcoin-miner -address=<your_address> -threads=4
 
 # P2P mode (standalone, no intcoind required)
-./bin/intcoin-miner -p2p -connect=seed1.international-coin.org:2210 \
+./intcoin-miner -p2p -connect=seed1.international-coin.org:2210 \
     -address=<your_address> -threads=4
 
 # Benchmark hashrate
-./bin/intcoin-miner -benchmark
+./intcoin-miner -benchmark
 ```
 
 ### Using the CLI
 
 ```bash
-# Get blockchain info
-./bin/intcoin-cli getblockchaininfo
-
-# Get wallet balance
-./bin/intcoin-cli getbalance
-
-# Generate new address
-./bin/intcoin-cli getnewaddress "my label"
-
-# Send coins
-./bin/intcoin-cli sendtoaddress <address> <amount>
-
-# List transactions
-./bin/intcoin-cli listtransactions
+./intcoin-cli getblockchaininfo
+./intcoin-cli getbalance
+./intcoin-cli getnewaddress "my label"
+./intcoin-cli sendtoaddress <address> <amount>
+./intcoin-cli listtransactions
 ```
 
 ## Lightning Network
 
-INTcoin includes an experimental Lightning Network implementation for instant, low-fee payments.
-
-### Lightning Ports
-
-| Network | Lightning P2P |
-|---------|---------------|
-| Mainnet | 2216          |
-| Testnet | 12216         |
-
-### Lightning Commands
+INTcoin includes a Lightning Network implementation for instant, low-fee payments.
 
 ```bash
-# Connect to a Lightning peer
-./bin/intcoin-cli ln_connect <pubkey>@<host>:<port>
-
-# Open a channel
-./bin/intcoin-cli ln_openchannel <pubkey> <amount_sat>
-
-# Create an invoice
-./bin/intcoin-cli ln_createinvoice <amount_sat> "description"
-
-# Pay an invoice
-./bin/intcoin-cli ln_payinvoice <bolt11_invoice>
-
-# Check channel balances
-./bin/intcoin-cli ln_listchannels
+./intcoin-cli ln_connect <pubkey>@<host>:<port>
+./intcoin-cli ln_openchannel <pubkey> <amount>
+./intcoin-cli ln_createinvoice <amount> "description"
+./intcoin-cli ln_payinvoice <bolt11_invoice>
+./intcoin-cli ln_listchannels
 ```
 
 ## Project Structure
@@ -286,42 +238,45 @@ src/
 ├── storage/          # LevelDB persistence (blocks, UTXO, chainstate)
 ├── sync/             # Block synchronization (IBD, headers-first, compact blocks)
 ├── blockfilter/      # BIP 157/158 block filters
-├── index/            # Optional indexes (txindex)
+├── index/            # Optional indexes (txindex, coinstatsindex)
 ├── node/             # Full node integration and net processing
 ├── wallet/           # HD wallet, coin selection, fee estimation
 ├── pst/              # Partially Signed Transactions
 ├── mining/           # Block template generation, mining infrastructure
-├── rpc/              # JSON-RPC server
+├── rpc/              # JSON-RPC server (110+ commands)
 ├── lightning/        # Lightning Network (channels, onion routing, invoices)
-├── explorer/         # Block explorer HTTP/WebSocket server
-├── institutional/    # Institutional custody features
+├── explorer/         # Block explorer with faucet
+├── metrics/          # Prometheus metrics endpoint
+├── zmq/              # ZeroMQ notification interface
+├── institutional/    # Institutional custody features (RBAC, audit, policies)
+├── signet/           # Signet block signing validation
 └── qt/               # Qt6 GUI wallet
 ```
 
 ## Security
 
-INTcoin is built with security as a primary concern:
-
-- **Post-Quantum Cryptography**: All signatures use ML-DSA-87 (Dilithium5), providing NIST Level 5 security against quantum attacks
-- **Encrypted Transport**: All P2P connections use ML-KEM-1024 key exchange with ChaCha20-Poly1305 encryption
-- **Fork Protection**: Checkpoint validation and reorg depth limits prevent chain reorganization attacks
+- **Post-Quantum Cryptography**: All signatures use ML-DSA-87 (Dilithium5), NIST Level 5
+- **Encrypted Transport**: All P2P connections use ML-KEM-1024 + ChaCha20-Poly1305
+- **Fork Protection**: Checkpoint validation and reorg depth limits (100 blocks)
 - **Eclipse Attack Resistance**: Network diversity requirements and ASMAP support
 
 ### Responsible Disclosure
 
-Found a security vulnerability? Please email security@international-coin.org. Do not open public issues for security vulnerabilities.
+Found a security vulnerability? Please email security@international-coin.org.
 
 ## Documentation
 
+- [Wiki](https://github.com/INT-devs/intcoin/wiki) - Comprehensive guides and references
+- [IIPs](https://github.com/INT-devs/IIPs) - INTcoin Improvement Proposals
+- [Roadmap](ROADMAP.md) - Project development roadmap
 - [Developer Guide](docs/DEVELOPER_GUIDE.md) - Architecture and contribution guide
-- [Lightning Network](docs/LIGHTNING.md) - Lightning implementation details
-- [Storage Layer](docs/STORAGE.md) - Database and persistence
-- [IIP Proposals](docs/iip/) - INTcoin Improvement Proposals
+- [Monitoring](docs/MONITORING.md) - Prometheus metrics setup
 
 ## Resources
 
 - **Website**: [international-coin.org](https://international-coin.org)
 - **Explorer**: [explorer.international-coin.org](https://explorer.international-coin.org)
+- **Faucet**: [faucet.international-coin.org](https://faucet.international-coin.org)
 - **GitHub**: [github.com/INT-devs/intcoin](https://github.com/INT-devs/intcoin)
 - **Discord**: [discord.gg/Y7dX4Ps2Ha](https://discord.gg/Y7dX4Ps2Ha)
 - **Telegram**: [t.me/INTcoin_official](https://t.me/INTcoin_official)
