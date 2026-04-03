@@ -201,29 +201,38 @@ jobs:
       id: version
       run: echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
 
-    - name: Package Qt wallet (Linux)
+    - name: Package release (Linux)
       if: matrix.os == 'ubuntu-24.04'
       run: |
-        mkdir -p release/intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}
-        cp build/bin/intcoin-qt release/intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}/
-        cp README.md LICENSE release/intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}/
+        VER=${{ steps.version.outputs.version }}
+        DIR="release/INTcoin-${VER}-Linux"
+        mkdir -p "${DIR}"
+        # Copy all binaries
+        for bin in intcoind intcoin-cli intcoin-miner intcoin-wallet intcoin-qt; do
+          [ -f "build/bin/${bin}" ] && cp "build/bin/${bin}" "${DIR}/"
+        done
+        cp README.md LICENSE "${DIR}/"
         cd release
-        tar -czvf intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}.tar.gz intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}
+        tar -czvf "INTcoin-${VER}-Linux.tar.gz" "INTcoin-${VER}-Linux"
 
-    - name: Package Qt wallet (macOS)
+    - name: Package release (macOS)
       if: matrix.os == 'macos-latest'
       run: |
-        mkdir -p release/intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}
-        cp build/bin/intcoin-qt release/intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}/
-        cp README.md LICENSE release/intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}/
+        VER=${{ steps.version.outputs.version }}
+        DIR="release/INTcoin-${VER}-macOS"
+        mkdir -p "${DIR}"
+        for bin in intcoind intcoin-cli intcoin-miner intcoin-wallet intcoin-qt; do
+          [ -f "build/bin/${bin}" ] && cp "build/bin/${bin}" "${DIR}/"
+        done
+        cp README.md LICENSE "${DIR}/"
         cd release
-        zip -r intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}.zip intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}
+        zip -r "INTcoin-${VER}-macOS.zip" "INTcoin-${VER}-macOS"
 
     - name: Upload release artifact
       uses: actions/upload-artifact@v4
       with:
-        name: release-qt-${{ matrix.name }}
-        path: release/intcoin-qt-${{ steps.version.outputs.version }}-${{ matrix.name }}.*
+        name: release-${{ matrix.name }}
+        path: release/INTcoin-${{ steps.version.outputs.version }}-*
 
   # ============================================================================
   # Debian Build (Container)
@@ -314,19 +323,23 @@ jobs:
       id: version
       run: echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
 
-    - name: Package Qt wallet
+    - name: Package release
       run: |
-        mkdir -p release/intcoin-qt-${{ steps.version.outputs.version }}-linux-x64-debian
-        cp build/bin/intcoin-qt release/intcoin-qt-${{ steps.version.outputs.version }}-linux-x64-debian/
-        cp README.md LICENSE release/intcoin-qt-${{ steps.version.outputs.version }}-linux-x64-debian/
+        VER=${{ steps.version.outputs.version }}
+        DIR="release/INTcoin-${VER}-Debian"
+        mkdir -p "${DIR}"
+        for bin in intcoind intcoin-cli intcoin-miner intcoin-wallet intcoin-qt; do
+          [ -f "build/bin/${bin}" ] && cp "build/bin/${bin}" "${DIR}/"
+        done
+        cp README.md LICENSE "${DIR}/"
         cd release
-        tar -czvf intcoin-qt-${{ steps.version.outputs.version }}-linux-x64-debian.tar.gz intcoin-qt-${{ steps.version.outputs.version }}-linux-x64-debian
+        tar -czvf "INTcoin-${VER}-Debian.tar.gz" "INTcoin-${VER}-Debian"
 
     - name: Upload release artifact
       uses: actions/upload-artifact@v4
       with:
-        name: release-qt-linux-x64-debian
-        path: release/intcoin-qt-${{ steps.version.outputs.version }}-linux-x64-debian.*
+        name: release-debian
+        path: release/INTcoin-${{ steps.version.outputs.version }}-Debian.*
 
   # ============================================================================
   # Fedora Build (Container)
@@ -416,19 +429,23 @@ jobs:
       id: version
       run: echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
 
-    - name: Package Qt wallet
+    - name: Package release
       run: |
-        mkdir -p release/intcoin-qt-${{ steps.version.outputs.version }}-linux-x64-fedora
-        cp build/bin/intcoin-qt release/intcoin-qt-${{ steps.version.outputs.version }}-linux-x64-fedora/
-        cp README.md LICENSE release/intcoin-qt-${{ steps.version.outputs.version }}-linux-x64-fedora/
+        VER=${{ steps.version.outputs.version }}
+        DIR="release/INTcoin-${VER}-Fedora"
+        mkdir -p "${DIR}"
+        for bin in intcoind intcoin-cli intcoin-miner intcoin-wallet intcoin-qt; do
+          [ -f "build/bin/${bin}" ] && cp "build/bin/${bin}" "${DIR}/"
+        done
+        cp README.md LICENSE "${DIR}/"
         cd release
-        tar -czvf intcoin-qt-${{ steps.version.outputs.version }}-linux-x64-fedora.tar.gz intcoin-qt-${{ steps.version.outputs.version }}-linux-x64-fedora
+        tar -czvf "INTcoin-${VER}-Fedora.tar.gz" "INTcoin-${VER}-Fedora"
 
     - name: Upload release artifact
       uses: actions/upload-artifact@v4
       with:
-        name: release-qt-linux-x64-fedora
-        path: release/intcoin-qt-${{ steps.version.outputs.version }}-linux-x64-fedora.*
+        name: release-fedora
+        path: release/INTcoin-${{ steps.version.outputs.version }}-Fedora.*
 
   # ============================================================================
   # Windows Binaries (Cross-compile via Docker)
@@ -472,25 +489,32 @@ jobs:
       id: version
       run: echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
 
-    - name: Verify and package
+    - name: Package Windows release
       run: |
-        echo "CLI binaries:"
-        ls -la output/*.exe 2>/dev/null || echo "No CLI output"
-        echo "Qt wallet:"
-        ls -la output/*qt* 2>/dev/null || echo "No Qt output"
+        VER=${{ steps.version.outputs.version }}
+        DIR="release/INTcoin-${VER}-Windows"
+        mkdir -p "${DIR}"
+        # Copy all Windows binaries into one folder
+        for exe in intcoind.exe intcoin-cli.exe intcoin-miner.exe intcoin-wallet.exe intcoin-qt.exe; do
+          [ -f "output/${exe}" ] && cp "output/${exe}" "${DIR}/"
+        done
+        # Copy Qt DLLs if present
+        for dll in output/*.dll; do
+          [ -f "$dll" ] && cp "$dll" "${DIR}/"
+        done
+        [ -d "output/platforms" ] && cp -r output/platforms "${DIR}/"
+        [ -d "output/styles" ] && cp -r output/styles "${DIR}/"
+        cp README.md LICENSE "${DIR}/"
+        cd release
+        zip -r "INTcoin-${VER}-Windows.zip" "INTcoin-${VER}-Windows"
+        echo "Contents:"
+        ls -la "INTcoin-${VER}-Windows/"
 
-    - name: Upload CLI binaries
+    - name: Upload Windows release
       uses: actions/upload-artifact@v4
       with:
-        name: release-cli-windows-x64
-        path: output/intcoin-*-windows-x64.zip
-        if-no-files-found: warn
-
-    - name: Upload Qt wallet
-      uses: actions/upload-artifact@v4
-      with:
-        name: release-qt-windows-x64
-        path: output/intcoin-*-qt.zip
+        name: release-windows
+        path: release/INTcoin-${{ steps.version.outputs.version }}-Windows.zip
         if-no-files-found: warn
 
   # ============================================================================
@@ -518,12 +542,11 @@ jobs:
       uses: softprops/action-gh-release@v2
       with:
         files: |
-          artifacts/release-qt-linux-x64-ubuntu/*.tar.gz
-          artifacts/release-qt-linux-x64-debian/*.tar.gz
-          artifacts/release-qt-linux-x64-fedora/*.tar.gz
-          artifacts/release-qt-macos-arm64/*.zip
-          artifacts/release-cli-windows-x64/*.zip
-          artifacts/release-qt-windows-x64/*.zip
+          artifacts/release-linux-x64-ubuntu/INTcoin-*-Linux.tar.gz
+          artifacts/release-debian/INTcoin-*-Debian.tar.gz
+          artifacts/release-fedora/INTcoin-*-Fedora.tar.gz
+          artifacts/release-macos-arm64/INTcoin-*-macOS.zip
+          artifacts/release-windows/INTcoin-*-Windows.zip
         fail_on_unmatched_files: false
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
