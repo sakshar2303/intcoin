@@ -460,19 +460,12 @@ BOOST_AUTO_TEST_CASE(context_concurrent_set_get)
     std::atomic<int> validReads{0};
     std::vector<std::future<void>> futures;
 
-    // Setter thread alternates between contexts
-    futures.push_back(std::async(std::launch::async, [&]() {
-        for (int i = 0; i < ITERATIONS; ++i) {
-            rpc::SetWalletContext(i % 2 == 0 ? &ctx1 : &ctx2);
-            // Yield to give reader threads a chance to execute
-            std::this_thread::yield();
-        }
-        running = false;
-    }));
+    std::atomic<bool> readersStarted{false};
 
     // Reader threads verify they get valid pointers (or null)
     for (int i = 0; i < NUM_READERS; ++i) {
         futures.push_back(std::async(std::launch::async, [&]() {
+            readersStarted = true;
             while (running) {
                 auto* result = rpc::GetWalletContext();
                 if (result == &ctx1 || result == &ctx2 || result == nullptr) {
@@ -481,6 +474,20 @@ BOOST_AUTO_TEST_CASE(context_concurrent_set_get)
             }
         }));
     }
+
+    // Wait for readers to start before setter begins
+    while (!readersStarted) {
+        std::this_thread::yield();
+    }
+
+    // Setter thread alternates between contexts
+    futures.push_back(std::async(std::launch::async, [&]() {
+        for (int i = 0; i < ITERATIONS; ++i) {
+            rpc::SetWalletContext(i % 2 == 0 ? &ctx1 : &ctx2);
+            std::this_thread::yield();
+        }
+        running = false;
+    }));
 
     // Wait for all threads
     for (auto& f : futures) {
