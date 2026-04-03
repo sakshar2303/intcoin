@@ -635,6 +635,157 @@ jobs:
           file build/bin/intcoin-miner || true
 
   # ============================================================================
+  # Alpine Linux Build (musl libc)
+  # ============================================================================
+  build-alpine:
+    name: Alpine Linux (musl)
+    runs-on: ubuntu-24.04
+    container:
+      image: alpine:3.21
+
+    steps:
+    - name: Install dependencies
+      run: |
+        apk add --no-cache \
+          git build-base cmake ninja \
+          openssl-dev boost-dev leveldb-dev snappy-dev \
+          curl-dev libsodium-dev jsoncpp-dev \
+          zeromq-dev libevent-dev \
+          linux-headers
+
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Cache liboqs
+      id: cache-liboqs-alpine
+      uses: actions/cache@v4
+      with:
+        path: ~/liboqs
+        key: alpine-liboqs-0.15.0
+
+    - name: Build liboqs
+      if: steps.cache-liboqs-alpine.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch 0.15.0 --depth 1 https://github.com/open-quantum-safe/liboqs.git ~/liboqs-src
+        cd ~/liboqs-src
+        mkdir build && cd build
+        cmake -GNinja -DCMAKE_INSTALL_PREFIX=$HOME/liboqs -DCMAKE_BUILD_TYPE=Release ..
+        ninja
+        ninja install
+
+    - name: Cache RandomX
+      id: cache-randomx-alpine
+      uses: actions/cache@v4
+      with:
+        path: ~/randomx
+        key: alpine-randomx-2.0
+
+    - name: Build RandomX
+      if: steps.cache-randomx-alpine.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch v2.0 --depth 1 https://github.com/tevador/RandomX.git ~/randomx-src
+        cd ~/randomx-src
+        mkdir build && cd build
+        cmake -DCMAKE_INSTALL_PREFIX=$HOME/randomx -DCMAKE_BUILD_TYPE=Release ..
+        make -j$(nproc)
+        make install
+
+    - name: Configure CMake
+      run: |
+        cmake -B build \
+          -DCMAKE_BUILD_TYPE=$BUILD_TYPE \
+          -DCMAKE_PREFIX_PATH="$HOME/liboqs;$HOME/randomx" \
+          -DBUILD_TESTS=ON \
+          -DBUILD_WALLET_QT=OFF \
+          -DUSE_MARCH_NATIVE=OFF \
+          -GNinja
+
+    - name: Build
+      run: cmake --build build --config $BUILD_TYPE -j$(nproc)
+
+    - name: Run tests
+      working-directory: build
+      timeout-minutes: 45
+      run: ctest --output-on-failure -C $BUILD_TYPE --timeout 900 -j4 -E "(MetricsServerTest|IBDIntegrationTest)"
+
+  # ============================================================================
+  # Arch Linux Build (latest toolchain)
+  # ============================================================================
+  build-arch:
+    name: Arch Linux (rolling)
+    runs-on: ubuntu-24.04
+    container:
+      image: archlinux:latest
+
+    steps:
+    - name: Install dependencies
+      run: |
+        pacman -Syu --noconfirm \
+          git base-devel cmake ninja \
+          openssl boost leveldb snappy \
+          curl libsodium jsoncpp \
+          zeromq libevent
+
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Cache liboqs
+      id: cache-liboqs-arch
+      uses: actions/cache@v4
+      with:
+        path: ~/liboqs
+        key: arch-liboqs-0.15.0
+
+    - name: Build liboqs
+      if: steps.cache-liboqs-arch.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch 0.15.0 --depth 1 https://github.com/open-quantum-safe/liboqs.git ~/liboqs-src
+        cd ~/liboqs-src
+        mkdir build && cd build
+        cmake -GNinja -DCMAKE_INSTALL_PREFIX=$HOME/liboqs -DCMAKE_BUILD_TYPE=Release ..
+        ninja
+        ninja install
+
+    - name: Cache RandomX
+      id: cache-randomx-arch
+      uses: actions/cache@v4
+      with:
+        path: ~/randomx
+        key: arch-randomx-2.0
+
+    - name: Build RandomX
+      if: steps.cache-randomx-arch.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch v2.0 --depth 1 https://github.com/tevador/RandomX.git ~/randomx-src
+        cd ~/randomx-src
+        mkdir build && cd build
+        cmake -DCMAKE_INSTALL_PREFIX=$HOME/randomx -DCMAKE_BUILD_TYPE=Release ..
+        make -j$(nproc)
+        make install
+
+    - name: Configure CMake
+      run: |
+        cmake -B build \
+          -DCMAKE_BUILD_TYPE=$BUILD_TYPE \
+          -DCMAKE_PREFIX_PATH="$HOME/liboqs;$HOME/randomx" \
+          -DBUILD_TESTS=ON \
+          -DBUILD_WALLET_QT=OFF \
+          -DUSE_MARCH_NATIVE=OFF \
+          -GNinja
+
+    - name: Build
+      run: cmake --build build --config $BUILD_TYPE -j$(nproc)
+
+    - name: Run tests
+      working-directory: build
+      timeout-minutes: 45
+      run: ctest --output-on-failure -C $BUILD_TYPE --timeout 900 -j4 -E "(MetricsServerTest|IBDIntegrationTest)"
+
+  # ============================================================================
   # macOS Build and Test
   # ============================================================================
   build-macos:
