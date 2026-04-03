@@ -37,7 +37,7 @@ Welcome to INTcoin! This guide will help you get started with building, installi
 ### Supported Operating Systems
 
 ✅ **Linux** (Ubuntu 20.04+, Debian 11+, Fedora 35+, Alpine 3.21+, Arch Linux)
-✅ **FreeBSD** (14.0+), **OpenBSD** (7.6+), **NetBSD** (10+), **DragonFlyBSD** (6.4+)
+✅ **FreeBSD** (14.0+), **OpenBSD** (7.6+), **NetBSD** (10+)
 ✅ **macOS** (12.0 Monterey or later)
 ✅ **Linux RISC-V 64** (cross-compiled)
 

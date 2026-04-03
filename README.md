@@ -101,7 +101,6 @@ INTcoin is built and tested on the following platforms:
 | FreeBSD 14 | x86_64 | No |
 | OpenBSD 7.6 | x86_64 | No |
 | NetBSD 10 | x86_64 | No |
-| DragonFlyBSD 6.4 | x86_64 | No |
 | Linux (RISC-V) | riscv64 | No |
 
 ## Building
