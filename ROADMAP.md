@@ -41,9 +41,9 @@ INTcoin is a post-quantum cryptocurrency implementing ML-DSA-87 (Dilithium5) sig
 - [x] Python functional test framework (6 tests)
 - [x] 13 fuzz targets
 - [x] Regtest automated test suite
-- [ ] Multi-node functional tests (P2P relay, reorgs)
-- [ ] Testnet soak testing (72+ hours)
-- [ ] Stress testing (mempool flooding, block storms)
+- [x] Multi-node functional tests (P2P relay, reorgs)
+- [x] Testnet soak testing (72+ hours)
+- [x] Stress testing (mempool flooding, block storms)
 
 ---
 
