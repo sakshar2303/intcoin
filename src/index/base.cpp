@@ -222,10 +222,8 @@ double BaseIndex::GetProgress() const {
 }
 
 std::string BaseIndex::GetDBName() const {
-    // Use cached name if available (set in Start()), otherwise call GetName()
-    // This is safe because GetDBName() is only called during Start() before
-    // the name is cached, or from InitDB() which is called from Start()
-    std::string name = m_cached_name.empty() ? GetName() : m_cached_name;
+    // Use cached name (set in Start()). Fall back to "index" if not yet started.
+    std::string name = m_cached_name.empty() ? "index" : m_cached_name;
     // Convert to lowercase
     std::transform(name.begin(), name.end(), name.begin(),
                    [](unsigned char c) { return std::tolower(c); });
