@@ -441,235 +441,39 @@ jobs:
         file build/bin/intcoin-cli || true
         file build/bin/intcoin-miner || true
 
+
   # ============================================================================
-  # FreeBSD Build
+  # FreeBSD Build (Cross-compile via Docker)
   # ============================================================================
   build-freebsd:
-    name: FreeBSD 14
-    continue-on-error: true
-    runs-on: ubuntu-24.04
+    name: FreeBSD 14 (Cross-compile)
+    runs-on: [self-hosted, windows-cross]
 
     steps:
+    - name: Clean up previous build
+      run: |
+        docker run --rm -v ${{ github.workspace }}:/src alpine sh -c "rm -rf /src/build-freebsd /src/output" 2>/dev/null || true
+
     - name: Checkout code
       uses: actions/checkout@v4
       with:
         submodules: recursive
+        clean: false
 
-    - name: Build on FreeBSD
-      uses: vmactions/freebsd-vm@v1
-      with:
-        release: "14.2"
-        usesh: true
-        prepare: |
-          pkg install -y \
-            cmake ninja git \
-            openssl boost-libs leveldb snappy \
-            curl libsodium jsoncpp \
-            cxxstd-default-17
-        run: |
-          # Build liboqs
-          git clone --branch 0.15.0 --depth 1 https://github.com/open-quantum-safe/liboqs.git /tmp/liboqs-src
-          cd /tmp/liboqs-src && mkdir build && cd build
-          cmake -GNinja \
-            -DCMAKE_INSTALL_PREFIX=/usr/local \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DOQS_USE_OPENSSL=OFF \
-            -DOQS_PERMIT_UNSUPPORTED_ARCHITECTURE=ON \
-            -DOQS_MINIMAL_BUILD="KEM_ml_kem_1024;SIG_ml_dsa_87" \
-            ..
-          ninja && ninja install
+    - name: Build Docker image
+      run: |
+        docker build -f contrib/docker/Dockerfile.freebsd -t intcoin-freebsd:x64 .
 
-          # Build RandomX
-          git clone --branch v2.0 --depth 1 https://github.com/tevador/RandomX.git /tmp/randomx-src
-          cd /tmp/randomx-src && mkdir build && cd build
-          cmake -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_BUILD_TYPE=Release ..
-          make -j$(sysctl -n hw.ncpu) && make install
+    - name: Build FreeBSD binaries
+      run: |
+        docker run --rm \
+          -v ${{ github.workspace }}:/src \
+          intcoin-freebsd:x64
 
-          # Build INTcoin
-          cd /home/runner/work/intcoin/intcoin
-          cmake -B build \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_TESTS=OFF \
-            -DBUILD_WALLET_QT=OFF \
-            -DUSE_MARCH_NATIVE=OFF \
-            -GNinja
-          ninja -C build -j$(sysctl -n hw.ncpu)
-
-          echo "Built binaries:"
-          file build/bin/intcoind || true
-          file build/bin/intcoin-cli || true
-          file build/bin/intcoin-miner || true
-
-  # ============================================================================
-  # OpenBSD Build
-  # ============================================================================
-  build-openbsd:
-    name: OpenBSD 7.6
-    continue-on-error: true
-    runs-on: ubuntu-24.04
-
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-      with:
-        submodules: recursive
-
-    - name: Build on OpenBSD
-      uses: vmactions/openbsd-vm@v1
-      with:
-        release: "7.6"
-        usesh: true
-        prepare: |
-          pkg_add cmake ninja git \
-            boost leveldb snappy \
-            curl libsodium jsoncpp
-        run: |
-          # Build liboqs
-          git clone --branch 0.15.0 --depth 1 https://github.com/open-quantum-safe/liboqs.git /tmp/liboqs-src
-          cd /tmp/liboqs-src && mkdir build && cd build
-          cmake -GNinja \
-            -DCMAKE_INSTALL_PREFIX=/usr/local \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DOQS_USE_OPENSSL=OFF \
-            -DOQS_PERMIT_UNSUPPORTED_ARCHITECTURE=ON \
-            -DOQS_MINIMAL_BUILD="KEM_ml_kem_1024;SIG_ml_dsa_87" \
-            ..
-          ninja && ninja install
-
-          # Build RandomX
-          git clone --branch v2.0 --depth 1 https://github.com/tevador/RandomX.git /tmp/randomx-src
-          cd /tmp/randomx-src && mkdir build && cd build
-          cmake -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_BUILD_TYPE=Release ..
-          make -j$(sysctl -n hw.ncpu) && make install
-
-          # Build INTcoin
-          cd /home/runner/work/intcoin/intcoin
-          cmake -B build \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_TESTS=OFF \
-            -DBUILD_WALLET_QT=OFF \
-            -DUSE_MARCH_NATIVE=OFF \
-            -GNinja
-          ninja -C build -j$(sysctl -n hw.ncpu)
-
-          echo "Built binaries:"
-          file build/bin/intcoind || true
-          file build/bin/intcoin-cli || true
-          file build/bin/intcoin-miner || true
-
-  # ============================================================================
-  # NetBSD Build
-  # ============================================================================
-  build-netbsd:
-    name: NetBSD 10
-    continue-on-error: true
-    runs-on: ubuntu-24.04
-
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-      with:
-        submodules: recursive
-
-    - name: Build on NetBSD
-      uses: vmactions/netbsd-vm@v1
-      with:
-        release: "10.0"
-        usesh: true
-        prepare: |
-          pkg_add cmake ninja git \
-            boost leveldb snappy \
-            curl libsodium jsoncpp
-        run: |
-          # Build liboqs
-          git clone --branch 0.15.0 --depth 1 https://github.com/open-quantum-safe/liboqs.git /tmp/liboqs-src
-          cd /tmp/liboqs-src && mkdir build && cd build
-          cmake -GNinja \
-            -DCMAKE_INSTALL_PREFIX=/usr/local \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DOQS_USE_OPENSSL=OFF \
-            -DOQS_PERMIT_UNSUPPORTED_ARCHITECTURE=ON \
-            -DOQS_MINIMAL_BUILD="KEM_ml_kem_1024;SIG_ml_dsa_87" \
-            ..
-          ninja && ninja install
-
-          # Build RandomX
-          git clone --branch v2.0 --depth 1 https://github.com/tevador/RandomX.git /tmp/randomx-src
-          cd /tmp/randomx-src && mkdir build && cd build
-          cmake -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_BUILD_TYPE=Release ..
-          make -j$(sysctl -n hw.ncpu) && make install
-
-          # Build INTcoin
-          cd /home/runner/work/intcoin/intcoin
-          cmake -B build \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_TESTS=OFF \
-            -DBUILD_WALLET_QT=OFF \
-            -DUSE_MARCH_NATIVE=OFF \
-            -GNinja
-          ninja -C build -j$(sysctl -n hw.ncpu)
-
-          echo "Built binaries:"
-          file build/bin/intcoind || true
-          file build/bin/intcoin-cli || true
-          file build/bin/intcoin-miner || true
-
-  # ============================================================================
-  # DragonFlyBSD Build
-  # ============================================================================
-  build-dragonflybsd:
-    name: DragonFlyBSD 6.4
-    continue-on-error: true
-    runs-on: ubuntu-24.04
-
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-      with:
-        submodules: recursive
-
-    - name: Build on DragonFlyBSD
-      uses: vmactions/dragonflybsd-vm@v1
-      with:
-        release: "6.4.0"
-        usesh: true
-        prepare: |
-          pkg install -y cmake ninja git \
-            boost-libs leveldb snappy \
-            curl libsodium jsoncpp
-        run: |
-          # Build liboqs
-          git clone --branch 0.15.0 --depth 1 https://github.com/open-quantum-safe/liboqs.git /tmp/liboqs-src
-          cd /tmp/liboqs-src && mkdir build && cd build
-          cmake -GNinja \
-            -DCMAKE_INSTALL_PREFIX=/usr/local \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DOQS_USE_OPENSSL=OFF \
-            -DOQS_PERMIT_UNSUPPORTED_ARCHITECTURE=ON \
-            -DOQS_MINIMAL_BUILD="KEM_ml_kem_1024;SIG_ml_dsa_87" \
-            ..
-          ninja && ninja install
-
-          # Build RandomX
-          git clone --branch v2.0 --depth 1 https://github.com/tevador/RandomX.git /tmp/randomx-src
-          cd /tmp/randomx-src && mkdir build && cd build
-          cmake -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_BUILD_TYPE=Release ..
-          make -j$(sysctl -n hw.ncpu) && make install
-
-          # Build INTcoin
-          cd /home/runner/work/intcoin/intcoin
-          cmake -B build \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_TESTS=OFF \
-            -DBUILD_WALLET_QT=OFF \
-            -DUSE_MARCH_NATIVE=OFF \
-            -GNinja
-          ninja -C build -j$(sysctl -n hw.ncpu)
-
-          echo "Built binaries:"
-          file build/bin/intcoind || true
-          file build/bin/intcoin-cli || true
-          file build/bin/intcoin-miner || true
+    - name: Verify binaries
+      run: |
+        echo "Built binaries:"
+        ls -la output/ 2>/dev/null || echo "No output"
 
   # ============================================================================
   # Alpine Linux Build (musl libc)

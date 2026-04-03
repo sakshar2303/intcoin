@@ -619,51 +619,48 @@ jobs:
         path: release/INTcoin-${{ steps.version.outputs.version }}-Arch.*
 
   # ============================================================================
-  # FreeBSD Build
+  # FreeBSD Build (Cross-compile via Docker)
   # ============================================================================
   build-freebsd:
     name: Build All Binaries (FreeBSD)
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, windows-cross]
 
     steps:
+    - name: Clean up previous build
+      run: |
+        docker run --rm -v ${{ github.workspace }}:/src alpine sh -c "rm -rf /src/build-freebsd /src/output" 2>/dev/null || true
+
     - name: Checkout code
       uses: actions/checkout@v4
       with:
         submodules: recursive
+        clean: false
 
-    - name: Build on FreeBSD
-      uses: vmactions/freebsd-vm@v1
-      with:
-        release: "14.2"
-        usesh: true
-        prepare: |
-          pkg install -y cmake ninja git openssl boost-libs leveldb snappy curl libsodium jsoncpp
-        run: |
-          git clone --branch 0.15.0 --depth 1 https://github.com/open-quantum-safe/liboqs.git /tmp/liboqs-src
-          cd /tmp/liboqs-src && mkdir build && cd build
-          cmake -GNinja -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_BUILD_TYPE=Release \
-            -DOQS_USE_OPENSSL=OFF -DOQS_PERMIT_UNSUPPORTED_ARCHITECTURE=ON \
-            -DOQS_MINIMAL_BUILD="KEM_ml_kem_1024;SIG_ml_dsa_87" ..
-          ninja && ninja install
+    - name: Build Docker image
+      run: |
+        docker build -f contrib/docker/Dockerfile.freebsd -t intcoin-freebsd:x64 .
 
-          git clone --branch v2.0 --depth 1 https://github.com/tevador/RandomX.git /tmp/randomx-src
-          cd /tmp/randomx-src && mkdir build && cd build
-          cmake -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_BUILD_TYPE=Release ..
-          make -j$(sysctl -n hw.ncpu) && make install
+    - name: Build FreeBSD binaries
+      run: |
+        docker run --rm \
+          -v ${{ github.workspace }}:/src \
+          intcoin-freebsd:x64
 
-          cd $GITHUB_WORKSPACE
-          cmake -B build -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_TESTS=OFF -DBUILD_WALLET_QT=OFF -DUSE_MARCH_NATIVE=OFF -GNinja
-          ninja -C build -j$(sysctl -n hw.ncpu)
+    - name: Get version
+      id: version
+      run: echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
 
-          VER=${GITHUB_REF#refs/tags/}
-          DIR="release/INTcoin-${VER}-FreeBSD"
-          mkdir -p "${DIR}"
-          for bin in intcoind intcoin-cli intcoin-miner intcoin-wallet; do
-            [ -f "build/bin/${bin}" ] && cp "build/bin/${bin}" "${DIR}/"
-          done
-          cp README.md LICENSE "${DIR}/"
-          cd release && tar -czvf "INTcoin-${VER}-FreeBSD.tar.gz" "INTcoin-${VER}-FreeBSD"
+    - name: Package release
+      run: |
+        VER=${{ steps.version.outputs.version }}
+        DIR="release/INTcoin-${VER}-FreeBSD"
+        mkdir -p "${DIR}"
+        for bin in output/intcoind output/intcoin-cli output/intcoin-miner output/intcoin-wallet; do
+          [ -f "$bin" ] && cp "$bin" "${DIR}/"
+        done
+        cp README.md LICENSE "${DIR}/"
+        cd release
+        tar -czvf "INTcoin-${VER}-FreeBSD.tar.gz" "INTcoin-${VER}-FreeBSD"
 
     - name: Upload release artifact
       uses: actions/upload-artifact@v4
