@@ -473,7 +473,7 @@ int CommandSalvage(const WalletToolOptions& opts) {
     }
 
     // CodeQL cpp/PT: path validated and canonicalized by ValidateOutputPath() above
-    std::ofstream out(validatedRecoveryPath);  // lgtm [cpp/path-traversal]
+    std::ofstream out(validatedRecoveryPath);  // lgtm [cpp/path-traversal] lgtm [cpp/PT]
     if (!out.is_open()) {
         std::cerr << "Error: Cannot create recovery file: " << validatedRecoveryPath.string() << std::endl;
         db.Close();
