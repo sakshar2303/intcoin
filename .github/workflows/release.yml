@@ -708,12 +708,12 @@ jobs:
         cd ~/randomx-src
         cat > src/aes_hash_rv64_zvkned.cpp << 'STUB'
         #include <cstddef>
-        extern "C" {
+
           void hashAes1Rx4_zvkned(const void*, size_t, void*) {}
           void fillAes1Rx4_zvkned(void*, size_t, void*) {}
           void fillAes4Rx4_zvkned(void*, size_t, void*) {}
           void hashAndFillAes1Rx4_zvkned(void*, size_t, void*, void*) {}
-        }
+
         STUB
         mkdir build && cd build
         cmake -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=riscv64 \

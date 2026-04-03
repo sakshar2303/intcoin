@@ -363,7 +363,7 @@ jobs:
       uses: actions/cache@v4
       with:
         path: ~/randomx-riscv
-        key: riscv64-randomx-2.0-stub
+        key: riscv64-randomx-2.0-cxxstub
 
     - name: Build RandomX for RISC-V
       if: steps.cache-randomx-riscv.outputs.cache-hit != 'true'
@@ -374,12 +374,11 @@ jobs:
         # Replace the implementation with empty stubs so the linker resolves symbols
         cat > src/aes_hash_rv64_zvkned.cpp << 'STUB'
         #include <cstddef>
-        extern "C" {
+        
           void hashAes1Rx4_zvkned(const void*, size_t, void*) {}
           void fillAes1Rx4_zvkned(void*, size_t, void*) {}
           void fillAes4Rx4_zvkned(void*, size_t, void*) {}
           void hashAndFillAes1Rx4_zvkned(void*, size_t, void*, void*) {}
-        }
         STUB
         mkdir build && cd build
         cmake \
