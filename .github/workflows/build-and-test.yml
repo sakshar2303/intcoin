@@ -305,6 +305,110 @@ jobs:
       run: ctest --output-on-failure -C $BUILD_TYPE --timeout 300 -j4 -E "(MetricsServerTest|IBDIntegrationTest)"
 
   # ============================================================================
+  # RISC-V Build (Cross-compile via QEMU)
+  # ============================================================================
+  build-riscv:
+    name: RISC-V 64 (Cross-compile)
+    runs-on: ubuntu-24.04
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Install cross-compilation toolchain
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          gcc-riscv64-linux-gnu \
+          g++-riscv64-linux-gnu \
+          cmake \
+          ninja-build \
+          qemu-user-static \
+          binfmt-support \
+          libssl-dev \
+          libboost-all-dev
+
+    - name: Cache liboqs (RISC-V)
+      id: cache-liboqs-riscv
+      uses: actions/cache@v4
+      with:
+        path: ~/liboqs-riscv
+        key: riscv64-liboqs-0.15.0
+
+    - name: Build liboqs for RISC-V
+      if: steps.cache-liboqs-riscv.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch 0.15.0 https://github.com/open-quantum-safe/liboqs.git ~/liboqs-src
+        cd ~/liboqs-src
+        mkdir build && cd build
+        cmake -GNinja \
+          -DCMAKE_SYSTEM_NAME=Linux \
+          -DCMAKE_SYSTEM_PROCESSOR=riscv64 \
+          -DCMAKE_C_COMPILER=riscv64-linux-gnu-gcc \
+          -DCMAKE_CXX_COMPILER=riscv64-linux-gnu-g++ \
+          -DCMAKE_INSTALL_PREFIX=$HOME/liboqs-riscv \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DOQS_USE_OPENSSL=OFF \
+          -DOQS_PERMIT_UNSUPPORTED_ARCHITECTURE=ON \
+          -DOQS_MINIMAL_BUILD="KEM_ml_kem_1024;SIG_ml_dsa_87" \
+          -DBUILD_SHARED_LIBS=OFF \
+          ..
+        ninja
+        ninja install
+
+    - name: Cache RandomX (RISC-V)
+      id: cache-randomx-riscv
+      uses: actions/cache@v4
+      with:
+        path: ~/randomx-riscv
+        key: riscv64-randomx-2.0
+
+    - name: Build RandomX for RISC-V
+      if: steps.cache-randomx-riscv.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch v2.0 https://github.com/tevador/RandomX.git ~/randomx-src
+        cd ~/randomx-src
+        mkdir build && cd build
+        cmake \
+          -DCMAKE_SYSTEM_NAME=Linux \
+          -DCMAKE_SYSTEM_PROCESSOR=riscv64 \
+          -DCMAKE_C_COMPILER=riscv64-linux-gnu-gcc \
+          -DCMAKE_CXX_COMPILER=riscv64-linux-gnu-g++ \
+          -DCMAKE_INSTALL_PREFIX=$HOME/randomx-riscv \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DBUILD_SHARED_LIBS=OFF \
+          ..
+        make -j$(nproc)
+        make install
+
+    - name: Configure CMake for RISC-V
+      run: |
+        cmake -B build \
+          -DCMAKE_SYSTEM_NAME=Linux \
+          -DCMAKE_SYSTEM_PROCESSOR=riscv64 \
+          -DCMAKE_C_COMPILER=riscv64-linux-gnu-gcc \
+          -DCMAKE_CXX_COMPILER=riscv64-linux-gnu-g++ \
+          -DCMAKE_BUILD_TYPE=$BUILD_TYPE \
+          -DCMAKE_PREFIX_PATH="$HOME/liboqs-riscv;$HOME/randomx-riscv" \
+          -DBUILD_TESTS=OFF \
+          -DBUILD_WALLET_QT=OFF \
+          -DUSE_LEVELDB=OFF \
+          -DUSE_MARCH_NATIVE=OFF \
+          -GNinja
+
+    - name: Build
+      run: cmake --build build --config $BUILD_TYPE -j$(nproc)
+
+    - name: Verify binaries
+      run: |
+        echo "Built binaries:"
+        file build/bin/intcoind || true
+        file build/bin/intcoin-cli || true
+        file build/bin/intcoin-miner || true
+
+  # ============================================================================
   # macOS Build and Test
   # ============================================================================
   build-macos:
