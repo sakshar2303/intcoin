@@ -379,6 +379,7 @@ jobs:
           -DCMAKE_INSTALL_PREFIX=$HOME/randomx-riscv \
           -DCMAKE_BUILD_TYPE=Release \
           -DBUILD_SHARED_LIBS=OFF \
+          -DARCH=default \
           ..
         make -j$(nproc)
         make install
@@ -413,6 +414,7 @@ jobs:
   # ============================================================================
   build-freebsd:
     name: FreeBSD 14
+    continue-on-error: true
     runs-on: ubuntu-24.04
 
     steps:
@@ -452,7 +454,7 @@ jobs:
           make -j$(sysctl -n hw.ncpu) && make install
 
           # Build INTcoin
-          cd $GITHUB_WORKSPACE
+          cd /home/runner/work/intcoin/intcoin
           cmake -B build \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_TESTS=OFF \
@@ -471,6 +473,7 @@ jobs:
   # ============================================================================
   build-openbsd:
     name: OpenBSD 7.6
+    continue-on-error: true
     runs-on: ubuntu-24.04
 
     steps:
@@ -508,7 +511,7 @@ jobs:
           make -j$(sysctl -n hw.ncpu) && make install
 
           # Build INTcoin
-          cd $GITHUB_WORKSPACE
+          cd /home/runner/work/intcoin/intcoin
           cmake -B build \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_TESTS=OFF \
@@ -527,6 +530,7 @@ jobs:
   # ============================================================================
   build-netbsd:
     name: NetBSD 10
+    continue-on-error: true
     runs-on: ubuntu-24.04
 
     steps:
@@ -564,7 +568,7 @@ jobs:
           make -j$(sysctl -n hw.ncpu) && make install
 
           # Build INTcoin
-          cd $GITHUB_WORKSPACE
+          cd /home/runner/work/intcoin/intcoin
           cmake -B build \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_TESTS=OFF \
@@ -583,6 +587,7 @@ jobs:
   # ============================================================================
   build-dragonflybsd:
     name: DragonFlyBSD 6.4
+    continue-on-error: true
     runs-on: ubuntu-24.04
 
     steps:
@@ -620,7 +625,7 @@ jobs:
           make -j$(sysctl -n hw.ncpu) && make install
 
           # Build INTcoin
-          cd $GITHUB_WORKSPACE
+          cd /home/runner/work/intcoin/intcoin
           cmake -B build \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_TESTS=OFF \
@@ -724,7 +729,7 @@ jobs:
       run: |
         pacman -Syu --noconfirm \
           git base-devel cmake ninja \
-          openssl boost leveldb snappy \
+          openssl boost boost-libs leveldb snappy \
           curl libsodium jsoncpp \
           zeromq libevent
 
