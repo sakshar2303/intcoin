@@ -619,156 +619,6 @@ jobs:
         path: release/INTcoin-${{ steps.version.outputs.version }}-Arch.*
 
   # ============================================================================
-  # FreeBSD Build (Cross-compile via Docker)
-  # ============================================================================
-  build-freebsd:
-    name: Build All Binaries (FreeBSD)
-    runs-on: [self-hosted, windows-cross]
-
-    steps:
-    - name: Clean up previous build
-      run: |
-        docker run --rm -v ${{ github.workspace }}:/src alpine sh -c "rm -rf /src/build-freebsd /src/output" 2>/dev/null || true
-
-    - name: Checkout code
-      uses: actions/checkout@v4
-      with:
-        submodules: recursive
-        clean: false
-
-    - name: Build Docker image
-      run: |
-        docker build -f contrib/docker/Dockerfile.freebsd -t intcoin-freebsd:x64 .
-
-    - name: Build FreeBSD binaries
-      run: |
-        docker run --rm \
-          -v ${{ github.workspace }}:/src \
-          intcoin-freebsd:x64
-
-    - name: Get version
-      id: version
-      run: echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
-
-    - name: Package release
-      run: |
-        VER=${{ steps.version.outputs.version }}
-        DIR="release/INTcoin-${VER}-FreeBSD"
-        mkdir -p "${DIR}"
-        for bin in output/intcoind output/intcoin-cli output/intcoin-miner output/intcoin-wallet; do
-          [ -f "$bin" ] && cp "$bin" "${DIR}/"
-        done
-        cp README.md LICENSE "${DIR}/"
-        cd release
-        tar -czvf "INTcoin-${VER}-FreeBSD.tar.gz" "INTcoin-${VER}-FreeBSD"
-
-    - name: Upload release artifact
-      uses: actions/upload-artifact@v4
-      with:
-        name: release-freebsd
-        path: release/INTcoin-*-FreeBSD.*
-
-  # ============================================================================
-  # OpenBSD Build (Cross-compile via Docker)
-  # ============================================================================
-  build-openbsd:
-    name: Build All Binaries (OpenBSD)
-    runs-on: [self-hosted, windows-cross]
-
-    steps:
-    - name: Clean up previous build
-      run: |
-        docker run --rm -v ${{ github.workspace }}:/src alpine sh -c "rm -rf /src/build-openbsd /src/output" 2>/dev/null || true
-
-    - name: Checkout code
-      uses: actions/checkout@v4
-      with:
-        submodules: recursive
-        clean: false
-
-    - name: Build Docker image
-      run: |
-        docker build -f contrib/docker/Dockerfile.openbsd -t intcoin-openbsd:x64 .
-
-    - name: Build OpenBSD binaries
-      run: |
-        docker run --rm \
-          -v ${{ github.workspace }}:/src \
-          intcoin-openbsd:x64
-
-    - name: Get version
-      id: version
-      run: echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
-
-    - name: Package release
-      run: |
-        VER=${{ steps.version.outputs.version }}
-        DIR="release/INTcoin-${VER}-OpenBSD"
-        mkdir -p "${DIR}"
-        for bin in output/intcoind output/intcoin-cli output/intcoin-miner output/intcoin-wallet; do
-          [ -f "$bin" ] && cp "$bin" "${DIR}/"
-        done
-        cp README.md LICENSE "${DIR}/"
-        cd release
-        tar -czvf "INTcoin-${VER}-OpenBSD.tar.gz" "INTcoin-${VER}-OpenBSD"
-
-    - name: Upload release artifact
-      uses: actions/upload-artifact@v4
-      with:
-        name: release-openbsd
-        path: release/INTcoin-*-OpenBSD.*
-
-  # ============================================================================
-  # NetBSD Build (Cross-compile via Docker)
-  # ============================================================================
-  build-netbsd:
-    name: Build All Binaries (NetBSD)
-    runs-on: [self-hosted, windows-cross]
-
-    steps:
-    - name: Clean up previous build
-      run: |
-        docker run --rm -v ${{ github.workspace }}:/src alpine sh -c "rm -rf /src/build-netbsd /src/output" 2>/dev/null || true
-
-    - name: Checkout code
-      uses: actions/checkout@v4
-      with:
-        submodules: recursive
-        clean: false
-
-    - name: Build Docker image
-      run: |
-        docker build -f contrib/docker/Dockerfile.netbsd -t intcoin-netbsd:x64 .
-
-    - name: Build NetBSD binaries
-      run: |
-        docker run --rm \
-          -v ${{ github.workspace }}:/src \
-          intcoin-netbsd:x64
-
-    - name: Get version
-      id: version
-      run: echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
-
-    - name: Package release
-      run: |
-        VER=${{ steps.version.outputs.version }}
-        DIR="release/INTcoin-${VER}-NetBSD"
-        mkdir -p "${DIR}"
-        for bin in output/intcoind output/intcoin-cli output/intcoin-miner output/intcoin-wallet; do
-          [ -f "$bin" ] && cp "$bin" "${DIR}/"
-        done
-        cp README.md LICENSE "${DIR}/"
-        cd release
-        tar -czvf "INTcoin-${VER}-NetBSD.tar.gz" "INTcoin-${VER}-NetBSD"
-
-    - name: Upload release artifact
-      uses: actions/upload-artifact@v4
-      with:
-        name: release-netbsd
-        path: release/INTcoin-*-NetBSD.*
-
-  # ============================================================================
   # RISC-V Build (Cross-compile)
   # ============================================================================
   build-riscv:
@@ -924,7 +774,7 @@ jobs:
   # ============================================================================
   publish:
     name: Publish Release
-    needs: [build, build-debian, build-fedora, build-alpine, build-arch, build-freebsd, build-openbsd, build-netbsd, build-riscv, build-windows]
+    needs: [build, build-debian, build-fedora, build-alpine, build-arch, build-riscv, build-windows]
     runs-on: ubuntu-latest
 
     steps:
@@ -949,9 +799,6 @@ jobs:
           artifacts/release-fedora/INTcoin-*-Fedora.tar.gz
           artifacts/release-alpine/INTcoin-*-Alpine.tar.gz
           artifacts/release-arch/INTcoin-*-Arch.tar.gz
-          artifacts/release-freebsd/INTcoin-*-FreeBSD.tar.gz
-          artifacts/release-openbsd/INTcoin-*-OpenBSD.tar.gz
-          artifacts/release-netbsd/INTcoin-*-NetBSD.tar.gz
           artifacts/release-riscv64/INTcoin-*-RISCV64.tar.gz
           artifacts/release-macos-arm64/INTcoin-*-macOS.zip
           artifacts/release-windows/INTcoin-*-Windows.zip

@@ -37,7 +37,6 @@ Welcome to INTcoin! This guide will help you get started with building, installi
 ### Supported Operating Systems
 
 ✅ **Linux** (Ubuntu 20.04+, Debian 11+, Fedora 35+, Alpine 3.21+, Arch Linux)
-✅ **FreeBSD** (14.0+), **OpenBSD** (7.6+), **NetBSD** (10+)
 ✅ **macOS** (12.0 Monterey or later)
 ✅ **Linux RISC-V 64** (cross-compiled)
 
@@ -62,7 +61,6 @@ sudo apt install -y build-essential cmake git autoconf automake libtool
 sudo dnf install -y gcc-c++ cmake make git autoconf automake libtool
 ```
 
-#### FreeBSD
 
 ```bash
 sudo pkg install cmake git autoconf automake libtool gmake
@@ -88,7 +86,6 @@ INTcoin uses a `depends` system for reproducible, statically-linked builds:
 ```bash
 cd depends
 make -j$(nproc)       # Linux
-gmake -j$(sysctl -n hw.ncpu)  # FreeBSD
 make -j$(sysctl -n hw.ncpu)   # macOS
 cd ..
 ```
@@ -104,7 +101,6 @@ cmake -B build --toolchain depends/$(depends/config.guess)/toolchain.cmake
 
 # Build
 cmake --build build -j$(nproc)       # Linux
-cmake --build build -j$(sysctl -n hw.ncpu)  # FreeBSD/macOS
 ```
 
 ### Verify Build
@@ -136,14 +132,12 @@ cmake .. -DCMAKE_INSTALL_PREFIX=/opt/intcoin
 make install
 ```
 
-### FreeBSD Installation
 
 ```bash
 # Install to /usr/local
 sudo make install
 
 # Create rc.d service script
-sudo cp contrib/init/intcoind.freebsd /usr/local/etc/rc.d/intcoind
 sudo chmod +x /usr/local/etc/rc.d/intcoind
 
 # Enable service
@@ -413,7 +407,6 @@ intcoin-cli getblocktemplate      # Get block template
 
 ### File Locations
 
-| File/Directory | Linux/FreeBSD | macOS | Description |
 |----------------|---------------|-------|-------------|
 | Data directory | `~/.intcoin` | `~/Library/Application Support/INTcoin` | Blockchain data |
 | Config file | `~/.intcoin/intcoin.conf` | `~/Library/Application Support/INTcoin/intcoin.conf` | Configuration |

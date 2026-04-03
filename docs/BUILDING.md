@@ -25,7 +25,6 @@ Complete guide for building INTcoin on all supported platforms.
 
 | Component | Requirement |
 |-----------|-------------|
-| **OS** | macOS 12.0+, Linux 5.x+ (including Alpine, Arch), FreeBSD 14+, OpenBSD 7.6+, NetBSD 10+, Windows 10+ |
 | **Architecture** | 64-bit (x86_64 or ARM64) |
 | **CMake** | 3.20 or higher |
 | **Compiler** | GCC 11+, Clang 14+, Apple Clang 14+ |
@@ -221,7 +220,6 @@ cmake -B build --toolchain depends/$(depends/config.guess)/toolchain.cmake
 cmake --build build -j$(sysctl -n hw.ncpu)
 ```
 
-### FreeBSD
 
 ```bash
 # Install build tools

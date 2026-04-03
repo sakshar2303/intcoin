@@ -62,7 +62,6 @@ body:
         - Debian 12
         - Fedora 40+
         - Arch Linux
-        - FreeBSD 13+
         - Other Linux
         - Other
     validations:
