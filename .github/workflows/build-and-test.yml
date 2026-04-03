@@ -319,16 +319,30 @@ jobs:
 
     - name: Install cross-compilation toolchain
       run: |
-        sudo dpkg --add-architecture riscv64
-        sudo sed -i 's/^deb /deb [arch=amd64] /' /etc/apt/sources.list.d/*.list 2>/dev/null || true
-        echo "deb [arch=riscv64] http://ports.ubuntu.com/ubuntu-ports/ noble main universe" | sudo tee /etc/apt/sources.list.d/riscv64.list
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends \
           gcc-riscv64-linux-gnu \
           g++-riscv64-linux-gnu \
           cmake \
-          ninja-build \
-          libssl-dev:riscv64
+          ninja-build
+
+    - name: Cache OpenSSL (RISC-V)
+      id: cache-openssl-riscv
+      uses: actions/cache@v4
+      with:
+        path: ~/openssl-riscv
+        key: riscv64-openssl-3.4.4
+
+    - name: Build OpenSSL for RISC-V
+      if: steps.cache-openssl-riscv.outputs.cache-hit != 'true'
+      run: |
+        wget -q https://www.openssl.org/source/openssl-3.4.4.tar.gz
+        tar xzf openssl-3.4.4.tar.gz && cd openssl-3.4.4
+        ./Configure linux-generic64 --cross-compile-prefix=riscv64-linux-gnu- \
+          --prefix=$HOME/openssl-riscv \
+          no-shared no-asm no-tests
+        make -j$(nproc)
+        make install_sw
 
     - name: Cache liboqs (RISC-V)
       id: cache-liboqs-riscv
@@ -401,7 +415,7 @@ jobs:
           -DCMAKE_C_COMPILER=riscv64-linux-gnu-gcc \
           -DCMAKE_CXX_COMPILER=riscv64-linux-gnu-g++ \
           -DCMAKE_BUILD_TYPE=$BUILD_TYPE \
-          -DCMAKE_PREFIX_PATH="$HOME/liboqs-riscv;$HOME/randomx-riscv" \
+          -DCMAKE_PREFIX_PATH="$HOME/openssl-riscv;$HOME/liboqs-riscv;$HOME/randomx-riscv" \
           -DBUILD_TESTS=OFF \
           -DBUILD_WALLET_QT=OFF \
           -DUSE_LEVELDB=OFF \
