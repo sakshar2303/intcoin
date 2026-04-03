@@ -470,7 +470,7 @@ signer (HSM) integration.
 - `hw_getaddress` - Get address from hardware wallet (account, index, display)
 - `hw_getaddresses` - Get multiple addresses at once
 - `hw_displayaddress` - Display address on device for verification
-- `hw_getxpub` - Get extended public key for account
+- `hw_getixpub` - Get extended public key for account
 
 ### Hardware Wallet - Signing Operations (2 methods)
 - `hw_signtransaction` - Sign a transaction with hardware wallet
@@ -539,7 +539,7 @@ signer (HSM) integration.
 
 ### Beta Features
 
-- Enhanced Mempool RPCs, Metrics RPCs, Bridge RPCs, Atomic Swap RPCs, SPV RPCs
+- Enhanced Mempool RPCs, Metrics RPCs, SPV RPCs
 
 ---
 
@@ -560,7 +560,7 @@ signer (HSM) integration.
   - [Fee Estimation](#fee-estimation-methods)
   - [Lightning Network](#lightning-network-methods)
   - [Enhanced Blockchain](#enhanced-blockchain-methods)
-  - [Enhanced Mempool](#enhanced-mempool-methods)   - [Metrics & Monitoring](#metrics-and-monitoring-methods)   - [Atomic Swaps](#atomic-swap-methods)   - [Cross-Chain Bridges](#cross-chain-bridge-methods)   - [SPV & Bloom Filters](#spv-and-bloom-filter-methods)   - [Stealth Addresses](#stealth-address-methods)   - [CoinJoin](#coinjoin-methods)   - [Payjoin](#payjoin-methods)   - [Dandelion++](#dandelion-methods)   - [Fork Prevention & Ban Enforcement](#fork-prevention-and-ban-enforcement-methods)
+  - [Enhanced Mempool](#enhanced-mempool-methods)   - [Metrics & Monitoring](#metrics-and-monitoring-methods)   - [Atomic Swaps (Planned)](#atomic-swap-methods-planned)   - [Cross-Chain Bridges (Planned)](#cross-chain-bridge-methods-planned)   - [SPV & Bloom Filters](#spv-and-bloom-filter-methods)   - [Stealth Addresses](#stealth-address-methods)   - [CoinJoin](#coinjoin-methods)   - [Payjoin](#payjoin-methods)   - [Dandelion++](#dandelion-methods)   - [Fork Prevention & Ban Enforcement](#fork-prevention-and-ban-enforcement-methods)
   - [Resync & Maintenance](#resync-and-maintenance-methods)
   - [Address Indexing](#address-indexing-methods) **
   - [Event Log Queries](#event-log-query-methods) **
@@ -3808,7 +3808,7 @@ Process PST with descriptors.
 
 **Example**:
 ```bash
-./intcoin-cli descriptorprocesspst "cHNidP8BA..." '["dil5(xpub...)"]'
+./intcoin-cli descriptorprocesspst "cHNidP8BA..." '["dil5(ixpub...)"]'
 ```
 
 ```json
@@ -4084,115 +4084,17 @@ intcoin_mempool_size 1523.00
 
 ---
 
-## Atomic Swap Methods
+## Atomic Swap Methods (Planned)
 
-
-### initiate_atomic_swap
-
-Initiate an atomic swap (creates HTLC on chain A).
-
-**Syntax**:
-```bash
-intcoin-cli initiate_atomic_swap <amount> <recipient_address> <refund_address> <secret_hash> <locktime>
-```
-
-**Parameters**:
-- `amount` (numeric, required): Amount to swap
-- `recipient_address` (string, required): Counterparty's address
-- `refund_address` (string, required): Your refund address
-- `secret_hash` (string, required): SHA256 hash of secret
-- `locktime` (numeric, required): Refund locktime (Unix timestamp)
-
-**Response**:
-```json
-{
-  "txid": "abc123...",
-  "htlc_address": "int1qhtlc...",
-  "secret_hash": "def456...",
-  "locktime": 1704240000,
-  "amount": 10.5,
-  "status": "initiated"
-}
-```
-
-### participate_atomic_swap
-
-Participate in atomic swap (creates HTLC on chain B).
-
-**Syntax**:
-```bash
-intcoin-cli participate_atomic_swap <amount> <recipient_address> <refund_address> <secret_hash> <locktime>
-```
-
-**Response**: Same format as `initiate_atomic_swap`
-
-### redeem_atomic_swap
-
-Redeem atomic swap by revealing secret.
-
-**Syntax**:
-```bash
-intcoin-cli redeem_atomic_swap <htlc_address> <secret>
-```
-
-**Parameters**:
-- `htlc_address` (string, required): HTLC contract address
-- `secret` (string, required): Preimage of secret_hash
-
-**Response**:
-```json
-{
-  "txid": "ghi789...",
-  "secret": "jkl012...",
-  "amount": 10.5,
-  "status": "redeemed"
-}
-```
-
-### refund_atomic_swap
-
-Refund atomic swap after locktime expires.
-
-**Syntax**:
-```bash
-intcoin-cli refund_atomic_swap <htlc_address>
-```
-
-**Response**:
-```json
-{
-  "txid": "mno345...",
-  "amount": 10.5,
-  "status": "refunded"
-}
-```
-
-### get_atomic_swap_status
-
-Get status of an atomic swap.
-
-**Syntax**:
-```bash
-intcoin-cli get_atomic_swap_status <htlc_address>
-```
-
-**Response**:
-```json
-{
-  "htlc_address": "int1qhtlc...",
-  "status": "initiated",
-  "amount": 10.5,
-  "locktime": 1704240000,
-  "secret_hash": "def456...",
-  "confirmations": 3
-}
-```
+Atomic swap RPCs are planned for a future release and are not yet implemented.
 
 ---
 
-## Cross-Chain Bridge Methods
+## Cross-Chain Bridge Methods (Planned)
 
+Cross-chain bridge RPCs are planned for a future release and are not yet implemented.
 
+<!--
 ### bridge_deposit
 
 Deposit INT tokens to cross-chain bridge.
@@ -4296,6 +4198,7 @@ intcoin-cli list_bridges [count] [skip]
   ...
 ]
 ```
+-->
 
 ---
 
@@ -4608,13 +4511,13 @@ intcoin-cli hw_displayaddress [account] [index]
 }
 ```
 
-#### hw_getxpub
+#### hw_getixpub
 
-Get extended public key (xpub) for account.
+Get extended public key (ixpub) for account.
 
 **Syntax**:
 ```bash
-intcoin-cli hw_getxpub [account]
+intcoin-cli hw_getixpub [account]
 ```
 
 **Parameters**:
@@ -4623,7 +4526,7 @@ intcoin-cli hw_getxpub [account]
 **Response**:
 ```json
 {
-  "xpub": "xpub...",
+  "ixpub": "ixpub1...",
   "account": 0,
   "path": "m/44'/2210'/0'"
 }
@@ -6057,4 +5960,4 @@ intcoin-reindex -datadir=/path/to/data rebuild-all
 
 **Version**: 1.3.0
 **Last Updated**: February 3, 2026
-**Build**: Complete - 191 RPC methods implemented (includes Lightning, Fee Estimation, Mempool Priority, Metrics, Atomic Swaps, Bridges, SPV, Faucet, Privacy/Tor, Stealth Addresses, CoinJoin, Payjoin, Dandelion++, Wallet, Fork Prevention, Resync, Address Indexing, Event Log Queries, Hardware Wallet, HSM, PST, Output Descriptors, Index/Debug, and BOLT #12 Offers)
+**Build**: Complete - 181 RPC methods implemented (includes Lightning, Fee Estimation, Mempool Priority, Metrics, SPV, Faucet, Privacy/Tor, Stealth Addresses, CoinJoin, Payjoin, Dandelion++, Wallet, Fork Prevention, Resync, Address Indexing, Event Log Queries, Hardware Wallet, HSM, PST, Output Descriptors, Index/Debug, and BOLT #12 Offers)

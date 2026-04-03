@@ -454,7 +454,7 @@ Algorithms: ML-DSA-87 (Dilithium5), ML-KEM-1024 (Kyber1024) - NIST Level 5
 Installation: See BUILD_STATUS.md
 
 # OpenSSL
-Version: 3.5.4+
+Version: 3.4.4
 Algorithms: SHA3-256
 ```
 

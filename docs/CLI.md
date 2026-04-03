@@ -795,6 +795,26 @@ done
 
 ---
 
+## intcoin-wallet (Standalone Wallet Tool)
+
+`intcoin-wallet` is a standalone CLI tool for offline wallet operations. It does not require a running intcoind.
+
+```bash
+# Create a new wallet
+intcoin-wallet create [-datadir=<dir>] [-wallet=<name>]
+
+# Display wallet info
+intcoin-wallet info [-datadir=<dir>] [-wallet=<name>]
+
+# Dump wallet contents
+intcoin-wallet dump [-datadir=<dir>] [-wallet=<name>] [-dumpfile=<file>]
+
+# Attempt to salvage a corrupted wallet
+intcoin-wallet salvage [-datadir=<dir>] [-wallet=<name>]
+```
+
+---
+
 ## Related Documentation
 
 - [RPC.md](RPC.md) - Complete RPC reference

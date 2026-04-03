@@ -1213,7 +1213,8 @@ Located in `include/intcoin/network_types.h`:
 // Network ports
 MAINNET_P2P_PORT = 2210
 TESTNET_P2P_PORT = 12210
-REGTEST_P2P_PORT = 22210
+SIGNET_P2P_PORT = 22210
+REGTEST_P2P_PORT = 32210
 
 // Connection limits
 MAX_OUTBOUND_CONNECTIONS = 8
@@ -3842,7 +3843,7 @@ struct MultiTxPackage {
 
 1. **Complex CPFP**: Multiple low-fee parents with one high-fee child
 2. **Lightning channels**: Commitment transactions with anchor outputs
-3. **Multi-party protocols**: Atomic swap chains
+3. **Multi-party protocols**: Multi-party signing workflows
 4. **Fee bumping**: Multiple dependent transactions bumped together
 
 ### Backward Compatibility

@@ -79,8 +79,8 @@ constexpr CAmount MAX_MONEY = 2210000000000000000LL;  // 221 billion INT
 |---------|----------|----------|
 | Mainnet | 2210 | 2211 |
 | Testnet | 12210 | 12211 |
-| Signet | 32210 | 32211 |
-| Regtest | 42210 | 42211 |
+| Signet | 22210 | 22211 |
+| Regtest | 32210 | 32211 |
 
 ### HD Wallet
 

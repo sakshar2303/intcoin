@@ -314,7 +314,7 @@ private:
 #include <memory>
 
 #include <boost/filesystem.hpp> // 4. Third-party libraries
-#include <rocksdb/db.h>
+#include <leveldb/db.h>
 
 #include "transaction.h"        // 5. Project headers
 #include "storage.h"
@@ -391,7 +391,7 @@ Manage resources with constructors/destructors:
 class DatabaseConnection {
 public:
     DatabaseConnection(const std::string& path) {
-        db_ = rocksdb::DB::Open(options, path, &db_);
+        db_ = leveldb::DB::Open(options, path, &db_);
     }
     
     ~DatabaseConnection() {
@@ -399,7 +399,7 @@ public:
     }
     
 private:
-    rocksdb::DB* db_;
+    leveldb::DB* db_;
 };
 
 // Use

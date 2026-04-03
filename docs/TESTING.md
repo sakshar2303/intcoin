@@ -355,8 +355,11 @@ Functional tests are Python-based integration tests in `test/functional/` that e
 | `rpc_wallet.py` | Wallet RPC commands |
 | `rpc_misc.py` | Miscellaneous RPC commands |
 | `p2p_connection.py` | P2P connection handling |
+| `p2p_relay.py` | P2P transaction relay |
 | `mempool_basic.py` | Mempool operations |
 | `mining_basic.py` | Mining operations |
+| `soak_test.py` | Long-running stability soak test |
+| `stress_test.py` | High-load stress test |
 
 ### Running Functional Tests
 

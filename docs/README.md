@@ -25,6 +25,7 @@ INTcoin is a post-quantum cryptocurrency using:
 - [Miner Guide](MINER_GUIDE.md) - Standalone miner usage
 - [Wallet Guide](WALLET.md) - Wallet features and usage
 - [Qt Wallet](QT_WALLET.md) - Desktop GUI wallet
+- [Monitoring](MONITORING.md) - Prometheus metrics endpoint
 
 ### Lightning Network
 
@@ -93,9 +94,9 @@ These are organized by audience:
 | Initial Reward | 105,113,636 INT |
 | Halving Interval | 1,051,200 blocks (~4 years) |
 | Max Supply | 221 trillion INT |
-| Address Prefix | `int1q` (mainnet) |
-| P2P Port | 2210 (mainnet), 12210 (testnet) |
-| RPC Port | 2211 (mainnet), 12211 (testnet) |
+| Address Prefix | `int1q` (mainnet), `tint1q` (testnet), `sint1q` (signet), `rint1q` (regtest) |
+| P2P Port | 2210 (mainnet), 12210 (testnet), 22210 (signet), 32210 (regtest) |
+| RPC Port | 2211 (mainnet), 12211 (testnet), 22211 (signet), 32211 (regtest) |
 
 ## Cryptographic Parameters
 

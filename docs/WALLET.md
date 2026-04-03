@@ -31,7 +31,7 @@
 - Compact Block Filters: BIP 157/158 for lightweight clients
 - Fee Bumping: RBF with bumpfee and pstbumpfee methods
 - Advanced Coin Selection: Branch & Bound, Single Random Draw, Knapsack algorithms
-- Cross-Chain: Atomic swap and bridge support
+- Cross-Chain: Atomic swap and bridge support (planned)
 
 ---
 
@@ -74,7 +74,7 @@ INTcoin v1.0.0 offers two wallet implementations:
 - **LevelDB Storage**: Persistent, fast key-value storage
 - **Encryption**: Optional wallet encryption with passphrase
 - **Backup/Restore**: Full wallet backup and recovery
-- **Cross-Chain**: Atomic swaps and bridge operations
+- **Cross-Chain**: Atomic swaps and bridge operations (planned)
 
 ### Related Documentation
 
@@ -1154,11 +1154,11 @@ Output descriptors provide a human-readable format for describing how addresses 
 ### Key Expressions
 
 ```
-KEY := <xpub>/path/* | <xprv>/path/* | <hex_pubkey>
+KEY := <ixpub>/path/* | <ixprv>/path/* | <hex_pubkey>
 
 Examples:
-  dil5(xpub.../44'/2210'/0'/0/*)           # Ranged receive addresses
-  multi(2,dil5(xpub1/*),dil5(xpub2/*))     # 2-of-2 multisig
+  dil5(ixpub.../44'/2210'/0'/0/*)           # Ranged receive addresses
+  multi(2,dil5(ixpub1/*),dil5(ixpub2/*))     # 2-of-2 multisig
   sh(multi(2,KEY1,KEY2,KEY3))              # P2SH-wrapped multisig
 ```
 
@@ -1168,7 +1168,7 @@ Examples:
 #include "intcoin/descriptor.h"
 
 // Parse a descriptor
-std::string desc_str = "dil5(xpub.../44'/2210'/0'/0/*)#checksum";
+std::string desc_str = "dil5(ixpub.../44'/2210'/0'/0/*)#checksum";
 auto parse_result = descriptor::Descriptor::Parse(desc_str);
 
 if (parse_result.IsOk()) {
@@ -1192,7 +1192,7 @@ if (parse_result.IsOk()) {
 Descriptors include an 8-character Bech32-style checksum:
 
 ```
-dil5([fingerprint/44'/2210'/0']xpub.../0/*)#abcd1234
+dil5([fingerprint/44'/2210'/0']ixpub.../0/*)#abcd1234
                                           ^^^^^^^^^
                                           checksum
 ```

@@ -117,5 +117,5 @@ bool isGood = net::IsBadPort(2210);  // false (INTcoin default)
 
 - Default P2P port (mainnet): 2210
 - Default P2P port (testnet): 12210
-- Default P2P port (regtest): 22210
-- Default P2P port (signet): 32210
+- Default P2P port (signet): 22210
+- Default P2P port (regtest): 32210

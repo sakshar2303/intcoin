@@ -84,6 +84,8 @@ lint1qrzw0r5k56aghxrht9n7ewk9nekzhemg39pm96v84tp8pm7t0vyczswk9eaj
 **Network Prefixes**:
 - **Mainnet**: `int1` - for production transactions with real value
 - **Testnet**: `tint1` - for testing purposes only (coins have no value)
+- **Signet**: `sint1` - for controlled testing environment
+- **Regtest**: `rint1` - for local regression testing
 - **Lightning Mainnet**: `lint1` - for Lightning Network invoices and payments
 - **Lightning Testnet**: `linti1` - for Lightning Network testing
 
@@ -498,7 +500,7 @@ cd build
 | **QR Efficiency** | Better (alphanumeric) | Worse (mixed case) |
 | **Length** | 57-61 chars | 26-35 chars |
 | **Readability** | High (no confusing chars) | Medium (0/O, l/1 confusion) |
-| **Networks** | int1/tint1/lint1 | Different version bytes |
+| **Networks** | int1/tint1/sint1/rint1/lint1 | Different version bytes |
 
 ### Migration from Legacy Formats
 

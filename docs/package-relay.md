@@ -39,13 +39,13 @@ Without package relay, a transaction with insufficient fees cannot be "bumped" b
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│ Scenario: Parent TX has 0.5 sat/vB fee (below mempool min)  │
+│ Scenario: Parent TX has 0.5 int/vB fee (below mempool min)  │
 ├─────────────────────────────────────────────────────────────┤
 │                                                              │
-│   Parent (0.5 sat/vB)                                       │
+│   Parent (0.5 int/vB)                                       │
 │        │                                                     │
 │        ▼                                                     │
-│   Child (100 sat/vB)                                        │
+│   Child (100 int/vB)                                        │
 │                                                              │
 │ Without package relay:                                       │
 │   1. Parent rejected (fee too low)                          │
@@ -204,10 +204,10 @@ PackageValidationResult ValidatePackage(const Package& package) {
 CPFP allows a child transaction to increase the effective feerate of its parent:
 
 ```
-Parent: 1000 bytes, 500 sat fee (0.5 sat/vB)
-Child:  200 bytes, 2000 sat fee (10 sat/vB)
+Parent: 1000 bytes, 500 base unit fee (0.5 int/vB)
+Child:  200 bytes, 2000 base unit fee (10 int/vB)
 ──────────────────────────────────────────────
-Package: 1200 bytes, 2500 sat fee (2.08 sat/vB)
+Package: 1200 bytes, 2500 base unit fee (2.08 int/vB)
 ```
 
 ### Ancestor Feerate Calculation

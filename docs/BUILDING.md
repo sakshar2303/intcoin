@@ -25,7 +25,7 @@ Complete guide for building INTcoin on all supported platforms.
 
 | Component | Requirement |
 |-----------|-------------|
-| **OS** | macOS 12.0+, Linux 5.x+, FreeBSD 13+, Windows 10+ |
+| **OS** | macOS 12.0+, Linux 5.x+ (including Alpine, Arch), FreeBSD 14+, OpenBSD 7.6+, NetBSD 10+, DragonFlyBSD 6.4+, Windows 10+ |
 | **Architecture** | 64-bit (x86_64 or ARM64) |
 | **CMake** | 3.20 or higher |
 | **Compiler** | GCC 11+, Clang 14+, Apple Clang 14+ |
@@ -269,6 +269,7 @@ The depends system supports cross-compilation to different architectures:
 |--------|--------|-------|
 | Linux x86_64 | x86_64-pc-linux-gnu | Primary target |
 | Linux ARM64 | aarch64-linux-gnu | Raspberry Pi 4+ |
+| Linux RISC-V 64 | riscv64-linux-gnu | Cross-compile from x86_64 |
 | macOS x86_64 | x86_64-apple-darwin | Intel Macs |
 | macOS ARM64 | aarch64-apple-darwin | Apple Silicon |
 | Windows | x86_64-w64-mingw32 | Cross-compile from Linux |

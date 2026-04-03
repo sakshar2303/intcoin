@@ -556,7 +556,7 @@ See [P2P Network Documentation](P2P_NETWORK.md) for complete details.
 
 ## Storage Layer
 
-### RocksDB Schema
+### LevelDB Schema
 
 ```
 Prefix | Key                    | Value
@@ -578,8 +578,8 @@ BlockchainDB uses RAII throughout for exception-safe resource management:
 
 ```cpp
 class BlockchainDB::Impl {
-    std::unique_ptr<rocksdb::DB> db_;       // RAII: auto-cleanup on destruction
-    std::unique_ptr<rocksdb::WriteBatch> batch_;  // RAII: batch operations
+    std::unique_ptr<leveldb::DB> db_;       // RAII: auto-cleanup on destruction
+    std::unique_ptr<leveldb::WriteBatch> batch_;  // RAII: batch operations
     // ...
 };
 ```
@@ -591,7 +591,7 @@ class BlockchainDB::Impl {
 
 ### Configurable Options
 
-RocksDB can be tuned for different system configurations:
+LevelDB can be tuned for different system configurations:
 
 ```cpp
 BlockchainDBConfig config;
@@ -615,7 +615,7 @@ db.Open();
 
 ```cpp
 class BlockchainDB {
-    std::unique_ptr<rocksdb::DB> db_;  // RAII
+    std::unique_ptr<leveldb::DB> db_;  // RAII
 
 public:
     // Configuration
@@ -655,7 +655,7 @@ Corruption types detected:
 - Index inconsistencies (block, tx, address)
 - UTXO set mismatches
 - Chain discontinuity
-- RocksDB-level corruption
+- LevelDB-level corruption
 
 ### Database Repair
 
@@ -665,7 +665,7 @@ Automatic repair for repairable corruption types:
 - `RebuildAddressIndexes()` - Recreate from transactions
 - `RebuildUTXOSet()` - Replay blockchain
 - `TruncateChain()` - Remove blocks from height
-- `RestoreFromBackup()` - RocksDB BackupEngine restore
+- `RestoreFromBackup()` - LevelDB BackupEngine restore
 
 ### Batch Operations RAII
 
@@ -674,7 +674,7 @@ Batch operations now use RAII for exception safety:
 ```cpp
 class BlockchainDB {
     // Using RAII for automatic cleanup
-    std::unique_ptr<rocksdb::WriteBatch> batch_;  // Automatic cleanup
+    std::unique_ptr<leveldb::WriteBatch> batch_;  // Automatic cleanup
 
     Result<void> BeginBatch();   // Uses std::make_unique
     Result<void> CommitBatch();  // Uses reset()
@@ -693,9 +693,9 @@ Backup engine operations now use RAII wrapper for exception safety:
 
 ```cpp
 // RAII wrapper for exception safety
-rocksdb::BackupEngine* raw_engine = nullptr;
-rocksdb::BackupEngine::Open(..., &raw_engine);
-std::unique_ptr<rocksdb::BackupEngine> backup_engine(raw_engine);
+leveldb::BackupEngine* raw_engine = nullptr;
+leveldb::BackupEngine::Open(..., &raw_engine);
+std::unique_ptr<leveldb::BackupEngine> backup_engine(raw_engine);
 // Automatic cleanup even if exception thrown
 ```
 
@@ -707,7 +707,7 @@ New RPC methods for database management:
 
 | Method | Description |
 |--------|-------------|
-| `compactdb` | Trigger RocksDB compaction |
+| `compactdb` | Trigger LevelDB compaction |
 | `backupblockchain` | Create database backup |
 | `verifydb` | Verify integrity at specified level |
 | `repairdb` | Attempt automatic repair |
@@ -1414,7 +1414,7 @@ Priority-based eviction order:
 
 ### Planned for Future Releases
 - **Enhanced Privacy**: Confidential Transactions
-- **Cross-Chain Atomic Swaps**: HTLC-based trustless swaps
+- **Cross-Chain Atomic Swaps**: HTLC-based trustless swaps (planned)
 - **Mobile Wallets**: iOS and Android SPV clients
 - **Hardware Wallet Support**: Ledger/Trezor integration
 - **Zero-Knowledge Proofs**: Enhanced privacy layer

@@ -426,7 +426,7 @@ manager.ApplySnapshot();  // Uses batch callback automatically
 
 - **liboqs** (v0.15.0+) - Post-quantum cryptography
 - **C++23** - std::array, std::thread, std::future
-- **RocksDB** - UTXO set storage
+- **LevelDB** - UTXO set storage
 - **intcoin/crypto.h** - Dilithium5, SHA3-256 wrappers
 
 ### Compilation

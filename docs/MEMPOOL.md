@@ -152,7 +152,7 @@ Transactions are organized into priority levels:
 | LOW | 0 | Standard transactions | 10,000 |
 | NORMAL | 1 | Normal priority | 20,000 |
 | HIGH | 2 | High fee transactions | 5,000 |
-| HTLC | 3 | Atomic swaps, Lightning | 2,000 |
+| HTLC | 3 | Lightning HTLCs | 2,000 |
 | CRITICAL | 4 | System transactions | 500 |
 
 ---
