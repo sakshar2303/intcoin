@@ -448,6 +448,301 @@ jobs:
         path: release/INTcoin-${{ steps.version.outputs.version }}-Fedora.*
 
   # ============================================================================
+  # Alpine Linux Build (musl libc)
+  # ============================================================================
+  build-alpine:
+    name: Build All Binaries (Alpine)
+    runs-on: ubuntu-24.04
+    container:
+      image: alpine:3.21
+
+    steps:
+    - name: Install dependencies
+      run: |
+        apk add --no-cache \
+          git build-base cmake ninja \
+          openssl-dev boost-dev leveldb-dev snappy-dev \
+          curl-dev libsodium-dev jsoncpp-dev \
+          zeromq-dev libevent-dev linux-headers
+
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Cache liboqs
+      id: cache-liboqs-alpine
+      uses: actions/cache@v4
+      with:
+        path: ~/liboqs
+        key: alpine-release-liboqs-0.15.0-portable
+
+    - name: Build liboqs
+      if: steps.cache-liboqs-alpine.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch 0.15.0 --depth 1 https://github.com/open-quantum-safe/liboqs.git ~/liboqs-src
+        cd ~/liboqs-src && mkdir build && cd build
+        cmake -GNinja -DCMAKE_INSTALL_PREFIX=$HOME/liboqs -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_C_FLAGS="${LINUX_ARCH_FLAGS}" -DCMAKE_CXX_FLAGS="${LINUX_ARCH_FLAGS}" \
+          -DOQS_DIST_BUILD=ON ..
+        ninja && ninja install
+
+    - name: Cache RandomX
+      id: cache-randomx-alpine
+      uses: actions/cache@v4
+      with:
+        path: ~/randomx
+        key: alpine-release-randomx-2.0-portable
+
+    - name: Build RandomX
+      if: steps.cache-randomx-alpine.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch v2.0 --depth 1 https://github.com/tevador/RandomX.git ~/randomx-src
+        cd ~/randomx-src && mkdir build && cd build
+        cmake -DCMAKE_INSTALL_PREFIX=$HOME/randomx -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_C_FLAGS="${LINUX_ARCH_FLAGS}" -DCMAKE_CXX_FLAGS="${LINUX_ARCH_FLAGS}" ..
+        make -j$(nproc) && make install
+
+    - name: Configure and Build
+      run: |
+        cmake -B build -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_PREFIX_PATH="$HOME/liboqs;$HOME/randomx" \
+          -DCMAKE_C_FLAGS="${LINUX_ARCH_FLAGS}" -DCMAKE_CXX_FLAGS="${LINUX_ARCH_FLAGS}" \
+          -DBUILD_TESTS=OFF -DBUILD_WALLET_QT=OFF -DUSE_MARCH_NATIVE=OFF -GNinja
+        cmake --build build --config Release -j$(nproc)
+
+    - name: Get version
+      id: version
+      run: echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+
+    - name: Package release
+      run: |
+        VER=${{ steps.version.outputs.version }}
+        DIR="release/INTcoin-${VER}-Alpine"
+        mkdir -p "${DIR}"
+        for bin in intcoind intcoin-cli intcoin-miner intcoin-wallet; do
+          [ -f "build/bin/${bin}" ] && cp "build/bin/${bin}" "${DIR}/"
+        done
+        cp README.md LICENSE "${DIR}/"
+        cd release
+        tar -czvf "INTcoin-${VER}-Alpine.tar.gz" "INTcoin-${VER}-Alpine"
+
+    - name: Upload release artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: release-alpine
+        path: release/INTcoin-${{ steps.version.outputs.version }}-Alpine.*
+
+  # ============================================================================
+  # Arch Linux Build (rolling)
+  # ============================================================================
+  build-arch:
+    name: Build All Binaries (Arch)
+    runs-on: ubuntu-24.04
+    container:
+      image: archlinux:latest
+
+    steps:
+    - name: Install dependencies
+      run: |
+        pacman -Syu --noconfirm \
+          git base-devel cmake ninja \
+          openssl boost leveldb snappy \
+          curl libsodium jsoncpp zeromq libevent
+
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Cache liboqs
+      id: cache-liboqs-arch
+      uses: actions/cache@v4
+      with:
+        path: ~/liboqs
+        key: arch-release-liboqs-0.15.0-portable
+
+    - name: Build liboqs
+      if: steps.cache-liboqs-arch.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch 0.15.0 --depth 1 https://github.com/open-quantum-safe/liboqs.git ~/liboqs-src
+        cd ~/liboqs-src && mkdir build && cd build
+        cmake -GNinja -DCMAKE_INSTALL_PREFIX=$HOME/liboqs -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_C_FLAGS="${LINUX_ARCH_FLAGS}" -DCMAKE_CXX_FLAGS="${LINUX_ARCH_FLAGS}" \
+          -DOQS_DIST_BUILD=ON ..
+        ninja && ninja install
+
+    - name: Cache RandomX
+      id: cache-randomx-arch
+      uses: actions/cache@v4
+      with:
+        path: ~/randomx
+        key: arch-release-randomx-2.0-portable
+
+    - name: Build RandomX
+      if: steps.cache-randomx-arch.outputs.cache-hit != 'true'
+      run: |
+        git clone --branch v2.0 --depth 1 https://github.com/tevador/RandomX.git ~/randomx-src
+        cd ~/randomx-src && mkdir build && cd build
+        cmake -DCMAKE_INSTALL_PREFIX=$HOME/randomx -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_C_FLAGS="${LINUX_ARCH_FLAGS}" -DCMAKE_CXX_FLAGS="${LINUX_ARCH_FLAGS}" ..
+        make -j$(nproc) && make install
+
+    - name: Configure and Build
+      run: |
+        cmake -B build -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_PREFIX_PATH="$HOME/liboqs;$HOME/randomx" \
+          -DCMAKE_C_FLAGS="${LINUX_ARCH_FLAGS}" -DCMAKE_CXX_FLAGS="${LINUX_ARCH_FLAGS}" \
+          -DBUILD_TESTS=OFF -DBUILD_WALLET_QT=OFF -DUSE_MARCH_NATIVE=OFF -GNinja
+        cmake --build build --config Release -j$(nproc)
+
+    - name: Get version
+      id: version
+      run: echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+
+    - name: Package release
+      run: |
+        VER=${{ steps.version.outputs.version }}
+        DIR="release/INTcoin-${VER}-Arch"
+        mkdir -p "${DIR}"
+        for bin in intcoind intcoin-cli intcoin-miner intcoin-wallet; do
+          [ -f "build/bin/${bin}" ] && cp "build/bin/${bin}" "${DIR}/"
+        done
+        cp README.md LICENSE "${DIR}/"
+        cd release
+        tar -czvf "INTcoin-${VER}-Arch.tar.gz" "INTcoin-${VER}-Arch"
+
+    - name: Upload release artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: release-arch
+        path: release/INTcoin-${{ steps.version.outputs.version }}-Arch.*
+
+  # ============================================================================
+  # FreeBSD Build
+  # ============================================================================
+  build-freebsd:
+    name: Build All Binaries (FreeBSD)
+    runs-on: ubuntu-24.04
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Build on FreeBSD
+      uses: vmactions/freebsd-vm@v1
+      with:
+        release: "14.2"
+        usesh: true
+        prepare: |
+          pkg install -y cmake ninja git openssl boost-libs leveldb snappy curl libsodium jsoncpp
+        run: |
+          git clone --branch 0.15.0 --depth 1 https://github.com/open-quantum-safe/liboqs.git /tmp/liboqs-src
+          cd /tmp/liboqs-src && mkdir build && cd build
+          cmake -GNinja -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_BUILD_TYPE=Release \
+            -DOQS_USE_OPENSSL=OFF -DOQS_PERMIT_UNSUPPORTED_ARCHITECTURE=ON \
+            -DOQS_MINIMAL_BUILD="KEM_ml_kem_1024;SIG_ml_dsa_87" ..
+          ninja && ninja install
+
+          git clone --branch v2.0 --depth 1 https://github.com/tevador/RandomX.git /tmp/randomx-src
+          cd /tmp/randomx-src && mkdir build && cd build
+          cmake -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_BUILD_TYPE=Release ..
+          make -j$(sysctl -n hw.ncpu) && make install
+
+          cd $GITHUB_WORKSPACE
+          cmake -B build -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTS=OFF -DBUILD_WALLET_QT=OFF -DUSE_MARCH_NATIVE=OFF -GNinja
+          ninja -C build -j$(sysctl -n hw.ncpu)
+
+          VER=${GITHUB_REF#refs/tags/}
+          DIR="release/INTcoin-${VER}-FreeBSD"
+          mkdir -p "${DIR}"
+          for bin in intcoind intcoin-cli intcoin-miner intcoin-wallet; do
+            [ -f "build/bin/${bin}" ] && cp "build/bin/${bin}" "${DIR}/"
+          done
+          cp README.md LICENSE "${DIR}/"
+          cd release && tar -czvf "INTcoin-${VER}-FreeBSD.tar.gz" "INTcoin-${VER}-FreeBSD"
+
+    - name: Upload release artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: release-freebsd
+        path: release/INTcoin-*-FreeBSD.*
+
+  # ============================================================================
+  # RISC-V Build (Cross-compile)
+  # ============================================================================
+  build-riscv:
+    name: Build CLI Binaries (RISC-V 64)
+    runs-on: ubuntu-24.04
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Install cross-compilation toolchain
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          gcc-riscv64-linux-gnu g++-riscv64-linux-gnu \
+          cmake ninja-build libssl-dev libboost-all-dev
+
+    - name: Build liboqs for RISC-V
+      run: |
+        git clone --branch 0.15.0 --depth 1 https://github.com/open-quantum-safe/liboqs.git ~/liboqs-src
+        cd ~/liboqs-src && mkdir build && cd build
+        cmake -GNinja -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=riscv64 \
+          -DCMAKE_C_COMPILER=riscv64-linux-gnu-gcc -DCMAKE_CXX_COMPILER=riscv64-linux-gnu-g++ \
+          -DCMAKE_INSTALL_PREFIX=$HOME/liboqs-riscv -DCMAKE_BUILD_TYPE=Release \
+          -DOQS_USE_OPENSSL=OFF -DOQS_PERMIT_UNSUPPORTED_ARCHITECTURE=ON \
+          -DOQS_MINIMAL_BUILD="KEM_ml_kem_1024;SIG_ml_dsa_87" -DBUILD_SHARED_LIBS=OFF ..
+        ninja && ninja install
+
+    - name: Build RandomX for RISC-V
+      run: |
+        git clone --branch v2.0 --depth 1 https://github.com/tevador/RandomX.git ~/randomx-src
+        cd ~/randomx-src && mkdir build && cd build
+        cmake -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=riscv64 \
+          -DCMAKE_C_COMPILER=riscv64-linux-gnu-gcc -DCMAKE_CXX_COMPILER=riscv64-linux-gnu-g++ \
+          -DCMAKE_INSTALL_PREFIX=$HOME/randomx-riscv -DCMAKE_BUILD_TYPE=Release \
+          -DBUILD_SHARED_LIBS=OFF ..
+        make -j$(nproc) && make install
+
+    - name: Configure and Build
+      run: |
+        cmake -B build -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=riscv64 \
+          -DCMAKE_C_COMPILER=riscv64-linux-gnu-gcc -DCMAKE_CXX_COMPILER=riscv64-linux-gnu-g++ \
+          -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$HOME/liboqs-riscv;$HOME/randomx-riscv" \
+          -DBUILD_TESTS=OFF -DBUILD_WALLET_QT=OFF -DUSE_LEVELDB=OFF -DUSE_MARCH_NATIVE=OFF -GNinja
+        cmake --build build --config Release -j$(nproc)
+
+    - name: Get version
+      id: version
+      run: echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+
+    - name: Package release
+      run: |
+        VER=${{ steps.version.outputs.version }}
+        DIR="release/INTcoin-${VER}-RISCV64"
+        mkdir -p "${DIR}"
+        for bin in intcoind intcoin-cli intcoin-miner; do
+          [ -f "build/bin/${bin}" ] && cp "build/bin/${bin}" "${DIR}/"
+        done
+        cp README.md LICENSE "${DIR}/"
+        cd release
+        tar -czvf "INTcoin-${VER}-RISCV64.tar.gz" "INTcoin-${VER}-RISCV64"
+
+    - name: Upload release artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: release-riscv64
+        path: release/INTcoin-${{ steps.version.outputs.version }}-RISCV64.*
+
+  # ============================================================================
   # Windows Binaries (Cross-compile via Docker)
   # ============================================================================
   build-windows:
@@ -522,7 +817,7 @@ jobs:
   # ============================================================================
   publish:
     name: Publish Release
-    needs: [build, build-debian, build-fedora, build-windows]
+    needs: [build, build-debian, build-fedora, build-alpine, build-arch, build-freebsd, build-riscv, build-windows]
     runs-on: ubuntu-latest
 
     steps:
@@ -545,6 +840,10 @@ jobs:
           artifacts/release-linux-x64-ubuntu/INTcoin-*-Linux.tar.gz
           artifacts/release-debian/INTcoin-*-Debian.tar.gz
           artifacts/release-fedora/INTcoin-*-Fedora.tar.gz
+          artifacts/release-alpine/INTcoin-*-Alpine.tar.gz
+          artifacts/release-arch/INTcoin-*-Arch.tar.gz
+          artifacts/release-freebsd/INTcoin-*-FreeBSD.tar.gz
+          artifacts/release-riscv64/INTcoin-*-RISCV64.tar.gz
           artifacts/release-macos-arm64/INTcoin-*-macOS.zip
           artifacts/release-windows/INTcoin-*-Windows.zip
         fail_on_unmatched_files: false
