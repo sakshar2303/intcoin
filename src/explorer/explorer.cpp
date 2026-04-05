@@ -2701,6 +2701,9 @@ std::string Explorer::RenderTxPage(const std::string& txid) const {
     return html.str();
 }
 
+// Render HTML page showing address balance, UTXOs, and recent transactions.
+// Validates the address, queries the UTXO set for matching outputs, and
+// builds an HTML response with balance summary and transaction history.
 std::string Explorer::RenderAddressPage(const std::string& address) const {
     std::ostringstream html;
 
