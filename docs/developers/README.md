@@ -52,7 +52,7 @@ cmake --build build -j$(nproc)
 ```cpp
 // Monetary
 constexpr int64_t COIN = 10000;              // 4 decimal places
-constexpr int64_t MAX_MONEY = 221000000000000000LL;  // 22.1B INT
+constexpr int64_t MAX_MONEY = 2210000000000000000LL;  // 221 trillion INT
 
 // Network
 constexpr uint16_t MAINNET_PORT = 2210;
