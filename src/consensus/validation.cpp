@@ -602,7 +602,16 @@ bool CheckBlockHeaderWithPoW(const CBlockHeader& header,
                                          "Target is zero");
         }
 
-        // Check that hash meets target
+        // Check RandomX proof of work
+        if (!mining::GetPoW().IsInitialized() || !mining::GetPoW().CheckProof(header)) {
+            logging::GetLogger().Debug(logging::Category::VALIDATION, "validation.cpp:CheckBlockHeaderWithPoW",
+                "REJECTED hash=" + hash_short + "... reason=randomx-pow-failed");
+            return stateMachine.Invalid(BlockValidationResult::BLOCK_INVALID_POW,
+                                         "randomx-pow-failed",
+                                         "RandomX proof of work check failed");
+        }
+
+        // Also check that SHA3 hash meets target
         uint256 hash = header.GetHash();
         if (hash > target) {
             logging::GetLogger().Debug(logging::Category::VALIDATION, "validation.cpp:CheckBlockHeaderWithPoW",
@@ -958,6 +967,11 @@ bool CheckBlockScripts(const CBlock& block,
                                              "Tried to spend coinbase before maturity");
             }
 
+            if (!MoneyRange(prevOut.nValue)) {
+                return stateMachine.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                             "bad-txns-input-value-outofrange",
+                                             "Input value out of range");
+            }
             nInputValue += prevOut.nValue;
 
             // Create signature checker

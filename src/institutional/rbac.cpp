@@ -740,10 +740,18 @@ void RBAC::SetPasswordPolicy(const PasswordPolicy& policy) {
 // ========== Private Methods ==========
 
 std::string RBAC::HashPassword(const std::string& password, const std::string& salt) const {
+    // Iterated SHA3-256 (100,000 rounds) for brute-force resistance
     crypto::SHA3_256 hasher;
     hasher.Update(crypto::ByteSpan{reinterpret_cast<const uint8_t*>(salt.data()), salt.size()});
     hasher.Update(crypto::ByteSpan{reinterpret_cast<const uint8_t*>(password.data()), password.size()});
     auto hash = hasher.Finalize();
+
+    for (int i = 0; i < 99999; ++i) {
+        crypto::SHA3_256 round;
+        round.Update(crypto::ByteSpan{hash.data(), hash.size()});
+        round.Update(crypto::ByteSpan{reinterpret_cast<const uint8_t*>(salt.data()), salt.size()});
+        hash = round.Finalize();
+    }
 
     std::ostringstream oss;
     for (uint8_t b : hash) {

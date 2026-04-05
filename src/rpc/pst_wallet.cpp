@@ -109,13 +109,14 @@ JSONValue walletcreatedfundedpst(const JSONRPCRequest& request) {
     // Create funded PST with change position tracking
     std::string error;
     int changePos = -1;
-    auto pstOpt = pst::CreatePSTFromWallet(wallet, recipients, {}, feeRate, &error, &changePos);
+    int32_t currentHeight = rpc::g_chainman ? rpc::g_chainman->ActiveHeight() : 0;
+    auto pstOpt = pst::CreatePSTFromWallet(wallet, recipients, currentHeight, {}, feeRate, &error, &changePos);
     if (!pstOpt) {
         throw JSONRPCError(RPCErrorCode::WALLET_ERROR, error);
     }
 
     // Fill with wallet data
-    pst::FillPSTFromWallet(*pstOpt, wallet);
+    pst::FillPSTFromWallet(*pstOpt, wallet, currentHeight);
 
     JSONObject result;
     result.emplace_back("pst", JSONValue{pstOpt->ToBase64()});
@@ -166,7 +167,8 @@ JSONValue walletprocesspst(const JSONRPCRequest& request) {
     auto& pst = *pstOpt;
 
     // Fill with wallet UTXO data
-    pst::FillPSTFromWallet(pst, wallet);
+    int32_t fillHeight = rpc::g_chainman ? rpc::g_chainman->ActiveHeight() : 0;
+    pst::FillPSTFromWallet(pst, wallet, fillHeight);
 
     // Sign if requested
     size_t signed_count = 0;
@@ -220,7 +222,8 @@ JSONValue signpst(const JSONRPCRequest& request) {
     auto& pst = *pstOpt;
 
     // Fill UTXO data first
-    pst::FillPSTFromWallet(pst, wallet);
+    int32_t signHeight = rpc::g_chainman ? rpc::g_chainman->ActiveHeight() : 0;
+    pst::FillPSTFromWallet(pst, wallet, signHeight);
 
     // Sign
     size_t signed_count = pst::SignPSTWithWallet(pst, wallet, sighash);

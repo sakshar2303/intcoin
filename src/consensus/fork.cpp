@@ -494,7 +494,7 @@ void ForkProtection::PruneChainTips() {
                            // Remove invalid tips
                            if (tip.status == "invalid") return true;
                            // Remove very old tips (more than 1000 blocks behind)
-                           if (current_height - tip.height > 1000) return true;
+                           if (tip.height < 0 || static_cast<int64_t>(current_height) - tip.height > 1000) return true;
                            return false;
                        }),
         m_chain_tips.end());
@@ -571,6 +571,7 @@ ForkProtection::ForkStats ForkProtection::GetStats() const {
 
 bool ForkProtection::IsBlockFinal(int32_t height) const {
     std::lock_guard<std::mutex> lock(m_state_mutex);
+    if (height < 0 || height > m_current_height) return false;
     return (m_current_height - height) >= m_config.finality_depth;
 }
 

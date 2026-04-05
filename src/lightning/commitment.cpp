@@ -361,10 +361,16 @@ CommitmentTx CommitmentTxBuilder::Build(
     CAmount local_base = local_balance_mint / 1000;
     CAmount remote_base = remote_balance_mint / 1000;
 
-    // For simplicity, assume the funder (local in this case) pays the fee
+    // The funder (local in this case) pays the fee
     if (is_local_commitment) {
+        if (local_base < result.fee_mint) {
+            result.fee_mint = local_base; // Cap fee to available balance
+        }
         local_base -= result.fee_mint;
     } else {
+        if (remote_base < result.fee_mint) {
+            result.fee_mint = remote_base; // Cap fee to available balance
+        }
         remote_base -= result.fee_mint;
     }
 

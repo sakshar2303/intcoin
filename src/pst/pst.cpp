@@ -692,20 +692,20 @@ std::optional<PartiallySignedTransaction> PartiallySignedTransaction::Deserializ
 
         switch (type) {
             case GlobalType::UNSIGNED_TX: {
-                // Deserialize transaction
-                // For now, store raw and reconstruct - full parsing would need more code
-                CMutableTransaction mtx;
-                // Parse version
+                // Deserialize the full transaction from the value bytes
                 if (value.size() < 4) {
                     if (error) *error = PSTError::INVALID_FORMAT;
                     return std::nullopt;
                 }
-                mtx.nVersion = static_cast<int32_t>(
-                    value[0] | (value[1] << 8) | (value[2] << 16) | (value[3] << 24));
-
-                // For simplicity, we'll use a stream-based approach in production
-                // This is a simplified version that handles the common case
-                pst.tx = mtx;
+                try {
+                    DataStream stream(value);
+                    CMutableTransaction mtx;
+                    stream >> mtx;
+                    pst.tx = mtx;
+                } catch (const std::exception&) {
+                    if (error) *error = PSTError::INVALID_FORMAT;
+                    return std::nullopt;
+                }
                 break;
             }
             case GlobalType::VERSION: {

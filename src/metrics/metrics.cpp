@@ -160,6 +160,15 @@ void MetricsServer::ServerLoop() {
 }
 
 void MetricsServer::HandleConnection(int clientSocket) {
+    // Set a short timeout to prevent slow-client DoS
+    struct timeval tv;
+    tv.tv_sec = 2;
+    tv.tv_usec = 0;
+    setsockopt(clientSocket, SOL_SOCKET, SO_RCVTIMEO,
+               reinterpret_cast<const char*>(&tv), sizeof(tv));
+    setsockopt(clientSocket, SOL_SOCKET, SO_SNDTIMEO,
+               reinterpret_cast<const char*>(&tv), sizeof(tv));
+
     // Read the HTTP request (we only need the first line)
     char buffer[4096];
     int bytes = recv(clientSocket, buffer, sizeof(buffer) - 1, 0);

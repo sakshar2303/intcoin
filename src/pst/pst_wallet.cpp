@@ -68,14 +68,13 @@ bool WalletSigningProvider::HaveKey(const wallet::CTxDestination& dest) const {
 
 size_t FillPSTFromWallet(
     PartiallySignedTransaction& pst,
-    wallet::WalletManager& wallet)
+    wallet::WalletManager& wallet,
+    int currentHeight)
 {
     if (!pst.tx) return 0;
 
     size_t filled = 0;
 
-    // Get current height (approximate - use a reasonable default)
-    int currentHeight = 1000000;  // Will work for most cases
     auto utxos = wallet.ListUnspent(currentHeight);
 
     for (size_t i = 0; i < pst.inputs.size(); ++i) {
@@ -151,6 +150,7 @@ size_t SignPSTWithWallet(
 std::optional<PartiallySignedTransaction> CreatePSTFromWallet(
     wallet::WalletManager& wallet,
     const std::vector<wallet::Recipient>& recipients,
+    int currentHeight,
     const wallet::CTxDestination& change_dest,
     CAmount fee_rate,
     std::string* error,
@@ -165,8 +165,6 @@ std::optional<PartiallySignedTransaction> CreatePSTFromWallet(
         total_output += recipient.amount;
     }
 
-    // Get spendable UTXOs (use large height to get all confirmed)
-    int currentHeight = 1000000;
     auto utxos = wallet.ListUnspent(currentHeight, 1);  // At least 1 confirmation
     if (utxos.empty()) {
         if (error) *error = "No spendable outputs available";

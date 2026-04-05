@@ -2509,6 +2509,8 @@ std::string Explorer::RenderBlockPage(const std::string& blockId) const {
         return html.str();
     }
 
+    std::lock_guard<std::mutex> lock(m_chainstate_lock);
+
     const storage::CBlockIndex* pindex = nullptr;
     if (std::all_of(blockId.begin(), blockId.end(), ::isdigit) && blockId.size() <= 9) {
         int height = std::stoi(blockId);
@@ -2741,13 +2743,17 @@ std::string Explorer::RenderAddressPage(const std::string& address) const {
             if (isPubkeyHash && script.size() == 25 && script[0] == 0x76) {
                 std::memcpy(scriptHash.begin(), &script[3], 20);
                 if (scriptHash == addrHash) {
-                    balance += coin.out.nValue;
+                    if (MoneyRange(coin.out.nValue) && MoneyRange(balance + coin.out.nValue)) {
+                        balance += coin.out.nValue;
+                    }
                     utxoCount++;
                 }
             } else if (!isPubkeyHash && script.size() == 23 && script[0] == 0xa9) {
                 std::memcpy(scriptHash.begin(), &script[2], 20);
                 if (scriptHash == addrHash) {
-                    balance += coin.out.nValue;
+                    if (MoneyRange(coin.out.nValue) && MoneyRange(balance + coin.out.nValue)) {
+                        balance += coin.out.nValue;
+                    }
                     utxoCount++;
                 }
             }

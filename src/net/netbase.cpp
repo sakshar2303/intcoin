@@ -468,7 +468,10 @@ bool Socks5(const std::string& strDest, uint16_t port, const ProxyCredentials* a
             return false;  // Server requires auth but we have no credentials
         }
 
-        // Send username/password (RFC 1929)
+        // Send username/password (RFC 1929 - max 255 bytes each)
+        if (auth->username.size() > 255 || auth->password.size() > 255) {
+            return false;
+        }
         std::vector<uint8_t> authRequest;
         authRequest.push_back(SOCKS5_AUTH::USERPASS_VERSION);
         authRequest.push_back(static_cast<uint8_t>(auth->username.size()));
@@ -500,7 +503,10 @@ bool Socks5(const std::string& strDest, uint16_t port, const ProxyCredentials* a
     connectRequest.push_back(SOCKS5::CMD_CONNECT);
     connectRequest.push_back(0x00);  // Reserved
 
-    // Use domain name type (proxy will resolve)
+    // Use domain name type (proxy will resolve, max 255 bytes per SOCKS5 spec)
+    if (strDest.size() > 255) {
+        return false;
+    }
     connectRequest.push_back(SOCKS5::ATYP_DOMAINNAME);
     connectRequest.push_back(static_cast<uint8_t>(strDest.size()));
     connectRequest.insert(connectRequest.end(), strDest.begin(), strDest.end());

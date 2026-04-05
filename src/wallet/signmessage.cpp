@@ -7,6 +7,7 @@
 #include <crypto/impl/sha3/sha3.h>
 #include <util/logging.h>
 
+#include <array>
 #include <cstring>
 
 namespace wallet {
@@ -45,16 +46,15 @@ std::string EncodeSignature(const std::vector<uint8_t>& sig) {
 }
 
 std::optional<std::vector<uint8_t>> DecodeSignature(const std::string& encoded) {
-    // Build decode table
-    static int decode_table[256];
-    static bool table_init = false;
-    if (!table_init) {
-        std::memset(decode_table, -1, sizeof(decode_table));
+    // Build decode table (thread-safe via static local initialization)
+    static const auto decode_table = []() {
+        std::array<int, 256> table;
+        table.fill(-1);
         for (int i = 0; i < 64; ++i) {
-            decode_table[static_cast<unsigned char>(BASE64_CHARS[i])] = i;
+            table[static_cast<unsigned char>(BASE64_CHARS[i])] = i;
         }
-        table_init = true;
-    }
+        return table;
+    }();
 
     std::vector<uint8_t> result;
     result.reserve(encoded.size() * 3 / 4);

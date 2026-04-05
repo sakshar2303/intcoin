@@ -38,7 +38,8 @@ private:
  */
 size_t FillPSTFromWallet(
     PartiallySignedTransaction& pst,
-    wallet::WalletManager& wallet);
+    wallet::WalletManager& wallet,
+    int currentHeight);
 
 /**
  * Sign PST using wallet keys.
@@ -67,6 +68,7 @@ size_t SignPSTWithWallet(
 std::optional<PartiallySignedTransaction> CreatePSTFromWallet(
     wallet::WalletManager& wallet,
     const std::vector<wallet::Recipient>& recipients,
+    int currentHeight,
     const wallet::CTxDestination& change_dest = {},
     CAmount fee_rate = DEFAULT_FEE_PER_KB,
     std::string* error = nullptr,

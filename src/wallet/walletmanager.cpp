@@ -1142,6 +1142,8 @@ SendResult WalletManager::SendToAddress(const std::string& address,
                                          bool subtractFee,
                                          int currentHeight)
 {
+    std::lock_guard<std::mutex> lock(m_mutex);
+
     SendResult result;
 
     auto dest = ParseAddress(address);
@@ -1150,32 +1152,66 @@ SendResult WalletManager::SendToAddress(const std::string& address,
         return result;
     }
 
+    if (!m_open) {
+        result.error = "Wallet not open";
+        return result;
+    }
+
     // Build recipient list
     std::vector<Recipient> recipients;
     recipients.emplace_back(*dest, amount, subtractFee);
 
-    CAmount fee = 0;
-    std::string error;
-    auto mtx = CreateTransaction(recipients, fee, error, currentHeight);
-    if (!mtx) {
-        result.error = error;
+    // Validate amounts
+    for (const auto& r : recipients) {
+        if (r.amount <= 0) {
+            result.error = "Invalid amount";
+            return result;
+        }
+    }
+
+    // Get available coins (using locked variant since we hold m_mutex)
+    auto utxos = ListUnspentLocked(currentHeight, 1, 9999999);
+    std::vector<Coin> coins;
+    for (const auto& utxo : utxos) {
+        auto coinOpt = m_utxos.GetCoin(utxo.outpoint);
+        if (coinOpt) {
+            coins.push_back(*coinOpt);
+        }
+    }
+
+    // Build transaction
+    TransactionBuildOptions opts;
+    opts.feeRatePerKb = m_feeSettings.m_pay_tx_fee.GetFeePerK() > 0
+                        ? m_feeSettings.m_pay_tx_fee.GetFeePerK()
+                        : DEFAULT_FEE_PER_KB;
+    opts.changeAddress = ParseAddress(GetNewChangeAddressLocked()).value_or(CTxDestination{});
+    opts.sign = false;
+
+    auto buildResult = TransactionBuilder::Build(recipients, coins, *this, opts);
+    if (!buildResult.success) {
+        result.error = buildResult.error;
         return result;
     }
 
-    if (!SignTransaction(*mtx, error)) {
-        result.error = error;
+    CAmount fee = buildResult.fee;
+    CMutableTransaction mtx(*buildResult.tx);
+
+    // Sign
+    std::string signError;
+    if (!SignTransactionLocked(mtx, signError)) {
+        result.error = signError;
         return result;
     }
 
     // Create final transaction
-    CTransactionRef tx = MakeTransactionRef(std::move(*mtx));
+    CTransactionRef tx = MakeTransactionRef(std::move(mtx));
     result.txid = tx->GetHash();
     result.fee = fee;
-    result.tx = tx;  // Include tx for relay
+    result.tx = tx;
     result.success = true;
 
-    // Add to wallet
-    AddTransaction(tx, uint256(), -1, -1);
+    // Add to wallet (using locked variant)
+    AddTransactionLocked(tx, uint256(), -1, -1);
 
     // Store comment
     if (!comment.empty()) {
@@ -1238,7 +1274,11 @@ std::optional<CMutableTransaction> WalletManager::CreateTransaction(
 bool WalletManager::SignTransaction(CMutableTransaction& mtx, std::string& error)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+    return SignTransactionLocked(mtx, error);
+}
 
+bool WalletManager::SignTransactionLocked(CMutableTransaction& mtx, std::string& error)
+{
     // For each input, find the coin and sign
     for (size_t i = 0; i < mtx.vin.size(); ++i) {
         auto coinOpt = m_utxos.GetCoin(mtx.vin[i].prevout);
