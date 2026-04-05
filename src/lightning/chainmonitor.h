@@ -434,6 +434,8 @@ struct MonitoredOutput {
  * - HTLC resolutions
  * - Revoked commitment broadcasts
  */
+class SweepManager;  // Forward declaration
+
 class ChainMonitor {
 public:
     ChainMonitor();
