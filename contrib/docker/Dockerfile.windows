@@ -8,7 +8,6 @@ ENV DEBIAN_FRONTEND=noninteractive
 # Install MinGW-w64 toolchain and build tools
 RUN apt-get update && apt-get install -y \
     build-essential \
-    cmake \
     ninja-build \
     git \
     curl \
@@ -21,6 +20,11 @@ RUN apt-get update && apt-get install -y \
     g++-mingw-w64-x86-64-posix \
     gcc-mingw-w64-x86-64-posix \
     && rm -rf /var/lib/apt/lists/*
+
+# Install CMake 3.31 (Ubuntu 24.04 only ships 3.28)
+RUN wget -q https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-x86_64.tar.gz \
+    && tar -xzf cmake-3.31.6-linux-x86_64.tar.gz -C /usr/local --strip-components=1 \
+    && rm cmake-3.31.6-linux-x86_64.tar.gz
 
 WORKDIR /opt/win-deps
 
