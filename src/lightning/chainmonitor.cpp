@@ -6,6 +6,7 @@
 #include <script/script.h>
 #include <script/interpreter.h>
 #include <script/sign.h>
+#include <util/logging.h>
 #include <util/serialize.h>
 
 #include <algorithm>
@@ -772,9 +773,90 @@ void ChainMonitor::DeadlineLoop() {
 
         if (m_stop_deadline_thread) break;
 
-        // Process urgent deadlines
-        // TODO: trigger automatic sweep broadcasting for critical deadlines
-        (void)GetDeadlinesByUrgency(DeadlineUrgency::CRITICAL, m_current_height);
+        uint32_t height = m_current_height;
+
+        // Process critical deadlines — schedule sweeps for any not yet handled
+        auto critical = GetDeadlinesByUrgency(DeadlineUrgency::CRITICAL, height);
+        if (m_sweep_manager && !m_sweep_destination.empty()) {
+            for (const auto& deadline : critical) {
+                if (deadline.resolved) continue;
+
+                COutPoint outpoint(deadline.txid, deadline.vout);
+
+                // Skip if already scheduled
+                {
+                    std::lock_guard<std::mutex> lock(m_auto_swept_mutex);
+                    if (m_auto_swept.count(outpoint)) continue;
+                    m_auto_swept.insert(outpoint);
+                }
+
+                // Schedule sweep
+                m_sweep_manager->ScheduleSweep(
+                    outpoint, deadline.channel_id, deadline.type,
+                    deadline.amount, deadline.deadline_height);
+
+                logging::GetLogger().Info(logging::Category::NET,
+                    "chainmonitor.cpp:DeadlineLoop",
+                    "Auto-scheduled " + std::string(GetDeadlineTypeName(deadline.type)) +
+                    " sweep for channel " + deadline.channel_id.id.ToString().substr(0, 16) +
+                    " deadline_height=" + std::to_string(deadline.deadline_height) +
+                    " blocks_remaining=" + std::to_string(deadline.GetBlocksRemaining(height)));
+
+                // Emit event for operator visibility
+                ChainEvent event;
+                event.type = ChainEventType::HTLC_TIMEOUT_CONFIRMED;
+                event.channel_id = deadline.channel_id;
+                event.txid = deadline.txid;
+                event.block_height = height;
+                event.message = "Auto-sweep scheduled: " +
+                    std::string(GetDeadlineTypeName(deadline.type)) +
+                    " (" + std::to_string(deadline.GetBlocksRemaining(height)) + " blocks remaining)";
+                EmitEvent(event);
+            }
+
+            // Broadcast any pending sweeps that haven't been sent yet
+            auto pending = m_sweep_manager->GetPendingSweeps();
+            for (auto& sweep : pending) {
+                if (!sweep.broadcast && sweep.sweep_tx) {
+                    if (m_sweep_manager->BroadcastSweep(sweep)) {
+                        logging::GetLogger().Info(logging::Category::NET,
+                            "chainmonitor.cpp:DeadlineLoop",
+                            "Auto-broadcast sweep tx " + sweep.sweep_tx->GetHash().ToString().substr(0, 16) +
+                            " for channel " + sweep.channel_id.id.ToString().substr(0, 16));
+                    }
+                }
+            }
+
+            // Bump fees on sweeps that are stuck (already broadcast but not confirmed)
+            auto needs_bump = m_sweep_manager->GetSweepsNeedingBump(height);
+            for (auto* sweep : needs_bump) {
+                // Use URGENT fee target for critical deadlines
+                FeeTarget target = (sweep->deadline_height > 0 &&
+                    sweep->deadline_height - height < 6)
+                    ? FeeTarget::URGENT : FeeTarget::HIGH_PRIORITY;
+
+                if (m_sweep_manager->BumpSweepFee(*sweep, target)) {
+                    logging::GetLogger().Info(logging::Category::NET,
+                        "chainmonitor.cpp:DeadlineLoop",
+                        "Fee-bumped sweep for channel " + sweep->channel_id.id.ToString().substr(0, 16) +
+                        " bump_count=" + std::to_string(sweep->bump_count) +
+                        " new_fee=" + std::to_string(sweep->current_fee));
+                }
+            }
+        }
+
+        // Also process HIGH urgency deadlines for early warning logging
+        auto high = GetDeadlinesByUrgency(DeadlineUrgency::HIGH, height);
+        for (const auto& deadline : high) {
+            if (deadline.resolved) continue;
+            if (deadline.GetUrgency(height) == DeadlineUrgency::HIGH) {
+                logging::GetLogger().Warning(logging::Category::NET,
+                    "chainmonitor.cpp:DeadlineLoop",
+                    std::string(GetDeadlineTypeName(deadline.type)) +
+                    " approaching deadline: channel=" + deadline.channel_id.id.ToString().substr(0, 16) +
+                    " blocks_remaining=" + std::to_string(deadline.GetBlocksRemaining(height)));
+            }
+        }
     }
 }
 

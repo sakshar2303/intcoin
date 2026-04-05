@@ -502,6 +502,20 @@ public:
     }
 
     /**
+     * Set sweep manager for automatic sweep broadcasting.
+     */
+    void SetSweepManager(SweepManager* mgr) {
+        m_sweep_manager = mgr;
+    }
+
+    /**
+     * Set destination script for automatic sweeps.
+     */
+    void SetSweepDestination(const CScript& script) {
+        m_sweep_destination = script;
+    }
+
+    /**
      * Subscribe to chain events.
      */
     void Subscribe(ChainEventCallback callback);
@@ -679,6 +693,12 @@ private:
     // Fee bumping callbacks
     AnchorSignCallback m_anchor_sign_callback;
     BroadcastCallback m_broadcast_callback;
+
+    // Automatic sweep broadcasting
+    SweepManager* m_sweep_manager{nullptr};
+    CScript m_sweep_destination;
+    std::set<COutPoint> m_auto_swept;  // Outpoints already scheduled for sweep
+    std::mutex m_auto_swept_mutex;
 
     // Background thread for deadline checking
     std::thread m_deadline_thread;
