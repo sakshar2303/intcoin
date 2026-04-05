@@ -3118,8 +3118,8 @@ Benefits:
 All audit log string fields are now escaped:
 
 ```cpp
-ss << "\"actor_id\":\"" << JsonEscape(actor_id) << "\",";
-ss << "\"description\":\"" << JsonEscape(description) << "\",";
+ss << "\"actor_id\":\"" << util::EscapeJson(actor_id) << "\",";
+ss << "\"description\":\"" << util::EscapeJson(description) << "\",";
 // ... all string fields
 ```
 

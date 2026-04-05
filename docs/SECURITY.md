@@ -420,7 +420,7 @@ std::string decoded = UrlDecode(rawPath);
 std::string safePath = SanitizePath(decoded);  // ".." and "//" removed
 
 // HTML escaping prevents XSS
-std::string safeOutput = HtmlEscape(userInput);  // <, >, &, ", ' escaped
+std::string safeOutput = util::EscapeHtml(userInput);  // <, >, &, ", ' escaped
 ```
 
 ### Security Headers
