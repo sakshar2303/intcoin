@@ -272,6 +272,7 @@ private:
  */
 struct P2PBlockTemplate {
     CBlockHeader header;
+    CTransactionRef coinbaseTx;
     int32_t height{0};
     uint32_t nBits{0};
 

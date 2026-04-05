@@ -802,8 +802,9 @@ std::optional<P2PBlockTemplate> CreateP2PBlockTemplate(
     coinbaseOut.scriptPubKey = coinbaseScript;
     coinbase.vout.push_back(coinbaseOut);
 
-    // Compute merkle root (just coinbase for solo mining)
-    tmpl.header.hashMerkleRoot = coinbase.GetHash();
+    // Store coinbase transaction and compute merkle root
+    tmpl.coinbaseTx = MakeTransactionRef(std::move(coinbase));
+    tmpl.header.hashMerkleRoot = tmpl.coinbaseTx->GetHash();
 
     return tmpl;
 }

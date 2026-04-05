@@ -482,6 +482,7 @@ void P2PMiningThread(int threadId, MinerConfig& config, MiningStats& stats,
                 block.nTime = header.nTime;
                 block.nBits = header.nBits;
                 block.nNonce = nonce;
+                block.vtx.push_back(tmpl->coinbaseTx);
 
                 // Submit block via P2P
                 {
@@ -517,7 +518,6 @@ void PrintUsage(const char* progname) {
     std::cout << "\n  P2P Mode (standalone, no intcoind required):\n";
     std::cout << "    -p2p                Enable P2P mode (connect directly to network)\n";
     std::cout << "    -connect=<ip:port>  P2P node to connect to (required for -p2p)\n";
-    std::cout << "    -nov2               Disable V2 encrypted transport\n";
     std::cout << "\nGeneral Options:\n";
     std::cout << "  -address=<addr>     Mining reward address (required)\n";
     std::cout << "  -threads=<n>        Number of mining threads (default: 1)\n";

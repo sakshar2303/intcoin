@@ -169,7 +169,24 @@ std::string JSONValue::writeValue(bool pretty, int indent) const
             if (pretty) ss << "\n";
             for (size_t i = 0; i < obj.size(); ++i) {
                 if (pretty) ss << nextIndent;
-                ss << '"' << obj[i].first << '"' << ":";
+                ss << '"';
+                for (char c : obj[i].first) {
+                    switch (c) {
+                        case '"': ss << "\\\""; break;
+                        case '\\': ss << "\\\\"; break;
+                        case '\n': ss << "\\n"; break;
+                        case '\r': ss << "\\r"; break;
+                        case '\t': ss << "\\t"; break;
+                        default:
+                            if (static_cast<unsigned char>(c) < 0x20) {
+                                ss << "\\u" << std::hex << std::setw(4) << std::setfill('0')
+                                   << static_cast<int>(c);
+                            } else {
+                                ss << c;
+                            }
+                    }
+                }
+                ss << '"' << ":";
                 if (pretty) ss << " ";
                 ss << obj[i].second.writeValue(pretty, indent + 1);
                 if (i + 1 < obj.size()) ss << ",";
