@@ -81,6 +81,7 @@ _intcoind() {
 }
 
 _intcoin_cli() {
+    local context state line
     local -a args commands
     args=(
         '-testnet[Use the test chain]'
@@ -102,6 +103,7 @@ _intcoin_cli() {
         '-help[Display help message]'
         '-version[Display version information]'
         '1:command:->commands'
+        '*:arguments:->args'
     )
 
     commands=(
@@ -214,6 +216,16 @@ _intcoin_cli() {
         commands)
             _describe -t commands 'intcoin-cli command' commands
             ;;
+        args)
+            case $words[1] in
+                getblock|getblockheader|getblockstats|getblockhash|invalidateblock|reconsiderblock|preciousblock)
+                    _message 'block hash'
+                    ;;
+                sendtoaddress|getaddressinfo|dumpprivkey|validateaddress)
+                    _message 'address'
+                    ;;
+            esac
+            ;;
     esac
 }
 
@@ -238,7 +250,7 @@ _intcoin_miner() {
 
 _intcoin_dispatch() {
     case "$service" in
-        intcoind)    _intcoind ;;
+        intcoind)     _intcoind ;;
         intcoin-cli) _intcoin_cli ;;
         intcoin-miner) _intcoin_miner ;;
     esac

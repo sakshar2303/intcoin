@@ -113,6 +113,16 @@ _intcoin_cli()
             _filedir
             return 0
             ;;
+        # Added parameter completions for block-related commands
+        getblock|getblockheader|getblockstats|getblockhash|invalidateblock|reconsiderblock|preciousblock)
+            # This allows the user to see that a hash is expected 
+            # rather than suggesting local files/directories.
+            return 0
+            ;;
+        # Added parameter completions for address/transaction related commands
+        sendtoaddress|getaddressinfo|dumpprivkey|validateaddress)
+            return 0
+            ;;
     esac
 
     if [[ "$cur" == -* ]]; then
