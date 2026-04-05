@@ -679,11 +679,13 @@ config.useV2Transport = true;  // Encrypted Kyber1024 transport
 
 ### Block Subsidy Calculation
 
-The P2P client automatically calculates the correct block subsidy using consensus parameters:
+The P2P client automatically calculates the correct block subsidy and stores the coinbase transaction in the template for block submission:
 
 ```cpp
-// CreateP2PBlockTemplate uses proper consensus params
+// CreateP2PBlockTemplate builds coinbase tx and stores it in the template
 std::optional<P2PBlockTemplate> tmpl = CreateP2PBlockTemplate(client, coinbaseScript);
+// tmpl->coinbaseTx contains the full coinbase transaction
+// tmpl->header.hashMerkleRoot is computed from the coinbase hash
 
 // Internally:
 // - Mainnet: uses Consensus::MainnetParams().GetBlockSubsidy(height)

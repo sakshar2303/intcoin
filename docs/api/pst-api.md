@@ -537,6 +537,51 @@ intcoin-cli sendpst "cHN0..."
 
 ---
 
+## Wallet PST Functions
+
+### `pst::FillPSTFromWallet`
+
+Fill PST inputs with UTXO data from the wallet.
+
+```cpp
+size_t FillPSTFromWallet(
+    PartiallySignedTransaction& pst,
+    wallet::WalletManager& wallet,
+    int currentHeight);
+```
+
+`currentHeight` is required for correct coinbase maturity and confirmation count calculations.
+
+### `pst::CreatePSTFromWallet`
+
+Create a funded PST from wallet UTXOs.
+
+```cpp
+std::optional<PartiallySignedTransaction> CreatePSTFromWallet(
+    wallet::WalletManager& wallet,
+    const std::vector<wallet::Recipient>& recipients,
+    int currentHeight,
+    const wallet::CTxDestination& change_dest = {},
+    CAmount fee_rate = DEFAULT_FEE_PER_KB,
+    std::string* error = nullptr,
+    int* change_pos = nullptr);
+```
+
+**Example:**
+
+```cpp
+#include <pst/pst_wallet.h>
+
+int height = chainman.ActiveHeight();
+auto pst = pst::CreatePSTFromWallet(wallet, recipients, height);
+if (pst) {
+    pst::FillPSTFromWallet(*pst, wallet, height);
+    size_t signed_count = pst::SignPSTWithWallet(*pst, wallet);
+}
+```
+
+---
+
 ## Complete Workflow Example
 
 ```cpp

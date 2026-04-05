@@ -45,8 +45,11 @@ The INTcoin Lightning Network implementation includes the following completed co
   - Real-time mempool monitoring for early breach detection
   - Automatic penalty transaction building and broadcast
 - **Deadline Tracking** - HTLC timeout and success deadlines
-  - Urgency levels: LOW, MEDIUM, HIGH, CRITICAL
-  - Automatic fee bumping for critical deadlines
+  - Urgency levels: LOW (>144 blocks), MEDIUM (36-144), HIGH (6-36), CRITICAL (<6)
+  - Automatic sweep scheduling for critical deadlines via SweepManager
+  - Automatic broadcast of pending sweep transactions
+  - Automatic fee bumping (URGENT target) for stuck sweeps approaching deadline
+  - Early warning logging for HIGH urgency deadlines
   - Warning events for missed deadlines
 - **Fee Bumping** - CPFP via anchor outputs for stuck transactions
 
@@ -183,8 +186,26 @@ enum class DeadlineUrgency {
     LOW,        // >144 blocks remaining (24+ hours)
     MEDIUM,     // 36-144 blocks (6-24 hours)
     HIGH,       // 6-36 blocks (1-6 hours)
-    CRITICAL    // <6 blocks (<1 hour) - triggers automatic fee bumping
+    CRITICAL    // <6 blocks (<1 hour) - triggers automatic sweep & fee bumping
 };
+```
+
+### Automatic Sweep Broadcasting
+
+The `DeadlineLoop` (runs every 10 seconds) automatically handles critical deadlines:
+
+1. **Sweep scheduling** — When a deadline reaches CRITICAL urgency, a sweep is scheduled via `SweepManager` (deduplicated to prevent double-scheduling)
+2. **Auto-broadcast** — Pending sweeps with built transactions are automatically broadcast
+3. **Fee bumping** — Already-broadcast sweeps that haven't confirmed get fee-bumped using URGENT or HIGH_PRIORITY fee targets
+4. **Early warnings** — HIGH urgency deadlines (6-36 blocks) are logged as warnings
+
+```cpp
+// Configure automatic sweeps during node initialization
+chainMonitor.SetSweepManager(&sweepManager);
+chainMonitor.SetSweepDestination(walletScript);
+chainMonitor.SetBroadcastCallback([&](const CTransaction& tx) {
+    return node.BroadcastTransaction(tx);
+});
 ```
 
 ### Fee Bumping
