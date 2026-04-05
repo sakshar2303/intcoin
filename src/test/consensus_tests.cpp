@@ -60,7 +60,7 @@ BOOST_AUTO_TEST_CASE(coin_constant) {
 
 BOOST_AUTO_TEST_CASE(max_money_constant) {
     // 221 trillion INT in base units
-    BOOST_CHECK_EQUAL(MAX_MONEY, 221'000'000'0000'0000LL);
+    BOOST_CHECK_EQUAL(MAX_MONEY, 2'210'000'000'000'000'000LL);
 
     // Verify it fits in int64_t
     BOOST_CHECK(MAX_MONEY > 0);
