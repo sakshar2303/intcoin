@@ -32,7 +32,7 @@ static constexpr CAmount COIN = 10000;
  *
  * This fits comfortably in int64_t (max ~9.2 * 10^18)
  */
-static constexpr CAmount MAX_MONEY = 221'000'000'0000'0000LL;
+static constexpr CAmount MAX_MONEY = 2'210'000'000'000'000'000LL;
 
 /**
  * Check if a monetary value is within valid range.

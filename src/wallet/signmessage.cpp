@@ -338,11 +338,25 @@ VerifyResult VerifyMessageWithWallet(
         return result;
     }
 
+    // Extract the raw signature from the self-contained format:
+    // <2-byte pubkey length> <pubkey bytes> <signature bytes>
+    if (sigBytes->size() < 2) {
+        result.error = "Signature too short";
+        return result;
+    }
+    uint16_t embeddedPubkeyLen = (static_cast<uint16_t>((*sigBytes)[0]) << 8) |
+                                  static_cast<uint16_t>((*sigBytes)[1]);
+    if (sigBytes->size() < 2 + embeddedPubkeyLen) {
+        result.error = "Signature truncated";
+        return result;
+    }
+    std::vector<uint8_t> rawSignature(sigBytes->begin() + 2 + embeddedPubkeyLen, sigBytes->end());
+
     // Compute message hash
     uint256 msgHash = MessageHash(message);
 
     // Verify signature
-    if (!pubkeyOpt->Verify(msgHash, *sigBytes)) {
+    if (!pubkeyOpt->Verify(msgHash, rawSignature)) {
         result.error = "Signature verification failed";
         return result;
     }

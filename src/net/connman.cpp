@@ -647,11 +647,9 @@ size_t ConnectionManager::ProcessPeerMessages(PeerId id)
                 std::to_string(response.size()) + " byte handshake response");
 
             // Send handshake response over socket
-            Socket* sock = nullptr;
             {
-                std::lock_guard<std::mutex> lock(m_socketMutex);
-                sock = GetSocket(id);
-            }
+            std::lock_guard<std::mutex> lock(m_socketMutex);
+            Socket* sock = GetSocket(id);
             if (sock) {
                 size_t offset = 0;
                 while (offset < response.size()) {
@@ -680,6 +678,7 @@ size_t ConnectionManager::ProcessPeerMessages(PeerId id)
                 logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:ProcessPeerMessages",
                     "Peer " + std::to_string(id) + " (" + peerAddr + ") sent handshake response successfully");
             }
+            } // release m_socketMutex
         }
 
         if (result == TransportResult::SUCCESS && transport.IsReady()) {
@@ -1380,8 +1379,10 @@ void ConnectionManager::ProcessSocketWrite(PeerId id)
             SocketError err = sock->Send(data.data() + offset, data.size() - offset, bytesSent);
 
             if (err == SocketError::WOULD_BLOCK) {
-                // Can't send more now, re-queue remaining data
-                // For simplicity, we'll retry later
+                // Can't send more now, re-queue remaining data for next cycle
+                if (offset < data.size()) {
+                    peer->QueuePartialSend(data, offset);
+                }
                 break;
             }
 
@@ -1392,9 +1393,10 @@ void ConnectionManager::ProcessSocketWrite(PeerId id)
 
             offset += bytesSent;
             peer->GetStats().nBytesSent += bytesSent;
-            peer->GetStats().nMessagesSent++;
             m_totalBytesSent.fetch_add(bytesSent);
         }
+
+        peer->GetStats().nMessagesSent++;
 
         logging::GetLogger().Debug(logging::Category::NET, "connman.cpp:ProcessSocketWrite",
             "Peer " + std::to_string(id) + " sent '" + msgOpt->header.GetCommand() +

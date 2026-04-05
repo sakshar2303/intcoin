@@ -1551,6 +1551,15 @@ bool NetProcessing::ProcessBlockMessage(uint64_t peerId, const std::vector<uint8
             return false;
         }
 
+        // Verify RandomX proof of work
+        if (!CheckProofOfWork(*block, *m_params)) {
+            logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessBlockMessage",
+                "REJECTED: Block " + hash.ToString().substr(0, 16) + "... from peer " + std::to_string(peerId) +
+                " failed RandomX PoW check");
+            Misbehaving(peerId, 100);
+            return false;
+        }
+
         // Check if parent exists
         if (!m_chainState->HaveBlock(block->hashPrevBlock)) {
             logging::GetLogger().Debug(logging::Category::NET, "netprocessing.cpp:ProcessBlockMessage",

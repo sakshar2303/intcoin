@@ -772,6 +772,7 @@ private:
     void NotifyBalanceChanged();
     bool IsMineOutput(const CTxOut& txout) const;
     std::vector<AddressInfo> ListAddressesLocked(const std::string& purpose = "") const;
+    std::vector<UTXOInfo> ListUnspentLocked(int currentHeight, int minConf = 1, int maxConf = 9999999) const;
 
     /** Internal: add transaction assuming m_mutex is already held. */
     WalletError AddTransactionLocked(const CTransactionRef& tx,

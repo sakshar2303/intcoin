@@ -1002,7 +1002,13 @@ std::vector<UTXOInfo> WalletManager::ListUnspent(int currentHeight,
                                                    int maxConf) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+    return ListUnspentLocked(currentHeight, minConf, maxConf);
+}
 
+std::vector<UTXOInfo> WalletManager::ListUnspentLocked(int currentHeight,
+                                                        int minConf,
+                                                        int maxConf) const
+{
     std::vector<UTXOInfo> result;
 
     m_utxos.ForEachCoin([&](const Coin& coin) {
@@ -1201,7 +1207,7 @@ std::optional<CMutableTransaction> WalletManager::CreateTransaction(
     }
 
     // Get available coins
-    auto utxos = ListUnspent(currentHeight, 1, 9999999);
+    auto utxos = ListUnspentLocked(currentHeight, 1, 9999999);
     std::vector<Coin> coins;
     for (const auto& utxo : utxos) {
         CTxOut txout;
@@ -1216,7 +1222,7 @@ std::optional<CMutableTransaction> WalletManager::CreateTransaction(
     opts.feeRatePerKb = m_feeSettings.m_pay_tx_fee.GetFeePerK() > 0
                         ? m_feeSettings.m_pay_tx_fee.GetFeePerK()
                         : DEFAULT_FEE_PER_KB;
-    opts.changeAddress = ParseAddress(GetNewChangeAddress()).value_or(CTxDestination{});
+    opts.changeAddress = ParseAddress(GetNewChangeAddressLocked()).value_or(CTxDestination{});
     opts.sign = false;  // We'll sign separately
 
     auto result = TransactionBuilder::Build(recipients, coins, *this, opts);
@@ -1604,7 +1610,7 @@ std::vector<WalletManager::ExportedKey> WalletManager::DumpPrivateKeys()
     std::vector<ExportedKey> result;
 
     // Iterate through all addresses and export their keys
-    auto addresses = ListAddresses();
+    auto addresses = ListAddressesLocked();
     for (const auto& addrInfo : addresses) {
         if (!addrInfo.ismine) continue;
 

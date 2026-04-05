@@ -35,6 +35,23 @@ namespace explorer {
 
 namespace {
 
+// Escape HTML special characters to prevent XSS
+std::string HtmlEscape(const std::string& str) {
+    std::string result;
+    result.reserve(str.size());
+    for (char c : str) {
+        switch (c) {
+            case '&':  result += "&amp;";  break;
+            case '<':  result += "&lt;";   break;
+            case '>':  result += "&gt;";   break;
+            case '"':  result += "&quot;"; break;
+            case '\'': result += "&#39;";  break;
+            default:   result += c;        break;
+        }
+    }
+    return result;
+}
+
 // Convert bytes to hex string
 template<typename T>
 std::string HexStr(const T& data) {
@@ -2493,8 +2510,11 @@ std::string Explorer::RenderBlockPage(const std::string& blockId) const {
     }
 
     const storage::CBlockIndex* pindex = nullptr;
-    if (std::all_of(blockId.begin(), blockId.end(), ::isdigit)) {
-        pindex = m_chainstate->ActiveChain()[std::stoi(blockId)];
+    if (std::all_of(blockId.begin(), blockId.end(), ::isdigit) && blockId.size() <= 9) {
+        int height = std::stoi(blockId);
+        if (height >= 0) {
+            pindex = m_chainstate->ActiveChain()[height];
+        }
     } else if (blockId.length() == 64) {
         uint256 hash;
         hash.SetHex(blockId);
@@ -2742,8 +2762,8 @@ std::string Explorer::RenderAddressPage(const std::string& address) const {
 
     html << R"(<div style="display: grid; grid-template-columns: auto 1fr; gap: 10px 20px;">)";
     html << R"(<div style="color: var(--text-secondary);">Address:</div>)";
-    html << R"(<div class="mono hash" style="word-break: break-all;">)" << address;
-    html << R"( <button onclick="navigator.clipboard.writeText(')" << address;
+    html << R"(<div class="mono hash" style="word-break: break-all;">)" << HtmlEscape(address);
+    html << R"( <button onclick="navigator.clipboard.writeText(')" << HtmlEscape(address);
     html << "')" << R"( style="background: var(--accent-purple); border: none; padding: 2px 8px; border-radius: 4px; color: white; cursor: pointer; font-size: 0.8em;">Copy</button></div>)";
 
     html << R"(<div style="color: var(--text-secondary);">Balance:</div>)";
@@ -2923,7 +2943,7 @@ std::string Explorer::RenderSearchPage(const std::string& query) const {
 
     html << R"(<div class="card">)";
     html << R"(<h2 style="color: var(--accent-cyan); margin-bottom: 20px;">Search Results</h2>)";
-    html << R"(<p>No results found for: <strong>)" << query << R"(</strong></p>)";
+    html << R"(<p>No results found for: <strong>)" << HtmlEscape(query) << R"(</strong></p>)";
     html << R"(<p style="color: var(--text-secondary);">Try searching for:</p>)";
     html << R"(<ul style="color: var(--text-secondary); margin-left: 20px;">)";
     html << R"(<li>Block height (e.g., 12345)</li>)";
