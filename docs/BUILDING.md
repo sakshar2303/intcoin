@@ -26,7 +26,7 @@ Complete guide for building INTcoin on all supported platforms.
 | Component | Requirement |
 |-----------|-------------|
 | **Architecture** | 64-bit (x86_64 or ARM64) |
-| **CMake** | 3.20 or higher |
+| **CMake** | 3.31 or higher |
 | **Compiler** | GCC 11+, Clang 14+, Apple Clang 14+ |
 | **RAM** | 4 GB minimum, 8 GB recommended |
 | **Disk Space** | 2 GB for build, 50+ GB for full node |

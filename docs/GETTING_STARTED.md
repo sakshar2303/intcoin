@@ -36,7 +36,7 @@ Welcome to INTcoin! This guide will help you get started with building, installi
 
 ### Supported Operating Systems
 
-✅ **Linux** (Ubuntu 20.04+, Debian 11+, Fedora 35+, Alpine 3.21+, Arch Linux)
+✅ **Linux** (Ubuntu 20.04+, Debian 11+, Fedora 35+, Alpine 3.23+, Arch Linux)
 ✅ **macOS** (12.0 Monterey or later)
 ✅ **Linux RISC-V 64** (cross-compiled)
 

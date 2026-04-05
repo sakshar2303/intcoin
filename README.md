@@ -104,7 +104,7 @@ INTcoin is built and tested on the following platforms:
 
 ### Prerequisites
 
-- CMake 3.20+
+- CMake 3.31+
 - C++23/C23 compiler (GCC 13+, Clang 16+, Apple Clang 15+, MSVC 2022)
 - Git
 

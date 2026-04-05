@@ -27,7 +27,7 @@ This guide provides comprehensive development practices, debugging techniques, a
 | Tool | Minimum Version | Purpose |
 |------|-----------------|---------|
 | C++ Compiler | GCC 11+ / Clang 14+ / Apple Clang 14+ | C++20 support |
-| CMake | 3.20+ | Build system |
+| CMake | 3.31+ | Build system |
 | Git | 2.30+ | Version control |
 | Python | 3.10+ | Scripts and testing |
 
