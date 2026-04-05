@@ -449,7 +449,7 @@ jobs:
     name: Alpine Linux (musl)
     runs-on: ubuntu-24.04
     container:
-      image: alpine:3.21
+      image: alpine:3.23
 
     steps:
     - name: Install dependencies
