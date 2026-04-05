@@ -301,7 +301,7 @@ std::optional<CTransaction> WalletCreateSignedTransaction(
     auto& pst = *pstOpt;
 
     // Fill from wallet
-    FillPSTFromWallet(pst, wallet);
+    FillPSTFromWallet(pst, wallet, currentHeight);
 
     // Sign
     size_t signed_count = SignPSTWithWallet(pst, wallet);
