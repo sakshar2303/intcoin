@@ -180,17 +180,31 @@ if(NOT liboqs_FOUND AND NOT LIBOQS_FOUND)
 endif()
 
 # Boost (required for multi_index in txrequest.cpp, optional unit_test_framework for tests)
-# CMake 3.31+ removed FindBoost module; if only headers are available (e.g. cross-compilation),
-# fall back to creating an imported target from Boost_INCLUDE_DIR.
+# CMake 3.31+ removed FindBoost module; fall back to header-only detection if config mode fails.
 find_package(Boost 1.75 QUIET)
-if(NOT Boost_FOUND AND Boost_INCLUDE_DIR)
-    message(STATUS "Boost config not found, using headers from Boost_INCLUDE_DIR=${Boost_INCLUDE_DIR}")
-    add_library(Boost::headers INTERFACE IMPORTED)
-    set_target_properties(Boost::headers PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${Boost_INCLUDE_DIR}")
-    add_library(Boost::boost ALIAS Boost::headers)
-    set(Boost_FOUND TRUE)
-elseif(NOT Boost_FOUND)
-    message(FATAL_ERROR "Boost not found. Install Boost or set Boost_INCLUDE_DIR.")
+if(NOT Boost_FOUND)
+    # Try to locate Boost headers if Boost_INCLUDE_DIR wasn't set
+    if(NOT Boost_INCLUDE_DIR)
+        find_path(Boost_INCLUDE_DIR boost/version.hpp
+            PATHS /usr/include /usr/local/include /opt/homebrew/include
+            PATH_SUFFIXES boost)
+        if(Boost_INCLUDE_DIR)
+            # find_path may return the boost/ subdir; we need the parent
+            get_filename_component(_boost_parent "${Boost_INCLUDE_DIR}" DIRECTORY)
+            if(EXISTS "${_boost_parent}/boost/version.hpp")
+                set(Boost_INCLUDE_DIR "${_boost_parent}")
+            endif()
+        endif()
+    endif()
+    if(Boost_INCLUDE_DIR)
+        message(STATUS "Boost config not found, using headers from Boost_INCLUDE_DIR=${Boost_INCLUDE_DIR}")
+        add_library(Boost::headers INTERFACE IMPORTED)
+        set_target_properties(Boost::headers PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${Boost_INCLUDE_DIR}")
+        add_library(Boost::boost ALIAS Boost::headers)
+        set(Boost_FOUND TRUE)
+    else()
+        message(FATAL_ERROR "Boost not found. Install Boost or set Boost_INCLUDE_DIR.")
+    endif()
 endif()
 if(BUILD_TESTS)
     find_package(Boost 1.75 REQUIRED COMPONENTS unit_test_framework)
