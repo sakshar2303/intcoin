@@ -288,11 +288,12 @@ std::optional<CTransaction> ProcessPST(
 std::optional<CTransaction> WalletCreateSignedTransaction(
     wallet::WalletManager& wallet,
     const std::vector<wallet::Recipient>& recipients,
+    int currentHeight,
     CAmount fee_rate,
     std::string* error)
 {
     // Create PST
-    auto pstOpt = CreatePSTFromWallet(wallet, recipients, {}, fee_rate, error);
+    auto pstOpt = CreatePSTFromWallet(wallet, recipients, currentHeight, {}, fee_rate, error);
     if (!pstOpt) {
         return std::nullopt;
     }
