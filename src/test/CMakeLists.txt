@@ -71,6 +71,9 @@ set(TEST_SOURCES
     # Version bits cache tests
     versionbits_cache_tests.cpp
 
+    # Escape utility tests
+    escape_tests.cpp
+
     # Util tests (includes logging, checkqueue, cuckoocache tests)
     util_tests.cpp
 
@@ -228,6 +231,10 @@ set_tests_properties(blockfilter_tests PROPERTIES LABELS "blockfilter")
 # Version bits cache
 add_test(NAME versionbits_cache_tests COMMAND test_intcoin --run_test=versionbits_cache_tests)
 set_tests_properties(versionbits_cache_tests PROPERTIES LABELS "consensus;versionbits")
+
+# Escape utility tests
+add_test(NAME escape_tests COMMAND test_intcoin --run_test=escape_tests)
+set_tests_properties(escape_tests PROPERTIES LABELS "util")
 
 # Util module (includes threading tests that may be slow on resource-constrained CI)
 add_test(NAME util_tests COMMAND test_intcoin --run_test=logging_tests --run_test=config_tests --run_test=mempool_persistence_tests --run_test=result_tests --run_test=feefrac_tests --run_test=overflow_tests --run_test=fastrange_tests --run_test=checkqueue_tests --run_test=cuckoocache_tests)

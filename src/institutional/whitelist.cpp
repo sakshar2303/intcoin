@@ -5,6 +5,7 @@
 #include <institutional/whitelist.h>
 #include <institutional/audit.h>
 
+#include <util/escape.h>
 #include <util/logging.h>
 
 #include <algorithm>
@@ -16,23 +17,6 @@
 
 namespace institutional {
 
-namespace {
-std::string EscapeJson(const std::string& str) {
-    std::string result;
-    result.reserve(str.size());
-    for (char c : str) {
-        switch (c) {
-            case '"':  result += "\\\""; break;
-            case '\\': result += "\\\\"; break;
-            case '\n': result += "\\n";  break;
-            case '\r': result += "\\r";  break;
-            case '\t': result += "\\t";  break;
-            default:   result += c;      break;
-        }
-    }
-    return result;
-}
-} // anonymous namespace
 
 WhitelistManager& WhitelistManager::GetInstance() {
     static WhitelistManager instance;
@@ -732,9 +716,9 @@ std::string WhitelistManager::ExportToJson(const std::string& walletId) const {
         first = false;
 
         oss << "  {";
-        oss << "\"address\":\"" << EscapeJson(entry.address) << "\",";
-        oss << "\"label\":\"" << EscapeJson(entry.label) << "\",";
-        oss << "\"description\":\"" << EscapeJson(entry.description) << "\"";
+        oss << "\"address\":\"" << util::EscapeJson(entry.address) << "\",";
+        oss << "\"label\":\"" << util::EscapeJson(entry.label) << "\",";
+        oss << "\"description\":\"" << util::EscapeJson(entry.description) << "\"";
         oss << "}";
     }
 
