@@ -3,6 +3,7 @@
 # Source files
 set(UTIL_SOURCES
     config.cpp
+    escape.cpp
     feefrac.cpp
     json.cpp
     logging.cpp
@@ -12,6 +13,7 @@ set(UTIL_SOURCES
 set(UTIL_HEADERS
     checkqueue.h
     config.h
+    escape.h
     fastrange.h
     feefrac.h
     json.h

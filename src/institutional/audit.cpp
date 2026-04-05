@@ -4,6 +4,7 @@
 
 #include <institutional/audit.h>
 
+#include <util/escape.h>
 #include <util/logging.h>
 
 #include <chrono>
@@ -24,48 +25,6 @@
 namespace institutional {
 
 namespace {
-
-std::string EscapeJson(const std::string& str) {
-    std::string result;
-    result.reserve(str.size() + str.size() / 4);
-    for (char c : str) {
-        switch (c) {
-            case '"':  result += "\\\""; break;
-            case '\\': result += "\\\\"; break;
-            case '\b': result += "\\b"; break;
-            case '\f': result += "\\f"; break;
-            case '\n': result += "\\n"; break;
-            case '\r': result += "\\r"; break;
-            case '\t': result += "\\t"; break;
-            default:
-                if (static_cast<unsigned char>(c) < 0x20) {
-                    std::ostringstream oss;
-                    oss << "\\u" << std::hex << std::setfill('0') << std::setw(4)
-                        << static_cast<int>(static_cast<unsigned char>(c));
-                    result += oss.str();
-                } else {
-                    result += c;
-                }
-        }
-    }
-    return result;
-}
-
-std::string EscapeCsv(const std::string& str) {
-    if (str.find_first_of(",\"\n\r") == std::string::npos) {
-        return str;
-    }
-    std::string result = "\"";
-    for (char c : str) {
-        if (c == '"') {
-            result += "\"\"";
-        } else {
-            result += c;
-        }
-    }
-    result += "\"";
-    return result;
-}
 
 std::string FormatTimestamp(const std::chrono::system_clock::time_point& tp) {
     auto time_t_val = std::chrono::system_clock::to_time_t(tp);
@@ -96,15 +55,15 @@ std::string AuditEvent::ToJson() const {
     oss << "\"timestamp\":\"" << FormatTimestamp(timestamp) << "\",";
     oss << "\"category\":\"" << AuditCategoryToString(category) << "\",";
     oss << "\"severity\":\"" << AuditSeverityToString(severity) << "\",";
-    oss << "\"action\":\"" << EscapeJson(action) << "\",";
-    oss << "\"actor\":\"" << EscapeJson(actor) << "\",";
-    oss << "\"source_ip\":\"" << EscapeJson(sourceIp) << "\",";
-    oss << "\"wallet_id\":\"" << EscapeJson(walletId) << "\",";
-    oss << "\"resource_id\":\"" << EscapeJson(resourceId) << "\",";
-    oss << "\"result\":\"" << EscapeJson(result) << "\"";
+    oss << "\"action\":\"" << util::EscapeJson(action) << "\",";
+    oss << "\"actor\":\"" << util::EscapeJson(actor) << "\",";
+    oss << "\"source_ip\":\"" << util::EscapeJson(sourceIp) << "\",";
+    oss << "\"wallet_id\":\"" << util::EscapeJson(walletId) << "\",";
+    oss << "\"resource_id\":\"" << util::EscapeJson(resourceId) << "\",";
+    oss << "\"result\":\"" << util::EscapeJson(result) << "\"";
 
     if (!errorMessage.empty()) {
-        oss << ",\"error\":\"" << EscapeJson(errorMessage) << "\"";
+        oss << ",\"error\":\"" << util::EscapeJson(errorMessage) << "\"";
     }
 
     if (!details.empty()) {
@@ -113,7 +72,7 @@ std::string AuditEvent::ToJson() const {
         for (const auto& [key, value] : details) {
             if (!first) oss << ",";
             first = false;
-            oss << "\"" << EscapeJson(key) << "\":\"" << EscapeJson(value) << "\"";
+            oss << "\"" << util::EscapeJson(key) << "\":\"" << util::EscapeJson(value) << "\"";
         }
         oss << "}";
     }
@@ -128,13 +87,13 @@ std::string AuditEvent::ToCsv() const {
     oss << FormatTimestamp(timestamp) << ",";
     oss << AuditCategoryToString(category) << ",";
     oss << AuditSeverityToString(severity) << ",";
-    oss << EscapeCsv(action) << ",";
-    oss << EscapeCsv(actor) << ",";
-    oss << EscapeCsv(sourceIp) << ",";
-    oss << EscapeCsv(walletId) << ",";
-    oss << EscapeCsv(resourceId) << ",";
-    oss << EscapeCsv(result) << ",";
-    oss << EscapeCsv(errorMessage);
+    oss << util::EscapeCsv(action) << ",";
+    oss << util::EscapeCsv(actor) << ",";
+    oss << util::EscapeCsv(sourceIp) << ",";
+    oss << util::EscapeCsv(walletId) << ",";
+    oss << util::EscapeCsv(resourceId) << ",";
+    oss << util::EscapeCsv(result) << ",";
+    oss << util::EscapeCsv(errorMessage);
 
     // Flatten details into key=value pairs
     if (!details.empty()) {
